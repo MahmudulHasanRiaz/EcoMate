@@ -4,6 +4,7 @@ import {
   normalizeBrandColors,
   normalizeBrandDisplay,
   normalizeLoginMethods,
+  normalizeSocialProviders,
   type PublicBranding,
 } from './branding'
 
@@ -62,5 +63,8 @@ function normalizeBranding(data: unknown): PublicBranding {
     // Sign-in methods arrive as `loginMethods: {...}` (login round
     // 2); an old backend sends none — the password default applies.
     loginMethods: normalizeLoginMethods(record['loginMethods']),
+    // Configured social providers arrive as `socialProviders: [...]`
+    // (login round 3); an old backend sends none — no social row.
+    socialProviders: normalizeSocialProviders(record['socialProviders']),
   }
 }

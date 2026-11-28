@@ -325,6 +325,94 @@ describe('SystemSettingsController', () => {
     });
   });
 
+  describe('getPublicBranding socialProviders (login round 3)', () => {
+    function mockController(
+      settings: { key: string; value: string }[] = [],
+    ) {
+      const prisma = {
+        systemSetting: { findMany: jest.fn().mockResolvedValue(settings) },
+      };
+      return new SystemSettingsController(
+        prisma as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+    }
+
+    const SOCIAL_VARS = [
+      'AUTH_GOOGLE_ID',
+      'AUTH_GOOGLE_SECRET',
+      'AUTH_GITHUB_ID',
+      'AUTH_GITHUB_SECRET',
+      'AUTH_FACEBOOK_ID',
+      'AUTH_FACEBOOK_SECRET',
+    ] as const;
+    const savedEnv: Record<string, string | undefined> = {};
+
+    beforeEach(() => {
+      for (const v of SOCIAL_VARS) {
+        savedEnv[v] = process.env[v];
+        delete process.env[v];
+      }
+    });
+
+    afterEach(() => {
+      for (const v of SOCIAL_VARS) {
+        if (savedEnv[v] === undefined) delete process.env[v];
+        else process.env[v] = savedEnv[v];
+      }
+    });
+
+    it('returns no providers when nothing is configured (staging today)', async () => {
+      const branding = await mockController().getPublicBranding();
+      expect(branding.socialProviders).toEqual([]);
+    });
+
+    it('lists a provider only when BOTH its id and secret are set', async () => {
+      process.env.AUTH_GOOGLE_ID = 'google-id';
+      // Secret missing — Google must not render.
+      let branding = await mockController().getPublicBranding();
+      expect(branding.socialProviders).toEqual([]);
+
+      process.env.AUTH_GOOGLE_SECRET = 'google-secret';
+      branding = await mockController().getPublicBranding();
+      expect(branding.socialProviders).toEqual(['google']);
+
+      // Secret without an id does not count either.
+      process.env.AUTH_GITHUB_SECRET = 'github-secret';
+      branding = await mockController().getPublicBranding();
+      expect(branding.socialProviders).toEqual(['google']);
+    });
+
+    it('lists all configured providers in canonical order', async () => {
+      process.env.AUTH_FACEBOOK_ID = 'fb-id';
+      process.env.AUTH_FACEBOOK_SECRET = 'fb-secret';
+      process.env.AUTH_GITHUB_ID = 'gh-id';
+      process.env.AUTH_GITHUB_SECRET = 'gh-secret';
+      process.env.AUTH_GOOGLE_ID = 'g-id';
+      process.env.AUTH_GOOGLE_SECRET = 'g-secret';
+
+      const branding = await mockController().getPublicBranding();
+      expect(branding.socialProviders).toEqual([
+        'google',
+        'github',
+        'facebook',
+      ]);
+    });
+
+    it('ignores whitespace-only values', async () => {
+      process.env.AUTH_GOOGLE_ID = '   ';
+      process.env.AUTH_GOOGLE_SECRET = 'google-secret';
+
+      const branding = await mockController().getPublicBranding();
+      expect(branding.socialProviders).toEqual([]);
+    });
+  });
+
   describe('POST :key payments.* admin-only guard', () => {
     function mockSetController() {
       const prisma = {

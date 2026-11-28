@@ -727,6 +727,36 @@
       "default": "false",
       "label": "Phase 9: new sales-channel model (ships OFF; P8 dual-write stays on)",
       "name": "NEW_SALES_CHANNEL_MODEL_ENABLED"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): Google OAuth client id — empty = Google button never renders",
+      "name": "AUTH_GOOGLE_ID"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): Google OAuth client secret — both id + secret must be set",
+      "name": "AUTH_GOOGLE_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): GitHub OAuth client id — empty = GitHub button never renders",
+      "name": "AUTH_GITHUB_ID"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): GitHub OAuth client secret — both id + secret must be set",
+      "name": "AUTH_GITHUB_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): Facebook OAuth client id — empty = Facebook button never renders",
+      "name": "AUTH_FACEBOOK_ID"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): Facebook OAuth client secret — both id + secret must be set",
+      "name": "AUTH_FACEBOOK_SECRET"
     }
   ]
 }

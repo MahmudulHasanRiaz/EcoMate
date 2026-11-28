@@ -29,7 +29,14 @@ import { ShieldCheck } from 'lucide-react'
  * to the card's bottom edge; `overflow-hidden rounded-b-[3px]` keeps
  * the tint inside the card's rounded corners.
  */
-export function AuthCardFooter({ showSignUp = false }: { showSignUp?: boolean }) {
+export function AuthCardFooter({
+  showSignUp = false,
+  showSignIn = false,
+}: {
+  showSignUp?: boolean
+  /** Sign-up page: "Already have an account? Sign in". */
+  showSignIn?: boolean
+}) {
   return (
     <div className='-mb-5 overflow-hidden rounded-b-[3px]'>
       {showSignUp ? (
@@ -41,6 +48,19 @@ export function AuthCardFooter({ showSignUp = false }: { showSignUp?: boolean })
               className='auth-link font-medium underline underline-offset-4'
             >
               Sign up
+            </Link>
+          </p>
+        </div>
+      ) : null}
+      {showSignIn ? (
+        <div className='flex items-center justify-center border-t px-5 py-3'>
+          <p className='text-center text-sm text-muted-foreground'>
+            Already have an account?{' '}
+            <Link
+              to='/sign-in'
+              className='auth-link font-medium underline underline-offset-4'
+            >
+              Sign in
             </Link>
           </p>
         </div>

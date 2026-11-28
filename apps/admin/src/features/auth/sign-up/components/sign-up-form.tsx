@@ -119,7 +119,12 @@ export function SignUpForm({
               <FormItem>
                 <FormLabel>First Name</FormLabel>
                 <FormControl>
-                  <Input autoComplete='given-name' placeholder='John' {...field} />
+                  <Input
+                    autoComplete='given-name'
+                    placeholder='John'
+                    className='auth-field'
+                    {...field}
+                  />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -132,7 +137,12 @@ export function SignUpForm({
               <FormItem>
                 <FormLabel>Last Name</FormLabel>
                 <FormControl>
-                  <Input autoComplete='family-name' placeholder='Doe' {...field} />
+                  <Input
+                    autoComplete='family-name'
+                    placeholder='Doe'
+                    className='auth-field'
+                    {...field}
+                  />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -146,7 +156,12 @@ export function SignUpForm({
             <FormItem>
               <FormLabel>Username</FormLabel>
               <FormControl>
-                <Input autoComplete='username' placeholder='john_doe' {...field} />
+                <Input
+                  autoComplete='username'
+                  placeholder='john_doe'
+                  className='auth-field'
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -163,6 +178,7 @@ export function SignUpForm({
                   type='email'
                   autoComplete='email'
                   placeholder='name@example.com'
+                  className='auth-field'
                   {...field}
                 />
               </FormControl>
@@ -181,6 +197,7 @@ export function SignUpForm({
                   type='tel'
                   autoComplete='tel'
                   placeholder='+1234567890'
+                  className='auth-field'
                   {...field}
                 />
               </FormControl>
@@ -198,6 +215,7 @@ export function SignUpForm({
                 <PasswordInput
                   autoComplete='new-password'
                   placeholder='********'
+                  className='auth-field'
                   {...field}
                 />
               </FormControl>
@@ -215,6 +233,7 @@ export function SignUpForm({
                 <PasswordInput
                   autoComplete='new-password'
                   placeholder='********'
+                  className='auth-field'
                   {...field}
                 />
               </FormControl>
@@ -222,7 +241,10 @@ export function SignUpForm({
             </FormItem>
           )}
         />
-        <Button className='mt-2' disabled={isLoading}>
+        <Button
+          className='auth-btn auth-btn-primary mt-2'
+          disabled={isLoading}
+        >
           {isLoading ? <Loader2 className='animate-spin' /> : <UserPlus />}
           Create Account
         </Button>

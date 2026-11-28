@@ -8,13 +8,27 @@ import {
   type SocialProviderId,
 } from '@/lib/ba-auth-errors'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
+import { usePublicBranding } from '../../use-public-branding'
 
 /**
- * Social sign-in (login redesign Step 1, polished): icon-only row,
- * rendered ONLY from the configured providers (`SOCIAL_PROVIDERS` —
- * Google / GitHub / Facebook today). Unconfigured providers (Apple,
- * X in the preview) are never rendered as clickable buttons — a fake
- * button would be worse than no button.
+ * Social sign-in (login redesign Step 1, polished, round 3): named
+ * buttons, rendered ONLY for the providers actually configured on
+ * the central service (`branding.socialProviders`, from
+ * `GET /system-settings/branding` — the backend reads the same
+ * `AUTH_*_ID/SECRET` env the auth service reads; empty = disabled).
+ * An unconfigured provider never renders — on staging today NONE
+ * are configured, so there is no social row at all (and no "or"
+ * divider) until Boss wires one. Apple / X are not configured and
+ * are never rendered as clickable buttons — a fake button would be
+ * worse than no button.
+ *
+ * Layout follows the configured count (Boss, login round 3):
+ * - 3 configured → 3 buttons side by side, icon + provider name.
+ * - 2 configured → 2 buttons side by side, icon + provider name.
+ * - 1 configured → ONE big full-width button, "Login with Google"
+ *   (or "Sign up with …" on the sign-up page).
+ * - 0 configured → nothing at all, not even the divider.
  *
  * Fixed-host-set constraint: providers forbid wildcard redirect URIs, so
  * social works only on the fixed host set the service was configured with.
@@ -28,7 +42,7 @@ import { Button } from '@/components/ui/button'
 
 function GoogleMark() {
   return (
-    <svg viewBox='0 0 24 24' className='size-4' aria-hidden>
+    <svg viewBox='0 0 24 24' className='size-4 shrink-0' aria-hidden>
       <path
         fill='#4285F4'
         d='M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z'
@@ -51,7 +65,7 @@ function GoogleMark() {
 
 function GitHubMark() {
   return (
-    <svg viewBox='0 0 24 24' className='size-4 fill-current' aria-hidden>
+    <svg viewBox='0 0 24 24' className='size-4 shrink-0 fill-current' aria-hidden>
       <path d='M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12' />
     </svg>
   )
@@ -59,7 +73,7 @@ function GitHubMark() {
 
 function FacebookMark() {
   return (
-    <svg viewBox='0 0 24 24' className='size-4' aria-hidden>
+    <svg viewBox='0 0 24 24' className='size-4 shrink-0' aria-hidden>
       <path
         fill='#1877F2'
         d='M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z'
@@ -77,12 +91,23 @@ const PROVIDER_MARKS: Record<SocialProviderId, () => React.ReactNode> = {
 export function SocialSignIn({
   redirectTo,
   showCustomDomainHint = false,
+  mode = 'sign-in',
 }: {
   redirectTo?: string
   /** Show the custom-domain hint — only after a social failure. */
   showCustomDomainHint?: boolean
+  /** Sign-in page or sign-up page — only the single-button verb differs. */
+  mode?: 'sign-in' | 'sign-up'
 }) {
   const [pendingProvider, setPendingProvider] = useState<SocialProviderId | null>(null)
+  // Configured providers only (login round 3) — same cached branding
+  // query as the rest of the widget, no extra request. While it loads
+  // (or the backend sends none) nothing renders: an unconfigured
+  // provider must never flash on screen.
+  const { branding } = usePublicBranding()
+  const providers = SOCIAL_PROVIDERS.filter((p) =>
+    (branding?.socialProviders ?? []).includes(p.id),
+  )
 
   async function handleSocial(provider: SocialProviderId) {
     setPendingProvider(provider)
@@ -108,29 +133,56 @@ export function SocialSignIn({
     }
   }
 
+  // Zero configured providers: no row, no "or" divider, nothing —
+  // EXCEPT the custom-domain hint, which is driven by the page's
+  // `?error=access_denied` state, not by the provider list: a social
+  // failure can still be in the URL after a provider was removed.
+  if (providers.length === 0) {
+    return showCustomDomainHint ? <CustomDomainHint /> : null
+  }
+
+  const single = providers.length === 1
+
   return (
     <div className='grid gap-3'>
-      <div className='flex items-center justify-center gap-2' role='group' aria-label='Continue with social account'>
-        {SOCIAL_PROVIDERS.map((p) => {
+      <div
+        className={cn(
+          'grid gap-2',
+          single
+            ? 'grid-cols-1'
+            : providers.length === 2
+              ? 'grid-cols-2'
+              : 'grid-cols-3',
+        )}
+        role='group'
+        aria-label='Continue with social account'
+      >
+        {providers.map((p) => {
           const Mark = PROVIDER_MARKS[p.id]
           const pending = pendingProvider === p.id
+          // One provider: full-width "Login with Google" ("Sign up with
+          // Google" on the sign-up page). Two or three: compact icon +
+          // provider name side by side.
+          const label = single
+            ? `${mode === 'sign-up' ? 'Sign up' : 'Login'} with ${p.label}`
+            : p.label
           return (
             <Button
               key={p.id}
               type='button'
               variant='outline'
-              size='icon'
               disabled={pendingProvider !== null}
-              aria-label={`Continue with ${p.label}`}
-              title={`Continue with ${p.label}`}
+              aria-label={single ? label : `Continue with ${p.label}`}
+              title={single ? label : `Continue with ${p.label}`}
               className='auth-social'
               onClick={() => handleSocial(p.id)}
             >
               {pending ? (
-                <Loader2 className='size-4 animate-spin' aria-hidden />
+                <Loader2 className='size-4 shrink-0 animate-spin' aria-hidden />
               ) : (
                 <Mark />
               )}
+              <span className='truncate text-sm font-medium'>{label}</span>
             </Button>
           )
         })}
@@ -140,12 +192,16 @@ export function SocialSignIn({
         <span>or</span>
         <span className='h-px flex-1 bg-border' aria-hidden />
       </div>
-      {showCustomDomainHint && (
-        <p className='text-center text-xs text-muted-foreground'>
-          Social sign-in works on your store&apos;s main address. On a
-          custom domain, use email sign-in instead.
-        </p>
-      )}
+      {showCustomDomainHint && <CustomDomainHint />}
     </div>
+  )
+}
+
+function CustomDomainHint() {
+  return (
+    <p className='text-center text-xs text-muted-foreground'>
+      Social sign-in works on your store&apos;s main address. On a custom
+      domain, use email sign-in instead.
+    </p>
   )
 }

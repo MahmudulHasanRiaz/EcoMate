@@ -64,4 +64,17 @@ describe('AuthCardFooter', () => {
     const signUps = await screen.getByText(/Don't have an account?/).all()
     expect(signUps.length).toBe(0)
   })
+
+  it('renders the sign-in row on the sign-up page (round 3)', async () => {
+    const screen = await render(<AuthCardFooter showSignIn />)
+
+    const signIn = screen.getByText(/Already have an account?/)
+    await expect.element(signIn).toBeInTheDocument()
+    await expect.element(screen.getByText('Secured by EcoMate')).toBeInTheDocument()
+    const link = screen.getByText('Sign in')
+    await expect.element(link).toBeInTheDocument()
+    expect(link.element().getAttribute('href')).toBe('/sign-in')
+    const signUps = await screen.getByText(/Don't have an account?/).all()
+    expect(signUps.length).toBe(0)
+  })
 })

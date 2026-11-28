@@ -219,6 +219,18 @@ services:
       # canary flag flip silently does nothing (code defaults apply).
       AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth-service:4200}
       TENANT_AUTH_MODE: ${TENANT_AUTH_MODE:-legacy-jwt}
+      # Social providers (login round 3): the backend reports which of
+      # Google / GitHub / Facebook are actually configured, from the
+      # SAME stack env vars the auth service reads (empty = disabled —
+      # the login then shows no social row). The values are only READ
+      # here (branding endpoint); the backend never initiates OAuth.
+      # Pass-through only — never hardcode a value here.
+      AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}
+      AUTH_GOOGLE_SECRET: ${AUTH_GOOGLE_SECRET:-}
+      AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:-}
+      AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:-}
+      AUTH_FACEBOOK_ID: ${AUTH_FACEBOOK_ID:-}
+      AUTH_FACEBOOK_SECRET: ${AUTH_FACEBOOK_SECRET:-}
       PORT: 4000
       CORS_ORIGIN: http://localhost:3000,https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
       APP_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}

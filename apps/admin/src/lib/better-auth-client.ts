@@ -3,6 +3,7 @@ import {
   adminClient,
   emailOTPClient,
   organizationClient,
+  phoneNumberClient,
   twoFactorClient,
 } from "better-auth/client/plugins";
 
@@ -38,6 +39,16 @@ export const authClient = createAuthClient({
     // OTP login + OTP password reset (D7 flip, 2026-11-26):
     // `authClient.signIn.emailOtp()` / `authClient.emailOtp.*`.
     emailOTPClient(),
+    // Phone OTP (login round 3): the UI is built and ready —
+    // `authClient.phoneNumber.sendOtp()` /
+    // `authClient.phoneNumber.verify()` (verify also creates the
+    // session — `signIn.phoneNumber` is the password-based phone
+    // sign-in, not the OTP one). The SERVER plugin + SMS gateway are
+    // NOT wired yet, so these calls fail until then; the UI can never
+    // render live meanwhile because `normalizeLoginMethods`
+    // (admin + backend) forces phoneOtp off. When the gateway lands,
+    // only the server plugin + that force-off need lifting — no UI work.
+    phoneNumberClient(),
     // Impersonation stop (D8): `authClient.admin.stopImpersonating()`
     // restores the operator session from the `admin_session` cookie.
     adminClient(),

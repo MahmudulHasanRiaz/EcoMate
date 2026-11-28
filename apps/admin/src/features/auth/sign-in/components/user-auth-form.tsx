@@ -66,6 +66,29 @@ const otpCodeSchema = z.object({
     .max(6, 'Please enter the 6-digit code.'),
 })
 
+/**
+ * Bangladesh mobile number, after the fixed +880 prefix: 10 digits
+ * starting with 1 (operator codes 13–19). A leading 0 is accepted
+ * and stripped — users type 017… as often as 17…. Spaces/dashes are
+ * ignored. The full number sent to the server is `+880` + digits.
+ */
+const phoneSchema = z.object({
+  phone: z
+    .string()
+    .min(1, 'Please enter your phone number.')
+    .refine(
+      (v) => /^1[3-9]\d{8}$/.test(v.replace(/[\s-]/g, '').replace(/^0/, '')),
+      'Enter a valid mobile number, e.g. 1712345678.',
+    ),
+})
+
+const phoneCodeSchema = z.object({
+  code: z
+    .string()
+    .min(6, 'Please enter the 6-digit code.')
+    .max(6, 'Please enter the 6-digit code.'),
+})
+
 interface UserAuthFormProps extends React.HTMLAttributes<HTMLDivElement> {
   redirectTo?: string
   /**
@@ -76,11 +99,17 @@ interface UserAuthFormProps extends React.HTMLAttributes<HTMLDivElement> {
   showCustomDomainHint?: boolean
 }
 
-// NOTE — no Phone tab / phone step: phone OTP does not exist (no SMS
-// provider yet). `normalizeLoginMethods` forces phoneOtp off whatever
-// is stored, so a phone option can never render until a phone-OTP
-// flow is real; rendering one now would be a fake button (login
-// redesign Step 1, login round 2).
+// Phone OTP UI (login round 3): the whole phone flow is BUILT —
+// phone-number step (+880 prefix) → 6-digit code in-widget, wired to
+// the `login_methods` setting exactly like email OTP (switcher shows
+// it when phone is on, it opens by default when phone is default).
+// It can NEVER render live yet: there is no SMS provider, so
+// `normalizeLoginMethods` (admin + backend) forces phoneOtp off
+// whatever is stored, and the server has no phoneNumber plugin —
+// `authClient.phoneNumber.*` would fail until the gateway lands.
+// When it lands, only the server plugin + that force-off lift; no UI
+// work. Rendering a dead phone option before then would be a fake
+// button, so the gating stays.
 //
 // Sign-in methods are SETTINGS-DRIVEN (login round 2): which methods
 // show and which one opens by default come from the tenant's
@@ -93,15 +122,16 @@ interface UserAuthFormProps extends React.HTMLAttributes<HTMLDivElement> {
  * Admin sign-in — Phase 3 central Better Auth cutover, reskinned in
  * the login redesign (Step 1) as a Clerk-style compact widget and
  * polished to one-step-at-a-time: the default view shows ONLY the
- * email field + Continue (email-first, like Clerk). Continue swaps
+ * first field + Continue (email-first, like Clerk). Continue swaps
  * in-widget to the next step — which step that is follows the
  * tenant's DEFAULT sign-in method (login round 2, `login_methods`
  * setting): the password field (with a Forgot password? link) when
  * password is default, the 6-digit code boxes (code sent first)
- * when email OTP is default. The other enabled method is reachable
- * via a subtle switcher link on the step-2 screens — disabled
- * methods show no switcher at all. There are no tabs, no stacked
- * forms, and no phone step (no SMS provider yet).
+ * when email OTP is default, the phone-number field when phone OTP
+ * is default (login round 3 — gated off until an SMS provider
+ * exists). The other enabled methods are reachable via subtle
+ * switcher links on the step-2 screens — disabled methods show no
+ * switcher at all. There are no tabs and no stacked forms.
  *
  * Email sign-in goes through `authClient.signIn.email()` (same-origin
  * `/api/better-auth/*` proxy → central service). There is no access token
@@ -138,11 +168,23 @@ export function UserAuthForm({
   const [isLoading, setIsLoading] = useState(false)
   const [customerBlocked, setCustomerBlocked] = useState('')
   const [stage, setStage] = useState<
-    'email' | 'password' | 'otp-code' | 'challenge'
+    'email' | 'password' | 'otp-code' | 'phone' | 'phone-code' | 'challenge'
   >('email')
   const [useBackupCode, setUseBackupCode] = useState(false)
   const [email, setEmail] = useState('')
   const [otpError, setOtpError] = useState('')
+  // Phone OTP (login round 3): the full E.164 number (+880…) once
+  // entered, and the code-step error. The first step's field follows
+  // `step1Mode`: 'auto' means the tenant's default method (phone
+  // field when phone OTP is default, email field otherwise); the
+  // switcher links on the code steps set it explicitly so "Use email
+  // sign-in instead" really shows the email field even when phone is
+  // the default.
+  const [phone, setPhone] = useState('')
+  const [phoneError, setPhoneError] = useState('')
+  const [step1Mode, setStep1Mode] = useState<'auto' | 'email' | 'phone'>(
+    'auto',
+  )
   // Submit-error shake (300ms, one 4px shake — see auth-widget.css).
   // Set on submit failure, cleared when the animation ends.
   const [shake, setShake] = useState(false)
@@ -187,8 +229,34 @@ export function UserAuthForm({
     defaultValues: { code: '' },
   })
 
+  const phoneForm = useForm<z.infer<typeof phoneSchema>>({
+    resolver: zodResolver(phoneSchema),
+    defaultValues: { phone: '' },
+  })
+
+  const phoneCodeForm = useForm<z.infer<typeof phoneCodeSchema>>({
+    resolver: zodResolver(phoneCodeSchema),
+    defaultValues: { code: '' },
+  })
+
   const challengeCode = challengeForm.watch('code')
   const otpCode = otpCodeForm.watch('code')
+  const phoneCode = phoneCodeForm.watch('code')
+
+  /**
+   * The first step's field: 'phone' when the tenant's default method
+   * is phone OTP (login round 3) or a switcher explicitly chose it,
+   * 'email' otherwise. The phone field can only resolve here when
+   * phone OTP is actually enabled — it never is while the SMS
+   * provider is missing.
+   */
+  const firstStepField: 'email' | 'phone' =
+    step1Mode === 'phone' ||
+    (step1Mode === 'auto' &&
+      methods.default === 'phoneOtp' &&
+      methods.phoneOtp)
+      ? 'phone'
+      : 'email'
 
   /**
    * Step 1 → step 2: the email is kept, and the step that opens is
@@ -198,12 +266,19 @@ export function UserAuthForm({
    * the password step when it is enabled, so the user is never stuck
    * on step 1; with password disabled too, stay on step 1 and the
    * error toast is the whole story.
+   *
+   * Phone default (login round 3): the user reaches the email field
+   * only by switching away from the phone field — then email OTP is
+   * the email path, so the code goes first when it is enabled.
    */
   async function onEmailSubmit(data: z.infer<typeof emailSchema>) {
     setEmail(data.email)
     setCustomerBlocked('')
     setOtpError('')
-    if (methods.default === 'emailOtp' && methods.emailOtp) {
+    const emailOtpFirst =
+      methods.emailOtp &&
+      (methods.default === 'emailOtp' || methods.default === 'phoneOtp')
+    if (emailOtpFirst) {
       // Pass the address explicitly: `email` state has not updated
       // yet from the setEmail above, so the sender must not read it.
       const error = await sendSignInCode(data.email)
@@ -291,6 +366,105 @@ export function UserAuthForm({
       toast.success('A new code has been sent to your email')
     } catch (error: any) {
       setOtpError(
+        baErrorMessage(error, 'Could not resend the code. Please try again.'),
+      )
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  /**
+   * Phone OTP (login round 3) — mirrors the email-OTP send/verify
+   * pair exactly: send a 6-digit code to the number, then verify it
+   * (`authClient.phoneNumber.verify`, POST /phone-number/verify —
+   * it verifies the code AND creates the session). Like email OTP, no
+   * TOTP challenge follows — the SMS code is itself the possession
+   * proof. Unreachable live until the SMS gateway + server plugin
+   * land (phoneOtp is forced off); the send-failure path falls back
+   * to the email first step when another method is enabled, so the
+   * user is never stuck on the phone step.
+   */
+  async function sendPhoneCode(targetPhone: string): Promise<string | null> {
+    setIsLoading(true)
+    setPhoneError('')
+    try {
+      const { error } = await authClient.phoneNumber.sendOtp({
+        phoneNumber: targetPhone,
+      })
+      if (error) throw error
+      phoneCodeForm.reset()
+      resendCooldown.start()
+      setStage('phone-code')
+      return null
+    } catch (error: any) {
+      const message = baErrorMessage(
+        error,
+        'Could not send the code. Please try again.',
+      )
+      setPhoneError(message)
+      setShake(true)
+      return message
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  async function onPhoneSubmit(data: z.infer<typeof phoneSchema>) {
+    const digits = data.phone.replace(/[\s-]/g, '').replace(/^0/, '')
+    const fullNumber = `+880${digits}`
+    setPhone(fullNumber)
+    setPhoneError('')
+    const error = await sendPhoneCode(fullNumber)
+    if (!error) return
+    // The code could not be sent — fall back to the email first step
+    // when another method is enabled, so the user is never stuck.
+    if (methods.password || methods.emailOtp) {
+      toast.error(error)
+      setStep1Mode('email')
+      setStage('email')
+    }
+  }
+
+  async function onPhoneCodeSubmit(data: z.infer<typeof phoneCodeSchema>) {
+    setIsLoading(true)
+    setPhoneError('')
+    try {
+      // Phone OTP sign-in is `phoneNumber.verify` (POST
+      // /phone-number/verify) — it verifies the code AND creates the
+      // session. (`signIn.phoneNumber` is the password-based phone
+      // sign-in, not the OTP one.)
+      const { error } = await authClient.phoneNumber.verify({
+        phoneNumber: phone,
+        code: data.code,
+      })
+      if (error) throw error
+      await completeSignIn()
+    } catch (error: any) {
+      const message = baErrorMessage(
+        error,
+        'Invalid code. Please try again.',
+      )
+      phoneCodeForm.setError('code', { message })
+      setPhoneError(message)
+      setShake(true)
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  async function onPhoneResend() {
+    setIsLoading(true)
+    setPhoneError('')
+    try {
+      const { error } = await authClient.phoneNumber.sendOtp({
+        phoneNumber: phone,
+      })
+      if (error) throw error
+      phoneCodeForm.reset()
+      resendCooldown.start()
+      toast.success('A new code has been sent to your phone')
+    } catch (error: any) {
+      setPhoneError(
         baErrorMessage(error, 'Could not resend the code. Please try again.'),
       )
     } finally {
@@ -593,7 +767,75 @@ export function UserAuthForm({
       )}
 
       <div key={stage} className='auth-step'>
-        {stage === 'email' && (
+        {stage === 'email' && firstStepField === 'phone' && (
+          <Form {...phoneForm}>
+            <form
+              onSubmit={phoneForm.handleSubmit(onPhoneSubmit)}
+              className='grid gap-3'
+            >
+              {/*
+                Phone OTP (login round 3): the +880 country code is a
+                FIXED prefix — the user types only the 10-digit mobile
+                number. The prefix and the input share one 34px /
+                3px-radius outline (see .auth-phone-field in
+                auth-widget.css); the design is final, so the gateway
+                needs no redesign later.
+              */}
+              <FormField
+                control={phoneForm.control}
+                name='phone'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Phone number</FormLabel>
+                    <div className='auth-phone-field flex'>
+                      <span
+                        className='auth-phone-prefix'
+                        aria-hidden='true'
+                      >
+                        +880
+                      </span>
+                      <FormControl>
+                        <Input
+                          type='tel'
+                          inputMode='tel'
+                          autoComplete='tel-national'
+                          placeholder='1712345678'
+                          className='auth-field'
+                          {...field}
+                        />
+                      </FormControl>
+                    </div>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              {phoneError && (
+                <p role='alert' className='text-sm text-destructive'>
+                  {phoneError}
+                </p>
+              )}
+              <Button
+                className='auth-btn auth-btn-primary mt-2'
+                disabled={isLoading}
+              >
+                {isLoading ? <Loader2 className='animate-spin' /> : null}
+                Continue
+              </Button>
+              {methods.password || methods.emailOtp ? (
+                <button
+                  type='button'
+                  onClick={() => setStep1Mode('email')}
+                  disabled={isLoading}
+                  className='auth-link min-h-0 justify-self-center text-sm font-medium underline underline-offset-4 disabled:opacity-50'
+                >
+                  Use email sign-in instead
+                </button>
+              ) : null}
+            </form>
+          </Form>
+        )}
+
+        {stage === 'email' && firstStepField === 'email' && (
           <Form {...emailForm}>
             <form
               onSubmit={emailForm.handleSubmit(onEmailSubmit)}
@@ -698,6 +940,19 @@ export function UserAuthForm({
                   Email me a sign-in code instead
                 </button>
               ) : null}
+              {methods.phoneOtp ? (
+                <button
+                  type='button'
+                  onClick={() => {
+                    setStep1Mode('phone')
+                    setStage('email')
+                  }}
+                  disabled={isLoading}
+                  className='auth-link min-h-0 justify-self-center text-sm font-medium underline underline-offset-4 disabled:opacity-50'
+                >
+                  Use phone sign-in code instead
+                </button>
+              ) : null}
             </form>
           </Form>
         )}
@@ -778,6 +1033,101 @@ export function UserAuthForm({
                 className='auth-link min-h-0 justify-self-center text-sm font-medium underline underline-offset-4'
               >
                 Use password instead
+              </button>
+            ) : null}
+            {methods.phoneOtp ? (
+              <button
+                type='button'
+                onClick={() => {
+                  setStep1Mode('phone')
+                  setStage('email')
+                  setOtpError('')
+                }}
+                className='auth-link min-h-0 justify-self-center text-sm font-medium underline underline-offset-4'
+              >
+                Use phone sign-in code instead
+              </button>
+            ) : null}
+          </div>
+        )}
+
+        {stage === 'phone-code' && (
+          <div className='grid gap-3'>
+            <p className='text-sm text-muted-foreground'>
+              {phone} — a 6-digit code was sent to this number.
+            </p>
+            {phoneError && (
+              <p role='alert' className='text-sm text-destructive'>
+                {phoneError}
+              </p>
+            )}
+            <Form {...phoneCodeForm}>
+              <form
+                onSubmit={phoneCodeForm.handleSubmit(onPhoneCodeSubmit)}
+                className='grid gap-2'
+              >
+                <FormField
+                  control={phoneCodeForm.control}
+                  name='code'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className='sr-only'>Login code</FormLabel>
+                      <FormControl>
+                        <InputOTP
+                          maxLength={6}
+                          {...field}
+                          containerClassName='justify-between'
+                        >
+                          {otpSlots('phone')}
+                        </InputOTP>
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <Button
+                  className='auth-btn auth-btn-primary mt-2'
+                  disabled={phoneCode.length < 6 || isLoading}
+                >
+                  {isLoading ? <Loader2 className='animate-spin' /> : null}
+                  Verify and sign in
+                </Button>
+              </form>
+            </Form>
+            <div className='flex items-center justify-between text-sm'>
+              <button
+                type='button'
+                onClick={onPhoneResend}
+                disabled={isLoading || resendCooldown.remaining > 0}
+                className='auth-link min-h-0 font-medium underline underline-offset-4 disabled:opacity-50'
+              >
+                {resendCooldown.remaining > 0
+                  ? `Resend code (${resendCooldown.remaining}s)`
+                  : 'Resend code'}
+              </button>
+              <button
+                type='button'
+                onClick={() => {
+                  setStep1Mode('phone')
+                  setStage('email')
+                  setPhoneError('')
+                }}
+                className='auth-link min-h-0 font-medium underline underline-offset-4'
+              >
+                Use a different number
+              </button>
+            </div>
+            {methods.password || methods.emailOtp ? (
+              <button
+                type='button'
+                onClick={() => {
+                  setStep1Mode('email')
+                  setStage('email')
+                  setPhoneError('')
+                }}
+                className='auth-link min-h-0 justify-self-center text-sm font-medium underline underline-offset-4'
+              >
+                Use email sign-in instead
               </button>
             ) : null}
           </div>

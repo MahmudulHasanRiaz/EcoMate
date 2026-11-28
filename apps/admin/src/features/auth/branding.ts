@@ -12,7 +12,8 @@
  *
  * Live fact (2026-11-27, staging): Features Test Store has
  * `storeName: "Features Test Store"` and EVERY image field empty, so
- * the name alone is the real path for that tenant today. A store
+ * the EcoMate logo above the name is the real path for that tenant
+ * today (login round 3 fallback — never the bare name alone). A store
  * whose brand system says `display: 'logo'` gets its store logo; one
  * that says `'name+logo'` gets its storefront favicon beside the name.
  * The display mode is the storefront's own setting (`store_systems`),
@@ -147,6 +148,49 @@ export function normalizeLoginMethods(data: unknown): LoginMethods {
   }
 }
 
+/**
+ * Social sign-in providers (login round 3). The ONLY providers the
+ * central service can ever offer — Google / GitHub / Facebook, from
+ * `AUTH_*_ID/SECRET` env on the auth service (empty = disabled).
+ * Apple / X are not configured and are never rendered.
+ *
+ * Which of the three are actually configured is NOT a client guess:
+ * the tenant backend reports it in `GET /system-settings/branding`
+ * as `socialProviders` (see `normalizeSocialProviders` + the
+ * backend's `socialProviders()` — it reads the same env vars the
+ * auth service reads). A provider that is not configured never
+ * renders — on staging today NONE are configured (no
+ * `AUTH_*_ID/SECRET` in the stack env; the auth service logs the
+ * missing-credentials warning at boot), so the widget shows no
+ * social row at all until Boss wires a provider.
+ */
+export type SocialProviderId = 'google' | 'github' | 'facebook'
+
+export const SOCIAL_PROVIDER_IDS: SocialProviderId[] = [
+  'google',
+  'github',
+  'facebook',
+]
+
+/**
+ * Fail-soft: only the three known ids pass through, in canonical
+ * order (google → github → facebook), deduplicated. Anything else
+ * (missing / malformed / unknown ids) is no social row at all — an
+ * unconfigured provider must never render.
+ */
+export function normalizeSocialProviders(data: unknown): SocialProviderId[] {
+  if (!Array.isArray(data)) return []
+  const seen = new Set<string>()
+  const out: SocialProviderId[] = []
+  for (const id of SOCIAL_PROVIDER_IDS) {
+    if (data.includes(id) && !seen.has(id)) {
+      seen.add(id)
+      out.push(id)
+    }
+  }
+  return out
+}
+
 export interface PublicBranding {
   storeName: string
   adminTitle: string
@@ -160,6 +204,13 @@ export interface PublicBranding {
   colors: BrandColors
   /** Sign-in methods + default (login round 2) — see LoginMethods. */
   loginMethods: LoginMethods
+  /**
+   * Social providers actually configured on the central service
+   * (login round 3) — see SocialProviderId. Served by
+   * `GET /system-settings/branding` as `socialProviders`; an old
+   * backend sends none — no social row.
+   */
+  socialProviders: SocialProviderId[]
   /**
    * Login polish: the storefront header's brand display mode — the
    * FIRST brand system's `display` from the `store_systems` setting,
@@ -182,7 +233,7 @@ export function normalizeBrandDisplay(value: unknown): BrandDisplay {
     : 'name'
 }
 
-export type BrandMarkKind = 'logo' | 'favicon' | 'name' | 'generic'
+export type BrandMarkKind = 'logo' | 'favicon' | 'name' | 'generic' | 'ecomate'
 
 export interface BrandMark {
   kind: BrandMarkKind
@@ -214,11 +265,19 @@ export function brandingInitials(name: string): string {
  * logo on its own (wide/short logos render as-is; no name, no tile),
  * 'name+logo' shows the storefront favicon beside the name, 'name'
  * shows the name alone. The initials tile is gone: the storefront
- * never renders one, so the login must not either. Fallbacks stay
- * inside the mode — a missing logo in 'logo' mode falls back to the
- * name text, a missing favicon in 'name+logo' mode to the name alone
- * — and with no brand at all the generic EcoMate mark shows (also
- * the while-loading state, so the header never flashes a wrong brand).
+ * never renders one, so the login must not either.
+ *
+ * EcoMate-logo fallback (login round 3, Boss): a tenant with NO logo
+ * set up must not show the bare name alone — the EcoMate logo goes
+ * ABOVE the name, in the logo's place. So a missing image never
+ * degrades to the bare name text anymore:
+ * - 'logo' mode, no store logo → EcoMate logo ALONE (the mode is
+ *   logo-only, so no name either).
+ * - 'name+logo' mode, no favicon → EcoMate logo above the name.
+ * - 'name' mode (or any mode) with a name but no image → EcoMate
+ *   logo above the name.
+ * With no brand at all the generic EcoMate mark shows (also the
+ * while-loading state, so the header never flashes a wrong brand).
  */
 export function resolveBrandMark(
   branding: PublicBranding | null | undefined,
@@ -227,13 +286,22 @@ export function resolveBrandMark(
   const tagline = (branding?.adminTagline || '').trim() || 'Admin Dashboard'
   const initials = brandingInitials(name)
   const display = normalizeBrandDisplay(branding?.display)
+  // "Has a logo set up" = any brand image at all. A tenant that set
+  // one up but chose name-only display keeps the bare name (the mode
+  // hides their logo by choice); only a tenant with NO brand image
+  // gets the EcoMate logo above the name.
+  const hasAnyBrandImage = Boolean(
+    (branding?.storeLogo || '').trim() ||
+      (branding?.storefrontFavicon || '').trim(),
+  )
   if (display === 'logo') {
     const storeLogo = (branding?.storeLogo || '').trim()
     if (storeLogo) {
       return { kind: 'logo', src: storeLogo, name, tagline, initials }
     }
     if (name) {
-      return { kind: 'name', src: '', name, tagline, initials }
+      // Logo-only mode, no tenant logo: EcoMate logo alone.
+      return { kind: 'ecomate', src: '', name: '', tagline, initials }
     }
     return { kind: 'generic', src: '', name: '', tagline, initials: '' }
   }
@@ -243,12 +311,19 @@ export function resolveBrandMark(
       return { kind: 'favicon', src: storefrontFavicon, name, tagline, initials }
     }
     if (name) {
-      return { kind: 'name', src: '', name, tagline, initials }
+      // No favicon: EcoMate logo above the name.
+      return { kind: 'ecomate', src: '', name, tagline, initials }
     }
     return { kind: 'generic', src: '', name: '', tagline, initials: '' }
   }
   if (name) {
-    return { kind: 'name', src: '', name, tagline, initials }
+    if (hasAnyBrandImage) {
+      // 'name' mode, tenant has a logo but chose not to display it:
+      // the bare name, exactly like the storefront.
+      return { kind: 'name', src: '', name, tagline, initials }
+    }
+    // 'name' mode with no tenant logo: EcoMate logo above the name.
+    return { kind: 'ecomate', src: '', name, tagline, initials }
   }
   return { kind: 'generic', src: '', name: '', tagline, initials: '' }
 }

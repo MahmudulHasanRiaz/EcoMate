@@ -469,6 +469,34 @@ export class SystemSettingsController {
     }
   }
 
+  /**
+   * Login round 3: which social providers the login may actually
+   * offer. The source of truth is the central auth service's own
+   * config — `AUTH_*_ID/SECRET` env (empty = disabled, same shape
+   * as the auth service's `config.social` and the backend's own
+   * legacy `auth.config.ts`). This backend reads the SAME stack env
+   * vars (see the backend service env in docker-compose.yml), so the
+   * list it reports is exactly the list the auth service will
+   * accept — the admin renders only these, never a dead button.
+   * A provider counts only when BOTH its id and its secret are set:
+   * an id without a secret cannot complete OAuth either.
+   * Fail-closed: any missing var (or an old stack file that does not
+   * pass them through) means no social row, never a guessed one.
+   */
+  private socialProviders(): ('google' | 'github' | 'facebook')[] {
+    const configured = (idVar: string, secretVar: string): boolean =>
+      Boolean(
+        (process.env[idVar] || '').trim() &&
+          (process.env[secretVar] || '').trim(),
+      );
+    const out: ('google' | 'github' | 'facebook')[] = [];
+    if (configured('AUTH_GOOGLE_ID', 'AUTH_GOOGLE_SECRET')) out.push('google');
+    if (configured('AUTH_GITHUB_ID', 'AUTH_GITHUB_SECRET')) out.push('github');
+    if (configured('AUTH_FACEBOOK_ID', 'AUTH_FACEBOOK_SECRET'))
+      out.push('facebook');
+    return out;
+  }
+
   @Public()
   @Get('branding')
   async getPublicBranding() {
@@ -541,6 +569,11 @@ export class SystemSettingsController {
       // Served unauthenticated like the colours so the login can
       // render only the enabled methods before sign-in.
       loginMethods: this.loginMethods(map['login_methods']),
+      // Login round 3: social providers actually configured on the
+      // central service (see socialProviders above). Served
+      // unauthenticated for the same reason — the login renders only
+      // configured providers, never a dead button.
+      socialProviders: this.socialProviders(),
     };
   }
 

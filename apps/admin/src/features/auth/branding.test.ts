@@ -7,6 +7,7 @@ import {
   normalizeBrandColors,
   normalizeBrandDisplay,
   normalizeLoginMethods,
+  normalizeSocialProviders,
   resolveBrandMark,
   type PublicBranding,
 } from './branding'
@@ -25,6 +26,7 @@ function makeBranding(overrides: Partial<PublicBranding>): PublicBranding {
     colors: DEFAULT_BRAND_COLORS,
     display: 'name',
     loginMethods: DEFAULT_LOGIN_METHODS,
+    socialProviders: [],
     ...overrides,
   }
 }
@@ -136,13 +138,14 @@ describe('resolveBrandMark', () => {
     expect(mark.name).toBe('Features Test Store')
   })
 
-  it("falls back to the name text when 'logo' mode has no logo", () => {
+  it("falls back to the EcoMate logo alone when 'logo' mode has no logo (round 3)", () => {
     const mark = resolveBrandMark(
       makeBranding({ storeName: 'Features Test Store', display: 'logo' }),
     )
-    expect(mark.kind).toBe('name')
+    expect(mark.kind).toBe('ecomate')
     expect(mark.src).toBe('')
-    expect(mark.name).toBe('Features Test Store')
+    // Logo-only mode: no name either.
+    expect(mark.name).toBe('')
   })
 
   it("shows the storefront favicon beside the name in 'name+logo' mode", () => {
@@ -159,7 +162,7 @@ describe('resolveBrandMark', () => {
     expect(mark.name).toBe('Features Test Store')
   })
 
-  it("falls back to the name alone when 'name+logo' mode has no favicon", () => {
+  it("falls back to the EcoMate logo above the name when 'name+logo' mode has no favicon (round 3)", () => {
     const mark = resolveBrandMark(
       makeBranding({
         storeName: 'Features Test Store',
@@ -167,11 +170,21 @@ describe('resolveBrandMark', () => {
         display: 'name+logo',
       }),
     )
-    expect(mark.kind).toBe('name')
+    expect(mark.kind).toBe('ecomate')
     expect(mark.src).toBe('')
+    expect(mark.name).toBe('Features Test Store')
   })
 
-  it("shows the name alone in 'name' mode even when images are set", () => {
+  it("shows the EcoMate logo above the name in 'name' mode when no logo is set up (round 3)", () => {
+    const mark = resolveBrandMark(
+      makeBranding({ storeName: 'Features Test Store', display: 'name' }),
+    )
+    expect(mark.kind).toBe('ecomate')
+    expect(mark.src).toBe('')
+    expect(mark.name).toBe('Features Test Store')
+  })
+
+  it("shows the name alone in 'name' mode when the tenant HAS a logo (mode hides it by choice)", () => {
     const mark = resolveBrandMark(
       makeBranding({
         storeName: 'Features Test Store',
@@ -220,6 +233,32 @@ describe('resolveBrandMark', () => {
       expect(mark.name).toBe('')
       expect(mark.initials).toBe('')
     }
+  })
+})
+
+describe('normalizeSocialProviders (login round 3)', () => {
+  it('passes the three known ids through in canonical order', () => {
+    expect(normalizeSocialProviders(['google', 'github', 'facebook'])).toEqual(
+      ['google', 'github', 'facebook'],
+    )
+    expect(normalizeSocialProviders(['facebook', 'google'])).toEqual([
+      'google',
+      'facebook',
+    ])
+  })
+
+  it('drops unknown ids and duplicates', () => {
+    expect(
+      normalizeSocialProviders(['google', 'apple', 'x', 'google']),
+    ).toEqual(['google'])
+  })
+
+  it('returns no providers for anything else', () => {
+    expect(normalizeSocialProviders(undefined)).toEqual([])
+    expect(normalizeSocialProviders(null)).toEqual([])
+    expect(normalizeSocialProviders('google')).toEqual([])
+    expect(normalizeSocialProviders({})).toEqual([])
+    expect(normalizeSocialProviders([])).toEqual([])
   })
 })
 

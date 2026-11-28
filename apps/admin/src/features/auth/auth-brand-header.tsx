@@ -11,7 +11,10 @@ import { TenantBrandMark } from './tenant-brand-mark'
  * What it shows is the storefront header's own rendering for this
  * tenant (`branding.display`, systems[0].display — the single source
  * of truth): logo alone, favicon + name side by side, or name alone
- * (see TenantBrandMark). There is NO tagline line under the name:
+ * (see TenantBrandMark). Login round 3: a tenant with NO logo set up
+ * shows the EcoMate logo ABOVE the name instead of the bare name
+ * alone ('ecomate' mark); in logo-only mode with no logo it is the
+ * EcoMate logo alone. There is NO tagline line under the name:
  * the store name alone is the header (Boss, login round 2 — the
  * "Admin Dashboard" line under the name was just extra text, on the
  * admin login and on the storefront alike, so it is gone here and

@@ -19,10 +19,20 @@ const brandingMethods = vi.hoisted(() => ({
   value: null as LoginMethods | null,
 }))
 
+// Configured social providers for the mocked branding (login round
+// 3) — empty by default so the social row stays out of the way
+// unless a test opts in.
+const brandingSocialProviders = vi.hoisted(() => ({
+  value: [] as import('../../branding').SocialProviderId[],
+}))
+
 vi.mock('../../use-public-branding', () => ({
   usePublicBranding: () => ({
     branding: brandingMethods.value
-      ? ({ loginMethods: brandingMethods.value } as unknown as PublicBranding)
+      ? ({
+          loginMethods: brandingMethods.value,
+          socialProviders: brandingSocialProviders.value,
+        } as unknown as PublicBranding)
       : null,
     isLoading: false,
     isError: false,
@@ -44,6 +54,8 @@ const navigate = vi.hoisted(() => vi.fn())
 const signInEmail = vi.hoisted(() => vi.fn())
 const signInEmailOtp = vi.hoisted(() => vi.fn())
 const sendVerificationOtp = vi.hoisted(() => vi.fn())
+const sendPhoneOtp = vi.hoisted(() => vi.fn())
+const verifyPhoneNumber = vi.hoisted(() => vi.fn())
 const signInSocial = vi.hoisted(() => vi.fn())
 const verifyTotp = vi.hoisted(() => vi.fn())
 const verifyBackupCode = vi.hoisted(() => vi.fn())
@@ -66,8 +78,13 @@ vi.mock('sonner', () => ({
 
 vi.mock('@/lib/better-auth-client', () => ({
   authClient: {
-    signIn: { email: signInEmail, social: signInSocial, emailOtp: signInEmailOtp },
+    signIn: {
+      email: signInEmail,
+      social: signInSocial,
+      emailOtp: signInEmailOtp,
+    },
     emailOtp: { sendVerificationOtp },
+    phoneNumber: { sendOtp: sendPhoneOtp, verify: verifyPhoneNumber },
     twoFactor: { verifyTotp, verifyBackupCode },
     signOut,
     useSession: () => ({
@@ -120,10 +137,13 @@ describe('UserAuthForm (Phase 3)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     brandingMethods.value = null
+    brandingSocialProviders.value = []
     useAuthStore.getState().auth.reset()
     signInEmail.mockResolvedValue({ error: null })
     signInEmailOtp.mockResolvedValue({ error: null })
     sendVerificationOtp.mockResolvedValue({ error: null })
+    sendPhoneOtp.mockResolvedValue({ error: null })
+    verifyPhoneNumber.mockResolvedValue({ error: null })
     signInSocial.mockResolvedValue({ error: null })
     verifyTotp.mockResolvedValue({ error: null })
     verifyBackupCode.mockResolvedValue({ error: null })
@@ -289,9 +309,16 @@ describe('UserAuthForm (Phase 3)', () => {
   })
 
   it('renders the three social buttons and wires Google to signIn.social', async () => {
+    brandingMethods.value = {
+      password: true,
+      emailOtp: true,
+      phoneOtp: false,
+      default: 'password',
+    }
+    brandingSocialProviders.value = ['google', 'github', 'facebook']
     const screen = await render(<UserAuthForm />)
 
-    // Icon-only row: provider names live in the accessible names only.
+    // Named buttons (login round 3): the provider name is visible text.
     await expect.element(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
     await expect.element(screen.getByRole('button', { name: 'Continue with GitHub' })).toBeInTheDocument()
     await expect.element(screen.getByRole('button', { name: 'Continue with Facebook' })).toBeInTheDocument()
@@ -475,5 +502,140 @@ describe('UserAuthForm (Phase 3)', () => {
 
     await expect.element(screen.getByLabelText('Password')).toBeInTheDocument()
     expect(sendVerificationOtp).not.toHaveBeenCalled()
+  })
+
+  // Phone OTP (login round 3) — the UI is built and settings-driven,
+  // but unreachable live until an SMS provider exists (phoneOtp is
+  // forced off by the normalizers). These tests drive it through the
+  // mocked branding, the way the email-OTP tests do.
+  const phoneDefaultMethods = {
+    password: true,
+    emailOtp: true,
+    phoneOtp: true,
+    default: 'phoneOtp',
+  } as const
+
+  it('phone OTP default: step 1 shows the phone field with the fixed +880 prefix', async () => {
+    brandingMethods.value = { ...phoneDefaultMethods }
+    const screen = await render(<UserAuthForm />)
+
+    await expect.element(screen.getByLabelText('Phone number')).toBeInTheDocument()
+    await expect.element(screen.getByText('+880')).toBeInTheDocument()
+    const emails = await screen.getByLabelText('Email address').all()
+    expect(emails.length).toBe(0)
+    const passwords = await screen.getByLabelText('Password').all()
+    expect(passwords.length).toBe(0)
+  })
+
+  it('phone OTP: sends a code to +880…, verifies it, and completes sign-in', async () => {
+    brandingMethods.value = { ...phoneDefaultMethods }
+    const screen = await render(<UserAuthForm />)
+
+    await userEvent.fill(screen.getByLabelText('Phone number'), '1712345678')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
+
+    await vi.waitFor(() =>
+      expect(sendPhoneOtp).toHaveBeenCalledWith({
+        phoneNumber: '+8801712345678',
+      }),
+    )
+    await expect
+      .element(screen.getByText('+8801712345678 — a 6-digit code was sent to this number.'))
+      .toBeInTheDocument()
+    const codeInput = screen.container.querySelector(
+      'input[autocomplete="one-time-code"]',
+    )
+    expect(codeInput).not.toBeNull()
+    await userEvent.fill(codeInput as HTMLInputElement, '123456')
+    await userEvent.click(screen.getByText('Verify and sign in'))
+
+    expect(verifyPhoneNumber).toHaveBeenCalledWith({
+      phoneNumber: '+8801712345678',
+      code: '123456',
+    })
+    expect(navigate).toHaveBeenCalled()
+  })
+
+  it('phone OTP: accepts a leading 0 and strips it', async () => {
+    brandingMethods.value = { ...phoneDefaultMethods }
+    const screen = await render(<UserAuthForm />)
+
+    await userEvent.fill(screen.getByLabelText('Phone number'), '01712345678')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
+
+    await vi.waitFor(() =>
+      expect(sendPhoneOtp).toHaveBeenCalledWith({
+        phoneNumber: '+8801712345678',
+      }),
+    )
+  })
+
+  it('phone OTP: rejects an invalid number without sending', async () => {
+    brandingMethods.value = { ...phoneDefaultMethods }
+    const screen = await render(<UserAuthForm />)
+
+    await userEvent.fill(screen.getByLabelText('Phone number'), '123')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
+
+    await expect
+      .element(screen.getByText('Enter a valid mobile number, e.g. 1712345678.'))
+      .toBeInTheDocument()
+    expect(sendPhoneOtp).not.toHaveBeenCalled()
+  })
+
+  it('phone OTP: the code step offers "Use email sign-in instead" and returns to the email field', async () => {
+    brandingMethods.value = { ...phoneDefaultMethods }
+    const screen = await render(<UserAuthForm />)
+
+    await userEvent.fill(screen.getByLabelText('Phone number'), '1712345678')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
+    await vi.waitFor(() =>
+      expect(sendPhoneOtp).toHaveBeenCalled(),
+    )
+
+    await userEvent.click(screen.getByText('Use email sign-in instead'))
+    await expect.element(screen.getByLabelText('Email address')).toBeInTheDocument()
+    const phones = await screen.getByLabelText('Phone number').all()
+    expect(phones.length).toBe(0)
+  })
+
+  it('phone OTP: falls back to the email first step when the code cannot be sent', async () => {
+    brandingMethods.value = { ...phoneDefaultMethods }
+    sendPhoneOtp.mockResolvedValue({
+      error: { message: 'SMS service down' },
+    })
+    const screen = await render(<UserAuthForm />)
+
+    await userEvent.fill(screen.getByLabelText('Phone number'), '1712345678')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
+
+    await expect.element(screen.getByLabelText('Email address')).toBeInTheDocument()
+    expect(toastError).toHaveBeenCalledWith('SMS service down')
+  })
+
+  it('hides every phone switcher when phone OTP is disabled', async () => {
+    brandingMethods.value = {
+      password: true,
+      emailOtp: true,
+      phoneOtp: false,
+      default: 'password',
+    }
+    const screen = await render(<UserAuthForm />)
+    await userEvent.fill(screen.getByLabelText('Email address'), 'admin@example.com')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
+
+    await expect.element(screen.getByLabelText('Password')).toBeInTheDocument()
+    expect(
+      await screen.getByText('Use phone sign-in code instead').all(),
+    ).toHaveLength(0)
+
+    await userEvent.click(screen.getByText('Email me a sign-in code instead'))
+    await vi.waitFor(() => expect(sendVerificationOtp).toHaveBeenCalled())
+    expect(
+      await screen.getByText('Use phone sign-in code instead').all(),
+    ).toHaveLength(0)
+    expect(
+      await screen.getByLabelText('Phone number').all(),
+    ).toHaveLength(0)
   })
 })

@@ -62,6 +62,31 @@
   outline-color: var(--auth-brand);
 }
 
+/* ---- Phone field (login round 3): fixed +880 prefix + number input
+   share ONE 34px / 3px-radius outline. The prefix carries the left
+   rounding; the input's left corners are squared off (unlayered, so
+   it beats the .auth-field radius above and Tailwind's utilities). ---- */
+.auth-widget .auth-phone-prefix {
+  display: flex;
+  height: 34px;
+  min-height: 34px;
+  align-items: center;
+  border: 1px solid var(--input);
+  border-right: 0;
+  border-radius: 3px 0 0 3px;
+  background-color: var(--muted);
+  padding-inline: 12px;
+  font-size: 14px;
+  color: var(--muted-foreground);
+}
+.auth-widget .auth-phone-field input.auth-field {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.auth-widget .auth-phone-field:focus-within .auth-phone-prefix {
+  border-color: var(--auth-brand);
+}
+
 /* ---- Brand links inside the widget (forgot / sign-up / back links) ---- */
 .auth-widget .auth-link {
   color: var(--auth-brand);
@@ -70,13 +95,14 @@
   color: var(--auth-brand-dark);
 }
 
-/* ---- Icon-only social buttons: 36px squares, brand hover ---- */
+/* ---- Named social buttons (login round 3): 34px, 3px radius, icon +
+   provider name. One configured provider stretches full-width (grid);
+   two/three sit side by side. No fixed square size anymore. ---- */
 .auth-widget .auth-social {
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
+  height: 34px;
+  min-height: 34px;
   border-radius: 3px;
-  padding: 0;
+  padding-inline: 12px;
 }
 .auth-widget .auth-social:hover {
   border-color: var(--auth-brand);
