@@ -37,9 +37,11 @@ COPY --from=builder /app/apps/auth-service/package.json ./
 # before the image is pushed. This is the check that would have caught the
 # better-auth crash-loop (run #48 image) at build time instead of on staging.
 RUN node --input-type=module -e "for (const m of ['better-auth', 'better-auth/crypto', 'better-auth/adapters/prisma', 'better-auth/cookies', 'better-auth/plugins/organization', 'better-auth/plugins/two-factor', 'better-auth/plugins/email-otp', '@better-auth/prisma-adapter', '@better-auth/core', '@better-auth/utils', '@prisma/adapter-pg', '@prisma/client-runtime-utils', '@prisma/debug', 'bcryptjs', 'nodemailer', 'pg']) { await import(m); console.log('runtime dep ok:', m); }"
-USER nestjs
+COPY apps/auth-service/startup.sh ./startup.sh
+RUN chmod +x startup.sh
+USER root
 EXPOSE 4200
 ENV NODE_ENV=production
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
   CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:4200/health || exit 1
-CMD ["node", "dist/index.js"]
+CMD ["./startup.sh"]

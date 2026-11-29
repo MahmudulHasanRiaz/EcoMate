@@ -558,6 +558,19 @@ Prerequisites (once): create the database on the stack Postgres
 docker exec <stack>_postgres.1.<id> psql -U postgres -tc \
   "SELECT 1 FROM pg_database WHERE datname = 'ecomate_auth'" | grep -q 1 \
   || docker exec <stack>_postgres.1.<id> createdb -U postgres ecomate_auth
+```
+
+Migrations apply themselves: `startup.sh` runs `npx prisma migrate
+deploy` (AUTH_DB_URL, via prisma.config.ts) on every boot before the
+server starts — same pattern as backend and platform-api. No manual
+migrate step is needed on redeploy; the 2026-11-29 12/13 outage was
+exactly this gap (the image shipped a client selecting the new
+`user.phoneNumber` columns + `social_handoff` table, but the two
+migrations were never applied, so every `/internal/users/by-email`
+threw P2022 → HTTP 500 and the platform-api seed crash-looped while
+`/health` stayed green). Fallback for a one-off re-run:
+
+```sh
 docker exec <auth-service container> sh -c 'cd /app && npx prisma migrate deploy'
 ```
 

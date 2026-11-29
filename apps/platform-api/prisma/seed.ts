@@ -166,7 +166,7 @@ async function ensureCentralSuperadmin(input: {
   }
   if (byEmail.status !== 404) {
     throw new Error(
-      `[seed] central user lookup failed (HTTP ${byEmail.status})`,
+      `[seed] central user lookup failed (HTTP ${byEmail.status}): ${(await byEmail.text()).slice(0, 200)}`,
     );
   }
   const createdRes = await fetch(`${base}/internal/users`, {
