@@ -2,12 +2,16 @@ import { useState, useEffect, FormEvent } from 'react'
 import { authClient } from '../lib/better-auth-client'
 import api from '../api/client'
 import {
+  DEFAULT_CENTRAL_AUTH_HOST,
   SOCIAL_PROVIDERS,
   baErrorMessage,
   isTwoFactorRequiredError,
-  socialCallbackUrls,
+  normalizeCentralAuthHost,
+  normalizeSocialProviders,
+  socialStartUrl,
   type SocialProviderId,
 } from '../lib/ba-auth-errors'
+import { sessionRedirect } from '../lib/session-redirect'
 import { Store, KeyRound, Mail, Loader2, ShieldCheck } from 'lucide-react'
 import { SafeImage } from '../components/safe-image'
 import { apiUrl } from '../lib/api-base'
@@ -30,10 +34,13 @@ const POS_ROLES = ['cashier', 'admin', 'superadmin']
  *
  * A TOTP-enabled user gets FORBIDDEN { code: "TWO_FACTOR_REQUIRED" } with
  * no session (Phase 1 Q11) — the form switches to the challenge screen
- * instead of erroring out. Social sign-in (D9=B) is wired the same way
- * as the admin login; the fixed-host-set constraint applies (see
- * `lib/ba-auth-errors.ts`): on a custom domain the provider refuses and
- * the user signs in with email instead.
+ * instead of erroring out. Social sign-in goes through the CENTRAL
+ * redirect (same as the admin login): the button navigates to the
+ * central start page, the provider returns to the central callback,
+ * and the central host hands the session back to this tenant via the
+ * one-time handoff — so social works on custom domains too, with zero
+ * per-tenant configuration. Only the providers actually configured on
+ * the central service render (from `GET /system-settings/branding`).
  */
 export function LoginPage({ onSuccess }: Props) {
   const [email, setEmail] = useState('')
@@ -48,11 +55,22 @@ export function LoginPage({ onSuccess }: Props) {
   const [otpEmail, setOtpEmail] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [pendingProvider, setPendingProvider] = useState<SocialProviderId | null>(null)
+  // Central-redirect OAuth: which providers the central service has
+  // configured + the central auth host — from the same PUBLIC branding
+  // fetch as the store logo. An old backend sends none → no social
+  // row at all: an unconfigured provider never renders.
+  const [configuredProviders, setConfiguredProviders] = useState<SocialProviderId[]>([])
+  const [centralAuthHost, setCentralAuthHost] = useState(DEFAULT_CENTRAL_AUTH_HOST)
 
   useEffect(() => {
     fetch(apiUrl('/system-settings/branding'), { credentials: 'include' })
       .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d?.storeLogo) setStoreLogo(d.storeLogo) })
+      .then(d => {
+        if (!d) return
+        if (d.storeLogo) setStoreLogo(d.storeLogo)
+        setConfiguredProviders(normalizeSocialProviders(d.socialProviders))
+        setCentralAuthHost(normalizeCentralAuthHost(d.centralAuthHost))
+      })
       .catch(() => {}) // silently fall back
   }, [])
 
@@ -218,25 +236,16 @@ export function LoginPage({ onSuccess }: Props) {
     }
   }
 
-  async function handleSocial(provider: SocialProviderId) {
+  function handleSocial(provider: SocialProviderId) {
+    // Central redirect: top-level navigation to the central start
+    // page via the sessionRedirect seam (tests spy on the seam
+    // instead of the real Location, which would navigate away).
+    // On success the browser leaves for the provider — no further UI
+    // here. The pending spinner is only the click feedback before
+    // the navigation lands.
     setPendingProvider(provider)
     setError('')
-    try {
-      const { callbackURL, errorCallbackURL } = socialCallbackUrls()
-      const { error: socialError } = await authClient.signIn.social({
-        provider,
-        callbackURL,
-        errorCallbackURL,
-      })
-      if (socialError) {
-        setError(`Could not start ${provider} sign-in. Please try email sign-in instead.`)
-        setPendingProvider(null)
-      }
-      // On success the browser leaves for the provider — no further UI here.
-    } catch {
-      setError(`Could not start ${provider} sign-in. Please try email sign-in instead.`)
-      setPendingProvider(null)
-    }
+    sessionRedirect.assign(socialStartUrl(provider, centralAuthHost))
   }
 
   return (
@@ -538,30 +547,32 @@ export function LoginPage({ onSuccess }: Props) {
               OTP diye login
             </button>
 
-            <div className="mt-6">
-              <div className="flex items-center gap-3 text-xs text-slate-500">
-                <span className="h-px flex-1 bg-slate-800" aria-hidden />
-                <span>or continue with</span>
-                <span className="h-px flex-1 bg-slate-800" aria-hidden />
+            {configuredProviders.length > 0 && (
+              <div className="mt-6">
+                <div className="flex items-center gap-3 text-xs text-slate-500">
+                  <span className="h-px flex-1 bg-slate-800" aria-hidden />
+                  <span>or continue with</span>
+                  <span className="h-px flex-1 bg-slate-800" aria-hidden />
+                </div>
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  {SOCIAL_PROVIDERS.filter((p) =>
+                    configuredProviders.includes(p.id),
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={pendingProvider !== null || loading}
+                      onClick={() => handleSocial(p.id)}
+                      className="rounded-xl border border-slate-800 bg-slate-900/50 py-2.5 text-sm font-semibold text-slate-200 transition hover:border-emerald-500/50 hover:text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      {pendingProvider === p.id ? 'Redirecting…' : p.label}
+                    </button>
+                  ))}
+                </div>
+                {/* Central redirect: social works on custom domains too
+                    via the central callback — no custom-domain hint. */}
               </div>
-              <div className="mt-3 grid grid-cols-3 gap-2">
-                {SOCIAL_PROVIDERS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    disabled={pendingProvider !== null || loading}
-                    onClick={() => handleSocial(p.id)}
-                    className="rounded-xl border border-slate-800 bg-slate-900/50 py-2.5 text-sm font-semibold text-slate-200 transition hover:border-emerald-500/50 hover:text-white disabled:opacity-50 cursor-pointer"
-                  >
-                    {pendingProvider === p.id ? 'Redirecting…' : p.label}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-3 text-center text-xs text-slate-500">
-                Social sign-in works on your store&apos;s main address. On a
-                custom domain, use email sign-in instead.
-              </p>
-            </div>
+            )}
           </>
         )}
       </form>

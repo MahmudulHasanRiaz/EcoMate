@@ -19,9 +19,9 @@ import { UserAuthForm } from './components/user-auth-form'
  *
  * All banners from the old card are kept (?error= social failure,
  * ?expired=1 session expiry, ?customer=1 customer bounce,
- * ?registered=1 new customer account). On ?error=access_denied the
- * custom-domain social hint also shows under the social row — that
- * hint never shows on the default view.
+ * ?registered=1 new customer account). Social sign-in now goes
+ * through the central redirect, so it works on custom domains too —
+ * there is no custom-domain hint anymore.
  */
 export function SignIn() {
   const { redirect, expired, customer, registered, error } = useSearch({
@@ -82,10 +82,7 @@ export function SignIn() {
               </span>
             </div>
           )}
-          <UserAuthForm
-            redirectTo={redirect}
-            showCustomDomainHint={error === 'access_denied'}
-          />
+          <UserAuthForm redirectTo={redirect} />
         </CardContent>
         <AuthCardFooter showSignUp />
       </Card>

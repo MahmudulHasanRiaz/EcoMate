@@ -35,6 +35,8 @@ import {
 import { IpLimiter } from './ip-limits.js';
 import { maskPhone } from './sms-sender.js';
 import { handleImpersonationIssue } from './impersonation-issue.js';
+import { SOCIAL_PROVIDERS, validateReturnTo } from './social-handoff.js';
+import { renderSocialStartPage, renderTwoFactorPage } from './social-pages.js';
 import {
   handleCreateInternalUser,
   handleDeleteInternalUser,
@@ -212,6 +214,24 @@ export function createServer(deps: ServerDeps): http.Server {
           requestId,
           method,
           route: routeLabel(pathname),
+          status,
+          ms: Date.now() - startedAt,
+        });
+      };
+
+      const sendHtml = (status: number, html: string, route: string): void => {
+        const payload = Buffer.from(html, 'utf8');
+        res.writeHead(status, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': payload.length,
+          'x-request-id': requestId,
+        });
+        res.end(payload);
+        metrics.observeRequest(route, status);
+        logger.info('http.request', {
+          requestId,
+          method,
+          route,
           status,
           ms: Date.now() - startedAt,
         });
@@ -430,6 +450,61 @@ export function createServer(deps: ServerDeps): http.Server {
           return;
         }
         sendJson(404, { error: 'not_found' });
+        return;
+      }
+
+      // --- Central-redirect OAuth pages (plan §4.2) ----------------------
+      // Served from the CENTRAL host — the request's own Host header IS
+      // the central host (Caddy routes the whole host to this service),
+      // so the callback/error URLs below are built from it, never from
+      // config. Both pages take a return-to validated against the tenant
+      // registry only; anything unvalidated answers 400 JSON (never a
+      // redirect to an untrusted URL).
+      if (method === 'GET' && pathname === '/auth/social/start') {
+        const params = new URL(rawUrl, 'http://internal').searchParams;
+        const provider = params.get('provider') ?? '';
+        const valid = await validateReturnTo(params.get('rt'), registry ?? null);
+        if (
+          !(SOCIAL_PROVIDERS as readonly string[]).includes(provider) ||
+          !valid
+        ) {
+          sendJson(400, { error: 'invalid_request' });
+          return;
+        }
+        const host = req.headers.host ?? '';
+        const callbackURL = `https://${host}/api/better-auth/social/landing?rt=${encodeURIComponent(valid.returnTo)}`;
+        const errorCallbackURL = `https://${host}/api/better-auth/social/error?rt=${encodeURIComponent(valid.returnTo)}`;
+        const providerLabel =
+          provider === 'github'
+            ? 'GitHub'
+            : provider === 'facebook'
+              ? 'Facebook'
+              : 'Google';
+        sendHtml(
+          200,
+          renderSocialStartPage({
+            provider,
+            providerLabel,
+            callbackURL,
+            errorCallbackURL,
+            returnTo: valid.returnTo,
+          }),
+          '/auth/social/start',
+        );
+        return;
+      }
+      if (method === 'GET' && pathname === '/auth/two-factor') {
+        const params = new URL(rawUrl, 'http://internal').searchParams;
+        const valid = await validateReturnTo(params.get('rt'), registry ?? null);
+        if (!valid) {
+          sendJson(400, { error: 'invalid_request' });
+          return;
+        }
+        sendHtml(
+          200,
+          renderTwoFactorPage({ returnTo: valid.returnTo }),
+          '/auth/two-factor',
+        );
         return;
       }
 

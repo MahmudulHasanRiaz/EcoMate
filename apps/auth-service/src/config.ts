@@ -7,6 +7,12 @@ export const DEFAULT_ALLOWED_HOSTS = [
   'faah.net',
   '*.faah.net',
   'em.commercians.com',
+  // Central-redirect OAuth (plan §1/§2 G1): the central auth host itself
+  // must resolve a baseURL — direct hits to auth.em.commercians.com /
+  // auth.staging.em.commercians.com 500ed before this entry existed
+  // (verified live 2026-11-29), because bare `em.commercians.com` does
+  // not match its subdomains. One wildcard covers both environments.
+  '*.em.commercians.com',
   'ecomate.bd',
   '*.ecomate.bd',
 ];
@@ -14,6 +20,14 @@ export const DEFAULT_ALLOWED_HOSTS = [
 export const DEFAULT_TRUSTED_HOSTS = [
   'faah.net',
   'em.commercians.com',
+  // Central-redirect OAuth (plan §2 G2): BA's originCheckMiddleware
+  // validates callbackURL/errorCallbackURL against trusted origins, and
+  // the central start page's same-origin fetch carries the central host
+  // as Origin — both fail unless the central hosts are trusted. Exact
+  // hosts (no wildcard: trustedOrigins matches exact host/bare host
+  // only). The rule itself is unchanged — allowlist, never echo.
+  'auth.em.commercians.com',
+  'auth.staging.em.commercians.com',
   'ecomate.bd',
 ];
 
@@ -124,6 +138,12 @@ export interface AuthServiceConfig {
   platformApiUrl: string;
   /** One-time handoff token TTL, seconds (bridge parity, clamped 60–3600). */
   impersonationTtlSeconds: number;
+  /**
+   * Social-handoff one-time code TTL, seconds (central-redirect OAuth,
+   * plan §4.2 step 7): the bridge-to-consume hop is an immediate
+   * redirect chain, so 300 s is plenty. Clamped 60–900.
+   */
+  socialHandoffTtlSeconds: number;
   /** Primary tenant domain for handoff URLs + consume host check. */
   tenantPrimaryDomain: string;
   /**
@@ -242,6 +262,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AuthServiceCon
       900,
       60,
       3600,
+    ),
+    socialHandoffTtlSeconds: parseClampedIntEnv(
+      'SOCIAL_HANDOFF_TTL_SECONDS',
+      300,
+      60,
+      900,
     ),
     tenantPrimaryDomain: env.AUTH_TENANT_PRIMARY_DOMAIN || 'faah.net',
     socialTotpStrict: env.AUTH_SOCIAL_TOTP_STRICT === 'true',

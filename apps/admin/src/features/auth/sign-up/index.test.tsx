@@ -3,6 +3,7 @@ import { render } from 'vitest-browser-react'
 import { SignUp } from './index'
 import {
   DEFAULT_BRAND_COLORS,
+  DEFAULT_CENTRAL_AUTH_HOST,
   DEFAULT_LOGIN_METHODS,
   type PublicBranding,
   type SocialProviderId,
@@ -22,8 +23,6 @@ const brandingState = vi.hoisted(() => ({
   value: null as PublicBranding | null,
 }))
 
-const signInSocial = vi.hoisted(() => vi.fn())
-
 vi.mock('../use-public-branding', () => ({
   usePublicBranding: () => ({
     branding: brandingState.value,
@@ -35,7 +34,6 @@ vi.mock('../use-public-branding', () => ({
 vi.mock('@/lib/better-auth-client', () => ({
   authClient: {
     signUp: { email: vi.fn() },
-    signIn: { social: signInSocial },
     signOut: vi.fn(),
   },
 }))
@@ -80,6 +78,7 @@ function makeBranding(overrides: Partial<PublicBranding>): PublicBranding {
     display: 'name',
     loginMethods: DEFAULT_LOGIN_METHODS,
     socialProviders: [] as SocialProviderId[],
+    centralAuthHost: DEFAULT_CENTRAL_AUTH_HOST,
     ...overrides,
   }
 }
@@ -87,7 +86,6 @@ function makeBranding(overrides: Partial<PublicBranding>): PublicBranding {
 describe('SignUp page (login round 3 redesign)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    signInSocial.mockResolvedValue({ error: null })
     brandingState.value = makeBranding({})
   })
 

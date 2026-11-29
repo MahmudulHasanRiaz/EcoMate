@@ -231,6 +231,12 @@ services:
       AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:-}
       AUTH_FACEBOOK_ID: ${AUTH_FACEBOOK_ID:-}
       AUTH_FACEBOOK_SECRET: ${AUTH_FACEBOOK_SECRET:-}
+      # Central-redirect OAuth: the public central auth host the login's
+      # social buttons navigate to (served by GET /system-settings/
+      # branding as centralAuthHost). Same var the auth service uses
+      # as its own public URL; staging overrides it to
+      # https://auth.staging.em.commercians.com in the stack env.
+      AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-https://auth.em.commercians.com}
       PORT: 4000
       CORS_ORIGIN: http://localhost:3000,https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
       APP_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
@@ -741,9 +747,14 @@ services:
       AUTH_DB_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_auth
       AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-https://auth.em.commercians.com}
       AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth-service:4200}
-      AUTH_ALLOWED_HOSTS: ${AUTH_ALLOWED_HOSTS:-faah.net,*.faah.net,em.commercians.com,ecomate.bd,*.ecomate.bd}
+      # Central-redirect OAuth (plan §1/§2): the central auth host
+      # itself must resolve a baseURL and be a trusted origin —
+      # *.em.commercians.com covers auth.em.commercians.com and
+      # auth.staging.em.commercians.com for baseURL; the two exact
+      # central hosts are listed for trustedOrigins (exact match only).
+      AUTH_ALLOWED_HOSTS: ${AUTH_ALLOWED_HOSTS:-faah.net,*.faah.net,em.commercians.com,*.em.commercians.com,ecomate.bd,*.ecomate.bd}
       AUTH_BASE_PROTOCOL: https
-      AUTH_TRUSTED_HOSTS: ${AUTH_TRUSTED_HOSTS:-faah.net,em.commercians.com,ecomate.bd}
+      AUTH_TRUSTED_HOSTS: ${AUTH_TRUSTED_HOSTS:-faah.net,em.commercians.com,auth.em.commercians.com,auth.staging.em.commercians.com,ecomate.bd}
       # Trusted reverse-proxy IPs/CIDR ranges for advanced.ipAddress
       # (BA walks the X-Forwarded-For chain right-to-left past these).
       # Empty = trust single-value X-Forwarded-For only (Caddy as direct
@@ -756,6 +767,10 @@ services:
       AUTH_SMS_MODE: ${AUTH_SMS_MODE:-test}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
       IMPERSONATION_TTL_SECONDS: ${IMPERSONATION_TTL_SECONDS:-900}
+      # Central-redirect OAuth: one-time social-handoff code TTL
+      # (seconds) — the bridge-to-consume hop is an immediate redirect
+      # chain, so 300 s is plenty (code default, clamp 60–900).
+      SOCIAL_HANDOFF_TTL_SECONDS: ${SOCIAL_HANDOFF_TTL_SECONDS:-300}
       AUTH_TENANT_PRIMARY_DOMAIN: ${AUTH_TENANT_PRIMARY_DOMAIN:-faah.net}
       AUTH_SOCIAL_TOTP_STRICT: ${AUTH_SOCIAL_TOTP_STRICT:-false}
       AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}

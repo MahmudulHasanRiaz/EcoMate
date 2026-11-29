@@ -30,6 +30,7 @@ import {
   makeOrganizationLimitChecker,
 } from './org-limits.js';
 import { createImpersonationHandoffPlugin } from './impersonation-handoff.js';
+import { createSocialHandoffPlugin } from './social-handoff.js';
 import { getFakeIdpEmail } from './test-fake-idp.js';
 import type { TenantRegistry } from './tenant-registry.js';
 
@@ -502,6 +503,13 @@ export function buildAuthOptions(deps: {
         '/request-password-reset': { window: 60, max: 3 },
         '/send-verification-email': { window: 60, max: 3 },
         '/impersonation/consume': { window: 60, max: 20 },
+        // Central-redirect OAuth (plan §7 S9): the handoff endpoints
+        // are code-claiming surfaces — 20/60s parity with
+        // /impersonation/consume. Guessing stays bounded by the
+        // single-use claim + 5-min TTL (a wrong code consumes
+        // nothing; a right code works exactly once).
+        '/social/landing': { window: 60, max: 20 },
+        '/social/consume': { window: 60, max: 20 },
         // D7 flip — OTP verify paths (override the plugin's own 3/60
         // rules, which would 429 a user on their 4th guess and make the
         // configured allowedAttempts: 5 unreachable within a minute).
@@ -713,6 +721,15 @@ export function buildAuthOptions(deps: {
       // Phase 1 host rules).
       ...(prisma
         ? [createImpersonationHandoffPlugin({ prisma, config, registry })]
+        : []),
+      // Central-redirect OAuth (plan §4.2) — social session handoff:
+      // the central callback lands on /social/landing, the tenant
+      // host claims the code at /social/consume. Same wiring rule as
+      // the impersonation plugin above (no Prisma client in the
+      // schema-generation context). The registry is threaded through
+      // for the return-to allowlist (null = fail closed).
+      ...(prisma
+        ? [createSocialHandoffPlugin({ prisma, config, registry: registry ?? null })]
         : []),
       // TEST-ONLY fake generic-OAuth IdP for the Q11 tests (config.fakeIdp
       // is populated only under NODE_ENV=test with AUTH_FAKE_IDP_* set).

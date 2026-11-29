@@ -478,6 +478,62 @@ describe('SystemSettingsController', () => {
     });
   });
 
+  describe('getPublicBranding centralAuthHost (central-redirect OAuth)', () => {
+    function mockController(
+      settings: { key: string; value: string }[] = [],
+    ) {
+      const prisma = {
+        systemSetting: { findMany: jest.fn().mockResolvedValue(settings) },
+      };
+      return new SystemSettingsController(
+        prisma as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+    }
+
+    const saved = process.env['AUTH_PUBLIC_URL'];
+
+    afterEach(() => {
+      if (saved === undefined) delete process.env['AUTH_PUBLIC_URL'];
+      else process.env['AUTH_PUBLIC_URL'] = saved;
+    });
+
+    it('defaults to the production central host when unset', async () => {
+      delete process.env['AUTH_PUBLIC_URL'];
+      const branding = await mockController().getPublicBranding();
+      expect(branding.centralAuthHost).toBe('https://auth.em.commercians.com');
+    });
+
+    it('uses AUTH_PUBLIC_URL and strips a trailing slash', async () => {
+      process.env['AUTH_PUBLIC_URL'] =
+        'https://auth.staging.em.commercians.com/';
+      const branding = await mockController().getPublicBranding();
+      expect(branding.centralAuthHost).toBe(
+        'https://auth.staging.em.commercians.com',
+      );
+    });
+
+    it('falls back on http, malformed, or empty values', async () => {
+      for (const bad of [
+        'http://auth.em.commercians.com',
+        'not a url',
+        '   ',
+        'javascript:alert(1)',
+      ]) {
+        process.env['AUTH_PUBLIC_URL'] = bad;
+        const branding = await mockController().getPublicBranding();
+        expect(branding.centralAuthHost).toBe(
+          'https://auth.em.commercians.com',
+        );
+      }
+    });
+  });
+
   describe('POST :key payments.* admin-only guard', () => {
     function mockSetController() {
       const prisma = {

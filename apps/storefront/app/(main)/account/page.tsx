@@ -3,10 +3,13 @@
 import { useState, useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { authClient } from '@/lib/better-auth-client';
+import apiClient from '@/lib/api-client';
 import {
+  DEFAULT_CENTRAL_AUTH_HOST,
   SOCIAL_PROVIDERS,
-  socialCallbackUrls,
+  normalizeCentralAuthHost,
+  normalizeSocialProviders,
+  socialStartUrl,
   type SocialProviderId,
 } from '@/lib/ba-auth-errors';
 import { Sidebar } from './Sidebar';
@@ -47,6 +50,32 @@ export default function AccountPage() {
   const [backupCode, setBackupCode] = useState('');
   const [useBackupCode, setUseBackupCode] = useState(false);
   const [pendingProvider, setPendingProvider] = useState<SocialProviderId | null>(null);
+  // Central-redirect OAuth: which providers the central service has
+  // configured for this tenant + the central auth host — from the
+  // PUBLIC `GET /system-settings/branding` (same endpoint the admin
+  // login reads). An old backend sends none → no social row at all:
+  // an unconfigured provider never renders.
+  const [configuredProviders, setConfiguredProviders] = useState<SocialProviderId[]>([]);
+  const [centralAuthHost, setCentralAuthHost] = useState(DEFAULT_CENTRAL_AUTH_HOST);
+
+  // Fetch the public branding only while the login form is showing —
+  // the social row lives there, and a signed-in user never sees it.
+  useEffect(() => {
+    if (user || loading) return;
+    let cancelled = false;
+    apiClient
+      .get('/system-settings/branding')
+      .then((res) => {
+        if (cancelled) return;
+        const data = (res.data ?? {}) as Record<string, unknown>;
+        setConfiguredProviders(normalizeSocialProviders(data['socialProviders']));
+        setCentralAuthHost(normalizeCentralAuthHost(data['centralAuthHost']));
+      })
+      .catch(() => {}) // silently fall back: no social row
+    return () => {
+      cancelled = true;
+    };
+  }, [user, loading]);
   // OTP login (D7 flip, 2026-11-26): email → 6-digit code → signed in.
   const [otpStage, setOtpStage] = useState<'password' | 'otp-email' | 'otp-code'>('password');
   const [otpCode, setOtpCode] = useState('');
@@ -65,25 +94,14 @@ export default function AccountPage() {
     window.history.replaceState(null, '', window.location.pathname);
   }, []);
 
-  async function handleSocial(provider: SocialProviderId) {
+  function handleSocial(provider: SocialProviderId) {
+    // Central redirect: top-level navigation to the central start
+    // page. On success the browser leaves for the provider — no
+    // further UI here. The pending spinner is only the click feedback
+    // before the navigation lands.
     setPendingProvider(provider);
     setError('');
-    try {
-      const { callbackURL, errorCallbackURL } = socialCallbackUrls();
-      const { error: socialError } = await authClient.signIn.social({
-        provider,
-        callbackURL,
-        errorCallbackURL,
-      });
-      if (socialError) {
-        setError(`Could not start ${provider} sign-in. Please try email sign-in instead.`);
-        setPendingProvider(null);
-      }
-      // On success the browser leaves for the provider — no further UI here.
-    } catch {
-      setError(`Could not start ${provider} sign-in. Please try email sign-in instead.`);
-      setPendingProvider(null);
-    }
+    window.location.assign(socialStartUrl(provider, centralAuthHost));
   }
 
   if (loading) {
@@ -285,7 +303,7 @@ export default function AccountPage() {
             </button>
           )}
 
-          {isLoginMode && (
+          {isLoginMode && configuredProviders.length > 0 && (
             <div className="mt-6">
               <div className="flex items-center gap-3 text-xs text-gray-400">
                 <span className="h-px flex-1 bg-gray-100" aria-hidden />
@@ -293,7 +311,9 @@ export default function AccountPage() {
                 <span className="h-px flex-1 bg-gray-100" aria-hidden />
               </div>
               <div className="mt-3 grid grid-cols-3 gap-2">
-                {SOCIAL_PROVIDERS.map((p) => (
+                {SOCIAL_PROVIDERS.filter((p) =>
+                  configuredProviders.includes(p.id),
+                ).map((p) => (
                   <button
                     key={p.id}
                     type="button"
@@ -305,10 +325,8 @@ export default function AccountPage() {
                   </button>
                 ))}
               </div>
-              <p className="mt-3 text-center text-xs text-gray-400">
-                Social sign-in works on your store&apos;s main address. On a
-                custom domain, use email sign-in instead.
-              </p>
+              {/* Central redirect: social works on custom domains too
+                  via the central callback — no custom-domain hint. */}
             </div>
           )}
 

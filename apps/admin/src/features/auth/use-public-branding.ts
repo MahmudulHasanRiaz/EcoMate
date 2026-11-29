@@ -3,6 +3,7 @@ import { apiClient } from '@/lib/api-client'
 import {
   normalizeBrandColors,
   normalizeBrandDisplay,
+  normalizeCentralAuthHost,
   normalizeLoginMethods,
   normalizeSocialProviders,
   type PublicBranding,
@@ -72,5 +73,8 @@ function normalizeBranding(data: unknown): PublicBranding {
     // Configured social providers arrive as `socialProviders: [...]`
     // (login round 3); an old backend sends none — no social row.
     socialProviders: normalizeSocialProviders(record['socialProviders']),
+    // Central auth host arrives as `centralAuthHost` (central-redirect
+    // OAuth); an old backend sends none — the production default.
+    centralAuthHost: normalizeCentralAuthHost(record['centralAuthHost']),
   }
 }

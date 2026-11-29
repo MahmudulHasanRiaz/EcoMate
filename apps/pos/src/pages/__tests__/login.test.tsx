@@ -1,12 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { sessionRedirect } from '../../lib/session-redirect'
 
-const { signInEmail, signInEmailOtp, sendVerificationOtp, signInSocial, verifyTotp, verifyBackupCode, signOut, apiGet } =
+const { signInEmail, signInEmailOtp, sendVerificationOtp, verifyTotp, verifyBackupCode, signOut, apiGet } =
   vi.hoisted(() => ({
     signInEmail: vi.fn(),
     signInEmailOtp: vi.fn(),
     sendVerificationOtp: vi.fn(),
-    signInSocial: vi.fn(),
     verifyTotp: vi.fn(),
     verifyBackupCode: vi.fn(),
     signOut: vi.fn(() => Promise.resolve({ data: null, error: null })),
@@ -15,7 +15,7 @@ const { signInEmail, signInEmailOtp, sendVerificationOtp, signInSocial, verifyTo
 
 vi.mock('../../lib/better-auth-client', () => ({
   authClient: {
-    signIn: { email: signInEmail, social: signInSocial, emailOtp: signInEmailOtp },
+    signIn: { email: signInEmail, emailOtp: signInEmailOtp },
     emailOtp: { sendVerificationOtp },
     twoFactor: { verifyTotp, verifyBackupCode },
     signOut,
@@ -34,7 +34,9 @@ import { LoginPage } from '../../pages/login'
  * Email sign-in goes through `authClient.signIn.email()`; the role gate
  * (cashier/admin/superadmin) is enforced after `GET /auth/me`; a
  * TOTP-enabled user is challenged instead of erroring; social buttons
- * call `signIn.social` with the fixed-host callback URLs.
+ * navigate to the CENTRAL start page (central-redirect OAuth) for the
+ * providers actually configured on the central service — the branding
+ * fetch is stubbed with all three configured here.
  */
 
 function fillLoginForm(email = 'cashier@shop.test', password = 'Secret123!') {
@@ -48,22 +50,46 @@ function fillLoginForm(email = 'cashier@shop.test', password = 'Secret123!') {
 }
 
 describe('POS LoginPage (Phase 3)', () => {
+  let assignSpy: ReturnType<typeof vi.spyOn>
+
   beforeEach(() => {
     vi.clearAllMocks()
     signInEmail.mockResolvedValue({ data: { user: { id: 'u1' } }, error: null })
     signInEmailOtp.mockResolvedValue({ data: { user: { id: 'u1' } }, error: null })
     sendVerificationOtp.mockResolvedValue({ data: null, error: null })
-    signInSocial.mockResolvedValue({ data: null, error: null })
     verifyTotp.mockResolvedValue({ data: { token: 't' }, error: null })
     verifyBackupCode.mockResolvedValue({ data: { token: 't' }, error: null })
     apiGet.mockResolvedValue({ data: { id: 'p1', role: 'cashier' } })
+    // The login page fetches the public branding on mount (store logo
+    // + configured social providers + central auth host). Stub it
+    // with all three providers configured.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          storeLogo: null,
+          socialProviders: ['google', 'github', 'facebook'],
+          centralAuthHost: 'https://auth.staging.em.commercians.com',
+        }),
+      }),
+    )
+    assignSpy = vi.spyOn(sessionRedirect, 'assign').mockImplementation(() => {})
   })
 
-  it('renders email/password fields and the three social buttons', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    assignSpy.mockRestore()
+  })
+
+  it('renders email/password fields and the three social buttons', async () => {
     render(<LoginPage onSuccess={() => {}} />)
     expect(screen.getByPlaceholderText('Enter email address')).toBeInTheDocument()
     expect(screen.getByPlaceholderText('Enter password')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Google' })).toBeInTheDocument()
+    // Social buttons render after the branding fetch resolves.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Google' })).toBeInTheDocument(),
+    )
     expect(screen.getByRole('button', { name: 'GitHub' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Facebook' })).toBeInTheDocument()
   })
@@ -157,14 +183,16 @@ describe('POS LoginPage (Phase 3)', () => {
     expect(verifyBackupCode).toHaveBeenCalledWith({ code: 'ABCDE-FGHIJ' })
   })
 
-  it('wires the Google button to signIn.social with the POS callback URLs', async () => {
+  it('navigates the Google button to the central start page', async () => {
     render(<LoginPage onSuccess={() => {}} />)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Google' })).toBeInTheDocument(),
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Google' }))
-    await waitFor(() => expect(signInSocial).toHaveBeenCalledTimes(1))
-    const args = signInSocial.mock.calls[0][0]
-    expect(args.provider).toBe('google')
-    expect(args.callbackURL).toBe('http://localhost:3000/pos/')
-    expect(args.errorCallbackURL).toBe('http://localhost:3000/pos/')
+    expect(assignSpy).toHaveBeenCalledWith(
+      'https://auth.staging.em.commercians.com/auth/social/start?provider=google&rt=' +
+        encodeURIComponent('http://localhost:3000/pos/'),
+    )
   })
 
   it('shows the social error banner when returning with ?error=', () => {

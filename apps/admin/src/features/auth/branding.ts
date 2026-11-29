@@ -197,6 +197,28 @@ export function normalizeSocialProviders(data: unknown): SocialProviderId[] {
   return out
 }
 
+/** Production central auth host — the fallback when the backend sends none. */
+export const DEFAULT_CENTRAL_AUTH_HOST = 'https://auth.em.commercians.com'
+
+/**
+ * Fail-soft: the central auth host must be an https URL; anything
+ * else (missing / malformed / http / non-URL) falls back to the
+ * production default — a bad host must never send the user to a
+ * guessed or insecure origin. Trailing slashes are stripped.
+ */
+export function normalizeCentralAuthHost(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    return DEFAULT_CENTRAL_AUTH_HOST
+  }
+  try {
+    const url = new URL(value.trim())
+    if (url.protocol !== 'https:') return DEFAULT_CENTRAL_AUTH_HOST
+    return url.toString().replace(/\/+$/, '')
+  } catch {
+    return DEFAULT_CENTRAL_AUTH_HOST
+  }
+}
+
 export interface PublicBranding {
   storeName: string
   adminTitle: string
@@ -227,6 +249,17 @@ export interface PublicBranding {
    * backend sends none — no social row.
    */
   socialProviders: SocialProviderId[]
+  /**
+   * Central-redirect OAuth: the public central auth host the social
+   * buttons navigate to (`GET /auth/social/start` lives there),
+   * served by `GET /system-settings/branding` as `centralAuthHost`
+   * (from the backend's AUTH_PUBLIC_URL env). The buttons never call
+   * `authClient.signIn.social` on the tenant host — the provider
+   * callback is the central host, and the central host hands the
+   * session back to this tenant via the one-time handoff. An old
+   * backend sends none — the production default applies.
+   */
+  centralAuthHost: string
   /**
    * Login polish: the storefront header's brand display mode — the
    * FIRST brand system's `display` from the `store_systems` setting,

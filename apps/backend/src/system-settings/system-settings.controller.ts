@@ -599,7 +599,36 @@ export class SystemSettingsController {
       // unauthenticated for the same reason — the login renders only
       // configured providers, never a dead button.
       socialProviders: this.socialProviders(),
+      // Central-redirect OAuth (plan §4.2): the central auth host the
+      // login's social buttons navigate to (the start page lives
+      // there). From AUTH_PUBLIC_URL — the same var the auth service
+      // itself uses as its public URL — defaulting to the production
+      // central host. Served unauthenticated like the rest of the
+      // branding: it is a public hostname, not a secret. Invalid or
+      // non-HTTPS values fall back to the default, never a guessed
+      // host. Staging sets AUTH_PUBLIC_URL to
+      // https://auth.staging.em.commercians.com in the stack env.
+      centralAuthHost: this.centralAuthHost(),
     };
+  }
+
+  /**
+   * Central-redirect OAuth: the public central auth host, from
+   * AUTH_PUBLIC_URL (default https://auth.em.commercians.com).
+   * Trailing slashes are stripped; anything missing, malformed, or
+   * non-HTTPS falls back to the default.
+   */
+  private centralAuthHost(): string {
+    const fallback = 'https://auth.em.commercians.com';
+    const raw = (process.env['AUTH_PUBLIC_URL'] || '').trim();
+    if (!raw) return fallback;
+    try {
+      const url = new URL(raw);
+      if (url.protocol !== 'https:') return fallback;
+      return url.toString().replace(/\/+$/, '');
+    } catch {
+      return fallback;
+    }
   }
 
   @Public()

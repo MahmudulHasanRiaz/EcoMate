@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   brandingInitials,
   DEFAULT_BRAND_COLORS,
+  DEFAULT_CENTRAL_AUTH_HOST,
   DEFAULT_LOGIN_METHODS,
   isValidHexColor,
   normalizeBrandColors,
   normalizeBrandDisplay,
+  normalizeCentralAuthHost,
   normalizeLoginMethods,
   normalizeSocialProviders,
   resolveBrandMark,
@@ -27,6 +29,7 @@ function makeBranding(overrides: Partial<PublicBranding>): PublicBranding {
     display: 'name',
     loginMethods: DEFAULT_LOGIN_METHODS,
     socialProviders: [],
+    centralAuthHost: DEFAULT_CENTRAL_AUTH_HOST,
     ...overrides,
   }
 }
@@ -304,6 +307,34 @@ describe('normalizeSocialProviders (login round 3)', () => {
     expect(normalizeSocialProviders('google')).toEqual([])
     expect(normalizeSocialProviders({})).toEqual([])
     expect(normalizeSocialProviders([])).toEqual([])
+  })
+})
+
+describe('normalizeCentralAuthHost (central-redirect OAuth)', () => {
+  it('passes a valid https host through, stripping trailing slashes', () => {
+    expect(
+      normalizeCentralAuthHost('https://auth.staging.em.commercians.com/'),
+    ).toBe('https://auth.staging.em.commercians.com')
+    expect(
+      normalizeCentralAuthHost('https://auth.em.commercians.com'),
+    ).toBe('https://auth.em.commercians.com')
+  })
+
+  it('falls back to the production central host for anything else', () => {
+    expect(normalizeCentralAuthHost(undefined)).toBe(DEFAULT_CENTRAL_AUTH_HOST)
+    expect(normalizeCentralAuthHost(null)).toBe(DEFAULT_CENTRAL_AUTH_HOST)
+    expect(normalizeCentralAuthHost('')).toBe(DEFAULT_CENTRAL_AUTH_HOST)
+    // http is never a central auth host — the provider callback must be https.
+    expect(normalizeCentralAuthHost('http://auth.staging.em.commercians.com')).toBe(
+      DEFAULT_CENTRAL_AUTH_HOST,
+    )
+    expect(normalizeCentralAuthHost('not-a-url')).toBe(DEFAULT_CENTRAL_AUTH_HOST)
+  })
+
+  it('passes any other https host through — the value is platform env, not tenant input', () => {
+    expect(normalizeCentralAuthHost('https://auth.example.test')).toBe(
+      'https://auth.example.test',
+    )
   })
 })
 

@@ -5,6 +5,7 @@ import { createAuth } from './auth.js';
 import { createServer } from './server.js';
 import { closePrisma } from './prisma.js';
 import { handoffSweeper } from './impersonation-handoff.js';
+import { socialHandoffSweeper } from './social-handoff.js';
 import { logger } from './logger.js';
 
 const config = loadConfig();
@@ -21,21 +22,21 @@ if (registry) {
 
 // Impersonation handoff rows are retained 30 days for audit, then purged
 // (design §4.2). Sweep once at boot (after the DB is up) and daily after.
-void handoffSweeper(prisma).catch((err: unknown) => {
-  logger.warn('auth.impersonation.sweep_failed', {
-    error: err instanceof Error ? err.message : String(err),
-  });
-});
-const sweepTimer = setInterval(
-  () => {
-    void handoffSweeper(prisma).catch((err: unknown) => {
-      logger.warn('auth.impersonation.sweep_failed', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+// Social handoff rows share the same retention (plan §4.2 step 8).
+const sweepOnce = (): void => {
+  void handoffSweeper(prisma).catch((err: unknown) => {
+    logger.warn('auth.impersonation.sweep_failed', {
+      error: err instanceof Error ? err.message : String(err),
     });
-  },
-  24 * 60 * 60 * 1000,
-);
+  });
+  void socialHandoffSweeper(prisma).catch((err: unknown) => {
+    logger.warn('auth.social_handoff.sweep_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  });
+};
+sweepOnce();
+const sweepTimer = setInterval(sweepOnce, 24 * 60 * 60 * 1000);
 sweepTimer.unref();
 
 server.listen(config.port, config.host, () => {

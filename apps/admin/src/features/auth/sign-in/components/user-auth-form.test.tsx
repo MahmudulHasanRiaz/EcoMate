@@ -3,6 +3,7 @@ import { render, type RenderResult } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { UserAuthForm } from './user-auth-form'
 import { useAuthStore } from '@/stores/auth-store'
+import { sessionRedirect } from '@/lib/session-redirect'
 import {
   DEFAULT_LOGIN_METHODS,
   type LoginMethods,
@@ -32,6 +33,7 @@ vi.mock('../../use-public-branding', () => ({
       ? ({
           loginMethods: brandingMethods.value,
           socialProviders: brandingSocialProviders.value,
+          centralAuthHost: 'https://auth.staging.em.commercians.com',
         } as unknown as PublicBranding)
       : null,
     isLoading: false,
@@ -56,7 +58,6 @@ const signInEmailOtp = vi.hoisted(() => vi.fn())
 const sendVerificationOtp = vi.hoisted(() => vi.fn())
 const sendPhoneOtp = vi.hoisted(() => vi.fn())
 const verifyPhoneNumber = vi.hoisted(() => vi.fn())
-const signInSocial = vi.hoisted(() => vi.fn())
 const verifyTotp = vi.hoisted(() => vi.fn())
 const verifyBackupCode = vi.hoisted(() => vi.fn())
 const signOut = vi.hoisted(() => vi.fn())
@@ -80,7 +81,6 @@ vi.mock('@/lib/better-auth-client', () => ({
   authClient: {
     signIn: {
       email: signInEmail,
-      social: signInSocial,
       emailOtp: signInEmailOtp,
     },
     emailOtp: { sendVerificationOtp },
@@ -134,17 +134,19 @@ async function goToOtpCodeStep(email: string): Promise<RenderResult> {
 }
 
 describe('UserAuthForm (Phase 3)', () => {
+  let assignSpy: ReturnType<typeof vi.spyOn>
+
   beforeEach(() => {
     vi.clearAllMocks()
     brandingMethods.value = null
     brandingSocialProviders.value = []
     useAuthStore.getState().auth.reset()
+    assignSpy = vi.spyOn(sessionRedirect, 'assign').mockImplementation(() => {})
     signInEmail.mockResolvedValue({ error: null })
     signInEmailOtp.mockResolvedValue({ error: null })
     sendVerificationOtp.mockResolvedValue({ error: null })
     sendPhoneOtp.mockResolvedValue({ error: null })
     verifyPhoneNumber.mockResolvedValue({ error: null })
-    signInSocial.mockResolvedValue({ error: null })
     verifyTotp.mockResolvedValue({ error: null })
     verifyBackupCode.mockResolvedValue({ error: null })
     signOut.mockResolvedValue({})
@@ -308,7 +310,7 @@ describe('UserAuthForm (Phase 3)', () => {
     expect(navigate).not.toHaveBeenCalled()
   })
 
-  it('renders the three social buttons and wires Google to signIn.social', async () => {
+  it('renders the three social buttons and navigates Google to the central start page', async () => {
     brandingMethods.value = {
       password: true,
       emailOtp: true,
@@ -322,25 +324,15 @@ describe('UserAuthForm (Phase 3)', () => {
     await expect.element(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
     await expect.element(screen.getByRole('button', { name: 'Continue with GitHub' })).toBeInTheDocument()
     await expect.element(screen.getByRole('button', { name: 'Continue with Facebook' })).toBeInTheDocument()
-    // Login polish: no custom-domain hint on the default view.
-    const hints = await screen.getByText(/Social sign-in works on your store's main address/).all()
-    expect(hints.length).toBe(0)
+    // Central redirect: no custom-domain hint anywhere on the form.
+    expect(screen.container.textContent).not.toContain('main address')
 
     await userEvent.click(screen.getByRole('button', { name: 'Continue with Google' }))
-    expect(signInSocial).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: 'google' }),
+    expect(assignSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'https://auth.staging.em.commercians.com/auth/social/start?provider=google&rt=',
+      ),
     )
-    const call = signInSocial.mock.calls[0][0]
-    expect(call.callbackURL).toContain(window.location.origin)
-    expect(call.errorCallbackURL).toContain('/sign-in')
-  })
-
-  it('shows the custom-domain hint only after a social failure', async () => {
-    const screen = await render(<UserAuthForm showCustomDomainHint />)
-
-    await expect
-      .element(screen.getByText(/Social sign-in works on your store's main address/))
-      .toBeInTheDocument()
   })
 
   it('OTP login: sends a code, verifies it, and completes sign-in', async () => {

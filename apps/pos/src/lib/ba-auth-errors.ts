@@ -56,27 +56,62 @@ export const SOCIAL_PROVIDERS = [
 
 export type SocialProviderId = (typeof SOCIAL_PROVIDERS)[number]['id']
 
+/** Fail-soft: only the three known provider ids pass through, canonical order. */
+export function normalizeSocialProviders(value: unknown): SocialProviderId[] {
+  if (!Array.isArray(value)) return []
+  const known = SOCIAL_PROVIDERS.map((p) => p.id)
+  return known.filter((id) => value.includes(id))
+}
+
+/** Production central auth host — the fallback when the backend sends none. */
+export const DEFAULT_CENTRAL_AUTH_HOST = 'https://auth.em.commercians.com'
+
 /**
- * Callback URLs for social sign-in.
- *
- * `callbackURL` is where the central service sends the user after the
- * provider approves; `errorCallbackURL` is where it sends them when the
- * provider (or the user) refuses — the login page reads `?error=` there
- * and shows an inline banner instead of a dead end.
- *
- * Fixed-host-set constraint (Phase 1 D9): providers forbid wildcard
- * redirect URIs, so social works only on the fixed host set the service
- * was configured with. Per-tenant-subdomain callbacks are not
- * registerable — on a custom domain the provider will refuse, and the
- * user falls back to email sign-in.
+ * Fail-soft: the central auth host must be an https URL; anything
+ * else (missing / malformed / http / non-URL) falls back to the
+ * production default — a bad host must never send the user to a
+ * guessed or insecure origin. Trailing slashes are stripped.
  */
-export function socialCallbackUrls(): {
-  callbackURL: string
-  errorCallbackURL: string
-} {
-  const origin = window.location.origin
-  return {
-    callbackURL: `${origin}/pos/`,
-    errorCallbackURL: `${origin}/pos/`,
+export function normalizeCentralAuthHost(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    return DEFAULT_CENTRAL_AUTH_HOST
   }
+  try {
+    const url = new URL(value.trim())
+    if (url.protocol !== 'https:') return DEFAULT_CENTRAL_AUTH_HOST
+    return url.toString().replace(/\/+$/, '')
+  } catch {
+    return DEFAULT_CENTRAL_AUTH_HOST
+  }
+}
+
+/**
+ * Central-redirect OAuth: the URL a social button navigates to.
+ *
+ * The login NEVER calls `authClient.signIn.social` on the tenant
+ * host anymore — the provider callback must be the CENTRAL host
+ * (one exact redirect URI per provider, no wildcards, no per-tenant
+ * registration). The button navigates top-level to the central
+ * start page (`GET /auth/social/start` on `centralAuthHost`, from
+ * `GET /system-settings/branding`), which fetches sign-in/social
+ * same-origin and sends the browser to the provider. The provider
+ * returns to the central callback, and the central host hands the
+ * session back to THIS tenant via the one-time handoff — so social
+ * works on faah.net subdomains AND custom domains with zero
+ * per-tenant configuration.
+ *
+ * `redirectTo` is the tenant path to land on after sign-in (default
+ * '/pos/' — the POS app root); it travels as the `rt` param and is
+ * validated against the tenant registry by the central host — a
+ * forged return-to is refused there, never echoed.
+ */
+export function socialStartUrl(
+  provider: SocialProviderId,
+  centralAuthHost: string,
+  redirectTo?: string,
+): string {
+  const target =
+    redirectTo && redirectTo.startsWith('/') ? redirectTo : '/pos/'
+  const returnTo = `${window.location.origin}${target}`
+  return `${centralAuthHost}/auth/social/start?provider=${provider}&rt=${encodeURIComponent(returnTo)}`
 }

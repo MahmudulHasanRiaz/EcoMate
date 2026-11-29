@@ -334,6 +334,11 @@
       "name": "IMPERSONATION_TTL_SECONDS"
     },
     {
+      "default": "300",
+      "label": "Central-redirect OAuth: one-time social-handoff code lifetime (60–900 seconds)",
+      "name": "SOCIAL_HANDOFF_TTL_SECONDS"
+    },
+    {
       "default": "60000",
       "label": "Custom-domain DNS re-check interval (ms)",
       "name": "CUSTOM_DOMAIN_POLL_MS"
@@ -757,6 +762,11 @@
       "default": "false",
       "label": "Phase 9: new sales-channel model (ships OFF; P8 dual-write stays on)",
       "name": "NEW_SALES_CHANNEL_MODEL_ENABLED"
+    },
+    {
+      "default": "https://auth.em.commercians.com",
+      "label": "Central-redirect OAuth: public central auth host the login's social buttons navigate to (staging: https://auth.staging.em.commercians.com)",
+      "name": "AUTH_PUBLIC_URL"
     },
     {
       "default": "",

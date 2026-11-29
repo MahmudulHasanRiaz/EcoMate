@@ -2,12 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { SocialSignIn } from './social-sign-in'
+import { sessionRedirect } from '@/lib/session-redirect'
 import type { SocialProviderId } from '../../branding'
 
 /**
  * Phase 3 (D9=B): Google / GitHub / Facebook sign-in buttons, wired to
- * the central service's BA built-in OAuth config. Social works only on
- * the fixed host set (providers forbid wildcard redirect URIs).
+ * the central service's BA built-in OAuth config.
  *
  * Login round 3: the row renders ONLY the providers actually
  * configured on the central service (`branding.socialProviders`,
@@ -16,39 +16,46 @@ import type { SocialProviderId } from '../../branding'
  * layout follows the count: 3 or 2 side by side, 1 big full-width
  * "Login with Google". Zero configured = no row at all, not even
  * the "or" divider.
+ *
+ * Central redirect: a click navigates top-level to the central
+ * start page (`branding.centralAuthHost` + `/auth/social/start`) —
+ * never `authClient.signIn.social` on the tenant host. The
+ * navigation goes through the `sessionRedirect` seam so tests can
+ * spy on it instead of navigating the test iframe away. There is no
+ * custom-domain hint anymore: social works on custom domains via
+ * the central callback.
  */
-
-const signInSocial = vi.hoisted(() => vi.fn())
-const toastError = vi.hoisted(() => vi.fn())
 
 const brandingProviders = vi.hoisted(() => ({
   value: ['google', 'github', 'facebook'] as SocialProviderId[],
 }))
 
-vi.mock('@/lib/better-auth-client', () => ({
-  authClient: { signIn: { social: signInSocial } },
-}))
-
-vi.mock('sonner', () => ({
-  toast: { error: toastError },
+const brandingHost = vi.hoisted(() => ({
+  value: 'https://auth.staging.em.commercians.com',
 }))
 
 vi.mock('../../use-public-branding', () => ({
   usePublicBranding: () => ({
-    branding: { socialProviders: brandingProviders.value },
+    branding: {
+      socialProviders: brandingProviders.value,
+      centralAuthHost: brandingHost.value,
+    },
     isLoading: false,
     isError: false,
   }),
 }))
 
 describe('SocialSignIn (Phase 3)', () => {
+  let assignSpy: ReturnType<typeof vi.spyOn>
+
   beforeEach(() => {
     vi.clearAllMocks()
-    signInSocial.mockResolvedValue({ error: null })
     brandingProviders.value = ['google', 'github', 'facebook']
+    brandingHost.value = 'https://auth.staging.em.commercians.com'
+    assignSpy = vi.spyOn(sessionRedirect, 'assign').mockImplementation(() => {})
   })
 
-  it('renders three named buttons side by side and NO custom-domain hint by default', async () => {
+  it('renders three named buttons side by side and no custom-domain hint', async () => {
     const screen = await render(<SocialSignIn />)
 
     // Named buttons: the provider name is visible text now.
@@ -57,10 +64,8 @@ describe('SocialSignIn (Phase 3)', () => {
     await expect.element(screen.getByRole('button', { name: 'Continue with Facebook' })).toBeInTheDocument()
     await expect.element(screen.getByText('Google')).toBeInTheDocument()
     await expect.element(screen.getByText('Facebook')).toBeInTheDocument()
-    // Login polish: the default view stays Clerk-clean — the hint
-    // shows only after a social failure (see next test).
-    const hints = await screen.getByText(/Social sign-in works on your store's main address/).all()
-    expect(hints.length).toBe(0)
+    // Central redirect: the old custom-domain hint is gone entirely.
+    expect(screen.container.textContent).not.toContain('main address')
     await expect.element(screen.getByText('or')).toBeInTheDocument()
   })
 
@@ -107,23 +112,6 @@ describe('SocialSignIn (Phase 3)', () => {
     expect(dividers.length).toBe(0)
   })
 
-  it('still shows the custom-domain hint with zero providers configured (the hint is URL-driven, not provider-driven)', async () => {
-    brandingProviders.value = []
-    const screen = await render(<SocialSignIn showCustomDomainHint />)
-
-    // Regression (login round 3): the zero-provider early return used
-    // to swallow the hint too, so `?error=access_denied` showed nothing.
-    await expect
-      .element(screen.getByText(/Social sign-in works on your store's main address/))
-      .toBeInTheDocument()
-    const buttons = await screen.getByRole('button').all()
-    expect(buttons.length).toBe(0)
-    // Exact match: the hint text itself contains "or" ("works"), so a
-    // substring query would false-positive here.
-    const dividers = await screen.getByText('or', { exact: true }).all()
-    expect(dividers.length).toBe(0)
-  })
-
   it('never renders Apple or X — they are not configured', async () => {
     const screen = await render(<SocialSignIn />)
 
@@ -133,54 +121,46 @@ describe('SocialSignIn (Phase 3)', () => {
     expect(screen.container.textContent).not.toContain(' X ')
   })
 
-  it('shows the custom-domain hint only when a social button failed', async () => {
-    const screen = await render(<SocialSignIn showCustomDomainHint />)
-
-    await expect
-      .element(screen.getByText(/Social sign-in works on your store's main address/))
-      .toBeInTheDocument()
-  })
-
-  it('starts Google sign-in with the sign-in callback URLs', async () => {
+  it('navigates to the central start page for Google, with the tenant return-to', async () => {
     const screen = await render(<SocialSignIn redirectTo='/op/orders' />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Continue with Google' }))
 
-    expect(signInSocial).toHaveBeenCalledWith({
-      provider: 'google',
-      callbackURL: `${window.location.origin}/admin/op/orders`,
-      errorCallbackURL: `${window.location.origin}/admin/sign-in`,
-    })
+    expect(assignSpy).toHaveBeenCalledWith(
+      'https://auth.staging.em.commercians.com/auth/social/start?provider=google&rt=' +
+        encodeURIComponent(`${window.location.origin}/admin/op/orders`),
+    )
   })
 
-  it('wires GitHub to its provider', async () => {
+  it('navigates to the central start page for GitHub, landing on / by default', async () => {
     const screen = await render(<SocialSignIn />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Continue with GitHub' }))
-    expect(signInSocial).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: 'github' }),
+
+    expect(assignSpy).toHaveBeenCalledWith(
+      'https://auth.staging.em.commercians.com/auth/social/start?provider=github&rt=' +
+        encodeURIComponent(`${window.location.origin}/admin/`),
     )
   })
 
-  it('wires Facebook to its provider', async () => {
-    // A successful social start disables the other buttons (pending
-    // provider), so each provider gets its own render.
+  it('navigates to the central start page for Facebook', async () => {
     const screen = await render(<SocialSignIn />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Continue with Facebook' }))
-    expect(signInSocial).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: 'facebook' }),
+
+    expect(assignSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/auth/social/start?provider=facebook&rt='),
     )
   })
 
-  it('shows an inline error when the provider redirect cannot start', async () => {
-    signInSocial.mockResolvedValue({ error: { message: 'provider down' } })
+  it('disables the other buttons while one provider is pending', async () => {
     const screen = await render(<SocialSignIn />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Continue with Google' }))
 
-    expect(toastError).toHaveBeenCalledWith(
-      'Could not start google sign-in. Please try email sign-in instead.',
-    )
+    // The click navigates (mocked), but the pending state disables the rest.
+    await expect
+      .element(screen.getByRole('button', { name: 'Continue with GitHub' }))
+      .toBeDisabled()
   })
 })

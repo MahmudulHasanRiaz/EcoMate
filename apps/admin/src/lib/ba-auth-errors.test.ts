@@ -3,7 +3,7 @@ import {
   baErrorMessage,
   getBaErrorCode,
   isTwoFactorRequiredError,
-  socialCallbackUrls,
+  socialStartUrl,
   SOCIAL_PROVIDERS,
 } from './ba-auth-errors'
 
@@ -68,21 +68,28 @@ describe('ba-auth-errors (Phase 3)', () => {
     })
   })
 
-  describe('socialCallbackUrls', () => {
-    it('builds callback + error URLs on the current origin under /admin', () => {
-      const { callbackURL, errorCallbackURL } = socialCallbackUrls('/op/orders')
-      expect(callbackURL).toBe(`${window.location.origin}/admin/op/orders`)
-      expect(errorCallbackURL).toBe(`${window.location.origin}/admin/sign-in`)
+  describe('socialStartUrl (central-redirect OAuth)', () => {
+    const HOST = 'https://auth.staging.em.commercians.com'
+
+    it('builds the central start URL with the tenant return-to', () => {
+      expect(socialStartUrl('google', HOST, '/op/orders')).toBe(
+        `${HOST}/auth/social/start?provider=google&rt=` +
+          encodeURIComponent(`${window.location.origin}/admin/op/orders`),
+      )
     })
 
-    it('defaults the callback to / when no redirect is given', () => {
-      const { callbackURL } = socialCallbackUrls()
-      expect(callbackURL).toBe(`${window.location.origin}/admin/`)
+    it('defaults the return-to to / when no redirect is given', () => {
+      expect(socialStartUrl('github', HOST)).toBe(
+        `${HOST}/auth/social/start?provider=github&rt=` +
+          encodeURIComponent(`${window.location.origin}/admin/`),
+      )
     })
 
     it('ignores a redirectTo that is not an absolute path', () => {
-      const { callbackURL } = socialCallbackUrls('https://evil.example/x')
-      expect(callbackURL).toBe(`${window.location.origin}/admin/`)
+      expect(socialStartUrl('facebook', HOST, 'https://evil.example/x')).toBe(
+        `${HOST}/auth/social/start?provider=facebook&rt=` +
+          encodeURIComponent(`${window.location.origin}/admin/`),
+      )
     })
   })
 })

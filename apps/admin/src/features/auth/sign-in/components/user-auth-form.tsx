@@ -91,12 +91,6 @@ const phoneCodeSchema = z.object({
 
 interface UserAuthFormProps extends React.HTMLAttributes<HTMLDivElement> {
   redirectTo?: string
-  /**
-   * Show the custom-domain social hint under the social row. Only
-   * true when a social button actually failed (?error=access_denied
-   * on the sign-in page) — the hint NEVER shows on the default view.
-   */
-  showCustomDomainHint?: boolean
 }
 
 // Phone OTP UI (login round 3): the whole phone flow is BUILT —
@@ -162,7 +156,6 @@ interface UserAuthFormProps extends React.HTMLAttributes<HTMLDivElement> {
 export function UserAuthForm({
   className,
   redirectTo,
-  showCustomDomainHint = false,
   ...props
 }: UserAuthFormProps) {
   const [isLoading, setIsLoading] = useState(false)
@@ -751,10 +744,7 @@ export function UserAuthForm({
       onAnimationEnd={() => setShake(false)}
       {...props}
     >
-      <SocialSignIn
-        redirectTo={redirectTo}
-        showCustomDomainHint={showCustomDomainHint}
-      />
+      <SocialSignIn redirectTo={redirectTo} />
 
       {customerBlocked && (
         <div

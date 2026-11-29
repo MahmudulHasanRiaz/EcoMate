@@ -58,29 +58,32 @@ export const SOCIAL_PROVIDERS = [
 export type SocialProviderId = (typeof SOCIAL_PROVIDERS)[number]['id']
 
 /**
- * Callback URLs for social sign-in.
+ * Central-redirect OAuth: the URL a social button navigates to.
  *
- * `callbackURL` is where the central service sends the user after the
- * provider approves; `errorCallbackURL` is where it sends them when the
- * provider (or the user) refuses — the sign-in page reads `?error=` there
- * and shows an inline banner instead of a dead end.
+ * The login NEVER calls `authClient.signIn.social` on the tenant
+ * host anymore — the provider callback must be the CENTRAL host
+ * (one exact redirect URI per provider, no wildcards, no per-tenant
+ * registration). The button navigates top-level to the central
+ * start page (`GET /auth/social/start` on `centralAuthHost`, from
+ * `GET /system-settings/branding`), which fetches sign-in/social
+ * same-origin and sends the browser to the provider. The provider
+ * returns to the central callback, and the central host hands the
+ * session back to THIS tenant via the one-time handoff — so social
+ * works on faah.net subdomains AND custom domains with zero
+ * per-tenant configuration.
  *
- * Fixed-host-set constraint (Phase 1 D9): providers forbid wildcard
- * redirect URIs, so social works only on the fixed host set the service
- * was configured with. Per-tenant-subdomain callbacks are not
- * registerable — on a custom domain the provider will refuse, and the
- * user falls back to email sign-in.
+ * `redirectTo` is the tenant path to land on after sign-in (a
+ * relative path on this host, default '/'); it travels as the
+ * `rt` param and is validated against the tenant registry by the
+ * central host — a forged return-to is refused there, never echoed.
  */
-export function socialCallbackUrls(redirectTo?: string): {
-  callbackURL: string
-  errorCallbackURL: string
-} {
-  const origin = window.location.origin
-  const target = redirectTo && redirectTo.startsWith('/')
-    ? redirectTo
-    : '/'
-  return {
-    callbackURL: `${origin}${APP_BASEPATH}${target === '/' ? '/' : target}`,
-    errorCallbackURL: `${origin}${APP_BASEPATH}/sign-in`,
-  }
+export function socialStartUrl(
+  provider: SocialProviderId,
+  centralAuthHost: string,
+  redirectTo?: string,
+): string {
+  const target =
+    redirectTo && redirectTo.startsWith('/') ? redirectTo : '/'
+  const returnTo = `${window.location.origin}${APP_BASEPATH}${target}`
+  return `${centralAuthHost}/auth/social/start?provider=${provider}&rt=${encodeURIComponent(returnTo)}`
 }

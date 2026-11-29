@@ -1,20 +1,20 @@
 import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
-import { toast } from 'sonner'
-import { authClient } from '@/lib/better-auth-client'
 import {
   SOCIAL_PROVIDERS,
-  socialCallbackUrls,
+  socialStartUrl,
   type SocialProviderId,
 } from '@/lib/ba-auth-errors'
+import { sessionRedirect } from '@/lib/session-redirect'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { usePublicBranding } from '../../use-public-branding'
+import { DEFAULT_CENTRAL_AUTH_HOST } from '../../branding'
 
 /**
- * Social sign-in (login redesign Step 1, polished, round 3): named
- * buttons, rendered ONLY for the providers actually configured on
- * the central service (`branding.socialProviders`, from
+ * Social sign-in (login redesign Step 1, polished, round 3, central
+ * redirect): named buttons, rendered ONLY for the providers actually
+ * configured on the central service (`branding.socialProviders`, from
  * `GET /system-settings/branding` — the backend reads the same
  * `AUTH_*_ID/SECRET` env the auth service reads; empty = disabled).
  * An unconfigured provider never renders — on staging today NONE
@@ -30,14 +30,14 @@ import { usePublicBranding } from '../../use-public-branding'
  *   (or "Sign up with …" on the sign-up page).
  * - 0 configured → nothing at all, not even the divider.
  *
- * Fixed-host-set constraint: providers forbid wildcard redirect URIs, so
- * social works only on the fixed host set the service was configured with.
- * Per-tenant-subdomain callbacks are not registerable — on a custom domain
- * the provider refuses and the user signs in with email instead. That
- * hint shows ONLY when a social button actually failed
- * (`showCustomDomainHint`, set by the sign-in page on
- * `?error=access_denied`) — never on the default view, where the card
- * stays as clean as Clerk's.
+ * Central redirect: a click navigates top-level to the central
+ * start page (`socialStartUrl` — `branding.centralAuthHost`), which
+ * starts the provider flow; the provider returns to the CENTRAL
+ * callback and the central host hands the session back to this
+ * tenant via the one-time handoff. There is no per-tenant redirect
+ * URI and no custom-domain limitation anymore — social works on
+ * subdomains AND custom domains with zero per-tenant configuration,
+ * so the old custom-domain hint is deleted, not moved.
  */
 
 function GoogleMark() {
@@ -90,12 +90,9 @@ const PROVIDER_MARKS: Record<SocialProviderId, () => React.ReactNode> = {
 
 export function SocialSignIn({
   redirectTo,
-  showCustomDomainHint = false,
   mode = 'sign-in',
 }: {
   redirectTo?: string
-  /** Show the custom-domain hint — only after a social failure. */
-  showCustomDomainHint?: boolean
   /** Sign-in page or sign-up page — only the single-button verb differs. */
   mode?: 'sign-in' | 'sign-up'
 }) {
@@ -109,36 +106,27 @@ export function SocialSignIn({
     (branding?.socialProviders ?? []).includes(p.id),
   )
 
-  async function handleSocial(provider: SocialProviderId) {
+  function handleSocial(provider: SocialProviderId) {
+    // Central redirect: top-level navigation to the central start
+    // page. On success the browser leaves for the provider — no
+    // further UI here. The pending spinner is only the click feedback
+    // before the navigation lands.
     setPendingProvider(provider)
-    try {
-      const { callbackURL, errorCallbackURL } = socialCallbackUrls(redirectTo)
-      const { error } = await authClient.signIn.social({
+    // Top-level navigation via the sessionRedirect seam (same reason
+    // as the session-expiry bounce: tests spy on the seam instead of
+    // the real Location, which would navigate the test iframe away).
+    sessionRedirect.assign(
+      socialStartUrl(
         provider,
-        callbackURL,
-        errorCallbackURL,
-      })
-      if (error) {
-        toast.error(
-          `Could not start ${provider} sign-in. Please try email sign-in instead.`,
-        )
-        setPendingProvider(null)
-      }
-      // On success the browser leaves for the provider — no further UI here.
-    } catch {
-      toast.error(
-        `Could not start ${provider} sign-in. Please try email sign-in instead.`,
-      )
-      setPendingProvider(null)
-    }
+        branding?.centralAuthHost ?? DEFAULT_CENTRAL_AUTH_HOST,
+        redirectTo,
+      ),
+    )
   }
 
-  // Zero configured providers: no row, no "or" divider, nothing —
-  // EXCEPT the custom-domain hint, which is driven by the page's
-  // `?error=access_denied` state, not by the provider list: a social
-  // failure can still be in the URL after a provider was removed.
+  // Zero configured providers: no row, no "or" divider, nothing.
   if (providers.length === 0) {
-    return showCustomDomainHint ? <CustomDomainHint /> : null
+    return null
   }
 
   const single = providers.length === 1
@@ -192,16 +180,6 @@ export function SocialSignIn({
         <span>or</span>
         <span className='h-px flex-1 bg-border' aria-hidden />
       </div>
-      {showCustomDomainHint && <CustomDomainHint />}
     </div>
-  )
-}
-
-function CustomDomainHint() {
-  return (
-    <p className='text-center text-xs text-muted-foreground'>
-      Social sign-in works on your store&apos;s main address. On a custom
-      domain, use email sign-in instead.
-    </p>
   )
 }
