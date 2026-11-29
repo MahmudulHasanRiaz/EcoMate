@@ -1,0 +1,151 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'design_tokens.dart';
+
+/// Light/dark [ThemeData] built ONLY from [DesignTokens].
+class AppTheme {
+  const AppTheme._();
+
+  static ThemeData get light => _build(Brightness.light);
+
+  static ThemeData get dark => _build(Brightness.dark);
+
+  static ThemeData _build(Brightness brightness) {
+    final isDark = brightness == Brightness.dark;
+    final primary = isDark ? DesignTokens.primaryDark : DesignTokens.primaryLight;
+    final onPrimary = isDark ? DesignTokens.onPrimaryDark : DesignTokens.onPrimaryLight;
+    final background = isDark ? DesignTokens.backgroundDark : DesignTokens.backgroundLight;
+    final card = isDark ? DesignTokens.cardDark : DesignTokens.cardLight;
+    final text = isDark ? DesignTokens.textDark : DesignTokens.textLight;
+    final textSecondary =
+        isDark ? DesignTokens.textSecondaryDark : DesignTokens.textSecondaryLight;
+    final border = isDark ? DesignTokens.borderDark : DesignTokens.borderLight;
+    final danger = isDark ? DesignTokens.dangerDark : DesignTokens.dangerLight;
+    final amber = isDark ? DesignTokens.amberDark : DesignTokens.amberLight;
+
+    final colorScheme = ColorScheme(
+      brightness: brightness,
+      primary: primary,
+      onPrimary: onPrimary,
+      secondary: primary,
+      onSecondary: onPrimary,
+      surface: card,
+      onSurface: text,
+      error: danger,
+      onError: DesignTokens.onPrimaryLight,
+    );
+
+    final borderRadius = BorderRadius.circular(DesignTokens.radius);
+    final outlineBorder = OutlineInputBorder(
+      borderRadius: borderRadius,
+      borderSide: BorderSide(color: border),
+    );
+
+    return ThemeData(
+      brightness: brightness,
+      colorScheme: colorScheme,
+      scaffoldBackgroundColor: background,
+      cardColor: card,
+      primaryColor: primary,
+      textTheme: TextTheme(
+        bodyMedium: TextStyle(color: text, fontSize: DesignTokens.fieldFontSize),
+        bodySmall: TextStyle(color: textSecondary, fontSize: 13),
+        titleMedium: TextStyle(color: text, fontSize: 16, fontWeight: FontWeight.w600),
+      ),
+      appBarTheme: AppBarTheme(
+        backgroundColor: background,
+        foregroundColor: text,
+        elevation: 0,
+        centerTitle: true,
+        titleTextStyle: TextStyle(color: text, fontSize: 16, fontWeight: FontWeight.w600),
+      ),
+      cardTheme: CardThemeData(
+        color: card,
+        elevation: 2,
+        shape: RoundedRectangleBorder(borderRadius: borderRadius),
+        margin: EdgeInsets.zero,
+      ),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: primary,
+          foregroundColor: onPrimary,
+          minimumSize: const Size.fromHeight(DesignTokens.buttonHeight),
+          shape: RoundedRectangleBorder(borderRadius: borderRadius),
+          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: primary,
+          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: card,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        border: outlineBorder,
+        enabledBorder: outlineBorder,
+        focusedBorder: outlineBorder.copyWith(
+          borderSide: BorderSide(color: primary, width: 1.5),
+        ),
+        errorBorder: outlineBorder.copyWith(borderSide: BorderSide(color: danger)),
+        focusedErrorBorder: outlineBorder.copyWith(
+          borderSide: BorderSide(color: danger, width: 1.5),
+        ),
+        hintStyle: TextStyle(color: textSecondary, fontSize: DesignTokens.fieldFontSize),
+        labelStyle: TextStyle(color: textSecondary, fontSize: DesignTokens.fieldFontSize),
+      ),
+      bottomNavigationBarTheme: BottomNavigationBarThemeData(
+        backgroundColor: card,
+        selectedItemColor: primary,
+        unselectedItemColor: textSecondary,
+        selectedLabelStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+        unselectedLabelStyle: const TextStyle(fontSize: 11),
+        type: BottomNavigationBarType.fixed,
+        elevation: 4,
+      ),
+      dividerColor: border,
+      iconTheme: IconThemeData(color: textSecondary),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: isDark ? DesignTokens.cardDark : DesignTokens.textLight,
+        contentTextStyle: TextStyle(
+          color: isDark ? DesignTokens.textDark : DesignTokens.onPrimaryLight,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: borderRadius),
+        behavior: SnackBarBehavior.floating,
+      ),
+      extensions: <ThemeExtension<dynamic>>[
+        _StatusColors(amber: amber, danger: danger, primary: primary),
+      ],
+    );
+  }
+}
+
+/// Status colors exposed through the theme (still token-driven).
+class _StatusColors extends ThemeExtension<_StatusColors> {
+  const _StatusColors({required this.amber, required this.danger, required this.primary});
+
+  final Color amber;
+  final Color danger;
+  final Color primary;
+
+  @override
+  _StatusColors copyWith({Color? amber, Color? danger, Color? primary}) {
+    return _StatusColors(
+      amber: amber ?? this.amber,
+      danger: danger ?? this.danger,
+      primary: primary ?? this.primary,
+    );
+  }
+
+  @override
+  _StatusColors lerp(ThemeExtension<_StatusColors>? other, double t) {
+    if (other is! _StatusColors) return this;
+    return _StatusColors(
+      amber: Color.lerp(amber, other.amber, t) ?? amber,
+      danger: Color.lerp(danger, other.danger, t) ?? danger,
+      primary: Color.lerp(primary, other.primary, t) ?? primary,
+    );
+  }
+}

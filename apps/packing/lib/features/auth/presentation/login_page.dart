@@ -1,0 +1,336 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/api/api_exceptions.dart';
+import '../../../core/api/tenant_api.dart';
+import '../../../core/auth/auth_repository.dart';
+import '../../../core/theme/design_tokens.dart';
+import '../../../shared/widgets/app_button.dart';
+import '../../../shared/widgets/app_text_field.dart';
+import 'post_login.dart';
+
+/// Which sign-in methods the tenant allows, from
+/// `GET /system-settings/branding` → `login_methods`.
+///
+/// The exact key shape is not pinned in the repo mirror, so parsing is
+/// defensive: `password` / `emailOtp` (or `email_otp`) / `default` (or
+/// `defaultMethod`). Phone is parsed but NEVER shown — the server
+/// forces `phoneOtp: false` until the SMS gateway is live.
+class LoginMethods {
+  const LoginMethods({
+    this.password = true,
+    this.emailOtp = true,
+    this.defaultMethod = 'password',
+  });
+
+  factory LoginMethods.fromJson(Map<String, dynamic> json) {
+    bool asBool(Object? value, bool fallback) {
+      if (value is bool) return value;
+      if (value is String) return value.toLowerCase() == 'true';
+      return fallback;
+    }
+
+    final defaultMethod = json['default'] as String? ?? json['defaultMethod'] as String?;
+    return LoginMethods(
+      password: asBool(json['password'], true),
+      emailOtp: asBool(json['emailOtp'] ?? json['email_otp'], true),
+      defaultMethod: defaultMethod == 'emailOtp' ? 'emailOtp' : 'password',
+    );
+  }
+
+  final bool password;
+  final bool emailOtp;
+
+  /// `'password'` or `'emailOtp'` — which method opens by default.
+  final String defaultMethod;
+}
+
+enum _LoginStep { email, password, forgot }
+
+/// Email-first login, mirroring the redesigned admin widget's behaviour:
+/// one step at a time, minimal text, compact floating card, logo + name
+/// inside the card, Terms/Privacy as footer text BELOW the card.
+///
+/// Only enabled methods show; the default method opens first. Phone OTP
+/// is never shown.
+class LoginPage extends StatefulWidget {
+  const LoginPage({
+    super.key,
+    required this.authRepository,
+    required this.tenantApi,
+    this.loginMethods = const LoginMethods(),
+  });
+
+  final AuthRepository authRepository;
+  final TenantApi tenantApi;
+  final LoginMethods loginMethods;
+
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> {
+  _LoginStep _step = _LoginStep.email;
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _newPasswordController = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    _newPasswordController.dispose();
+    super.dispose();
+  }
+
+  String get _email => _emailController.text.trim();
+
+  bool get _emailValid => _email.contains('@') && _email.length > 3;
+
+  Future<void> _continueFromEmail() async {
+    if (!_emailValid) {
+      setState(() => _error = 'Enter a valid email address.');
+      return;
+    }
+    setState(() => _error = null);
+    final methods = widget.loginMethods;
+    if (!methods.password && methods.emailOtp) {
+      await _sendCode();
+      return;
+    }
+    if (methods.defaultMethod == 'emailOtp' && methods.emailOtp) {
+      await _sendCode();
+      return;
+    }
+    setState(() => _step = _LoginStep.password);
+  }
+
+  Future<void> _sendCode() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.authRepository.sendEmailOtp(_email);
+      if (!mounted) return;
+      Navigator.of(
+        context,
+      ).pushNamed('/otp', arguments: {'email': _email, 'mode': 'sign-in'});
+    } on ApiException catch (e) {
+      setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _signInWithPassword() async {
+    if (_passwordController.text.isEmpty) {
+      setState(() => _error = 'Enter your password.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.authRepository.signInWithPassword(_email, _passwordController.text);
+      if (!mounted) return;
+      await handlePostLogin(context, widget.authRepository, widget.tenantApi);
+    } on ApiException catch (e) {
+      setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _sendResetCode() async {
+    if (_newPasswordController.text.length < 8) {
+      setState(() => _error = 'New password must be at least 8 characters.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.authRepository.requestPasswordReset(_email);
+      if (!mounted) return;
+      Navigator.of(context).pushNamed(
+        '/otp',
+        arguments: {
+          'email': _email,
+          'mode': 'reset',
+          'newPassword': _newPasswordController.text,
+        },
+      );
+    } on ApiException catch (e) {
+      setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final methods = widget.loginMethods;
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(DesignTokens.pagePadding),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 400),
+                  child: Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(DesignTokens.cardPadding),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _BrandHeader(),
+                          const SizedBox(height: 16),
+                          if (_step == _LoginStep.email) ...[
+                            AppTextField(
+                              controller: _emailController,
+                              labelText: 'Email',
+                              keyboardType: TextInputType.emailAddress,
+                              textInputAction: TextInputAction.done,
+                              autofocus: true,
+                              onSubmitted: (_) => _continueFromEmail(),
+                            ),
+                            const SizedBox(height: 12),
+                            AppButton(
+                              label: 'Continue',
+                              loading: _busy,
+                              onPressed: _continueFromEmail,
+                            ),
+                          ] else if (_step == _LoginStep.password) ...[
+                            AppTextField(
+                              controller: _emailController,
+                              labelText: 'Email',
+                              enabled: false,
+                            ),
+                            const SizedBox(height: 12),
+                            AppTextField(
+                              controller: _passwordController,
+                              labelText: 'Password',
+                              obscureText: true,
+                              textInputAction: TextInputAction.done,
+                              autofocus: true,
+                              onSubmitted: (_) => _signInWithPassword(),
+                            ),
+                            const SizedBox(height: 12),
+                            AppButton(
+                              label: 'Sign in',
+                              loading: _busy,
+                              onPressed: _signInWithPassword,
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              alignment: WrapAlignment.spaceBetween,
+                              children: [
+                                if (methods.emailOtp)
+                                  TextButton(
+                                    onPressed: _busy ? null : _sendCode,
+                                    child: const Text('Use email code instead'),
+                                  ),
+                                TextButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => setState(() => _step = _LoginStep.forgot),
+                                  child: const Text('Forgot password?'),
+                                ),
+                              ],
+                            ),
+                          ] else ...[
+                            AppTextField(
+                              controller: _emailController,
+                              labelText: 'Email',
+                              enabled: false,
+                            ),
+                            const SizedBox(height: 12),
+                            AppTextField(
+                              controller: _newPasswordController,
+                              labelText: 'New password',
+                              obscureText: true,
+                              textInputAction: TextInputAction.done,
+                              autofocus: true,
+                              onSubmitted: (_) => _sendResetCode(),
+                            ),
+                            const SizedBox(height: 12),
+                            AppButton(
+                              label: 'Send code',
+                              loading: _busy,
+                              onPressed: _sendResetCode,
+                            ),
+                            const SizedBox(height: 8),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton(
+                                onPressed: _busy
+                                    ? null
+                                    : () => setState(() => _step = _LoginStep.password),
+                                child: const Text('Back to sign in'),
+                              ),
+                            ),
+                          ],
+                          if (_error != null) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              _error!,
+                              style: TextStyle(color: theme.colorScheme.error, fontSize: 13),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'By continuing you agree to our Terms of Service and Privacy Policy.',
+                  style: theme.textTheme.bodySmall,
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Logo + name INSIDE the card area (never above it).
+class _BrandHeader extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: theme.colorScheme.primary,
+            borderRadius: BorderRadius.circular(DesignTokens.radius),
+          ),
+          child: Icon(Icons.eco, color: theme.colorScheme.onPrimary, size: 22),
+        ),
+        const SizedBox(width: 10),
+        Text(
+          'EcoMate Packing',
+          style: theme.textTheme.titleMedium?.copyWith(fontSize: 18),
+        ),
+      ],
+    );
+  }
+}

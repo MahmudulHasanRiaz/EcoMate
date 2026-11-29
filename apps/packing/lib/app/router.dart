@@ -1,0 +1,163 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../core/api/tenant_api.dart';
+import '../core/auth/auth_repository.dart';
+import '../features/auth/presentation/login_page.dart';
+import '../features/auth/presentation/org_picker_page.dart';
+import '../features/auth/presentation/otp_page.dart';
+import 'app_shell.dart';
+import 'module_registry.dart';
+
+/// Named routes + guards.
+///
+/// Guards: `/packing/*` requires an authenticated session AND an
+/// active org — otherwise redirect to `/login`, or to `/orgs` when
+/// signed in but no org is active yet.
+class AppRouter {
+  AppRouter({required this.authRepository, required this.tenantApi});
+
+  final AuthRepository authRepository;
+  final TenantApi tenantApi;
+
+  Route<dynamic>? onGenerateRoute(RouteSettings settings) {
+    final name = settings.name ?? '/';
+    final path = Uri.parse(name).path;
+    final args = settings.arguments is Map<String, dynamic>
+        ? settings.arguments as Map<String, dynamic>
+        : const <String, dynamic>{};
+
+    switch (path) {
+      case '/':
+      case '/login':
+        return MaterialPageRoute(
+          builder: (_) => LoginPage(authRepository: authRepository, tenantApi: tenantApi),
+          settings: settings,
+        );
+      case '/otp':
+        return MaterialPageRoute(
+          builder: (_) => OtpPage(
+            email: args['email'] as String? ?? '',
+            mode: args['mode'] as String? ?? 'sign-in',
+            newPassword: args['newPassword'] as String?,
+            authRepository: authRepository,
+            tenantApi: tenantApi,
+          ),
+          settings: settings,
+        );
+      case '/orgs':
+        return MaterialPageRoute(
+          builder: (_) => OrgPickerPage(
+            authRepository: authRepository,
+            tenantApi: tenantApi,
+            isSwitching: args['switching'] == true,
+          ),
+          settings: settings,
+        );
+      case '/packing':
+        return _guarded(
+          AppShell(modules: modulesForRoles(authRepository.currentRoles)),
+          settings,
+        );
+      default:
+        if (path.startsWith('/packing/')) {
+          // Feature-slice routes (order detail, help, printers) — the
+          // packing feature slice owns the real pages; until they are
+          // wired in, guarded placeholders keep the routes valid.
+          final title = _titleForPackingSubroute(path);
+          return _guarded(ModulePlaceholderPage(title: title), settings);
+        }
+        return MaterialPageRoute(
+          builder: (_) => LoginPage(authRepository: authRepository, tenantApi: tenantApi),
+          settings: settings,
+        );
+    }
+  }
+
+  static String _titleForPackingSubroute(String path) {
+    if (path == '/packing/help') return 'Help';
+    if (path == '/packing/printers') return 'Printers';
+    if (path.startsWith('/packing/order/')) return 'Order';
+    return 'Packing';
+  }
+
+  Route<dynamic> _guarded(Widget child, RouteSettings settings) {
+    return MaterialPageRoute(
+      builder: (_) => _RouteGuard(authRepository: authRepository, child: child),
+      settings: settings,
+    );
+  }
+}
+
+/// Redirects to `/login` (no session) or `/orgs` (no active org), and
+/// keeps watching: a 401 anywhere drops the state to unauthenticated,
+/// which bounces the user back to login.
+class _RouteGuard extends StatefulWidget {
+  const _RouteGuard({required this.authRepository, required this.child});
+
+  final AuthRepository authRepository;
+  final Widget child;
+
+  @override
+  State<_RouteGuard> createState() => _RouteGuardState();
+}
+
+class _RouteGuardState extends State<_RouteGuard> {
+  StreamSubscription<AuthState>? _subscription;
+  bool _checked = false;
+  bool _allowed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _subscription = widget.authRepository.authState.listen((state) {
+      if (state == AuthState.unauthenticated && mounted) {
+        Navigator.of(context).pushReplacementNamed('/login');
+      }
+    });
+    _check();
+  }
+
+  Future<void> _check() async {
+    final repo = widget.authRepository;
+    if (repo.currentState == AuthState.unauthenticated) {
+      _redirect('/login');
+      return;
+    }
+    if (repo.currentState == AuthState.needsOrg ||
+        await repo.activeOrg == null) {
+      _redirect('/orgs');
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _allowed = true;
+        _checked = true;
+      });
+    }
+  }
+
+  void _redirect(String route) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        Navigator.of(context).pushReplacementNamed(route);
+      }
+    });
+    _checked = true;
+  }
+
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_checked || !_allowed) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    return widget.child;
+  }
+}

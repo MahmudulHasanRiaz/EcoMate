@@ -1,0 +1,105 @@
+import '../../app/app_config.dart';
+import 'api_client.dart';
+
+/// Better Auth 1.7.28 calls (ARCHITECTURE.md §4.1).
+///
+/// Base: `<auth-host>/api/better-auth`. The Flutter app calls the auth
+/// host directly (no same-origin proxy exists on mobile).
+///
+/// Phone OTP is deliberately NOT implemented: the server forces
+/// `phoneOtp: false` until the SMS gateway is live.
+class AuthApi {
+  AuthApi(this._client, {String? authHost})
+    : _authBase = Uri.parse(authHost ?? AppConfig.authHost).resolve('api/better-auth/');
+
+  final ApiClient _client;
+  final Uri _authBase;
+
+  /// `POST /sign-in/email {email, password}`.
+  /// The response headers carry the session cookie (see
+  /// [extractSessionCookie]); the caller must persist it.
+  Future<ApiResponse> signInEmail(String email, String password) {
+    return _post('sign-in/email', {'email': email, 'password': password});
+  }
+
+  /// `POST /email-otp/send-verification-otp {email, type: 'sign-in'}`.
+  Future<ApiResponse> sendEmailOtp(String email) {
+    return _post('email-otp/send-verification-otp', {
+      'email': email,
+      'type': 'sign-in',
+    });
+  }
+
+  /// `POST /sign-in/email-otp {email, otp}`.
+  Future<ApiResponse> signInEmailOtp(String email, String otp) {
+    return _post('sign-in/email-otp', {'email': email, 'otp': otp});
+  }
+
+  /// `POST /email-otp/request-password-reset {email}`.
+  Future<ApiResponse> requestPasswordReset(String email) {
+    return _post('email-otp/request-password-reset', {'email': email});
+  }
+
+  /// `POST /email-otp/reset-password {email, otp, password}`.
+  Future<ApiResponse> resetPassword(String email, String otp, String newPassword) {
+    return _post('email-otp/reset-password', {
+      'email': email,
+      'otp': otp,
+      'password': newPassword,
+    });
+  }
+
+  /// `GET /get-session?disableCookieCache=true`.
+  Future<ApiResponse> getSession() {
+    return _client.requestRaw(
+      method: 'GET',
+      uri: _authBase.resolve('get-session?disableCookieCache=true'),
+    );
+  }
+
+  /// `POST /sign-out`.
+  Future<ApiResponse> signOut() {
+    return _post('sign-out', <String, dynamic>{});
+  }
+
+  /// `GET /organization/list` — the tenants this user belongs to.
+  /// The body is a top-level JSON list; use [ApiResponse.body], not
+  /// [ApiResponse.bodyAsMap].
+  Future<ApiResponse> listOrganizations() {
+    return _client.requestRaw(method: 'GET', uri: _authBase.resolve('organization/list'));
+  }
+
+  /// `POST /organization/set-active {organizationId}`.
+  Future<ApiResponse> setActiveOrganization(String organizationId) {
+    return _post('organization/set-active', {'organizationId': organizationId});
+  }
+
+  Future<ApiResponse> _post(String path, Map<String, dynamic> body) {
+    return _client.requestRaw(method: 'POST', uri: _authBase.resolve(path), body: body);
+  }
+
+  /// Reads the Better Auth session token out of a `Set-Cookie` header.
+  ///
+  /// Accepts both `better-auth.session_token` and the secure-prefixed
+  /// `__Secure-better-auth.session_token`. Returns the raw value, or
+  /// `null` when no session cookie is present. The regex anchors on the
+  /// cookie name, so commas inside `Expires=...` dates cannot confuse it.
+  static String? extractSessionCookie(Map<String, String> headers) {
+    String? raw;
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == 'set-cookie') {
+        raw = entry.value;
+        break;
+      }
+    }
+    if (raw == null || raw.isEmpty) return null;
+    final secure = RegExp(
+      r'(?:^|,)\s*__Secure-better-auth\.session_token=([^;]+)',
+    ).firstMatch(raw);
+    if (secure != null) return secure.group(1);
+    final plain = RegExp(
+      r'(?:^|,)\s*better-auth\.session_token=([^;]+)',
+    ).firstMatch(raw);
+    return plain?.group(1);
+  }
+}
