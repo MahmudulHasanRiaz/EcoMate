@@ -99,7 +99,7 @@ describe('SignUp page (login round 3 redesign)', () => {
     await expect
       .element(screen.getByRole('heading', { name: 'Features Test Store' }))
       .toBeInTheDocument()
-    expect(screen.container.querySelector('svg#admin-logo')).not.toBeNull()
+    expect(screen.container.querySelector('svg#ecomate-logo')).not.toBeNull()
 
     // One short title, no description paragraph.
     await expect

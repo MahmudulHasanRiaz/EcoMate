@@ -41,8 +41,8 @@ export interface BrandColors {
 }
 
 export const DEFAULT_BRAND_COLORS: BrandColors = {
-  primary: '#0089CD',
-  primaryDark: '#006da3',
+  primary: '#0078B5',
+  primaryDark: '#005A87',
   accent: '#E77250',
   text: '#0a0a0a',
   background: '#FFFFFF',

@@ -14,8 +14,8 @@
  * 150ms single ease, active scale 0.98 (kept from the Button base).
  */
 .auth-widget {
-  --auth-brand: #0089cd;
-  --auth-brand-dark: #006da3;
+  --auth-brand: #0078b5;
+  --auth-brand-dark: #005a87;
   --auth-accent: #e77250;
   --auth-border: #e5e7eb;
   --auth-danger: #ef4444;
@@ -37,13 +37,22 @@
   border-radius: 3px;
 }
 
-/* ---- Brand primary button (scoped; the global Button stays #4f6bf2) ---- */
+/* ---- Brand primary button (scoped; the global Button stays #4f6bf2) ----
+   Login round 4 (Boss: "mora mora lage... contrastless baje vibe"):
+   the flat mid-blue read as washed-out, so the button gets depth —
+   a soft brand shadow so it stands off the card — and a deeper hover.
+   The default brand itself is deeper too (#0078B5, white text 4.8:1,
+   up from #0089CD at 3.9:1); tenants with their own brand colour
+   keep it, the chrome fixes below carry the contrast for them. ---- */
 .auth-widget .auth-btn-primary {
   background-color: var(--auth-brand);
   color: #fff;
+  box-shadow:
+    0 1px 2px rgb(15 22 48 / 0.18),
+    0 6px 16px -6px color-mix(in srgb, var(--auth-brand) 55%, transparent);
 }
 .auth-widget .auth-btn-primary:hover {
-  background-color: color-mix(in srgb, var(--auth-brand) 88%, #000);
+  background-color: color-mix(in srgb, var(--auth-brand) 82%, #000);
 }
 .auth-widget .auth-btn-primary:focus-visible {
   outline-color: var(--auth-brand);
@@ -128,16 +137,46 @@
    white card on a deeper grey-blue page; dark: raised card on a
    near-black page. Border + layered soft shadow do the floating —
    the dark theme's --shadow-card is `none`, so the shadow is set
-   here explicitly per theme. ---- */
+   here explicitly per theme.
+   Login round 4 (Boss: the background needed "1ta simple kaj" — one
+   simple, beautiful background; and the colours felt "mora mora"):
+   ONE restrained treatment, CSS only — a soft radial brand wash
+   (top glow + faint bottom glow) over a slightly deeper page base,
+   so the page is tinted with the tenant brand colour instead of flat
+   pale grey, and the card floats on it. No grid, no image, no
+   decorative icons, no clutter — the card stays the only thing on
+   the page. ---- */
 .auth-widget {
-  background-color: #e9edf5;
+  background-color: #dfe6f2;
+  background-image:
+    radial-gradient(
+      640px 320px at 50% -60px,
+      color-mix(in srgb, var(--auth-brand) 18%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      520px 280px at 50% 112%,
+      color-mix(in srgb, var(--auth-brand) 12%, transparent),
+      transparent 70%
+    );
 }
 .dark .auth-widget {
   background-color: #04060f;
+  background-image:
+    radial-gradient(
+      640px 320px at 50% -60px,
+      color-mix(in srgb, var(--auth-brand) 24%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      520px 280px at 50% 112%,
+      color-mix(in srgb, var(--auth-brand) 13%, transparent),
+      transparent 70%
+    );
 }
 .auth-widget [data-slot='card'] {
   border-radius: 3px;
-  border-color: #d3d9e6;
+  border-color: #c2cede;
   box-shadow:
     0 1px 2px rgb(15 22 48 / 0.06),
     0 8px 24px -8px rgb(15 22 48 / 0.14),
@@ -151,7 +190,21 @@
     0 24px 48px -16px rgb(0 0 0 / 0.5);
 }
 
-/* ---- Submit-error shake: 300ms, one 4px shake, submit errors only ---- */
+/* ---- Contrast inside the widget (login round 4 — "mora mora"):
+   the theme's muted grey (#5b6482 light) reads washed-out against
+   the pale page and inside the card, so muted text (footer, strips,
+   "or" divider, placeholders) is a step darker, and field / social /
+   OTP borders are a step stronger so the controls stop looking
+   faded. Light mode ONLY — dark mode muted (#8c96b8) already reads
+   fine on the dark card and its borders are already dark. ---- */
+html:not(.dark) .auth-widget .text-muted-foreground {
+  color: #4b5563;
+}
+html:not(.dark) .auth-widget .auth-field,
+html:not(.dark) .auth-widget .auth-social,
+html:not(.dark) .auth-widget [data-slot='input-otp-slot'] {
+  border-color: #cbd5e1;
+}
 @keyframes auth-shake {
   0%, 100% { transform: translateX(0); }
   20% { transform: translateX(-4px); }

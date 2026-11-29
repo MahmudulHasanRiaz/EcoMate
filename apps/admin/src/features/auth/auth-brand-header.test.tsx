@@ -52,10 +52,10 @@ describe('AuthBrandHeader (in-card, storefront display mode)', () => {
     await expect
       .element(screen.getByRole('heading', { name: 'Features Test Store' }))
       .toBeInTheDocument()
-    // The EcoMate logo (the admin Logo mark) renders above the name —
+    // The EcoMate logo (the EcoMate leaf mark) renders above the name —
     // never the bare name alone when the tenant set up no logo.
     expect(
-      screen.container.querySelector('svg#admin-logo'),
+      screen.container.querySelector('svg#ecomate-logo'),
     ).not.toBeNull()
     // Login round 2 (Boss): the "Admin Dashboard" tagline line under
     // the name is gone — the name alone is the header, in every mode.
@@ -71,7 +71,7 @@ describe('AuthBrandHeader (in-card, storefront display mode)', () => {
     const screen = await render(<AuthBrandHeader />)
 
     expect(
-      screen.container.querySelector('svg#admin-logo'),
+      screen.container.querySelector('svg#ecomate-logo'),
     ).not.toBeNull()
     const headings = await screen.getByRole('heading').all()
     expect(headings.length).toBe(0)

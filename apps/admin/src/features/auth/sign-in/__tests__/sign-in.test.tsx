@@ -19,7 +19,9 @@ vi.mock('../components/user-auth-form', () => ({
   UserAuthForm: () => <div data-testid='user-auth-form' />,
 }))
 
-vi.mock('@/assets/logo', () => ({ Logo: () => <span>Logo</span> }))
+vi.mock('@/assets/ecomate-logo', () => ({
+  EcoMateLogo: () => <span>EcoMateLogo</span>,
+}))
 
 // AuthLayout fetches the public tenant branding; the fetch itself is
 // not under test here — the header falls back to the generic mark.

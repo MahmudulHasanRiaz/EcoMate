@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Logo } from '@/assets/logo'
+import { EcoMateLogo } from '@/assets/ecomate-logo'
 import { mediaUrl } from '@/lib/utils'
 import type { BrandMark } from './branding'
 
@@ -15,9 +15,12 @@ import type { BrandMark } from './branding'
  * - 'ecomate' (login round 3 fallback — the tenant set up NO logo):
  *   the EcoMate logo above the name, stacked and centred — never the
  *   bare name alone. In 'logo' mode the name is empty, so this is the
- *   EcoMate logo alone. The mark is the same `Logo` the generic
- *   fallback uses, but at logo size (`size-10`, no bordered tile):
- *   here it IS the logo, not an icon chip.
+ *   EcoMate logo alone. The mark is the REAL EcoMate leaf
+ *   (`EcoMateLogo`, from the storefront's ecomate.svg) at logo size
+ *   (`size-10`, no bordered tile), in the auth brand colour: here it
+ *   IS the logo, not an icon chip. (Login round 4: the shadcn
+ *   `Command` icon used to stand in for EcoMate here — Boss caught
+ *   it live. It is gone; nothing on the auth pages uses it anymore.)
  *
  * There is no initials tile: the storefront never renders one. A
  * plain <img> (not SafeImage) is deliberate here: SafeImage degrades
@@ -62,7 +65,10 @@ export function TenantBrandMark({ mark }: { mark: BrandMark }) {
   if (mark.kind === 'ecomate') {
     return (
       <span className='flex flex-col items-center gap-1.5'>
-        <Logo className='size-10' aria-label='EcoMate' />
+        <EcoMateLogo
+          className='size-10 text-[var(--auth-brand)]'
+          aria-label='EcoMate'
+        />
         {mark.name ? (
           <h1 className='text-base font-medium tracking-tight'>{mark.name}</h1>
         ) : null}
@@ -72,7 +78,7 @@ export function TenantBrandMark({ mark }: { mark: BrandMark }) {
 
   return (
     <span className='flex size-10 items-center justify-center rounded-[3px] border bg-background'>
-      <Logo className='size-5' />
+      <EcoMateLogo className='size-5 text-[var(--auth-brand)]' />
     </span>
   )
 }

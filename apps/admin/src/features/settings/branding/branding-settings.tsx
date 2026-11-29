@@ -41,8 +41,8 @@ export function BrandingSettings() {
       setStorefrontOgImage(settings.storefront_og_image || '')
       setStoreLogo(settings.store_logo || '')
       setBrandColors({
-        brand_primary: settings.brand_primary || '#0089CD',
-        brand_primary_dark: settings.brand_primary_dark || '#006da3',
+        brand_primary: settings.brand_primary || '#0078B5',
+        brand_primary_dark: settings.brand_primary_dark || '#005A87',
         brand_accent: settings.brand_accent || '#E77250',
         brand_text: settings.brand_text || '#0a0a0a',
         brand_bg: settings.brand_bg || '#FFFFFF',
@@ -261,8 +261,8 @@ export function BrandingSettings() {
         <CardContent>
           <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'>
             {[
-              { key: 'brand_primary', label: 'Primary', default: '#0089CD' },
-              { key: 'brand_primary_dark', label: 'Primary Dark', default: '#006da3' },
+              { key: 'brand_primary', label: 'Primary', default: '#0078B5' },
+              { key: 'brand_primary_dark', label: 'Primary Dark', default: '#005A87' },
               { key: 'brand_accent', label: 'Accent', default: '#E77250' },
               { key: 'brand_text', label: 'Text', default: '#0a0a0a' },
               { key: 'brand_bg', label: 'Background', default: '#FFFFFF' },
