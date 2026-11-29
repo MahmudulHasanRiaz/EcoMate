@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import 'app/app.dart';
 import 'app/app_config.dart';
+import 'app/error_handling.dart';
 import 'app/router.dart';
 import 'core/api/api_client.dart';
 import 'core/api/auth_api.dart';
@@ -19,6 +20,9 @@ import 'core/utils/logger.dart';
 /// Entry point: wires config + DI, then runs [App]. Nothing else lives
 /// here.
 Future<void> main() async {
+  // First, so a startup failure shows a readable error screen instead
+  // of a blank grey screen.
+  installGlobalErrorHandling();
   WidgetsFlutterBinding.ensureInitialized();
   Logger.info('Packing', 'EcoMate Packing starting (env: ${AppConfig.appEnv})');
 

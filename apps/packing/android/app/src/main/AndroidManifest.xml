@@ -1,4 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Required for all API calls (auth, tenant lookup, packing). Without
+         this the app renders but every network request fails. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="ecomate_packing"
         android:name="${applicationName}"

@@ -304,7 +304,17 @@ apps/packing/
   lib/
     main.dart                  # wires AppConfig, DI, AppShell; nothing else
     app/
-      app.dart                 # MaterialApp, theme mode, router root
+      app.dart                 # MaterialApp, theme mode, router root — exactly ONE
+                               # MaterialApp for the app lifetime; the session-
+                               # restore gate lives INSIDE it as the `home`
+                               # widget (see §5.6). Never build two MaterialApps:
+                               # swapping them reuses WidgetsApp state and the
+                               # first app's initial route throws `widget.home!`
+                               # on a null home — a solid grey screen in release
+                               # (first APK, 2026-11-30). `error_handling.dart`
+                               # installs the global error handler + readable
+                               # error screen so a future build failure is visible
+                               # instead of grey.
       app_config.dart          # --dart-define env (staging/prod), hosts
       module_registry.dart     # AppModule descriptors (see §5.1)
       app_shell.dart           # role/module-aware shell: bottom nav from registry
@@ -428,6 +438,10 @@ class AppModuleDescriptor {
   rule (Pack disabled until all verified) and the hold sheet.
 - Fakes, never real HTTP/Bluetooth in tests. Golden tests are out of
   scope for v1.
+- Startup is covered by `test/widget/app_startup_test.dart`, which pumps
+  the REAL `App` widget (real theme, real router, real `AuthRepository`).
+  The earlier suite only pumped individual pages with `home:`, so it
+  never exercised the startup path — and the blank-screen bug shipped.
 
 ### 5.4 Dependencies (pinned majors; exact versions resolved at scaffold)
 
@@ -463,6 +477,27 @@ help page (`help_page.dart`) states plainly, in Bangla + English:
 - If a printer will not connect, the help page lists the supported types
   and the retry/reprint path. No silent failure: a failed print always
   surfaces with a reprint action.
+
+### 5.6 Startup — one MaterialApp, visible failures (2026-11-30 fix)
+
+- Exactly ONE `MaterialApp` for the app lifetime (`app.dart`). The
+  session-restore gate (`_StartupGate`) is the `home` widget and
+  replaces itself with `/login`, `/orgs` or `/packing` once restore
+  completes. The first APK built two MaterialApps (loading, then real);
+  Flutter reused the WidgetsApp state across the swap and the first
+  app's initial route threw `widget.home!` on a null home — a solid
+  grey screen in release mode, proven by a widget test that pumps the
+  real `App` (`test/widget/app_startup_test.dart`).
+- Session restore times out after 10s (`App.restoreTimeout`) and any
+  restore error falls through to the login page — never a permanent
+  spinner.
+- `main()` installs the global error handler first
+  (`error_handling.dart`): `ErrorWidget.builder` shows the error
+  message on screen instead of the grey box, and
+  `FlutterError.onError` / `PlatformDispatcher.onError` keep reporting.
+- `AndroidManifest.xml` must declare `android.permission.INTERNET` —
+  it was missing, so every API call would have failed even after the
+  login screen rendered.
 
 ---
 
