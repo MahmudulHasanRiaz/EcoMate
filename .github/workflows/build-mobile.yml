@@ -12,11 +12,12 @@ on:
           - storefront
           - admin
           - pos
+          - packing
           - all
       platform:
         description: 'Target platform'
         required: true
-        default: 'android'
+        default: 'both'
         type: choice
         options:
           - android
@@ -25,7 +26,7 @@ on:
 
 jobs:
   build-android:
-    if: ${{ inputs.platform == 'android' || inputs.platform == 'both' }}
+    if: ${{ (inputs.platform == 'android' || inputs.platform == 'both') && inputs.app != 'packing' }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -64,7 +65,7 @@ jobs:
           path: mobile-builds/${{ matrix.app }}/android/latest.apk
 
   build-ios:
-    if: ${{ inputs.platform == 'ios' || inputs.platform == 'both' }}
+    if: ${{ (inputs.platform == 'ios' || inputs.platform == 'both') && inputs.app != 'packing' }}
     runs-on: macos-latest
     strategy:
       matrix:
@@ -108,3 +109,55 @@ jobs:
         with:
           name: ${{ matrix.app }}-ios-ipa
           path: mobile-builds/${{ matrix.app }}/ios/latest.ipa
+
+  # Flutter packing app (apps/packing) — Android + iOS together in one dispatch.
+  # Runs when app is 'packing' (or 'all'); the Capacitor jobs above skip packing.
+  # NOTE: the build still needs the 37 binary template files (launcher icons,
+  # gradle-wrapper.jar) in apps/packing — they cannot go through the snapshot
+  # push flow and must be added from a real git checkout or the GitHub web UI.
+  build-flutter-android:
+    if: ${{ (inputs.app == 'packing' || inputs.app == 'all') && (inputs.platform == 'android' || inputs.platform == 'both') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.x'
+          channel: 'stable'
+      - name: Install dependencies
+        working-directory: apps/packing
+        run: flutter pub get
+      - name: Build Android APK
+        working-directory: apps/packing
+        run: flutter build apk --release
+      - name: Copy APK to output
+        run: |
+          mkdir -p mobile-builds/packing/android
+          cp apps/packing/build/app/outputs/flutter-apk/app-release.apk \
+             mobile-builds/packing/android/latest.apk
+      - uses: actions/upload-artifact@v5
+        with:
+          name: packing-android-apk
+          path: mobile-builds/packing/android/latest.apk
+
+  build-flutter-ios:
+    if: ${{ (inputs.app == 'packing' || inputs.app == 'all') && (inputs.platform == 'ios' || inputs.platform == 'both') }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.x'
+          channel: 'stable'
+      - name: Install dependencies
+        working-directory: apps/packing
+        run: flutter pub get
+      - name: Build iOS app (no codesign)
+        working-directory: apps/packing
+        run: flutter build ios --release --no-codesign
+      - uses: actions/upload-artifact@v5
+        with:
+          name: packing-ios-app
+          path: apps/packing/build/ios/iphoneos/Runner.app
