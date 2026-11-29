@@ -12,6 +12,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { orderRecipientPhone } from '../orders/order-recipient';
 import { startOfDhakaDay } from '../common/utils/dhaka-time';
+import { isOrderReference } from './packing-scan';
+import type { VerificationMode } from './dto/packing.dto';
 
 export const PACKING_QUEUE_PAGE_SIZE = 100;
 
@@ -384,7 +386,172 @@ export class PackingService {
       create: { orderId, packerId, expiresAt },
     });
 
+    // Best-effort audit: a failed event write must never break the lock.
+    await this.recordEventBestEffort({
+      orderId,
+      packerId,
+      type: 'OPENED',
+    });
+
     return lock;
+  }
+
+  /**
+   * Best-effort PackingEvent write (OPENED / LOCK_RELEASED). These events
+   * are audit only — the lock operation they annotate must succeed even
+   * when the event table is unavailable, mirroring pruneExpiredLocks.
+   */
+  private async recordEventBestEffort(data: {
+    orderId: string;
+    packerId: string;
+    type: 'OPENED' | 'LOCK_RELEASED';
+  }) {
+    try {
+      await this.prisma.packingEvent.create({ data });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to record packing ${data.type} event for order ${data.orderId}: ${err}`,
+      );
+    }
+  }
+
+  /**
+   * Server-side scan state for one order: per-item verified quantities
+   * counted from SCAN_VERIFIED events, and whether every line is fully
+   * verified. `hasEvents` distinguishes "the app scanned nothing yet"
+   * from "the app scanned and verified everything" — markDone only
+   * enforces when events exist, so the admin legacy flow (client-side
+   * verification, never calls /scan) proceeds exactly as today.
+   */
+  private async getScanVerification(orderId: string) {
+    const [order, events] = await Promise.all([
+      this.prisma.order.findFirst({
+        where: { id: orderId },
+        select: { items: { select: { id: true, quantity: true } } },
+      }),
+      this.prisma.packingEvent.findMany({
+        where: { orderId, type: 'SCAN_VERIFIED' },
+        select: { itemId: true },
+      }),
+    ]);
+    const verifiedByItem = new Map<string, number>();
+    for (const e of events ?? []) {
+      if (!e.itemId) continue;
+      verifiedByItem.set(e.itemId, (verifiedByItem.get(e.itemId) ?? 0) + 1);
+    }
+    const items = order?.items ?? [];
+    const allVerified =
+      items.length > 0 &&
+      items.every(
+        (i) => (verifiedByItem.get(i.id) ?? 0) >= i.quantity,
+      );
+    return { hasEvents: (events ?? []).length > 0, allVerified, verifiedByItem };
+  }
+
+  /**
+   * Server-side scan verify (mirrors the admin's client-side
+   * `handleProductScan`, but enforced here). The order must be open under
+   * the caller's own lock and still Confirmed/Packing Hold, else the same
+   * 400/409 strings as the other packing actions.
+   *
+   * Order references (ORD-/RTN- ids, storefront order URLs) are ignored
+   * silently — a camera leak from the order step, never a wrong-SKU
+   * error. A non-matching product code is a 200 `{ matched: false }`,
+   * not an error; only successful verifications write SCAN_VERIFIED
+   * events (mismatches are not recorded).
+   */
+  async scanOrder(orderId: string, packerId: string, code: string) {
+    const lock = await this.prisma.packingLock.findFirst({
+      where: { orderId },
+    });
+    if (!lock) throw new BadRequestException('Order is not opened for packing');
+    if (lock.packerId !== packerId)
+      throw new ConflictException('Order is locked by another packer');
+
+    const order = await this.prisma.order.findFirst({
+      where: { id: orderId, trashedAt: null },
+      include: {
+        status: { select: { name: true } },
+        items: {
+          include: {
+            product: { select: { name: true } },
+            variant: {
+              select: {
+                sku: true,
+                product: { select: { name: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    if (
+      order.status.name !== 'Confirmed' &&
+      order.status.name !== 'Packing Hold'
+    ) {
+      throw new BadRequestException(
+        'Order is not in Confirmed or Packing Hold status',
+      );
+    }
+
+    const trimmed = (code ?? '').trim();
+    // Leak guard: an order reference reaching the item step is ignored
+    // silently (see packing-scan.ts) — never a wrong-SKU error.
+    if (!trimmed || isOrderReference(trimmed)) {
+      return { matched: false, code };
+    }
+
+    // There is no barcode column anywhere in the schema — the variant SKU
+    // is the only matchable code. Case-insensitive, like the admin.
+    const normalized = trimmed.toLowerCase();
+    const item = (order.items ?? []).find(
+      (i: any) => i.variant?.sku?.toLowerCase() === normalized,
+    );
+    if (!item) {
+      return { matched: false, code };
+    }
+
+    const productName =
+      item.product?.name ??
+      item.variant?.product?.name ??
+      ((item as any).isManual ? (item as any).manualName : null) ??
+      'Unknown';
+    const requiredQty = item.quantity;
+    const { verifiedByItem } = await this.getScanVerification(orderId);
+    const verifiedQty = verifiedByItem.get(item.id) ?? 0;
+    if (verifiedQty >= requiredQty) {
+      return {
+        matched: true,
+        alreadyComplete: true,
+        itemId: item.id,
+        verifiedQty,
+        requiredQty,
+      };
+    }
+
+    await this.prisma.packingEvent.create({
+      data: {
+        orderId,
+        packerId,
+        type: 'SCAN_VERIFIED',
+        itemId: item.id,
+        sku: code,
+      },
+    });
+    const nextVerified = verifiedQty + 1;
+    verifiedByItem.set(item.id, nextVerified);
+    const allVerified = (order.items ?? []).every(
+      (i: any) => (verifiedByItem.get(i.id) ?? 0) >= i.quantity,
+    );
+    return {
+      matched: true,
+      itemId: item.id,
+      productName,
+      verifiedQty: nextVerified,
+      requiredQty,
+      allVerified,
+    };
   }
 
   /**
@@ -452,7 +619,11 @@ export class PackingService {
     return row.statusId;
   }
 
-  async markDone(orderId: string, packerId: string, verificationMode: string) {
+  async markDone(
+    orderId: string,
+    packerId: string,
+    verificationMode: VerificationMode,
+  ) {
     const lock = await this.prisma.packingLock.findFirst({
       where: { orderId },
     });
@@ -479,6 +650,16 @@ export class PackingService {
     // Fail fast (and with a useful message) before opening a transaction.
     await this.assertStillPackable(orderId, allowedStatusIds);
 
+    // Server-side scan enforcement: if ANY SCAN_VERIFIED events exist for
+    // this order, the app has been verifying server-side and the pack is
+    // only allowed once every line is fully verified. If NO scan events
+    // exist (the admin legacy flow, which verifies client-side and never
+    // calls /scan), the call proceeds exactly as today.
+    const scan = await this.getScanVerification(orderId);
+    if (scan.hasEvents && !scan.allVerified) {
+      throw new BadRequestException('Not all items scanned');
+    }
+
     // The status change and the lock release must be one unit of work: a crash
     // between them used to leave an already-Packed order holding a lock that
     // blocked every other packer for 30 minutes.
@@ -492,6 +673,14 @@ export class PackingService {
         packerName,
         tx,
       );
+      await tx.packingEvent.create({
+        data: {
+          orderId,
+          packerId,
+          type: 'PACKED',
+          verificationMode,
+        },
+      });
       await tx.packingLock.deleteMany({ where: { orderId } });
     });
 
@@ -546,6 +735,18 @@ export class PackingService {
         packerName,
         tx,
       );
+      // The holder is now a fact, not an inference: getHistory's "My Hold"
+      // rule reads the latest HELD event (markHold never sets assignedToId
+      // and must not start — assignment is a separate feature).
+      await tx.packingEvent.create({
+        data: {
+          orderId,
+          packerId,
+          type: 'HELD',
+          reason,
+          notes,
+        },
+      });
       if (notes) {
         await tx.order.update({
           where: { id: orderId },
@@ -567,6 +768,12 @@ export class PackingService {
       throw new ConflictException('Cannot release lock held by another packer');
     }
     await this.prisma.packingLock.delete({ where: { orderId } });
+    // Best-effort audit: a failed event write must never break the release.
+    await this.recordEventBestEffort({
+      orderId,
+      packerId,
+      type: 'LOCK_RELEASED',
+    });
     return { success: true };
   }
 
@@ -633,6 +840,19 @@ export class PackingService {
     return { packed: packedCount, held: holdCount, pending: pendingCount };
   }
 
+  /**
+   * My Hold rule (Packing v1): a `Packing Hold` order belongs to a packer
+   * iff the LATEST HELD/PACKED PackingEvent for it has packerId = that
+   * packer — `markHold` never sets `assignedToId`, so assignment alone
+   * cannot identify the holder, and a later PACKED event by another packer
+   * (re-pack from hold) moves the order to them. `Packed` entries match
+   * the same rule, with `assignedToId` kept as a fallback for orders
+   * packed through the admin legacy flow (no events).
+   *
+   * Pragmatic implementation: fetch the 50 most recent Packed/Packing
+   * Hold orders, then filter in code. The admin view (no packerId) is
+   * unchanged — all 50, unfiltered.
+   */
   async getHistory(packerId?: string) {
     const packedStatus = await this.prisma.orderStatus.findFirst({
       where: { name: 'Packed' },
@@ -644,11 +864,8 @@ export class PackingService {
       throw new NotFoundException('Required order status not found');
     }
 
-    const where = packerId ? { assignedToId: packerId } : {};
-
     const orders = await this.prisma.order.findMany({
       where: {
-        ...where,
         trashedAt: null,
         statusId: { in: [packedStatus.id, holdStatus.id] },
       },
@@ -660,7 +877,31 @@ export class PackingService {
       take: 50,
     });
 
-    return orders.map((o) => ({
+    let visible = orders;
+    if (packerId) {
+      // One query for every order's HELD/PACKED events, newest first —
+      // the first event per order is its latest.
+      const events = orders.length
+        ? await this.prisma.packingEvent.findMany({
+            where: {
+              orderId: { in: orders.map((o) => o.id) },
+              type: { in: ['HELD', 'PACKED'] },
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        : [];
+      const latestByOrder = new Map<string, any>();
+      for (const e of events ?? []) {
+        if (!latestByOrder.has(e.orderId)) latestByOrder.set(e.orderId, e);
+      }
+      visible = orders.filter(
+        (o) =>
+          o.assignedToId === packerId ||
+          latestByOrder.get(o.id)?.packerId === packerId,
+      );
+    }
+
+    return visible.map((o) => ({
       id: o.id,
       displayId: o.displayId,
       statusName: o.status.name,

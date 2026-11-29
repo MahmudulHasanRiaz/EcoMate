@@ -193,6 +193,7 @@ model UserProfile {
   weeklyOffsCreated WeeklyOff[]         @relation("WeeklyOffCreatedBy")
   shiftAssignmentsCreated ShiftAssignment[]   @relation("ShiftAssignmentCreatedBy")
   packingLocks PackingLock[]
+  packingEvents PackingEvent[]
   orderEditLocks OrderEditLock[]
 
   @@index([tenantId, role])
@@ -879,6 +880,37 @@ model PackingLock {
   @@index([tenantId, packerId])
 }
 
+enum PackingEventType {
+  OPENED
+  SCAN_VERIFIED
+  PACKED
+  HELD
+  LOCK_RELEASED
+}
+
+/// Audit trail + server-side scan state + holder identity for packing.
+/// One row per packing action; SCAN_VERIFIED rows are the server-side
+/// checklist `markDone` enforces against, HELD rows are the holder record
+/// `getHistory` uses for "My Hold" (see PackingService.getHistory).
+model PackingEvent {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id               String           @id @default(uuid())
+  orderId          String
+  order            Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  packerId         String
+  packer           UserProfile      @relation(fields: [packerId], references: [id])
+  type             PackingEventType
+  itemId           String? // OrderItem id, for SCAN_VERIFIED
+  sku              String? // scanned value, verbatim (for mismatch forensics)
+  reason           String? // HOLD reason (one of the 6)
+  notes            String?
+  verificationMode String? // 'strict_scan' | 'manual_allowed'
+  createdAt        DateTime         @default(now())
+
+  @@index([tenantId, orderId, createdAt])
+  @@index([tenantId, packerId, createdAt])
+}
+
 model OrderEditLock {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
   id        String      @id @default(uuid())
@@ -1119,6 +1151,7 @@ model Order {
   marketingAllocations MarketingCostAllocation[]
   commissionEarnings CommissionEarning[]
   statusTransitions OrderStatusTransition[]
+  packingEvents PackingEvent[]
   commissionLedgerV2 CommissionLedgerV2[]
   courierSettlementRows CourierSettlementRow[]
   courierSettlementExceptions CourierSettlementException[]

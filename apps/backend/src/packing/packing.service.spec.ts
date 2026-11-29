@@ -25,6 +25,9 @@ describe('PackingService', () => {
     packingLock: {
       deleteMany: jest.fn(),
     },
+    packingEvent: {
+      create: jest.fn(),
+    },
   };
 
   const mockPrisma = {
@@ -45,6 +48,11 @@ describe('PackingService', () => {
       deleteMany: jest.fn(),
       findMany: jest.fn(),
     },
+    packingEvent: {
+      findMany: jest.fn(),
+      count: jest.fn(),
+      create: jest.fn(),
+    },
     systemSetting: { findFirst: jest.fn(), upsert: jest.fn() },
     userProfile: { findFirst: jest.fn() },
   };
@@ -59,7 +67,12 @@ describe('PackingService', () => {
     mockTx.order.update = mockPrisma.order.update;
     mockTx.order.updateMany = mockPrisma.order.updateMany;
     mockTx.packingLock.deleteMany = mockPrisma.packingLock.deleteMany;
+    mockTx.packingEvent.create = mockPrisma.packingEvent.create;
     mockTx.$queryRaw.mockResolvedValue([{ id: 'order-1', statusId: 'status-confirmed' }]);
+    // No scan events by default: markDone/markHold proceed exactly as
+    // before (the admin legacy flow never calls /scan).
+    mockPrisma.packingEvent.findMany.mockResolvedValue([]);
+    mockPrisma.packingEvent.create.mockResolvedValue({ id: 'event-1' });
 
     const statusMap: Record<string, { id: string; name: string }> = {
       Confirmed: { id: 'status-confirmed', name: 'Confirmed' },
@@ -650,6 +663,30 @@ describe('PackingService', () => {
       });
     });
 
+    it('should still return the lock when the OPENED event write fails', async () => {
+      const mockOrder = {
+        id: 'order-1',
+        status: confirmedStatus,
+        packingLock: null,
+      };
+      const mockLock = {
+        id: 'lock-1',
+        orderId: 'order-1',
+        packerId: 'packer-1',
+        expiresAt,
+      };
+      (prisma.order.findFirst as jest.Mock).mockResolvedValue(mockOrder);
+      (prisma.packingLock.upsert as jest.Mock).mockResolvedValue(mockLock);
+      (prisma.packingEvent.create as jest.Mock).mockRejectedValue(
+        new Error('event table unavailable'),
+      );
+
+      const result = await service.openOrder('order-1', 'packer-1');
+
+      // Best-effort audit: the lock is the operation, the event is not.
+      expect(result).toEqual(mockLock);
+    });
+
     it('should throw NotFoundException when order not found', async () => {
       (prisma.order.findFirst as jest.Mock).mockResolvedValue(null);
 
@@ -764,6 +801,167 @@ describe('PackingService', () => {
       await expect(service.openOrder('order-1', 'packer-1')).rejects.toThrow(
         ConflictException,
       );
+    });
+  });
+
+  describe('scanOrder', () => {
+    const scanOrder = {
+      id: 'order-1',
+      status: { name: 'Confirmed' },
+      items: [
+        {
+          id: 'item-1',
+          quantity: 2,
+          product: { name: 'Product A' },
+          variant: { sku: 'SKU-001', product: { name: 'Product A' } },
+        },
+        {
+          id: 'item-2',
+          quantity: 1,
+          product: { name: 'Product B' },
+          variant: { sku: 'SKU-002', product: { name: 'Product B' } },
+        },
+      ],
+    };
+
+    const stubLockAndOrder = (lockPacker = 'packer-1') => {
+      (prisma.packingLock.findFirst as jest.Mock).mockResolvedValue({
+        orderId: 'order-1',
+        packerId: lockPacker,
+      });
+      (prisma.order.findFirst as jest.Mock).mockResolvedValue(scanOrder);
+    };
+
+    it('should verify one unit on a case-insensitive SKU match', async () => {
+      stubLockAndOrder();
+
+      const result = await service.scanOrder('order-1', 'packer-1', 'sku-001');
+
+      expect(result).toEqual({
+        matched: true,
+        itemId: 'item-1',
+        productName: 'Product A',
+        verifiedQty: 1,
+        requiredQty: 2,
+        allVerified: false,
+      });
+      expect(prisma.packingEvent.create).toHaveBeenCalledWith({
+        data: {
+          orderId: 'order-1',
+          packerId: 'packer-1',
+          type: 'SCAN_VERIFIED',
+          itemId: 'item-1',
+          sku: 'sku-001',
+        },
+      });
+    });
+
+    it('should report allVerified when the last line completes', async () => {
+      stubLockAndOrder();
+      // item-1 has 1 of 2 verified, item-2 is fully verified already.
+      (prisma.packingEvent.findMany as jest.Mock).mockResolvedValue([
+        { itemId: 'item-1' },
+        { itemId: 'item-2' },
+      ]);
+
+      const result = await service.scanOrder('order-1', 'packer-1', 'SKU-001');
+
+      expect(result).toEqual({
+        matched: true,
+        itemId: 'item-1',
+        productName: 'Product A',
+        verifiedQty: 2,
+        requiredQty: 2,
+        allVerified: true,
+      });
+    });
+
+    it('should return matched false (200, not an error) for a wrong SKU and record nothing', async () => {
+      stubLockAndOrder();
+
+      const result = await service.scanOrder('order-1', 'packer-1', 'SKU-XXX');
+
+      expect(result).toEqual({ matched: false, code: 'SKU-XXX' });
+      expect(prisma.packingEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('should silently ignore an order reference (camera leak from the order step)', async () => {
+      stubLockAndOrder();
+
+      const result = await service.scanOrder(
+        'order-1',
+        'packer-1',
+        'ORD-261129-0001',
+      );
+
+      expect(result).toEqual({ matched: false, code: 'ORD-261129-0001' });
+      expect(prisma.packingEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('should silently ignore a storefront order URL', async () => {
+      stubLockAndOrder();
+
+      const result = await service.scanOrder(
+        'order-1',
+        'packer-1',
+        'https://www.avelto.bd/orders/ORD-261129-0001',
+      );
+
+      expect(result).toEqual({
+        matched: false,
+        code: 'https://www.avelto.bd/orders/ORD-261129-0001',
+      });
+      expect(prisma.packingEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('should not write a new event when the item is already fully verified', async () => {
+      stubLockAndOrder();
+      (prisma.packingEvent.findMany as jest.Mock).mockResolvedValue([
+        { itemId: 'item-1' },
+        { itemId: 'item-1' },
+      ]);
+
+      const result = await service.scanOrder('order-1', 'packer-1', 'SKU-001');
+
+      expect(result).toEqual({
+        matched: true,
+        alreadyComplete: true,
+        itemId: 'item-1',
+        verifiedQty: 2,
+        requiredQty: 2,
+      });
+      expect(prisma.packingEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('should throw BadRequestException when no lock exists', async () => {
+      (prisma.packingLock.findFirst as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        service.scanOrder('order-1', 'packer-1', 'SKU-001'),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw ConflictException when locked by another packer', async () => {
+      stubLockAndOrder('packer-2');
+
+      await expect(
+        service.scanOrder('order-1', 'packer-1', 'SKU-001'),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('should throw BadRequestException when the order is no longer packable', async () => {
+      (prisma.packingLock.findFirst as jest.Mock).mockResolvedValue({
+        orderId: 'order-1',
+        packerId: 'packer-1',
+      });
+      (prisma.order.findFirst as jest.Mock).mockResolvedValue({
+        ...scanOrder,
+        status: { name: 'Packed' },
+      });
+
+      await expect(
+        service.scanOrder('order-1', 'packer-1', 'SKU-001'),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 
@@ -886,6 +1084,62 @@ describe('PackingService', () => {
       // both — an already-Packed order can never keep blocking other packers.
       expect(mockTx.packingLock.deleteMany).not.toHaveBeenCalled();
     });
+
+    it('should write a PACKED event with the verification mode in the same transaction', async () => {
+      stubHappyPath();
+
+      await service.markDone('order-1', 'packer-1', 'strict_scan');
+
+      expect(mockTx.packingEvent.create).toHaveBeenCalledWith({
+        data: {
+          orderId: 'order-1',
+          packerId: 'packer-1',
+          type: 'PACKED',
+          verificationMode: 'strict_scan',
+        },
+      });
+    });
+
+    it('should reject when scan events exist but not all items are scanned', async () => {
+      stubHappyPath();
+      // assertStillPackable reads the status first, getScanVerification
+      // reads the items second.
+      (prisma.order.findFirst as jest.Mock)
+        .mockResolvedValueOnce({ id: 'order-1', statusId: 'status-confirmed' })
+        .mockResolvedValueOnce({
+          items: [{ id: 'item-1', quantity: 2 }],
+        });
+      (prisma.packingEvent.findMany as jest.Mock).mockResolvedValue([
+        { itemId: 'item-1' },
+      ]);
+
+      await expect(
+        service.markDone('order-1', 'packer-1', 'strict_scan'),
+      ).rejects.toThrow('Not all items scanned');
+      expect(ordersService.updateStatus).not.toHaveBeenCalled();
+    });
+
+    it('should proceed when scan events exist and every item is fully scanned', async () => {
+      stubHappyPath();
+      (prisma.order.findFirst as jest.Mock)
+        .mockResolvedValueOnce({ id: 'order-1', statusId: 'status-confirmed' })
+        .mockResolvedValueOnce({
+          items: [{ id: 'item-1', quantity: 2 }],
+        });
+      (prisma.packingEvent.findMany as jest.Mock).mockResolvedValue([
+        { itemId: 'item-1' },
+        { itemId: 'item-1' },
+      ]);
+
+      const result = await service.markDone(
+        'order-1',
+        'packer-1',
+        'strict_scan',
+      );
+
+      expect(result).toEqual({ success: true, orderId: 'order-1' });
+      expect(ordersService.updateStatus).toHaveBeenCalled();
+    });
   });
 
   describe('markHold', () => {
@@ -982,6 +1236,27 @@ describe('PackingService', () => {
           data: expect.objectContaining({ officeNotes: 'Some notes' }),
         }),
       );
+    });
+
+    it('should write a HELD event with the reason, notes and holder in the same transaction', async () => {
+      stubHappyPath();
+
+      await service.markHold(
+        'order-1',
+        'packer-1',
+        'Product Missing',
+        'One unit short',
+      );
+
+      expect(mockTx.packingEvent.create).toHaveBeenCalledWith({
+        data: {
+          orderId: 'order-1',
+          packerId: 'packer-1',
+          type: 'HELD',
+          reason: 'Product Missing',
+          notes: 'One unit short',
+        },
+      });
     });
 
     it('should reject an already-Packed order instead of dragging it backwards', async () => {
@@ -1180,18 +1455,24 @@ describe('PackingService', () => {
           id: 'order-1',
           displayId: 'ORD-001',
           updatedAt: new Date('2025-01-16'),
+          assignedToId: 'packer-1',
           status: { name: 'Packed', color: 'green' },
           assignee: { id: 'packer-1', firstName: 'Alice', lastName: 'Smith' },
         },
         {
+          // Not assigned to the packer — included via their HELD event.
           id: 'order-2',
           displayId: 'ORD-002',
           updatedAt: new Date('2025-01-15'),
+          assignedToId: null,
           status: { name: 'Packing Hold', color: 'yellow' },
           assignee: null,
         },
       ];
       (prisma.order.findMany as jest.Mock).mockResolvedValue(mockOrders);
+      (prisma.packingEvent.findMany as jest.Mock).mockResolvedValue([
+        { orderId: 'order-2', packerId: 'packer-1', type: 'HELD' },
+      ]);
 
       const result = await service.getHistory('packer-1');
 
@@ -1212,16 +1493,77 @@ describe('PackingService', () => {
         packerName: 'N/A',
         updatedAt: mockOrders[1].updatedAt,
       });
+      // The packer filter is applied in code (assignedToId OR latest
+      // HELD/PACKED event), so the query itself is unfiltered.
       expect(prisma.order.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
             statusId: { in: [packedStatus.id, holdStatus.id] },
-            assignedToId: 'packer-1',
           }),
           take: 50,
           orderBy: { updatedAt: 'desc' },
         }),
       );
+      expect(prisma.order.findMany).toHaveBeenCalledWith(
+        expect.not.objectContaining({
+          where: expect.objectContaining({ assignedToId: expect.anything() }),
+        }),
+      );
+    });
+
+    it('should exclude a hold whose latest HELD/PACKED event is by another packer', async () => {
+      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValueOnce(
+        packedStatus,
+      );
+      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValueOnce(
+        holdStatus,
+      );
+      (prisma.order.findMany as jest.Mock).mockResolvedValue([
+        {
+          id: 'order-9',
+          displayId: 'ORD-009',
+          updatedAt: new Date('2025-01-16'),
+          assignedToId: null,
+          status: { name: 'Packing Hold', color: 'yellow' },
+          assignee: null,
+        },
+      ]);
+      // Held by packer-1 first, then re-packed by packer-2 — the latest
+      // event wins, so the hold is packer-2's, not packer-1's.
+      (prisma.packingEvent.findMany as jest.Mock).mockResolvedValue([
+        { orderId: 'order-9', packerId: 'packer-2', type: 'PACKED' },
+        { orderId: 'order-9', packerId: 'packer-1', type: 'HELD' },
+      ]);
+
+      const result = await service.getHistory('packer-1');
+
+      expect(result).toEqual([]);
+    });
+
+    it('should include a hold by me even when the order is assigned to someone else', async () => {
+      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValueOnce(
+        packedStatus,
+      );
+      (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValueOnce(
+        holdStatus,
+      );
+      const mockOrder = {
+        id: 'order-8',
+        displayId: 'ORD-008',
+        updatedAt: new Date('2025-01-16'),
+        assignedToId: 'packer-2',
+        status: { name: 'Packing Hold', color: 'yellow' },
+        assignee: { firstName: 'Bob', lastName: 'Jones' },
+      };
+      (prisma.order.findMany as jest.Mock).mockResolvedValue([mockOrder]);
+      (prisma.packingEvent.findMany as jest.Mock).mockResolvedValue([
+        { orderId: 'order-8', packerId: 'packer-1', type: 'HELD' },
+      ]);
+
+      const result = await service.getHistory('packer-1');
+
+      expect(result).toHaveLength(1);
+      expect(result[0].id).toBe('order-8');
     });
 
     it('should return history for all packers when no packerId', async () => {

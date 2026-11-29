@@ -11,7 +11,12 @@ import { RequiresFeature } from '@ecomate/feature-flags';
 import { PackingService } from './packing.service';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
-import { HoldOrderDto, PackingQueueQueryDto } from './dto/packing.dto';
+import {
+  HoldOrderDto,
+  MarkDoneDto,
+  PackingQueueQueryDto,
+  ScanOrderDto,
+} from './dto/packing.dto';
 
 // The `admin_packing` plan feature was declared in the plan feature catalogue but
 // never enforced — the workspace was reachable by role alone.
@@ -44,13 +49,23 @@ export class PackingController {
   }
 
   @Roles('packing_assistant', 'admin', 'superadmin')
+  @Post('queue/:id/scan')
+  async scanOrder(
+    @Param('id') id: string,
+    @Body() dto: ScanOrderDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.svc.scanOrder(id, user.userId, dto.code);
+  }
+
+  @Roles('packing_assistant', 'admin', 'superadmin')
   @Post('queue/:id/done')
   async markDone(
     @Param('id') id: string,
-    @Body('verificationMode') verificationMode: string,
+    @Body() dto: MarkDoneDto,
     @CurrentUser() user: any,
   ) {
-    return this.svc.markDone(id, user.userId, verificationMode);
+    return this.svc.markDone(id, user.userId, dto.verificationMode);
   }
 
   @Roles('packing_assistant', 'admin', 'superadmin')
@@ -88,9 +103,22 @@ export class PackingController {
     return this.svc.checkOrderStatus(code);
   }
 
-  @Roles('admin', 'superadmin')
+  /**
+   * A packing_assistant may now read history — but only their own: the
+   * query value is ignored and packerId is forced to the caller.
+   * `packerId=me` is accepted as an alias for self (any role).
+   */
+  @Roles('packing_assistant', 'admin', 'superadmin')
   @Get('history')
-  async getHistory(@Query('packerId') packerId?: string) {
-    return this.svc.getHistory(packerId);
+  async getHistory(
+    @Query('packerId') packerId: string | undefined,
+    @CurrentUser() user: any,
+  ) {
+    if (user.role === 'packing_assistant') {
+      return this.svc.getHistory(user.userId);
+    }
+    return this.svc.getHistory(
+      packerId === 'me' ? user.userId : packerId,
+    );
   }
 }

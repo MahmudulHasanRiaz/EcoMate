@@ -12,6 +12,7 @@ import { ExportProgressRegistry } from './export-progress.registry';
 import { ImpersonationService } from './impersonation.service';
 import { TenantLifecycleService } from './tenant-lifecycle.service';
 import { TenantsController } from './tenants.controller';
+import { PublicTenantLookupController } from './public-tenant-lookup.controller';
 import { TenantsService } from './tenants.service';
 
 @Module({
@@ -26,7 +27,7 @@ import { TenantsService } from './tenants.service';
     ExternalStoresModule,
     PricingModule,
   ],
-  controllers: [TenantsController],
+  controllers: [TenantsController, PublicTenantLookupController],
   providers: [
     TenantsService,
     TenantLifecycleService,

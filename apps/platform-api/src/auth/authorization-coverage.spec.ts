@@ -52,6 +52,8 @@ const PUBLIC_CONTROLLERS: Record<string, string> = {
   InternalController: 'service-token guard (InternalServiceGuard)',
   PublicAuthModeController:
     'public runtime auth-mode endpoint (GET /public/auth-mode — no auth, no PII, cacheable)',
+  PublicTenantLookupController:
+    'public tenant-host lookup (GET /public/tenants/:id/host — no auth, no PII, tenant host is public DNS info)',
   InternalDomainsController:
     'service-token guard (InternalServiceGuard) — tenant self-service domains (custom-domains subagent)',
   InternalPlanChangeRequestsController:
@@ -261,6 +263,7 @@ describe('authorization coverage', () => {
       'PublicLeadsController',
       'PublicMediaController',
       'PublicPlansController',
+      'PublicTenantLookupController',
       'SearchController',
       'SettingsController',
       'SignupController',
