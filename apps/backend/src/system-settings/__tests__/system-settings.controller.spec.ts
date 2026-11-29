@@ -214,10 +214,20 @@ describe('SystemSettingsController', () => {
   describe('getPublicBranding loginMethods (login round 2)', () => {
     function mockController(
       settings: { key: string; value: string }[] = [],
+      // SMS gateway phase: when provided, the 8th ctor arg is a stub
+      // SmsAvailabilityService answering this value; when omitted the
+      // service is undefined and phone OTP fails closed (off).
+      smsAvailable?: boolean,
     ) {
       const prisma = {
         systemSetting: { findMany: jest.fn().mockResolvedValue(settings) },
       };
+      const smsAvailability =
+        smsAvailable === undefined
+          ? undefined
+          : {
+              isSmsAvailable: jest.fn().mockResolvedValue(smsAvailable),
+            };
       return new SystemSettingsController(
         prisma as any,
         {} as any,
@@ -226,11 +236,15 @@ describe('SystemSettingsController', () => {
         {} as any,
         {} as any,
         {} as any,
+        // 8th ctor param is the optional entitlements service; the
+        // availability service is the 9th.
+        {} as any,
+        smsAvailability as any,
       );
     }
 
-    const withMethods = (value: string) =>
-      mockController([{ key: 'login_methods', value }]);
+    const withMethods = (value: string, smsAvailable?: boolean) =>
+      mockController([{ key: 'login_methods', value }], smsAvailable);
 
     it('defaults to password + email OTP on, phone off, default password when unset', async () => {
       const branding = await mockController().getPublicBranding();
@@ -272,7 +286,59 @@ describe('SystemSettingsController', () => {
       expect(branding.loginMethods.password).toBe(false);
     });
 
-    it('never offers phone OTP — stored phoneOtp:true is forced off (no SMS provider)', async () => {
+    it('never offers phone OTP when no gateway is available — stored phoneOtp:true is forced off', async () => {
+      const branding = await withMethods(
+        JSON.stringify({
+          password: true,
+          emailOtp: true,
+          phoneOtp: true,
+          default: 'phoneOtp',
+        }),
+        false,
+      ).getPublicBranding();
+      expect(branding.loginMethods.phoneOtp).toBe(false);
+      // The phone default cannot survive either — it falls to password.
+      expect(branding.loginMethods.default).toBe('password');
+      expect(branding.smsAvailable).toBe(false);
+    });
+
+    it('offers phone OTP when stored on AND a gateway is available', async () => {
+      const branding = await withMethods(
+        JSON.stringify({
+          password: true,
+          emailOtp: true,
+          phoneOtp: true,
+          default: 'phoneOtp',
+        }),
+        true,
+      ).getPublicBranding();
+      expect(branding.loginMethods).toEqual({
+        password: true,
+        emailOtp: true,
+        phoneOtp: true,
+        default: 'phoneOtp',
+      });
+      expect(branding.smsAvailable).toBe(true);
+    });
+
+    it('keeps phone OTP off when stored off even with a gateway available', async () => {
+      const branding = await withMethods(
+        JSON.stringify({
+          password: true,
+          emailOtp: true,
+          phoneOtp: false,
+          default: 'password',
+        }),
+        true,
+      ).getPublicBranding();
+      expect(branding.loginMethods.phoneOtp).toBe(false);
+      expect(branding.loginMethods.default).toBe('password');
+      // The gateway flag itself is still true — the card can enable
+      // the row; the stored preference is what stays off.
+      expect(branding.smsAvailable).toBe(true);
+    });
+
+    it('fails closed to phone off when no availability service is wired (old constructions)', async () => {
       const branding = await withMethods(
         JSON.stringify({
           password: true,
@@ -282,8 +348,7 @@ describe('SystemSettingsController', () => {
         }),
       ).getPublicBranding();
       expect(branding.loginMethods.phoneOtp).toBe(false);
-      // The phone default cannot survive either — it falls to password.
-      expect(branding.loginMethods.default).toBe('password');
+      expect(branding.smsAvailable).toBe(false);
     });
 
     it('falls back to the defaults when everything is off or the value is malformed', async () => {

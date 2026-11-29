@@ -112,22 +112,28 @@ export const DEFAULT_LOGIN_METHODS: LoginMethods = {
  * `apps/backend/src/system-settings/system-settings.controller.ts`
  * (keep the two in sync):
  * - Missing / malformed / non-object → DEFAULT_LOGIN_METHODS.
- * - `phoneOtp` is ALWAYS false here: no SMS provider exists yet, so
- *   a stored `true` must never render a dead phone option.
+ * - `phoneOtp` is on only when the tenant stored it on AND a usable
+ *   SMS gateway exists (`smsAvailable`, from the branding payload's
+ *   `smsAvailable` flag — the backend resolves it once per branding
+ *   response). Old backends send no flag → false, the safe default.
  * - The default must name an enabled method, else the first enabled
  *   method in order password → emailOtp → phoneOtp wins.
  * - All three off → DEFAULT_LOGIN_METHODS (a tenant must never be
  *   able to lock every staff member out of the admin).
  */
-export function normalizeLoginMethods(data: unknown): LoginMethods {
+export function normalizeLoginMethods(
+  data: unknown,
+  smsAvailable = false,
+): LoginMethods {
   if (!data || typeof data !== 'object') return { ...DEFAULT_LOGIN_METHODS }
   const record = data as Record<string, unknown>
   const bool = (key: string, def: boolean): boolean =>
     typeof record[key] === 'boolean' ? (record[key] as boolean) : def
   const password = bool('password', true)
   const emailOtp = bool('emailOtp', true)
-  // No SMS provider — phone OTP is never offered, whatever is stored.
-  const phoneOtp = false
+  // SMS gateway phase: stored on + a usable gateway, else never
+  // offered — a stored `true` must never render a dead phone option.
+  const phoneOtp = bool('phoneOtp', false) && smsAvailable
   if (!password && !emailOtp && !phoneOtp) return { ...DEFAULT_LOGIN_METHODS }
   const enabled: LoginMethod[] = []
   if (password) enabled.push('password')
@@ -204,6 +210,16 @@ export interface PublicBranding {
   colors: BrandColors
   /** Sign-in methods + default (login round 2) — see LoginMethods. */
   loginMethods: LoginMethods
+  /**
+   * Whether a usable SMS gateway exists for this tenant right now
+   * (SMS gateway phase) — platform gateway configured + SMS balance
+   * > 0, resolved by the backend once per branding response. The
+   * Settings "Sign-in methods" card reads this to decide whether the
+   * Phone row can be enabled; the login normalizer reads it to decide
+   * whether a stored phoneOtp:true may render. An old backend sends
+   * none — false.
+   */
+  smsAvailable: boolean
   /**
    * Social providers actually configured on the central service
    * (login round 3) — see SocialProviderId. Served by

@@ -85,4 +85,39 @@ describe('LoginMethodsCard', () => {
       .element(screen.getByText(/needs an SMS provider/))
       .toBeInTheDocument()
   })
+
+  it('with a gateway available, phone OTP can be turned on', async () => {
+    const onChange = vi.fn()
+    const screen = await render(
+      <LoginMethodsCard value={ALL_ON} onChange={onChange} smsAvailable />,
+    )
+
+    const phoneSwitch = screen.getByRole('switch', {
+      name: 'Phone OTP sign-in',
+    })
+    // Enabled (not disabled) is the lock here: with a gateway the row
+    // is interactive and the "needs an SMS provider" note is gone
+    // (it only renders when the row is disabled without a gateway).
+    await expect.element(phoneSwitch).toBeEnabled()
+    await userEvent.click(phoneSwitch)
+    expect(onChange).toHaveBeenCalledWith({ ...ALL_ON, phoneOtp: true })
+  })
+
+  it('with a gateway available and phone on, phone can be set as default', async () => {
+    const onChange = vi.fn()
+    const screen = await render(
+      <LoginMethodsCard
+        value={{ ...ALL_ON, phoneOtp: true }}
+        onChange={onChange}
+        smsAvailable
+      />,
+    )
+
+    await userEvent.click(screen.getByRole('radio', { name: 'Phone OTP' }))
+    expect(onChange).toHaveBeenCalledWith({
+      ...ALL_ON,
+      phoneOtp: true,
+      default: 'phoneOtp',
+    })
+  })
 })

@@ -33,6 +33,13 @@ model User {
   createdAt        DateTime     @default(now())
   updatedAt        DateTime     @updatedAt
   twoFactorEnabled Boolean?     @default(false)
+  // Phone OTP (SMS gateway phase): BA phone-number plugin fields
+  // (schema: phoneNumber unique string, phoneNumberVerified boolean,
+  // input:false). Nullable until backfilled — existing users gain a
+  // number via the 05 backfill script (from backend User.phoneNumber)
+  // or via POST /phone-number/verify with updatePhoneNumber:true.
+  phoneNumber        String?      @unique
+  phoneNumberVerified Boolean     @default(false)
   platformRole     String?
   role             String?
   banned           Boolean?     @default(false)

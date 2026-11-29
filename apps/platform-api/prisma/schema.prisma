@@ -323,6 +323,10 @@ model Tenant {
   emailLedger       EmailBalanceLedger[]
   emailTopUps       EmailTopUp[]
   emailAccount      TenantEmailAccount?
+  smsLots           SmsBalanceLot[]
+  smsLedger         SmsBalanceLedger[]
+  smsTopUps         SmsTopUp[]
+  smsAccount        TenantSmsAccount?
   planChangeRequests PlanChangeRequest[]
 
   @@index([status, createdAt])
@@ -681,6 +685,7 @@ model Invoice {
   couponRedemptions  CouponRedemption[]
   purchase           TenantPurchase?
   topUp              EmailTopUp?
+  smsTopUp           SmsTopUp?
 
   @@index([tenantId, status])
   @@index([status, dueAt])
@@ -1432,9 +1437,126 @@ model EmailTopUp {
 
 /// Per-tenant balance state: cached counter + one-shot flags.
 /// balanceCached is updated in the same transaction as every ledger
-/// write; the nightly email-balance-reconcile job proves it matches
+/// write; the nightly sms-balance-reconcile job proves it matches
 /// Σ lots and fixes any drift.
 model TenantEmailAccount {
+  tenantId             String    @id
+  tenant               Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  balanceCached        Int       @default(0)
+  freeGrantClaimed     Boolean   @default(false)
+  lowBalanceNotifiedAt DateTime?
+  updatedAt            DateTime  @updatedAt
+}
+
+/// ── SMS balance (phone OTP) ──────────────────────────────────────────
+/// Mirror of the SMTP email balance above (sms-balance-design: the SMS
+/// gateway is the platform-shared gateway configured from the console,
+/// like the platform SMTP transport; tenants spend a prepaid COUNT of
+/// sendable SMS, never money — no tenant-facing response carries a BDT
+/// amount). Migration: 20261129120000_sms_balance.
+///
+/// Per-tenant BYO gateway is NOT built (upper packages only, later) —
+/// the balance models are per-tenant already, and the gateway service
+/// resolves its config per tenant, so BYO slots in without a remodel.
+
+/// Where a grant of SMS came from (SmsBalanceLot.source).
+enum SmsLotSource {
+  FREE_GRANT
+  TOPUP
+  ADJUSTMENT
+}
+
+/// Kind of a SmsBalanceLedger row (append-only audit trail).
+enum SmsLedgerKind {
+  GRANT
+  SEND
+  EXPIRE
+  ADJUSTMENT
+}
+
+/// Lifecycle of a SmsTopUp purchase. PENDING until its invoice is
+/// fully paid (approveProof credits the lot and flips it to PAID);
+/// VOID only for an unpaid top-up whose invoice was voided.
+enum SmsTopUpStatus {
+  PENDING
+  PAID
+  VOID
+}
+
+/// One grant of SMS. Balance = Σ smsRemaining over unexpired lots.
+/// Lots are never edited in place except for smsRemaining decrements
+/// (and expiry, which zeroes it).
+model SmsBalanceLot {
+  id            String       @id @default(uuid())
+  tenantId      String
+  tenant        Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  source        SmsLotSource
+  smsTotal      Int
+  smsRemaining  Int
+  /// null = never expires; else computed at grant time from the
+  /// saas_sms expiry setting (grandfathered — later setting changes
+  /// never rewrite existing lots).
+  expiresAt     DateTime?
+  topUpId       String?
+  topUp         SmsTopUp?    @relation(fields: [topUpId], references: [id], onDelete: SetNull)
+  createdAt     DateTime     @default(now())
+
+  ledger SmsBalanceLedger[]
+
+  @@index([tenantId, expiresAt])
+  @@index([expiresAt])
+  @@index([tenantId, createdAt])
+}
+
+/// Append-only audit trail. balanceAfter is the reconciliation anchor.
+/// Rows are never updated or deleted. reference is the OTP request id
+/// for SENDs, the invoice number for grants, the lot id for expiries.
+/// A partial unique index (tenantId, reference) WHERE kind = 'SEND' lives
+/// in the migration SQL (Prisma has no partial-index support) — the
+/// idempotency guard for retried OTP sends.
+model SmsBalanceLedger {
+  id           String         @id @default(uuid())
+  tenantId     String
+  tenant       Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lotId        String?
+  lot          SmsBalanceLot? @relation(fields: [lotId], references: [id], onDelete: SetNull)
+  kind         SmsLedgerKind
+  delta        Int
+  balanceAfter Int
+  reference    String?
+  note         String?
+  createdAt    DateTime       @default(now())
+
+  @@index([tenantId, createdAt])
+}
+
+/// A top-up purchase: money in, SMS out. The invoice is kind TOPUP
+/// (InvoiceKind, created by the pricing migration). The rate snapshot is
+/// stored at purchase time so a later rate change never rewrites it.
+model SmsTopUp {
+  id            String        @id @default(uuid())
+  tenantId      String
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  invoiceId     String        @unique
+  invoice       Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  amountBDT     Decimal       @db.Decimal(12, 2)
+  smsGranted    Int
+  /// Rate snapshot at purchase time: { unit, pricePerUnit }.
+  rateSnapshot  Json
+  status        SmsTopUpStatus @default(PENDING)
+  createdAt     DateTime      @default(now())
+  paidAt        DateTime?
+
+  lots SmsBalanceLot[]
+
+  @@index([tenantId, status])
+}
+
+/// Per-tenant SMS balance state: cached counter + one-shot flags.
+/// balanceCached is updated in the same transaction as every ledger
+/// write; the nightly sms-balance-reconcile job proves it matches
+/// Σ lots and fixes any drift.
+model TenantSmsAccount {
   tenantId             String    @id
   tenant               Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   balanceCached        Int       @default(0)

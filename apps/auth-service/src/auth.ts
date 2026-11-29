@@ -16,6 +16,7 @@ import { buildAuthOptions } from './auth-options.js';
 import type { AuthServiceConfig } from './config.js';
 import { getPrisma } from './prisma.js';
 import { createMailer } from './mailer.js';
+import { createSmsSender } from './sms-sender.js';
 import { createTenantRegistry } from './tenant-registry.js';
 
 export function createAuth(config: AuthServiceConfig) {
@@ -33,14 +34,20 @@ export function createAuth(config: AuthServiceConfig) {
     internalSecret: config.internalServiceSecret,
     allowedHosts: config.allowedHosts,
   });
+  // Phone-OTP SMS sender (SMS gateway phase): same registry + prisma
+  // the options builder already receives; the sender gates on tenant
+  // (Origin) + user + membership before spending an SMS (see
+  // src/sms-sender.ts header).
+  const smsSender = createSmsSender({ config, prisma, registry });
   const auth = betterAuth(
     buildAuthOptions({
       config,
       database: prismaAdapter(prisma, { provider: 'postgresql' }),
       mailer,
+      smsSender,
       prisma,
       registry,
     }),
   );
-  return { auth, prisma, mailer, config, registry };
+  return { auth, prisma, mailer, smsSender, config, registry };
 }

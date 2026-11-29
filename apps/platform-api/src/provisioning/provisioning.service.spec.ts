@@ -95,6 +95,9 @@ function makeService() {
     sendVerification: jest.fn(),
     sendWelcome: jest.fn().mockResolvedValue({ delivered: true }),
   };
+  const smsBalance = {
+    grantFreeAllowance: jest.fn().mockResolvedValue(undefined),
+  };
   const emailBalance = {
     grantFreeAllowance: jest.fn().mockResolvedValue(undefined),
   };
@@ -116,6 +119,7 @@ function makeService() {
       domainConfig as any,
       mail as any,
       emailBalance as any,
+      smsBalance as any,
       settings as any,
     ),
   };

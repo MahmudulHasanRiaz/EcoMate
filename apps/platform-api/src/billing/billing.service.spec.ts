@@ -154,6 +154,9 @@ function makeService() {
   const emailBalance = {
     creditTopUp: jest.fn().mockResolvedValue(null),
   };
+  const smsBalance = {
+    creditTopUp: jest.fn().mockResolvedValue(null),
+  };
   return {
     prisma,
     proof,
@@ -162,6 +165,7 @@ function makeService() {
     mail,
     refresh,
     emailBalance,
+    smsBalance,
     service: new BillingService(
       prisma as any,
       audit as any,
@@ -171,6 +175,7 @@ function makeService() {
       refresh as any,
       settings as any,
       emailBalance as any,
+      smsBalance as any,
     ),
   };
 }
@@ -250,6 +255,20 @@ describe('BillingService', () => {
     // creditTopUp itself no-ops unless the invoice is PAID with a
     // PENDING EmailTopUp.
     expect(emailBalance.creditTopUp).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: INVOICE_ID, status: 'PAID', number: 'INV-2611-0001' },
+    );
+  });
+
+  it('credits an SMS top-up through the approveProof hook', async () => {
+    const { service, smsBalance } = makeService();
+
+    await service.approveProof(PROOF_ID, 'admin-1');
+
+    // Same transaction, same atomicity as the email hook above;
+    // creditTopUp itself no-ops unless the invoice is PAID with a
+    // PENDING SmsTopUp.
+    expect(smsBalance.creditTopUp).toHaveBeenCalledWith(
       expect.anything(),
       { id: INVOICE_ID, status: 'PAID', number: 'INV-2611-0001' },
     );

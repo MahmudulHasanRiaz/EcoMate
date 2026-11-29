@@ -72,7 +72,7 @@ describe('normalizeLoginMethods (login round 2)', () => {
     ).toBe('emailOtp')
   })
 
-  it('never offers phone OTP — a stored true is forced off (no SMS provider)', () => {
+  it('never offers phone OTP — a stored true is forced off without a gateway', () => {
     expect(
       normalizeLoginMethods({
         password: true,
@@ -86,6 +86,51 @@ describe('normalizeLoginMethods (login round 2)', () => {
       phoneOtp: false,
       default: 'password',
     })
+    // Explicit false is the same as the omitted second arg.
+    expect(
+      normalizeLoginMethods(
+        {
+          password: true,
+          emailOtp: true,
+          phoneOtp: true,
+          default: 'phoneOtp',
+        },
+        false,
+      ).phoneOtp,
+    ).toBe(false)
+  })
+
+  it('offers phone OTP when stored on AND a gateway is available (SMS gateway phase)', () => {
+    expect(
+      normalizeLoginMethods(
+        {
+          password: true,
+          emailOtp: true,
+          phoneOtp: true,
+          default: 'phoneOtp',
+        },
+        true,
+      ),
+    ).toEqual({
+      password: true,
+      emailOtp: true,
+      phoneOtp: true,
+      default: 'phoneOtp',
+    })
+  })
+
+  it('keeps phone OTP off when stored off even with a gateway available', () => {
+    expect(
+      normalizeLoginMethods(
+        {
+          password: true,
+          emailOtp: true,
+          phoneOtp: false,
+          default: 'password',
+        },
+        true,
+      ).phoneOtp,
+    ).toBe(false)
   })
 
   it('falls back to the defaults when everything is off', () => {

@@ -205,6 +205,23 @@ export class TenantRegistry {
   }
 
   /**
+   * Reverse lookup: the tenant (organization id) that owns a host, or
+   * null when the registry is unavailable or the host is not a
+   * registered tenant host. Used by the SMS sender to resolve which
+   * tenant's balance pays for a phone OTP (the request Origin's host).
+   * A null return is "unknown" — callers fail closed on it.
+   */
+  async getTenantIdForHost(host: string): Promise<string | null> {
+    const snapshot = await this.getSnapshot();
+    if (!snapshot) return null;
+    const normalized = normalizeRegistryHost(host);
+    for (const [tenantId, hosts] of snapshot.tenants) {
+      if (hosts.has(normalized)) return tenantId;
+    }
+    return null;
+  }
+
+  /**
    * Sync registry hosts into the shared allowedHosts array, in place:
    * add hosts the registry newly lists, remove hosts it no longer
    * lists (only ones this registry added — static entries are never

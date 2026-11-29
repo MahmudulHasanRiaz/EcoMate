@@ -33,6 +33,7 @@ import {
   recordFailedSignIn,
 } from './lockout.js';
 import { IpLimiter } from './ip-limits.js';
+import { maskPhone } from './sms-sender.js';
 import { handleImpersonationIssue } from './impersonation-issue.js';
 import {
   handleCreateInternalUser,
@@ -70,6 +71,10 @@ const BASE_PATH = '/api/better-auth';
 const SIGN_IN_PATH = '/sign-in/email';
 // D7 flip: OTP sign-in shares the per-IP sign-in pacing (see below).
 const OTP_SIGN_IN_PATH = '/sign-in/email-otp';
+// SMS gateway phase: phone-OTP verify shares the same pacing — a
+// successful verify clears the IP's failures, failed verifies count
+// toward the block, never toward the DB account lockout.
+const SMS_OTP_VERIFY_PATH = '/phone-number/verify';
 const MFA_CHALLENGE_PATHS = new Set([
   '/two-factor/verify-totp',
   '/two-factor/verify-backup-code',
@@ -118,6 +123,11 @@ const AUDIT_RULES: Record<string, AuditRule> = {
   '/sign-in/email': { event: 'auth.sign_in' },
   // D7 flip: OTP sign-in + OTP reset audited under their own events.
   '/sign-in/email-otp': { event: 'auth.sign_in_otp' },
+  // SMS gateway phase: phone-OTP send + verify audited under their own
+  // events. The phone number is recorded MASKED (see the audit block
+  // below) — never the full number.
+  '/phone-number/send-otp': { event: 'auth.sms_otp.sent' },
+  '/phone-number/verify': { event: 'auth.sign_in_sms_otp' },
   '/email-otp/send-verification-otp': {
     event: 'auth.otp.sent',
   },
@@ -239,6 +249,10 @@ export function createServer(deps: ServerDeps): http.Server {
       const jsonBody = hasBody ? parseJsonBody(rawBody) : null;
       const email =
         typeof jsonBody?.email === 'string' ? jsonBody.email : undefined;
+      const phoneNumber =
+        typeof jsonBody?.phoneNumber === 'string'
+          ? jsonBody.phoneNumber
+          : undefined;
       const headers = new Headers();
       for (const [name, value] of Object.entries(req.headers)) {
         if (value === undefined) continue;
@@ -484,6 +498,30 @@ export function createServer(deps: ServerDeps): http.Server {
           return;
         }
       }
+      // SMS gateway phase — phone-OTP verify pacing: same bucket as
+      // email OTP sign-in (10 failures/60 s -> 15-min block). Deliberately
+      // NO account-lockout pre-check here either: OTP failures must not
+      // write DB lockout rows (an attacker guessing OTPs could otherwise
+      // lock the victim out of OTP login as well). Guessing is bounded
+      // by the plugin: allowedAttempts 5 per OTP + the plugin's own
+      // 3/60 s per-path rate limit (see auth-options.ts).
+      if (
+        method === 'POST' &&
+        endpoint === SMS_OTP_VERIFY_PATH &&
+        phoneNumber
+      ) {
+        if (ipSignIn.isBlocked(ip)) {
+          logger.audit('auth.sign_in_sms_otp.blocked_ip', {
+            requestId,
+            ip,
+          });
+          sendJson(429, {
+            code: 'TOO_MANY_REQUESTS',
+            message: 'Too many requests. Please try again later.',
+          });
+          return;
+        }
+      }
       if (method === 'POST' && MFA_CHALLENGE_PATHS.has(endpoint)) {
         if (ipMfa.isBlocked(ip)) {
           logger.audit('auth.totp.blocked_ip', { requestId, ip, route });
@@ -639,6 +677,21 @@ export function createServer(deps: ServerDeps): http.Server {
         }
       }
 
+      // SMS gateway phase — phone-OTP verify IP accounting: same shape
+      // as email OTP sign-in above (200 clears, 400/403 counts, NEVER
+      // the DB account lockout — see the pre-check note above).
+      if (
+        method === 'POST' &&
+        endpoint === SMS_OTP_VERIFY_PATH &&
+        phoneNumber
+      ) {
+        if (status === 200) {
+          ipSignIn.reset(ip);
+        } else if (status === 400 || status === 403) {
+          ipSignIn.record(ip);
+        }
+      }
+
       // Audit log (auth security events from day one).
       const rule = method === 'POST' ? AUDIT_RULES[endpoint] : undefined;
       if (rule) {
@@ -648,7 +701,13 @@ export function createServer(deps: ServerDeps): http.Server {
           status,
         };
         if (email) fields.email = email;
-        if (endpoint === '/sign-in/email' || endpoint === '/sign-in/email-otp') {
+        // Phone-OTP audit: masked number only, never the full number.
+        if (phoneNumber) fields.phoneNumber = maskPhone(phoneNumber);
+        if (
+          endpoint === '/sign-in/email' ||
+          endpoint === '/sign-in/email-otp' ||
+          endpoint === '/phone-number/verify'
+        ) {
           fields.outcome = status === 200 ? 'success' : 'failure';
         }
         if (endpoint === '/admin/stop-impersonating' && status === 200) {

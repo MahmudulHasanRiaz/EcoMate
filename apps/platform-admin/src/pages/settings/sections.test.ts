@@ -24,7 +24,8 @@ describe('settings sections registry', () => {
     // Landing (Batch 1) is the 7th section; Media storage (media
     // library) is the 8th; SaaS SMTP (email-balance rate + expiry) is
     // the 9th; Ad tracking (CMS batch 2, item 21) is the 10th;
-    // Organization limit (Phase 4, D12) is the 11th.
+    // Organization limit (Phase 4, D12) is the 11th; SMS gateway +
+    // SaaS SMS (SMS-balance rate + expiry) are the 12th and 13th.
     expect(SETTINGS_SECTIONS.map((s) => s.id).sort()).toEqual([
       'ad-tracking',
       'branding',
@@ -33,7 +34,9 @@ describe('settings sections registry', () => {
       'media',
       'organization-limit',
       'payment-methods',
+      'saas-sms',
       'saas-smtp',
+      'sms-gateway',
       'smtp',
       'tax',
       'trial',
@@ -52,6 +55,7 @@ describe('settings sections registry', () => {
       'General',
       'Billing',
       'Email',
+      'SMS',
       'Platform',
       'Website',
     ]);

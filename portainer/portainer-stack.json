@@ -214,6 +214,36 @@
       "name": "SMTP_PASS"
     },
     {
+      "default": "",
+      "label": "SMS gateway provider (mimsms / bulksmsbd / ummahhostbd / automas — empty = console setting)",
+      "name": "SMS_PROVIDER"
+    },
+    {
+      "default": "",
+      "label": "SMS gateway API key (empty = console setting)",
+      "name": "SMS_API_KEY"
+    },
+    {
+      "default": "",
+      "label": "SMS gateway username (MiMSMS panel login email)",
+      "name": "SMS_USERNAME"
+    },
+    {
+      "default": "",
+      "label": "SMS sender ID (non-masking sender name)",
+      "name": "SMS_SENDER_ID"
+    },
+    {
+      "default": "",
+      "label": "SMS API endpoint (Automas JSON API URL from the panel)",
+      "name": "SMS_ENDPOINT"
+    },
+    {
+      "default": "test",
+      "label": "Auth-service SMS mode (test = capture OTP SMS in-process, live = send via platform-api)",
+      "name": "AUTH_SMS_MODE"
+    },
+    {
       "default": "EcoMate <no-reply@ecomate.bd>",
       "label": "From header for platform mail",
       "name": "PLATFORM_MAIL_FROM"

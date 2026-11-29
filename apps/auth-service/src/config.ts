@@ -93,6 +93,14 @@ export interface AuthServiceConfig {
   membershipLimit: number;
   /** Mail mode: `smtp` sends via the platform auth-mail endpoint; `test` captures the URL instead of sending. */
   mailMode: 'smtp' | 'test';
+  /**
+   * SMS mode: `live` sends phone-OTP SMS via POST
+   * {AUTH_PLATFORM_API_URL}/internal/saas-sms/send (metered per
+   * tenant); `test` captures the OTP in-process instead of sending.
+   * Default `test` — fail-closed: no real SMS leaves without an
+   * explicit `live` (same posture as AUTH_MAIL_MODE).
+   */
+  smsMode: 'live' | 'test';
   /** Social providers (D9=B). Empty id/secret = disabled (same shape as the backend today). */
   social: {
     google: { clientId: string; clientSecret: string };
@@ -199,6 +207,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AuthServiceCon
     organizationLimit: parseIntEnv('AUTH_ORG_LIMIT', 5),
     membershipLimit: parseIntEnv('AUTH_MEMBERSHIP_LIMIT', 100),
     mailMode: env.AUTH_MAIL_MODE === 'test' ? 'test' : 'smtp',
+    smsMode: env.AUTH_SMS_MODE === 'live' ? 'live' : 'test',
     social: {
       google: {
         clientId: env.AUTH_GOOGLE_ID || '',

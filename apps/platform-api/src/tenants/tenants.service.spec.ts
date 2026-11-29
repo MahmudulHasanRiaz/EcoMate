@@ -81,6 +81,9 @@ const pricing = {
 const emailBalance = {
   grantFreeAllowance: jest.fn().mockResolvedValue(undefined),
 };
+const smsBalance = {
+  grantFreeAllowance: jest.fn().mockResolvedValue(undefined),
+};
 
 const service = new TenantsService(
   prisma,
@@ -93,6 +96,7 @@ const service = new TenantsService(
   provisioning as any,
   pricing as any,
   emailBalance as any,
+  smsBalance as any,
 );
 
 const baseTenantDto = {

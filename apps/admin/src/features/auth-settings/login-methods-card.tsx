@@ -26,34 +26,47 @@ import {
  *   disabled while it is the sole enabled method.
  * - Turning off the current default moves the default to the first
  *   remaining enabled method.
- * - Phone OTP is shown but DISABLED: there is no SMS provider yet,
- *   so it cannot be turned on from here (the stored value is
- *   forced off server-side too).
+ * - Phone OTP can be turned on only when a usable SMS gateway exists
+ *   (`smsAvailable`, from the public branding — platform gateway
+ *   configured + SMS balance > 0). Without it the row stays disabled
+ *   with the "needs an SMS provider" note, and the stored value is
+ *   forced off server-side too.
  */
 export function LoginMethodsCard({
   value,
   onChange,
+  smsAvailable = false,
 }: {
   value: LoginMethods
   onChange: (next: LoginMethods) => void
+  /** Whether a usable SMS gateway exists for this tenant right now. */
+  smsAvailable?: boolean
 }) {
-  const methods = normalizeLoginMethods(value)
+  const methods = normalizeLoginMethods(value, smsAvailable)
   const enabledCount =
-    (methods.password ? 1 : 0) + (methods.emailOtp ? 1 : 0)
+    (methods.password ? 1 : 0) +
+    (methods.emailOtp ? 1 : 0) +
+    (methods.phoneOtp ? 1 : 0)
 
-  function toggle(method: 'password' | 'emailOtp', checked: boolean) {
+  function toggle(
+    method: 'password' | 'emailOtp' | 'phoneOtp',
+    checked: boolean,
+  ) {
     if (!checked && enabledCount <= 1 && methods[method]) return
     const next: LoginMethods = { ...methods, [method]: checked }
     if (!checked && methods.default === method) {
       // The default was just turned off — move it to the first
       // remaining enabled method.
-      next.default = next.password ? 'password' : 'emailOtp'
+      next.default = next.password
+        ? 'password'
+        : next.emailOtp
+          ? 'emailOtp'
+          : 'phoneOtp'
     }
     onChange(next)
   }
 
   function setDefault(def: LoginMethod) {
-    if (def === 'phoneOtp') return
     if (!methods[def]) return
     onChange({ ...methods, default: def })
   }
@@ -85,9 +98,13 @@ export function LoginMethodsCard({
       key: 'phoneOtp',
       label: 'Phone OTP',
       description: 'Sign in with a 6-digit code sent by SMS.',
-      enabled: false,
-      disabled: true,
-      disabledNote: 'Not available yet — phone OTP needs an SMS provider.',
+      enabled: methods.phoneOtp,
+      disabled: !smsAvailable
+        ? true
+        : methods.phoneOtp && enabledCount <= 1,
+      disabledNote: !smsAvailable
+        ? 'Not available yet — phone OTP needs an SMS provider.'
+        : undefined,
     },
   ]
 
@@ -123,11 +140,7 @@ export function LoginMethodsCard({
                 aria-label={`${row.label} sign-in`}
                 checked={row.enabled}
                 disabled={row.disabled}
-                onCheckedChange={(checked) =>
-                  row.key === 'phoneOtp'
-                    ? undefined
-                    : toggle(row.key, checked)
-                }
+                onCheckedChange={(checked) => toggle(row.key, checked)}
               />
             </div>
           ))}
@@ -159,7 +172,11 @@ export function LoginMethodsCard({
               <Label htmlFor='login-default-emailOtp'>Email OTP</Label>
             </div>
             <div className='flex items-center gap-2'>
-              <RadioGroupItem value='phoneOtp' id='login-default-phoneOtp' disabled />
+              <RadioGroupItem
+                value='phoneOtp'
+                id='login-default-phoneOtp'
+                disabled={!methods.phoneOtp}
+              />
               <Label htmlFor='login-default-phoneOtp'>Phone OTP</Label>
             </div>
           </RadioGroup>

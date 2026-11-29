@@ -9,7 +9,7 @@ import {
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatMoney, planLabel } from '../lib/format';
-import type { EmailBalanceOverview, Page, Tenant } from '../types';
+import type { EmailBalanceOverview, Page, SmsBalanceOverview, Tenant } from '../types';
 import { EmptyState, ErrorNote, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 
 export function OverviewPage() {
@@ -19,6 +19,8 @@ export function OverviewPage() {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [emailOverview, setEmailOverview] =
     useState<EmailBalanceOverview | null>(null);
+  const [smsOverview, setSmsOverview] =
+    useState<SmsBalanceOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -42,12 +44,17 @@ export function OverviewPage() {
       api('/email-balance/overview')
         .then((response) => readJson<EmailBalanceOverview>(response))
         .catch(() => null),
+      api('/sms-balance/overview')
+        .then((response) => readJson<SmsBalanceOverview>(response))
+        .catch(() => null),
     ])
       .then(([recent, ...rest]) => {
         if (cancelled) return;
         const statusPages = rest.slice(0, statuses.length) as Page<Tenant>[];
         const email = rest[statuses.length] as EmailBalanceOverview | null;
+        const sms = rest[statuses.length + 1] as SmsBalanceOverview | null;
         setEmailOverview(email);
+        setSmsOverview(sms);
         setTenants(recent.data);
         setTotal(recent.meta.total);
         setCounts(
@@ -137,8 +144,7 @@ export function OverviewPage() {
                     the {emailOverview.threshold}-email warning threshold.
                   </p>
                 </div>
-              </div>
-              <div className="metric-grid">
+              </div>              <div className="metric-grid">
                 <article className="metric metric--tint-2">
                   <span>Low-balance tenants</span>
                   <strong>{emailOverview.lowBalanceTenants.length}</strong>
@@ -177,6 +183,87 @@ export function OverviewPage() {
                     </thead>
                     <tbody>
                       {emailOverview.lowBalanceTenants
+                        .slice(0, 8)
+                        .map((row) => (
+                          <tr key={row.tenantId}>
+                            <td>
+                              <Link
+                                to="/tenants/$tenantId"
+                                params={{ tenantId: row.tenantId }}
+                                className="table-link"
+                              >
+                                {row.name}
+                              </Link>
+                              <span className="sub">{row.slug}</span>
+                            </td>
+                            <td>
+                              <StatusBadge status={row.status} />
+                            </td>
+                            <td>{row.balance.toLocaleString('en-US')}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="muted-note">
+                  No tenant is at or below the low-balance threshold.
+                </p>
+              )}
+            </section>
+          ) : null}
+
+          {smsOverview ? (
+            <section className="card">
+              <div className="card-head">
+                <div>
+                  <h2>SMS balance</h2>
+                  <p>
+                    Shared SMS usage across tenants, in segments. Low means
+                    at or below the {smsOverview.threshold}-SMS warning
+                    threshold.
+                  </p>
+                </div>
+              </div>
+              <div className="metric-grid">
+                <article className="metric metric--tint-2">
+                  <span>Low-balance tenants</span>
+                  <strong>{smsOverview.lowBalanceTenants.length}</strong>
+                  <small>At or below the threshold</small>
+                </article>
+                <article className="metric metric--tint-3">
+                  <span>Lots expiring in 7 days</span>
+                  <strong>{smsOverview.expiringLots.length}</strong>
+                  <small>
+                    {smsOverview.expiringLots
+                      .reduce((sum, lot) => sum + lot.smsRemaining, 0)
+                      .toLocaleString('en-US')}{' '}
+                    SMS
+                  </small>
+                </article>
+                <article className="metric metric--tint-4">
+                  <span>Top-ups sold</span>
+                  <strong>{smsOverview.topUpVolume.count}</strong>
+                  <small>
+                    {smsOverview.topUpVolume.smsGranted.toLocaleString(
+                      'en-US',
+                    )}{' '}
+                    SMS · {formatMoney(smsOverview.topUpVolume.revenueBDT)}
+                  </small>
+                </article>
+              </div>
+              {smsOverview.lowBalanceTenants.length > 0 ? (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Store</th>
+                        <th>Status</th>
+                        <th>SMS left</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {smsOverview.lowBalanceTenants
                         .slice(0, 8)
                         .map((row) => (
                           <tr key={row.tenantId}>

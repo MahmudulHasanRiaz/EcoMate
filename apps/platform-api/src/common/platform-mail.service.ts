@@ -474,6 +474,46 @@ export class PlatformMailService {
   }
 
   /**
+   * SMS-balance low warning: same shape as sendLowBalance, SMS wording.
+   * Counts only — no money is ever mentioned. There is no tenant-admin
+   * SMS top-up UI yet, so the mail directs the tenant to support.
+   */
+  async sendSmsLowBalance(input: {
+    to: string;
+    tenantName: string;
+    remaining: number;
+    threshold: number;
+  }): Promise<{ delivered: boolean }> {
+    const platformName = this.settings.getBranding().platformName;
+    const remaining = escapeHtml(String(input.remaining));
+    return this.deliver(
+      input.to,
+      `You have ${input.remaining} SMS left — ${platformName}`,
+      `Hi,\n\nYour workspace ${input.tenantName} has ${input.remaining} ` +
+        `SMS left on its SMS balance. Contact ${platformName} support to top up ` +
+        `so phone OTP sign-in keeps working.\n\n` +
+        `When the balance reaches zero, phone OTP sign-in stops until you top up.`,
+      renderEmailLayout({
+        brand: this.brand(),
+        heading: 'Your SMS balance is running low',
+        preheader: `Your workspace ${input.tenantName} has ${input.remaining} SMS left.`,
+        bodyHtml:
+          para('Hi,') +
+          para(
+            `Your workspace <strong>${escapeHtml(input.tenantName)}</strong> ` +
+              `has <strong>${remaining} SMS</strong> left on its SMS balance.`,
+          ) +
+          para(
+            `Contact ${platformName} support to top up so phone OTP sign-in ` +
+              'keeps working. When the balance reaches zero, phone OTP ' +
+              'sign-in stops until you top up.',
+          ),
+      }),
+      `low SMS balance for ${input.tenantName} (${input.remaining} left)`,
+    );
+  }
+
+  /**
    * Email-balance expiry warning (§5.2): sent once per lot, warnDays
    * before it expires. Counts only — no money is ever mentioned.
    */

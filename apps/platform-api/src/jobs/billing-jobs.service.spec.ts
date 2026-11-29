@@ -96,6 +96,14 @@ function makeService() {
     warnExpiringLots: jest.fn().mockResolvedValue({ warningsSent: 0 }),
     reconcile: jest.fn().mockResolvedValue({ checked: 0, drifted: 0 }),
   };
+  const smsBalance = {
+    expireLots: jest.fn().mockResolvedValue({
+      lotsExpired: 0,
+      smsExpired: 0,
+      tenantsAffected: 0,
+    }),
+    reconcile: jest.fn().mockResolvedValue({ checked: 0, drifted: 0 }),
+  };
   return {
     prisma,
     audit,
@@ -113,6 +121,7 @@ function makeService() {
       settings as any,
       pricing as any,
       emailBalance as any,
+      smsBalance as any,
     ),
   };
 }
@@ -938,7 +947,7 @@ describe('BillingJobsService', () => {
       const { service } = makeService();
       const results = await service.runAll();
 
-      expect(results).toHaveLength(7);
+      expect(results).toHaveLength(9);
       expect(results.map((r) => r.job)).toEqual([
         'trial-expiry',
         'renewal-invoices',
@@ -947,9 +956,11 @@ describe('BillingJobsService', () => {
         'cancel-at-period-end',
         'email-balance-expiry',
         'email-balance-reconcile',
+        'sms-balance-expiry',
+        'sms-balance-reconcile',
       ]);
       const status = service.status();
-      expect(status.jobs).toHaveLength(7);
+      expect(status.jobs).toHaveLength(9);
       expect(status.jobs.every((j) => j.lastRunAt !== null)).toBe(true);
     });
   });

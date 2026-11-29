@@ -16,6 +16,7 @@ import {
   hashKind,
   isValidCredentialHash,
   mapProfileRoleToMemberRole,
+  normalizeBdPhoneNumber,
   normalizeEmail,
   platformRoleToBaRole,
   rewriteProviderId,
@@ -140,4 +141,26 @@ test('totpCode matches the RFC 6238 SHA-1 test vector (secret ASCII "12345678901
 
 test('base32Decode rejects non-alphabet input', () => {
   assert.throws(() => base32Decode('not!base32!!'));
+});
+
+test('normalizeBdPhoneNumber: local, country-code and + forms -> +880 E.164', () => {
+  assert.equal(normalizeBdPhoneNumber('01712345678'), '+8801712345678');
+  assert.equal(normalizeBdPhoneNumber('8801712345678'), '+8801712345678');
+  assert.equal(normalizeBdPhoneNumber('+8801712345678'), '+8801712345678');
+  assert.equal(normalizeBdPhoneNumber(' 01812-345678 '), '+8801812345678');
+  assert.equal(normalizeBdPhoneNumber('01312345678'), '+8801312345678');
+  assert.equal(normalizeBdPhoneNumber('01912345678'), '+8801912345678');
+});
+
+test('normalizeBdPhoneNumber: invalid numbers return null', () => {
+  // Landline / wrong operator prefix (012 is not a mobile series).
+  assert.equal(normalizeBdPhoneNumber('01212345678'), null);
+  // Too short / too long.
+  assert.equal(normalizeBdPhoneNumber('0171234567'), null);
+  assert.equal(normalizeBdPhoneNumber('017123456789'), null);
+  // Foreign number.
+  assert.equal(normalizeBdPhoneNumber('+15551234567'), null);
+  // Empty / garbage.
+  assert.equal(normalizeBdPhoneNumber(''), null);
+  assert.equal(normalizeBdPhoneNumber('not-a-number'), null);
 });

@@ -9,6 +9,7 @@ import {
 import { DomainConfigService } from '../config/domain-config.service';
 import { PlatformMailService } from '../common/platform-mail.service';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
+import { SmsBalanceService } from '../sms-balance/sms-balance.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { parsePricingDocument } from '../pricing/pricing-document';
 import { SettingsService } from '../settings/settings.service';
@@ -68,6 +69,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     private readonly domainConfig: DomainConfigService,
     private readonly mail: PlatformMailService,
     private readonly emailBalance: EmailBalanceService,
+    private readonly smsBalance: SmsBalanceService,
     // @Optional: older specs construct this service without settings; the
     // attach then falls back to the default (all active except
     // custom-domain). In production SettingsModule is @Global, so this
@@ -256,6 +258,16 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       } catch (err) {
         this.logger.error(
           `Free email grant failed for tenant ${job.tenant.slug}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+      // Free SMS starter grant: same idempotency + best-effort posture.
+      try {
+        await this.smsBalance.grantFreeAllowance(job.tenantId);
+      } catch (err) {
+        this.logger.error(
+          `Free SMS grant failed for tenant ${job.tenant.slug}: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );

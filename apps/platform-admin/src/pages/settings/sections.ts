@@ -6,9 +6,11 @@ import {
   HardDrive,
   Mail,
   Megaphone,
+  MessageSquare,
   Palette,
   Percent,
   Send,
+  Smartphone,
   Users,
   Wrench,
   type LucideIcon,
@@ -21,7 +23,9 @@ import { MaintenanceSection } from './maintenance';
 import { MediaSection } from './media';
 import { OrganizationLimitSection } from './organization-limit';
 import { PaymentMethodsSection } from './payment-methods';
+import { SaasSmsSection } from './saas-sms';
 import { SaasSmtpSection } from './saas-smtp';
+import { SmsGatewaySection } from './sms-gateway';
 import { SmtpSection } from './smtp';
 import { TaxSection } from './tax';
 import { TrialSection } from './trial';
@@ -105,6 +109,20 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     icon: Send,
     group: 'Email',
     component: SaasSmtpSection,
+  },
+  {
+    id: 'sms-gateway',
+    label: 'SMS gateway',
+    icon: Smartphone,
+    group: 'SMS',
+    component: SmsGatewaySection,
+  },
+  {
+    id: 'saas-sms',
+    label: 'SaaS SMS',
+    icon: MessageSquare,
+    group: 'SMS',
+    component: SaasSmsSection,
   },
   {
     id: 'maintenance',

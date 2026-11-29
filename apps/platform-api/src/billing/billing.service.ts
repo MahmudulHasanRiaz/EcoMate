@@ -10,6 +10,7 @@ import {
 import { AuditService } from '../common/audit.service';
 import { PlatformMailService } from '../common/platform-mail.service';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
+import { SmsBalanceService } from '../sms-balance/sms-balance.service';
 import { Prisma } from '../generated/prisma/client';
 import { TenantRefreshService } from '../common/tenant-refresh.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
@@ -62,6 +63,11 @@ export class BillingService {
     // EmailBalanceService -> InvoiceService -> globals).
     @Inject(forwardRef(() => EmailBalanceService))
     private readonly emailBalance: EmailBalanceService,
+    // Same circular shape as the email balance: SmsBalanceService needs
+    // InvoiceService (top-up invoice creation) and approveProof needs
+    // creditTopUp in-transaction.
+    @Inject(forwardRef(() => SmsBalanceService))
+    private readonly smsBalance: SmsBalanceService,
   ) {}
 
   async proofQueue(query: {
@@ -239,6 +245,15 @@ export class BillingService {
       // credit nothing). Runs inside this same transaction so a paid
       // top-up invoice and its email lot are atomic.
       await this.emailBalance.creditTopUp(tx, {
+        id: proof.invoiceId,
+        status: settled.status,
+        number: proof.invoice.number,
+      });
+
+      // SMS-TOPUP-HOOK: credit a paid SMS top-up (no-op unless the
+      // invoice is PAID and has a PENDING SmsTopUp). Same transaction,
+      // same atomicity as the email hook above.
+      await this.smsBalance.creditTopUp(tx, {
         id: proof.invoiceId,
         status: settled.status,
         number: proof.invoice.number,

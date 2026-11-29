@@ -264,6 +264,8 @@ describe('authorization coverage', () => {
       'SearchController',
       'SettingsController',
       'SignupController',
+      'SmsBalanceController',
+      'SmsBalanceOverviewController',
       'TenantsController',
       'TlsAskController',
       'UsageController',

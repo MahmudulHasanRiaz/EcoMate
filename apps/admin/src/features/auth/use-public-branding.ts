@@ -62,7 +62,13 @@ function normalizeBranding(data: unknown): PublicBranding {
     colors: normalizeBrandColors(record['colors']),
     // Sign-in methods arrive as `loginMethods: {...}` (login round
     // 2); an old backend sends none — the password default applies.
-    loginMethods: normalizeLoginMethods(record['loginMethods']),
+    // The gateway flag arrives as `smsAvailable` (SMS gateway phase);
+    // an old backend sends none — phone OTP stays off.
+    smsAvailable: record['smsAvailable'] === true,
+    loginMethods: normalizeLoginMethods(
+      record['loginMethods'],
+      record['smsAvailable'] === true,
+    ),
     // Configured social providers arrive as `socialProviders: [...]`
     // (login round 3); an old backend sends none — no social row.
     socialProviders: normalizeSocialProviders(record['socialProviders']),

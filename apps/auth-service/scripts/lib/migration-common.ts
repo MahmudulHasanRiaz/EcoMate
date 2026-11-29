@@ -83,6 +83,25 @@ export function normalizeEmail(email: string): string {
 }
 
 /**
+ * Normalize a Bangladeshi mobile number to +880 E.164, or null when it
+ * is not a valid BD mobile. Accepts the shapes the tenant DB actually
+ * holds: `01[3-9]XXXXXXXX` (local, 11 digits), `8801[3-9]XXXXXXXX`
+ * (country code, no +), and `+8801[3-9]XXXXXXXX`. Anything else —
+ * landlines, short codes, foreign numbers, garbage — returns null and
+ * the caller flags it instead of backfilling a wrong number.
+ *
+ * The +880 E.164 form is the ONLY form the phone-OTP verify path
+ * matches on (exact-string lookup on User.phoneNumber), so this
+ * normalizer is what makes a backfilled number actually log in.
+ */
+export function normalizeBdPhoneNumber(raw: string): string | null {
+  const digits = raw.replace(/\D/g, '');
+  if (/^8801[3-9]\d{8}$/.test(digits)) return `+${digits}`;
+  if (/^01[3-9]\d{8}$/.test(digits)) return `+880${digits.slice(1)}`;
+  return null;
+}
+
+/**
  * providerId rewrite (survey §3.7): Better Auth 1.7.28 uses 'credential'
  * for email/password accounts; the tenant schema stores 'email'. Social
  * providerIds are copied verbatim.

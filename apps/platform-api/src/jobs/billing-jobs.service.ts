@@ -5,6 +5,7 @@ import { TRIAL_PLAN_SLUG } from '../provisioning/provisioning.service';
 import { addInterval } from '../billing/billing-dates';
 import { InvoiceService } from '../billing/invoice.service';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
+import { SmsBalanceService } from '../sms-balance/sms-balance.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import {
   parsePricingDocument,
@@ -24,6 +25,8 @@ export const JOB_NAMES = [
   'cancel-at-period-end',
   'email-balance-expiry',
   'email-balance-reconcile',
+  'sms-balance-expiry',
+  'sms-balance-reconcile',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -91,6 +94,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly settings: SettingsService,
     private readonly pricing: PricingService,
     private readonly emailBalance: EmailBalanceService,
+    private readonly smsBalance: SmsBalanceService,
   ) {}
 
   onModuleInit() {
@@ -150,6 +154,12 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           break;
         case 'email-balance-reconcile':
           await this.emailBalanceReconcile(result);
+          break;
+        case 'sms-balance-expiry':
+          await this.smsBalanceExpiry(result);
+          break;
+        case 'sms-balance-reconcile':
+          await this.smsBalanceReconcile(result);
           break;
       }
     } catch (error) {
@@ -1080,6 +1090,42 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       emailsExpired: expired.emailsExpired,
       tenantsAffected: expired.tenantsAffected,
       expiryWarningsSent: warned.warningsSent,
+    };
+  }
+
+  /**
+   * SMS-balance expiry: expire lots past expiresAt (zero the
+   * remaining, EXPIRE ledger rows, cache update, audit). There is NO
+   * expiry-warning half here — no SMS expiry-warning template exists;
+   * the console overview surfaces expiring lots instead. Idempotent.
+   */
+  private async smsBalanceExpiry(result: JobResult): Promise<void> {
+    const now = new Date();
+    const expired = await this.smsBalance.expireLots(
+      now,
+      BILLING_JOB_BATCH_SIZE,
+    );
+    result.counts = {
+      ...result.counts,
+      lotsExpired: expired.lotsExpired,
+      smsExpired: expired.smsExpired,
+      tenantsAffected: expired.tenantsAffected,
+    };
+  }
+
+  /**
+   * SMS-balance reconcile: recompute Σ lots vs balanceCached for each
+   * tenant; on drift the service fixes the cache, writes an
+   * ADJUSTMENT ledger row and logs an error.
+   */
+  private async smsBalanceReconcile(result: JobResult): Promise<void> {
+    const reconciled = await this.smsBalance.reconcile(
+      BILLING_JOB_BATCH_SIZE,
+    );
+    result.counts = {
+      ...result.counts,
+      accountsChecked: reconciled.checked,
+      accountsDrifted: reconciled.drifted,
     };
   }
 

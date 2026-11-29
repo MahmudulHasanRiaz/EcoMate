@@ -15,6 +15,14 @@ function buildService() {
     warnExpiringLots: jest.fn(async () => ({ warningsSent: 5 })),
     reconcile: jest.fn(async () => ({ checked: 12, drifted: 1 })),
   };
+  const smsBalance = {
+    expireLots: jest.fn(async () => ({
+      lotsExpired: 0,
+      smsExpired: 0,
+      tenantsAffected: 0,
+    })),
+    reconcile: jest.fn(async () => ({ checked: 0, drifted: 0 })),
+  };
   const service = new BillingJobsService(
     {} as any,
     {} as any,
@@ -24,6 +32,7 @@ function buildService() {
     {} as any,
     {} as any,
     emailBalance as any,
+    smsBalance as any,
   );
   return { service, emailBalance };
 }

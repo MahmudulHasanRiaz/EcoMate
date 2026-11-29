@@ -29,7 +29,9 @@ import {
   type DomainConfig,
 } from '../config/domain-config.service';
 import { CreateTopUpDto } from '../email-balance/dto/create-top-up.dto';
+import { CreateTopUpDto as CreateSmsTopUpDto } from '../sms-balance/dto/create-top-up.dto';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
+import { SmsBalanceService } from '../sms-balance/sms-balance.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { resolveBlockedAreas, resolveBlockingConfig } from '../pricing/blocking';
 import {
@@ -47,6 +49,7 @@ import {
   assertValidAuthMailRequest,
   AuthMailSendDto,
 } from './dto/auth-mail-send.dto';
+import { SaasSmsSendDto } from './dto/saas-sms-send.dto';
 import { SaasSmtpSendDto } from './dto/saas-smtp-send.dto';
 import { InternalServiceGuard } from './internal-service.guard';
 
@@ -75,6 +78,7 @@ export class InternalController {
     private readonly billing: BillingService,
     private readonly invoices: InvoiceService,
     private readonly emailBalance: EmailBalanceService,
+    private readonly smsBalance: SmsBalanceService,
     private readonly domainConfig: DomainConfigService,
     private readonly audit: AuditService,
     private readonly platformMail: PlatformMailService,
@@ -540,6 +544,55 @@ export class InternalController {
   @Get('email-balance')
   async tenantEmailBalance(@Query('tenantId', ParseUUIDPipe) tenantId: string) {
     return this.emailBalance.getInternalBalance(tenantId);
+  }
+
+  /**
+   * SaaS SMS relay: the auth service calls this to send a phone-OTP SMS.
+   * Consumes `segments(message)` from the tenant's SMS balance and sends
+   * via the shared platform gateway. Rate limits mirror auth-mail
+   * (20/min per recipient, 200/min global) — the auth service already
+   * rate-limits OTP requests per phone; this is the last hop before a
+   * real SMS leaves the platform. Failure contract: the relay returns
+   * { sent:false, reason } (never throws for a gateway/balance failure),
+   * so the auth-service sender logs and answers success (anti-enumeration).
+   */
+  @Post('saas-sms/send')
+  @HttpCode(200)
+  async saasSmsSend(@Body() dto: SaasSmsSendDto) {
+    await this.rateLimit.assert(
+      `saas-sms:to:${dto.to.toLowerCase()}`,
+      AUTH_MAIL_PER_RECIPIENT_LIMIT,
+      AUTH_MAIL_WINDOW_MS,
+      'Too many auth SMS for this number. Try again later.',
+    );
+    await this.rateLimit.assert(
+      'saas-sms:global',
+      AUTH_MAIL_GLOBAL_LIMIT,
+      AUTH_MAIL_WINDOW_MS,
+      'Too many auth SMS. Try again later.',
+    );
+    return this.smsBalance.relaySend(dto);
+  }
+
+  /** SMS balance summary for the tenant admin, proxied by the backend. Counts only. */
+  @Get('sms-balance')
+  async tenantSmsBalance(@Query('tenantId', ParseUUIDPipe) tenantId: string) {
+    return this.smsBalance.getInternalBalance(tenantId);
+  }
+
+  /** Phone-OTP availability for the tenant backend (loginMethods switch). */
+  @Get('sms-availability')
+  async smsAvailability(@Query('tenantId', ParseUUIDPipe) tenantId: string) {
+    return this.smsBalance.getAvailability(tenantId);
+  }
+
+  /** Tenant SMS top-up creation, proxied by the tenant backend (same flow as the console endpoint). */
+  @Post('tenants/:id/sms-topups')
+  async createTenantSmsTopUp(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CreateSmsTopUpDto,
+  ) {
+    return this.smsBalance.createTopUp(id, dto.amountBDT);
   }
 
   /** Tenant top-up creation, proxied by the tenant backend (same flow as the console endpoint). */

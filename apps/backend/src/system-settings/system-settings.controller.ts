@@ -19,6 +19,7 @@ import { MediaResolverService } from '../media/media-resolver.service';
 import { CacheService } from '../cache/cache.service';
 import { CachePurgeService } from '../cache-purge/cache-purge.service';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
+import { SmsAvailabilityService } from './sms-availability.service';
 import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
@@ -290,6 +291,11 @@ export class SystemSettingsController {
     private readonly cachePurge: CachePurgeService,
     @Optional()
     private readonly entitlements?: TenantEntitlementsService,
+    // SMS gateway phase: 8th param, @Optional so existing direct
+    // constructions (specs) keep working — undefined means "unknown",
+    // which fails closed to phone OTP off.
+    @Optional()
+    private readonly smsAvailability?: SmsAvailabilityService,
   ) {}
 
   /**
@@ -423,12 +429,15 @@ export class SystemSettingsController {
    *   back to the defaults instead of locking every staff member
    *   out of the admin.
    */
-  private loginMethods(raw: string | undefined): {
+  private async loginMethods(
+    raw: string | undefined,
+    smsAvailable: boolean,
+  ): Promise<{
     password: boolean;
     emailOtp: boolean;
     phoneOtp: boolean;
     default: 'password' | 'emailOtp' | 'phoneOtp';
-  } {
+  }> {
     const fallback = {
       password: true,
       emailOtp: true,
@@ -443,8 +452,13 @@ export class SystemSettingsController {
         typeof rec[key] === 'boolean' ? (rec[key] as boolean) : def;
       const password = bool('password', true);
       const emailOtp = bool('emailOtp', true);
-      // No SMS provider — phone OTP is never offered, whatever is stored.
-      const phoneOtp = false;
+      // SMS gateway phase: phone OTP is offered only when the tenant
+      // stored it ON *and* a usable gateway exists right now
+      // (platform gateway configured + SMS balance > 0 — `smsAvailable`
+      // is resolved once in getPublicBranding below). No service / no
+      // tenant context / any error => false — the force-off stays the
+      // safe default and the stored preference is never lost, only gated.
+      const phoneOtp = bool('phoneOtp', false) && smsAvailable;
       if (!password && !emailOtp && !phoneOtp) return fallback;
       const requested = rec['default'];
       const enabled: ('password' | 'emailOtp' | 'phoneOtp')[] = [];
@@ -535,6 +549,11 @@ export class SystemSettingsController {
     });
     const map: Record<string, string> = {};
     for (const s of settings) map[s.key] = s.value;
+    // SMS gateway phase: one availability check for this branding
+    // response (the service caches 60 s, but a single call keeps the
+    // loginMethods gate and the smsAvailable flag trivially in sync).
+    const smsAvailable =
+      (await this.smsAvailability?.isSmsAvailable()) === true;
     return {
       storeName: map['store_name'] || '',
       adminTitle: map['admin_title'] || '',
@@ -568,7 +587,13 @@ export class SystemSettingsController {
       // Login round 2: sign-in methods + default, validated above.
       // Served unauthenticated like the colours so the login can
       // render only the enabled methods before sign-in.
-      loginMethods: this.loginMethods(map['login_methods']),
+      loginMethods: await this.loginMethods(map['login_methods'], smsAvailable),
+      // SMS gateway phase: whether a usable gateway exists for this
+      // tenant right now — the Settings "Sign-in methods" card reads
+      // this (not loginMethods.phoneOtp) to decide whether the Phone
+      // row can be enabled at all. Served unauthenticated like the
+      // rest of the branding: it is a capability flag, not a secret.
+      smsAvailable,
       // Login round 3: social providers actually configured on the
       // central service (see socialProviders above). Served
       // unauthenticated for the same reason — the login renders only

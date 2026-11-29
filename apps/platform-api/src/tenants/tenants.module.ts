@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { BillingModule } from '../billing/billing.module';
 import { DomainConfigModule } from '../config/domain-config.module';
 import { EmailBalanceModule } from '../email-balance/email-balance.module';
+import { SmsBalanceModule } from '../sms-balance/sms-balance.module';
 import { EncryptionModule } from '../common/encryption.module';
 import { DomainsModule } from '../domains/domains.module';
 import { ExternalStoresModule } from '../external-stores/external-stores.module';
@@ -20,6 +21,7 @@ import { TenantsService } from './tenants.service';
     DomainsModule,
     AlertsModule,
     EmailBalanceModule,
+    SmsBalanceModule,
     EncryptionModule,
     ExternalStoresModule,
     PricingModule,

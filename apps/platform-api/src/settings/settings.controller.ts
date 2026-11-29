@@ -18,17 +18,29 @@ import {
   PlatformMailService,
   sanitizeMailErrorMessage,
 } from '../common/platform-mail.service';
+import { TestSmsDto } from './dto/test-sms.dto';
 import { TestSmtpDto } from './dto/test-smtp.dto';
 import { UpdateAdTrackingSettingsDto } from './dto/update-ad-tracking-settings.dto';
 import { UpdateBrandingSettingsDto } from './dto/update-branding-settings.dto';
 import { UpdateLandingSettingsDto } from './dto/update-landing-settings.dto';
 import { UpdateMaintenanceSettingsDto } from './dto/update-maintenance-settings.dto';
 import { UpdateOrganizationLimitSettingsDto } from './dto/update-organization-limit-settings.dto';
+import { UpdateSaasSmsSettingsDto } from './dto/update-saas-sms-settings.dto';
 import { UpdateSaasSmtpSettingsDto } from './dto/update-saas-smtp-settings.dto';
+import { UpdateSmsGatewaySettingsDto } from './dto/update-sms-gateway-settings.dto';
 import { UpdateSmtpSettingsDto } from './dto/update-smtp-settings.dto';
 import { UpdateTaxSettingsDto } from './dto/update-tax-settings.dto';
 import { UpdateTrialSettingsDto } from './dto/update-trial-settings.dto';
 import { SettingsService } from './settings.service';
+import { SmsGatewayService } from '../sms-gateway/sms-gateway.service';
+import { SmsGatewayError } from '../sms-gateway/sms-gateway.types';
+
+/** Mask a BD mobile for audit records (88017****678). */
+function maskPhone(to: string): string {
+  const digits = to.replace(/\D/g, '');
+  if (digits.length < 7) return '***';
+  return `${digits.slice(0, 5)}****${digits.slice(-3)}`;
+}
 
 
 @Controller('settings')
@@ -38,6 +50,7 @@ export class SettingsController {
     private readonly settings: SettingsService,
     private readonly mail: PlatformMailService,
     private readonly audit: AuditService,
+    private readonly smsGateway: SmsGatewayService,
   ) {}
 
   @Get()
@@ -237,6 +250,111 @@ export class SettingsController {
       action: 'settings.saas-smtp.update',
       entity: 'PlatformSetting',
       entityId: 'saas_smtp',
+      before,
+      after: next,
+    });
+    return next;
+  }
+
+  @Get('sms-gateway')
+  @Roles(...READ_ROLES)
+  getSmsGateway() {
+    return this.settings.getSmsGatewayPublic();
+  }
+
+  /**
+   * The audit record carries the public view only — the apiKey never
+   * appears in before/after (it is not in the public view at all).
+   */
+  @Patch('sms-gateway')
+  @Roles('SUPERADMIN')
+  async updateSmsGateway(
+    @Body() dto: UpdateSmsGatewaySettingsDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    const before = this.settings.getSmsGatewayPublic();
+    const next = await this.settings.updateSmsGateway(dto);
+    await this.audit.record({
+      actorId: user?.id,
+      action: 'settings.sms-gateway.update',
+      entity: 'PlatformSetting',
+      entityId: 'sms_gateway',
+      before,
+      after: next,
+    });
+    return next;
+  }
+
+  @Post('sms-gateway/test')
+  @Roles('SUPERADMIN')
+  async testSmsGateway(
+    @Body() dto: TestSmsDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    let result: {
+      sent: boolean;
+      provider: string | null;
+      messageId?: string;
+      segments: number;
+    };
+    try {
+      result = await this.smsGateway.testSend(dto.to);
+    } catch (err) {
+      // SmsGatewayError messages are our own text (no provider bodies,
+      // no secrets) — safe to surface. not_configured / invalid_number
+      // are operator errors (503/400); anything else is a 502.
+      if (err instanceof SmsGatewayError) {
+        if (err.code === 'not_configured') {
+          throw new HttpException(err.message, 503);
+        }
+        if (err.code === 'invalid_number') {
+          throw new HttpException(err.message, 400);
+        }
+        throw new BadGatewayException(err.message);
+      }
+      if (err instanceof HttpException) throw err;
+      throw new BadGatewayException('SMS gateway request failed');
+    }
+    await this.audit.record({
+      actorId: user?.id,
+      action: 'settings.sms-gateway.test',
+      entity: 'PlatformSetting',
+      entityId: 'sms_gateway',
+      after: {
+        to: maskPhone(dto.to),
+        sent: result.sent,
+        provider: result.provider,
+        segments: result.segments,
+      },
+    });
+    return result;
+  }
+
+  @Get('sms-gateway/balance')
+  @Roles(...READ_ROLES)
+  getSmsGatewayBalance() {
+    return this.smsGateway.getBalance();
+  }
+
+  @Get('saas-sms')
+  @Roles(...READ_ROLES)
+  getSaasSms() {
+    return this.settings.getSaasSms();
+  }
+
+  @Patch('saas-sms')
+  @Roles('SUPERADMIN')
+  async updateSaasSms(
+    @Body() dto: UpdateSaasSmsSettingsDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    const before = this.settings.getSaasSms();
+    const next = await this.settings.updateSaasSms(dto);
+    await this.audit.record({
+      actorId: user?.id,
+      action: 'settings.saas-sms.update',
+      entity: 'PlatformSetting',
+      entityId: 'saas_sms',
       before,
       after: next,
     });

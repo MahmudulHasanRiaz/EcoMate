@@ -33,6 +33,7 @@ import {
 } from '../components/ui';
 import { TenantEmailBalanceCard } from './tenant-email-balance';
 import { TenantPricingCard } from './tenant-pricing';
+import { TenantSmsBalanceCard } from './tenant-sms-balance';
 
 type ConfirmKind =
   | 'impersonate'
@@ -1296,6 +1297,8 @@ export function TenantDetailPage() {
       </section>
 
       <TenantEmailBalanceCard tenantId={tenantId} />
+
+      <TenantSmsBalanceCard tenantId={tenantId} />
 
       <TenantPricingCard tenant={tenant} />
 

@@ -715,6 +715,38 @@ export interface SaasSmtpSettings {
   };
 }
 
+export type SmsProvider = 'mimsms' | 'bulksmsbd' | 'ummahhostbd' | 'automas';
+
+/**
+ * SMS gateway settings, public view (mirrors SmtpSettingsPublic).
+ * Secrets are NEVER in this shape — `hasApiKey` / `hasUsername` say
+ * whether one is stored. `configured` is true when a provider is
+ * selected AND its required credentials are stored.
+ */
+export interface SmsGatewaySettingsPublic {
+  provider: SmsProvider | null;
+  hasApiKey: boolean;
+  hasUsername: boolean;
+  senderId: string | null;
+  endpoint: string | null;
+  configured: boolean;
+}
+
+export interface SaasSmsSettings {
+  unit: 'PER_SMS' | 'PER_1000';
+  /** BDT per unit. null = SaaS SMS not priced yet → top-ups disabled. */
+  pricePerUnit: number | null;
+  /** Free starter SMS per tenant (max 20). */
+  freeAllowance: number;
+  /** Low-balance warning threshold, in SMS. */
+  lowBalanceThreshold: number;
+  expiry: {
+    mode: 'NONE' | 'FIXED_DAYS' | 'END_OF_PERIOD';
+    days: number;
+    warnDays: number;
+  };
+}
+
 export interface PlatformSettings {
   smtp: SmtpSettingsPublic;
   trial: TrialSettings;
@@ -723,6 +755,14 @@ export interface PlatformSettings {
   maintenance: MaintenanceSettings;
   landing: LandingSettings;
   saasSmtp: SaasSmtpSettings;
+  /**
+   * SMS gateway + SaaS SMS rate. Optional — absent until the platform
+   * API reports them (the `GET /settings` shape gains the keys with
+   * the SMS gateway backend half); the SMS sections render nothing
+   * until they arrive, like organizationLimit below.
+   */
+  smsGateway?: SmsGatewaySettingsPublic;
+  saasSms?: SaasSmsSettings;
   /** Per-platform ad tracking config (CMS batch 2, item 21). */
   adTracking: AdTrackingSettings;
   /**
@@ -837,6 +877,73 @@ export interface EmailBalanceOverview {
     expiresAt: string;
   }[];
   topUpVolume: { count: number; emailsGranted: number; revenueBDT: number };
+}
+
+/** SMS balance types — mirror of the email-balance shapes, email→sms. */
+export interface SmsBalanceLot {
+  id: string;
+  source: 'FREE_GRANT' | 'TOPUP' | 'ADJUSTMENT';
+  smsTotal: number;
+  smsRemaining: number;
+  expiresAt: string | null;
+  createdAt: string;
+}
+
+export interface SmsBalanceLedgerRow {
+  id: string;
+  kind: 'GRANT' | 'SEND' | 'EXPIRE' | 'ADJUSTMENT';
+  delta: number;
+  balanceAfter: number;
+  reference: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface SmsBalanceTopUp {
+  id: string;
+  invoiceId: string;
+  smsGranted: number;
+  status: 'PENDING' | 'PAID' | 'VOID';
+  createdAt: string;
+  paidAt: string | null;
+}
+
+export interface SmsBalance {
+  tenantId: string;
+  tenantName: string;
+  tenantSlug: string;
+  tenantStatus: string;
+  balance: number;
+  threshold: number;
+  lowBalance: boolean;
+  freeGrantClaimed: boolean;
+  lots: SmsBalanceLot[];
+  expiringSoon: { lotId: string; smsRemaining: number; expiresAt: string }[];
+  ledger: {
+    data: SmsBalanceLedgerRow[];
+    meta: { page: number; limit: number; total: number; totalPages: number };
+  };
+  topUps: SmsBalanceTopUp[];
+}
+
+export interface SmsBalanceOverview {
+  threshold: number;
+  lowBalanceTenants: {
+    tenantId: string;
+    slug: string;
+    name: string;
+    status: string;
+    balance: number;
+  }[];
+  expiringLots: {
+    tenantId: string;
+    slug: string;
+    name: string;
+    lotId: string;
+    smsRemaining: number;
+    expiresAt: string;
+  }[];
+  topUpVolume: { count: number; smsGranted: number; revenueBDT: number };
 }
 
 export interface JobRun {

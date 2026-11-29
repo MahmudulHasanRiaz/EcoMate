@@ -44,6 +44,14 @@ function makeController() {
   const platformMail = { sendAuthMail: jest.fn().mockResolvedValue({ delivered: true }) };
   const rateLimit = { assert: jest.fn().mockResolvedValue(undefined) };
   const emailBalance = { relaySend: jest.fn() };
+  const smsBalance = {
+    relaySend: jest.fn().mockResolvedValue({ sent: true, remaining: 9, segments: 1 }),
+    getInternalBalance: jest.fn().mockResolvedValue({ balance: 10 }),
+    getAvailability: jest
+      .fn()
+      .mockResolvedValue({ gatewayConfigured: true, balance: 10, available: true }),
+    createTopUp: jest.fn().mockResolvedValue({ id: 'topup-1' }),
+  };
   return {
     prisma,
     domainConfig,
@@ -51,6 +59,7 @@ function makeController() {
     platformMail,
     rateLimit,
     emailBalance,
+    smsBalance,
     // Registry + entitlements only use prisma; the other services are
     // stubs (billing/invoices predate this spec; emailBalance is the
     // SMTP worker's param). Phase 4 removed the ImpersonationService
@@ -61,6 +70,7 @@ function makeController() {
       {} as any,
       {} as any,
       emailBalance as any,
+      smsBalance as any,
       domainConfig as any,
       audit as any,
       platformMail as any,
@@ -720,5 +730,44 @@ describe('InternalController — auth-mail/send (Option 2, 2026-11-27)', () => {
 
     expect(platformMail.sendAuthMail).not.toHaveBeenCalled();
     expect(audit.record).not.toHaveBeenCalled();
+  });
+});
+
+describe('InternalController — SMS relay', () => {
+  it('saas-sms/send rate-limits then relays via the SMS balance', async () => {
+    const { controller, smsBalance, rateLimit } = makeController();
+    const dto = {
+      tenantId: TENANT_ID,
+      to: '01712345678',
+      message: 'Your EcoMate code is 123456',
+      reference: 'otp-req-1',
+    };
+    const result = await controller.saasSmsSend(dto);
+    expect(result).toEqual({ sent: true, remaining: 9, segments: 1 });
+    expect(rateLimit.assert).toHaveBeenCalledTimes(2);
+    expect(smsBalance.relaySend).toHaveBeenCalledWith(dto);
+  });
+
+  it('sms-balance delegates to getInternalBalance', async () => {
+    const { controller, smsBalance } = makeController();
+    await controller.tenantSmsBalance(TENANT_ID);
+    expect(smsBalance.getInternalBalance).toHaveBeenCalledWith(TENANT_ID);
+  });
+
+  it('sms-availability delegates to getAvailability', async () => {
+    const { controller, smsBalance } = makeController();
+    const result = await controller.smsAvailability(TENANT_ID);
+    expect(result).toEqual({
+      gatewayConfigured: true,
+      balance: 10,
+      available: true,
+    });
+    expect(smsBalance.getAvailability).toHaveBeenCalledWith(TENANT_ID);
+  });
+
+  it('tenants/:id/sms-topups delegates to createTopUp', async () => {
+    const { controller, smsBalance } = makeController();
+    await controller.createTenantSmsTopUp(TENANT_ID, { amountBDT: 500 });
+    expect(smsBalance.createTopUp).toHaveBeenCalledWith(TENANT_ID, 500);
   });
 });

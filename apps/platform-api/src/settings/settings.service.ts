@@ -15,6 +15,17 @@ import {
   SAAS_SMTP_FREE_ALLOWANCE_MAX,
   type SaasSmtpSettings,
 } from '../email-balance/email-balance.utils';
+import {
+  DEFAULT_SAAS_SMS,
+  SAAS_SMS_FREE_ALLOWANCE_MAX,
+  type SaasSmsSettings,
+} from '../sms-balance/sms-balance.utils';
+import {
+  SMS_PROVIDERS,
+  type SmsGatewayPublic,
+  type SmsGatewaySettings,
+  type SmsProviderId,
+} from '../sms-gateway/sms-gateway.types';
 import { LeadStatus } from '../generated/prisma/client';
 import {
   DEFAULT_ORGANIZATION_LIMIT,
@@ -160,6 +171,8 @@ export interface AllSettings {
   maintenance: MaintenanceSettings;
   landing: LandingSettings;
   saasSmtp: SaasSmtpSettings;
+  smsGateway: SmsGatewayPublic;
+  saasSms: SaasSmsSettings;
   adTracking: AdTrackingSettingsPublic;
   /** Max organizations per user (D12) — the `organization_limit` row. */
   organizationLimit: { limit: number; source: 'setting' | 'default' };
@@ -292,6 +305,26 @@ export function splitFrom(value: string): { name: string; email: string } {
 /** Max sender-name length (DTO + service agree). */
 export const SMTP_FROM_NAME_MAX_LENGTH = 100;
 
+/**
+ * Whether a STORED sms_gateway row alone is usable (env overrides are
+ * layered on top by SmsGatewayService). UmmahHostBD is never usable —
+ * its API docs are pending, so the adapter refuses every send.
+ */
+function isStoredSmsGatewayConfigured(cfg: SmsGatewaySettings): boolean {
+  switch (cfg.provider) {
+    case 'mimsms':
+      return Boolean(cfg.apiKey?.trim() && cfg.username?.trim() && cfg.senderId?.trim());
+    case 'bulksmsbd':
+      return Boolean(cfg.apiKey?.trim() && cfg.senderId?.trim());
+    case 'automas':
+      return Boolean(cfg.apiKey?.trim() && cfg.senderId?.trim() && cfg.endpoint?.trim());
+    case 'ummahhostbd':
+      return false;
+    default:
+      return false;
+  }
+}
+
 /** Empty clears the value; a non-empty value must be an http(s) URL or a data:image/* URL. */
 function assertImageUrl(value: string, field: string): void {
   if (!value) return;
@@ -314,6 +347,16 @@ export class SettingsService implements OnModuleInit {
   private saasSmtp: SaasSmtpSettings = {
     ...DEFAULT_SAAS_SMTP,
     expiry: { ...DEFAULT_SAAS_SMTP.expiry },
+  };
+  /**
+   * Stored SMS gateway config (decrypted apiKey held in memory, same
+   * posture as the SMTP password). The effective config the gateway
+   * service uses merges this with env overrides (see SmsGatewayService).
+   */
+  private smsGateway: SmsGatewaySettings = { provider: null };
+  private saasSms: SaasSmsSettings = {
+    ...DEFAULT_SAAS_SMS,
+    expiry: { ...DEFAULT_SAAS_SMS.expiry },
   };
   private adTracking: AdTrackingSettingsInternal = defaultAdTracking();
   /**
@@ -347,6 +390,8 @@ export class SettingsService implements OnModuleInit {
       maintenance: { ...this.maintenance },
       landing: { ...this.landing },
       saasSmtp: this.getSaasSmtp(),
+      smsGateway: this.getSmsGatewayPublic(),
+      saasSms: this.getSaasSms(),
       adTracking: this.getAdTracking(),
       organizationLimit: this.getOrganizationLimit(),
     };
@@ -405,6 +450,41 @@ export class SettingsService implements OnModuleInit {
     return {
       ...this.saasSmtp,
       expiry: { ...this.saasSmtp.expiry },
+    };
+  }
+
+  /**
+   * Full stored SMS gateway config (INCLUDING the decrypted apiKey) for
+   * the gateway service. Never expose via an API — the controller uses
+   * getSmsGatewayPublic(). Deep copy.
+   */
+  getSmsGateway(): SmsGatewaySettings {
+    return { ...this.smsGateway };
+  }
+
+  /**
+   * Public SMS gateway view: the apiKey is replaced by `hasApiKey` (the
+   * key value NEVER leaves this service via this getter) and
+   * `configured` says whether the stored row alone is usable (env
+   * overrides are layered by SmsGatewayService.getEffectiveConfig).
+   */
+  getSmsGatewayPublic(): SmsGatewayPublic {
+    const cfg = this.smsGateway;
+    return {
+      provider: cfg.provider,
+      hasApiKey: Boolean(cfg.apiKey?.trim()),
+      hasUsername: Boolean(cfg.username?.trim()),
+      senderId: cfg.senderId ?? null,
+      endpoint: cfg.endpoint ?? null,
+      configured: isStoredSmsGatewayConfigured(cfg),
+    };
+  }
+
+  /** SaaS SMS rate + free allowance + expiry settings. A deep copy — callers must not mutate the cached row. */
+  getSaasSms(): SaasSmsSettings {
+    return {
+      ...this.saasSms,
+      expiry: { ...this.saasSms.expiry },
     };
   }
 
@@ -759,6 +839,143 @@ export class SettingsService implements OnModuleInit {
   }
 
   /**
+   * Update the stored SMS gateway config. Omit = keep the stored value;
+   * an explicit empty string clears the field (secrets included). The
+   * apiKey is re-encrypted at rest by store(); the cache is reloaded
+   * (decrypted) afterwards. Returns the public view (never the key).
+   */
+  async updateSmsGateway(input: {
+    provider?: SmsProviderId | null;
+    apiKey?: string;
+    username?: string;
+    senderId?: string;
+    endpoint?: string;
+  }): Promise<SmsGatewayPublic> {
+    const stored = await this.readSmsGatewayStored();
+    const current: Partial<SmsGatewaySettings> = isRecord(stored)
+      ? stored
+      : {};
+    const provider =
+      input.provider !== undefined ? input.provider : current.provider ?? null;
+    if (
+      provider !== null &&
+      !(SMS_PROVIDERS as readonly string[]).includes(provider)
+    ) {
+      throw new BadRequestException(
+        `provider must be one of ${SMS_PROVIDERS.join(', ')}`,
+      );
+    }
+    const pick = (next: string | undefined, prev: unknown): string | null => {
+      if (next === undefined) {
+        const kept = asString(prev as string);
+        return kept || null;
+      }
+      const trimmed = next.trim();
+      return trimmed || null;
+    };
+    const apiKey = pick(input.apiKey, current.apiKey);
+    const username = pick(input.username, current.username);
+    const senderId = pick(input.senderId, current.senderId);
+    const endpoint = pick(input.endpoint, current.endpoint);
+    if (apiKey !== null && apiKey.length > 512) {
+      throw new BadRequestException('apiKey must be at most 512 characters');
+    }
+    if (senderId !== null && senderId.length > 64) {
+      throw new BadRequestException('senderId must be at most 64 characters');
+    }
+    if (endpoint !== null && !/^https?:\/\/[^\s/$.?#].[^\s]*$/.test(endpoint)) {
+      throw new BadRequestException('endpoint must be an http(s) URL');
+    }
+    const next: SmsGatewaySettings = {
+      provider,
+      apiKey,
+      username,
+      senderId,
+      endpoint,
+    };
+    await this.store('sms_gateway', next);
+    await this.loadSmsGateway();
+    this.logger.log(
+      `SMS gateway settings updated (provider: ${provider ?? 'none'})`,
+    );
+    return this.getSmsGatewayPublic();
+  }
+
+  /** Mirror of updateSaasSmtp for the SMS rate rules (unit PER_SMS|PER_1000). */
+  async updateSaasSms(input: {
+    unit?: string;
+    pricePerUnit?: number | null;
+    freeAllowance?: number;
+    lowBalanceThreshold?: number;
+    expiry?: { mode?: string; days?: number; warnDays?: number };
+  }): Promise<SaasSmsSettings> {
+    const current = this.saasSms;
+    const unit = input.unit ?? current.unit;
+    if (unit !== 'PER_SMS' && unit !== 'PER_1000') {
+      throw new BadRequestException("unit must be 'PER_SMS' or 'PER_1000'");
+    }
+    const pricePerUnit =
+      input.pricePerUnit !== undefined
+        ? input.pricePerUnit
+        : current.pricePerUnit;
+    if (
+      pricePerUnit !== null &&
+      (typeof pricePerUnit !== 'number' ||
+        !Number.isFinite(pricePerUnit) ||
+        pricePerUnit < 0)
+    ) {
+      throw new BadRequestException(
+        'pricePerUnit must be null or a number >= 0',
+      );
+    }
+    const freeAllowance = input.freeAllowance ?? current.freeAllowance;
+    if (
+      !Number.isInteger(freeAllowance) ||
+      freeAllowance < 0 ||
+      freeAllowance > SAAS_SMS_FREE_ALLOWANCE_MAX
+    ) {
+      throw new BadRequestException(
+        `freeAllowance must be an integer between 0 and ${SAAS_SMS_FREE_ALLOWANCE_MAX}`,
+      );
+    }
+    const lowBalanceThreshold =
+      input.lowBalanceThreshold ?? current.lowBalanceThreshold;
+    if (!Number.isInteger(lowBalanceThreshold) || lowBalanceThreshold < 0) {
+      throw new BadRequestException(
+        'lowBalanceThreshold must be an integer >= 0',
+      );
+    }
+    const expiryMode = input.expiry?.mode ?? current.expiry.mode;
+    if (
+      expiryMode !== 'NONE' &&
+      expiryMode !== 'FIXED_DAYS' &&
+      expiryMode !== 'END_OF_PERIOD'
+    ) {
+      throw new BadRequestException(
+        "expiry.mode must be 'NONE', 'FIXED_DAYS' or 'END_OF_PERIOD'",
+      );
+    }
+    const expiryDays = input.expiry?.days ?? current.expiry.days;
+    if (!Number.isInteger(expiryDays) || expiryDays < 1) {
+      throw new BadRequestException('expiry.days must be an integer >= 1');
+    }
+    const warnDays = input.expiry?.warnDays ?? current.expiry.warnDays;
+    if (!Number.isInteger(warnDays) || warnDays < 0) {
+      throw new BadRequestException('expiry.warnDays must be an integer >= 0');
+    }
+    const next: SaasSmsSettings = {
+      unit,
+      pricePerUnit,
+      freeAllowance,
+      lowBalanceThreshold,
+      expiry: { mode: expiryMode, days: expiryDays, warnDays },
+    };
+    await this.store('saas_sms', next);
+    this.saasSms = next;
+    return this.getSaasSms();
+  }
+
+  /**
    * Update one platform's ad tracking config (CMS batch 2, item 21).
    * Partial: omitted fields keep their stored value. accessToken
    * omitted = keep the stored token; an empty string clears it.
@@ -923,6 +1140,8 @@ export class SettingsService implements OnModuleInit {
     }
     await this.loadLanding();
     await this.loadSaasSmtp();
+    await this.loadSmsGateway();
+    await this.loadSaasSms();
     await this.loadAdTracking();
     const organizationLimit = await this.readStored(
       ORGANIZATION_LIMIT_SETTING_KEY,
@@ -970,11 +1189,69 @@ export class SettingsService implements OnModuleInit {
   }
 
   /**
-   * Ad tracking settings: the stored PlatformSetting, defensively
-   * parsed per platform (a malformed row falls back to defaults field
-   * by field, never crashing the boot). A missing row means no ad
-   * platform is configured — dispatch stays a no-op.
+   * SMS gateway setting: the stored PlatformSetting, defensively
+   * parsed (a malformed row falls back to "no provider", never
+   * crashing the boot). The apiKey arrives decrypted via
+   * readSmsGatewayStored.
    */
+  private async loadSmsGateway(): Promise<void> {
+    const stored = await this.readSmsGatewayStored();
+    if (!isRecord(stored)) {
+      this.smsGateway = { provider: null };
+      return;
+    }
+    const provider = asString(stored.provider);
+    this.smsGateway = {
+      provider: (SMS_PROVIDERS as readonly string[]).includes(provider)
+        ? (provider as SmsProviderId)
+        : null,
+      apiKey: asString(stored.apiKey) || null,
+      username: asString(stored.username) || null,
+      senderId: asString(stored.senderId) || null,
+      endpoint: asString(stored.endpoint) || null,
+    };
+  }
+
+  /**
+   * SaaS SMS settings: the stored PlatformSetting, defensively parsed
+   * (a malformed row falls back to defaults field by field, never
+   * crashing the boot). A missing row means the backfill has not run —
+   * defaults apply (top-ups disabled: pricePerUnit null).
+   */
+  private async loadSaasSms(): Promise<void> {
+    const stored = await this.readStored('saas_sms');
+    if (!isRecord(stored)) return;
+    const expiry = isRecord(stored.expiry) ? stored.expiry : {};
+    const mode = expiry.mode;
+    const next: SaasSmsSettings = {
+      unit: stored.unit === 'PER_1000' ? 'PER_1000' : 'PER_SMS',
+      pricePerUnit:
+        typeof stored.pricePerUnit === 'number' &&
+        Number.isFinite(stored.pricePerUnit) &&
+        stored.pricePerUnit >= 0
+          ? stored.pricePerUnit
+          : null,
+      freeAllowance: Math.min(
+        Math.max(0, Math.floor(asNumber(stored.freeAllowance, 10))),
+        SAAS_SMS_FREE_ALLOWANCE_MAX,
+      ),
+      lowBalanceThreshold: Math.max(
+        0,
+        Math.floor(asNumber(stored.lowBalanceThreshold, 10)),
+      ),
+      expiry: {
+        mode:
+          mode === 'FIXED_DAYS' || mode === 'END_OF_PERIOD'
+            ? mode
+            : 'NONE',
+        days: Math.max(1, Math.floor(asNumber(expiry.days, 90))),
+        warnDays: Math.max(0, Math.floor(asNumber(expiry.warnDays, 7))),
+      },
+    };
+    this.saasSms = next;
+  }
+
+
   private async loadAdTracking(): Promise<void> {
     const stored = await this.readAdTrackingStored();
     const next = defaultAdTracking();
@@ -1180,9 +1457,56 @@ export class SettingsService implements OnModuleInit {
     return stored;
   }
 
+  /**
+   * Read the stored sms_gateway setting with `apiKey` decrypted when
+   * it is ciphertext (same pattern as readSmtpStored). A legacy
+   * PLAINTEXT key is lazily migrated; an undecryptable key fails
+   * closed — the gateway reads as unconfigured and the operator gets
+   * a loud log line, never a silent plaintext fallback.
+   */
+  private async readSmsGatewayStored(): Promise<unknown> {
+    const stored = await this.readStored('sms_gateway');
+    if (!isRecord(stored) || !asString(stored.apiKey)) return stored;
+    const apiKey = asString(stored.apiKey);
+    if (EncryptionService.isEncrypted(apiKey)) {
+      try {
+        return { ...stored, apiKey: this.encryption.decrypt(apiKey) };
+      } catch (err) {
+        this.logger.error(
+          `Stored SMS gateway apiKey cannot be decrypted (APP_ENCRYPTION_KEY missing or rotated); SMS gateway is unconfigured until the key is re-entered: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        return { ...stored, apiKey: undefined, provider: null };
+      }
+    }
+    // Legacy plaintext row: migrate it now (no-op without a key).
+    if (this.encryption.isConfigured()) {
+      try {
+        await this.store('sms_gateway', stored);
+        this.logger.log(
+          'Migrated a legacy plaintext SMS gateway apiKey to encrypted storage',
+        );
+      } catch (err) {
+        this.logger.warn(
+          `SMS gateway apiKey re-encryption failed; using the plaintext row this boot: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+    return stored;
+  }
+
   private async store(key: string, value: unknown): Promise<void> {
     // The SMTP password is encrypted at rest (AES-256-GCM); every other
     // setting is stored as-is. An already-encrypted value is left alone.
+    if (key === 'sms_gateway' && isRecord(value)) {
+      const apiKey = asString(value.apiKey);
+      if (apiKey && !EncryptionService.isEncrypted(apiKey)) {
+        value = { ...value, apiKey: this.encryption.encrypt(apiKey) };
+      }
+    }
     if (key === 'smtp' && isRecord(value)) {
       const pass = asString(value.pass);
       if (pass && !EncryptionService.isEncrypted(pass)) {

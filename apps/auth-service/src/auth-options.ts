@@ -18,11 +18,13 @@ import {
 } from 'better-auth/plugins/organization/access';
 import { twoFactor } from 'better-auth/plugins/two-factor';
 import { emailOTP } from 'better-auth/plugins/email-otp';
+import { phoneNumber } from 'better-auth/plugins/phone-number';
 import { APIError } from '@better-auth/core/error';
 import { createHMAC } from '@better-auth/utils/hmac';
 import bcrypt from 'bcryptjs';
 import type { AuthServiceConfig } from './config.js';
 import type { Mailer } from './mailer.js';
+import type { SmsSender } from './sms-sender.js';
 import type { PrismaClient } from './generated/prisma/index.js';
 import {
   makeOrganizationLimitChecker,
@@ -78,6 +80,15 @@ export function buildAuthOptions(deps: {
   config: AuthServiceConfig;
   database: BetterAuthOptions['database'];
   mailer: Mailer;
+  /**
+   * Phone-OTP SMS sender (src/sms-sender.ts). Optional only for the
+   * schema-generation context (auth-generate.config.ts), where no
+   * request ever runs — there it defaults to a no-op and the plugin
+   * still registers its schema (User.phoneNumber fields). The
+   * production server MUST pass a real sender; without one, phone
+   * OTP codes are issued but no SMS is ever sent.
+   */
+  smsSender?: SmsSender | null;
   /** Prisma client for org-limit counting + handoff rows. Undefined only
    * in the schema-generation context (auth-generate.config.ts), where no
    * request ever runs — the org-limit checker then fails closed. */
@@ -93,6 +104,10 @@ export function buildAuthOptions(deps: {
   registry?: TenantRegistry | null;
 }): BetterAuthOptions {
   const { config, database, mailer, prisma, registry } = deps;
+  // No-op SMS sender for the schema-generation context only (see the
+  // smsSender dep comment). Production always passes a real sender.
+  const smsSender: SmsSender =
+    deps.smsSender ?? { sendPhoneOtp: async () => {} };
 
   return {
     // Top-level appName sets the TOTP issuer (spike-proven: without it the
@@ -498,6 +513,14 @@ export function buildAuthOptions(deps: {
         // the expensive operation; resend rotates the OTP).
         '/sign-in/email-otp': { window: 60, max: 10 },
         '/email-otp/reset-password': { window: 60, max: 10 },
+        // Phone OTP (plugin registers its own 10/60s rules for
+        // /phone-number* — customRules win over plugin rules, same as
+        // the email-OTP pair above). SEND stays 3/60 (sending an SMS
+        // is the expensive operation — same shape as the email send
+        // paths); VERIFY is raised to 10/60 so the configured
+        // allowedAttempts: 5 is reachable within a minute.
+        '/phone-number/send-otp': { window: 60, max: 3 },
+        '/phone-number/verify': { window: 60, max: 10 },
       },
     },
     plugins: [
@@ -617,6 +640,53 @@ export function buildAuthOptions(deps: {
         resendStrategy: 'rotate',
         sendVerificationOTP: async ({ email, otp, type }) => {
           await mailer.sendVerificationOTP(email, otp, type);
+        },
+      }),
+      // Phone OTP login (Round 3 widget, SMS gateway phase).
+      // Endpoints: POST /phone-number/send-otp, POST /phone-number/verify
+      // (verifies the code AND creates a session — the client calls
+      // authClient.phoneNumber.verify, NOT signIn.phoneNumber, which is
+      // password-based). Options mirror the email OTP flow where BA
+      // allows: otpLength 6, expiresIn 900 s (15 min), allowedAttempts 5.
+      //
+      // - NO signUpOnVerification: verify of an unknown phone answers
+      //   400 PHONE_NUMBER_NOT_EXIST — OTP login must NEVER auto-create
+      //   users, same as disableSignUp on the email side.
+      // - NO storeOTP option exists on this plugin in BA 1.7.28 (unlike
+      //   emailOTP): `issuePhoneNumberOTP` (routes.mjs) stores the code
+      //   PLAINTEXT in the verification table (`value: `${code}:0``).
+      //   Accepted knowingly — codes live 15 min, are single-use, and
+      //   the DB is the trust boundary — but it is a real asymmetry vs
+      //   the encrypted email OTPs; revisit when BA adds encrypted
+      //   phone-OTP storage (do NOT "fix" it by wrapping verifyOTP —
+      //   issuance/storage happens before verification either way).
+      // - NO sendPasswordResetOTP: phone password reset is out of scope
+      //   (the /phone-number/request-password-reset endpoint then
+      //   answers {status: true} without sending anything — verified
+      //   in BA 1.7.28 routes.mjs, fail-closed by omission).
+      // - phoneNumberValidator: BD mobile only, +880 E.164
+      //   (+8801[3-9]XXXXXXXX) — the widget builds exactly this shape
+      //   from the +880 field; anything else answers 400
+      //   INVALID_PHONE_NUMBER before a code is issued.
+      // - sendOTP: the plugin issues a code for ANY number with no user
+      //   check (routes.mjs sendPhoneNumberOTP) — the SMS-burn gate
+      //   lives in the sender (src/sms-sender.ts): tenant resolved from
+      //   the request Origin, user must exist, user must be a member of
+      //   that tenant; otherwise no SMS is spent and the endpoint still
+      //   answers success (anti-enumeration).
+      // - TOTP: OTP-verify bypasses TOTP by design, same as email OTP —
+      //   the OTP itself is the second factor for this sign-in.
+      phoneNumber({
+        otpLength: 6,
+        expiresIn: 900,
+        allowedAttempts: 5,
+        phoneNumberValidator: async (phoneNumber) =>
+          /^\+8801[3-9]\d{8}$/.test(phoneNumber),
+        sendOTP: async ({ phoneNumber, code }, ctx) => {
+          // Endpoint ctx exposes headers directly (same pattern as
+          // src/impersonation-handoff.ts: ctx.headers?.get(...)).
+          const origin = ctx?.headers?.get('origin') ?? undefined;
+          await smsSender.sendPhoneOtp(phoneNumber, code, origin);
         },
       }),
       // Admin plugin (Q7, design §1): narrow custom roles — "operator"

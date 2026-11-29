@@ -17,6 +17,7 @@ import {
 } from '../config/domain-config.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
+import { SmsBalanceService } from '../sms-balance/sms-balance.service';
 import { parsePricingDocument } from '../pricing/pricing-document';
 import { PricingEngine } from '../pricing/pricing-engine';
 import { PricingService } from '../pricing/pricing.service';
@@ -47,6 +48,7 @@ export class TenantsService {
     private readonly provisioning: ProvisioningService,
     private readonly pricing: PricingService,
     private readonly emailBalance: EmailBalanceService,
+    private readonly smsBalance: SmsBalanceService,
   ) {}
 
   async list(query: {
@@ -229,6 +231,16 @@ export class TenantsService {
     } catch (err) {
       this.logger.error(
         `Free email grant failed for tenant ${slug}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+    // Free SMS starter grant: same idempotency + best-effort posture.
+    try {
+      await this.smsBalance.grantFreeAllowance(tenant.id);
+    } catch (err) {
+      this.logger.error(
+        `Free SMS grant failed for tenant ${slug}: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );

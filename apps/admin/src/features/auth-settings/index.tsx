@@ -19,6 +19,7 @@ import {
   normalizeLoginMethods,
   type LoginMethods,
 } from '@/features/auth/branding'
+import { usePublicBranding } from '@/features/auth/use-public-branding'
 import { LoginMethodsCard } from './login-methods-card'
 
 const PROVIDERS = [
@@ -53,6 +54,11 @@ export default function AuthSettingsPage() {
     queryFn: () => systemSettingsApi.getAll().then((r) => r.data),
   })
 
+  // SMS gateway phase: the public-branding query (shared cache with
+  // the login form) is the availability source for the card — whether
+  // a usable SMS gateway exists for this tenant right now.
+  const { branding } = usePublicBranding()
+
   const loginMethods = normalizeLoginMethods(
     (() => {
       try {
@@ -62,6 +68,8 @@ export default function AuthSettingsPage() {
         return undefined
       }
     })(),
+    // Old backends send no flag — false, the row stays disabled.
+    branding?.smsAvailable ?? false,
   )
 
   const loginMethodsMutation = useMutation({
@@ -152,6 +160,7 @@ export default function AuthSettingsPage() {
               <LoginMethodsCard
                 value={loginMethods}
                 onChange={(next) => loginMethodsMutation.mutate(next)}
+                smsAvailable={branding?.smsAvailable ?? false}
               />
             ) : null}
             {PROVIDERS.map(({ key, label }) => {

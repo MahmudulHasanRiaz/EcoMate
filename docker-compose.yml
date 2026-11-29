@@ -591,6 +591,13 @@ services:
       SMTP_SECURE: ${SMTP_SECURE:-false}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
+      # Platform-shared SMS gateway env override (normally empty — the
+      # console setting wins when these are unset). See .env.example.
+      SMS_PROVIDER: ${SMS_PROVIDER:-}
+      SMS_API_KEY: ${SMS_API_KEY:-}
+      SMS_USERNAME: ${SMS_USERNAME:-}
+      SMS_SENDER_ID: ${SMS_SENDER_ID:-}
+      SMS_ENDPOINT: ${SMS_ENDPOINT:-}
       PLATFORM_MAIL_FROM: ${PLATFORM_MAIL_FROM:-EcoMate <no-reply@ecomate.bd>}
       # SMTP_FROM falls back to PLATFORM_MAIL_FROM in code (?? chain) —
       # an empty value here would BREAK that fallback, so the default
@@ -746,6 +753,7 @@ services:
       AUTH_TRUSTED_PROXIES: ${AUTH_TRUSTED_PROXIES:-}
       AUTH_ORG_LIMIT: ${AUTH_ORG_LIMIT:-5}
       AUTH_PLATFORM_API_URL: ${AUTH_PLATFORM_API_URL:-http://platform-api:4100/api}
+      AUTH_SMS_MODE: ${AUTH_SMS_MODE:-test}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
       IMPERSONATION_TTL_SECONDS: ${IMPERSONATION_TTL_SECONDS:-900}
       AUTH_TENANT_PRIMARY_DOMAIN: ${AUTH_TENANT_PRIMARY_DOMAIN:-faah.net}

@@ -18,6 +18,16 @@ function makeController() {
       seoIndexingSource: 'setting',
     }),
     updateSmtp: jest.fn().mockResolvedValue({ configured: true }),
+    getSmsGatewayPublic: jest
+      .fn()
+      .mockReturnValue({ provider: null, configured: false }),
+    updateSmsGateway: jest
+      .fn()
+      .mockResolvedValue({ provider: 'mimsms', configured: true }),
+    getSaasSms: jest.fn().mockReturnValue({ unit: 'PER_SMS', pricePerUnit: null }),
+    updateSaasSms: jest
+      .fn()
+      .mockResolvedValue({ unit: 'PER_SMS', pricePerUnit: 0.3 }),
     updateTrial: jest.fn().mockResolvedValue({ trialDays: 30, graceDays: 7 }),
     updateTax: jest.fn().mockResolvedValue({ ratePercent: 15 }),
     updateBranding: jest.fn().mockResolvedValue({ platformName: 'Acme' }),
@@ -36,6 +46,19 @@ function makeController() {
       .fn()
       .mockResolvedValue({ limit: 20, source: 'setting' }),
   };
+  const smsGateway: any = {
+    testSend: jest.fn().mockResolvedValue({
+      sent: true,
+      provider: 'mimsms',
+      messageId: 'mid-1',
+      segments: 1,
+    }),
+    getBalance: jest.fn().mockResolvedValue({
+      balance: 120,
+      unit: 'sms',
+      provider: 'mimsms',
+    }),
+  };
   const mail: any = {
     refresh: jest.fn(),
     sendTest: jest.fn().mockResolvedValue({ delivered: true }),
@@ -45,7 +68,8 @@ function makeController() {
     settings,
     mail,
     audit,
-    controller: new SettingsController(settings, mail, audit),
+    smsGateway,
+    controller: new SettingsController(settings, mail, audit, smsGateway),
   };
 }
 
@@ -261,5 +285,80 @@ describe('SettingsController', () => {
       }),
     );
     expect(result).toEqual({ limit: 20, source: 'setting' });
+  });
+});
+
+describe('SettingsController — SMS gateway', () => {
+  it('returns the public SMS gateway view (never the apiKey)', () => {
+    const { controller, settings } = makeController();
+    const result = controller.getSmsGateway();
+    expect(settings.getSmsGatewayPublic).toHaveBeenCalled();
+    expect(result).toEqual({ provider: null, configured: false });
+  });
+
+  it('updates the SMS gateway and audits the public view', async () => {
+    const { controller, settings, audit } = makeController();
+    const result = await controller.updateSmsGateway(
+      { provider: 'mimsms', apiKey: 'k' } as any,
+      { id: 'admin-1' } as any,
+    );
+    expect(settings.updateSmsGateway).toHaveBeenCalledWith({
+      provider: 'mimsms',
+      apiKey: 'k',
+    });
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'settings.sms-gateway.update',
+        entityId: 'sms_gateway',
+      }),
+    );
+    expect(result).toEqual({ provider: 'mimsms', configured: true });
+  });
+
+  it('test-send returns the gateway result and audits a masked number', async () => {
+    const { controller, smsGateway, audit } = makeController();
+    const result = await controller.testSmsGateway(
+      { to: '01712345678' } as any,
+      { id: 'admin-1' } as any,
+    );
+    expect(smsGateway.testSend).toHaveBeenCalledWith('01712345678');
+    expect(result).toEqual({
+      sent: true,
+      provider: 'mimsms',
+      messageId: 'mid-1',
+      segments: 1,
+    });
+    const auditCall = audit.record.mock.calls[0][0];
+    expect(auditCall.action).toBe('settings.sms-gateway.test');
+    expect(auditCall.after.to).not.toContain('1712345678');
+  });
+
+  it('returns the provider balance (best-effort)', async () => {
+    const { controller } = makeController();
+    await expect(controller.getSmsGatewayBalance()).resolves.toEqual({
+      balance: 120,
+      unit: 'sms',
+      provider: 'mimsms',
+    });
+  });
+
+  it('returns and updates the saas-sms rate rules', async () => {
+    const { controller, settings, audit } = makeController();
+    expect(controller.getSaasSms()).toEqual({
+      unit: 'PER_SMS',
+      pricePerUnit: null,
+    });
+    const result = await controller.updateSaasSms(
+      { pricePerUnit: 0.3 } as any,
+      { id: 'admin-1' } as any,
+    );
+    expect(settings.updateSaasSms).toHaveBeenCalledWith({ pricePerUnit: 0.3 });
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'settings.saas-sms.update',
+        entityId: 'saas_sms',
+      }),
+    );
+    expect(result).toEqual({ unit: 'PER_SMS', pricePerUnit: 0.3 });
   });
 });

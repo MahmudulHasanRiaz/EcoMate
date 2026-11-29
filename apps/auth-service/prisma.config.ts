@@ -12,5 +12,8 @@ export default defineConfig({
   },
   datasource: {
     url: process.env['AUTH_DB_URL'],
+    shadowDatabaseUrl: process.env['AUTH_DB_URL']
+      ? `${process.env['AUTH_DB_URL']}_shadow`
+      : undefined,
   },
 });

@@ -38,6 +38,9 @@ export function testEnv(port: number): void {
     process.env['BETTER_AUTH_SECRET'] ??
     'test-secret-for-phase1-tests-0123456789abcdef';
   process.env['AUTH_MAIL_MODE'] = 'test';
+  // SMS mode is forced to test in the harness: a stray AUTH_SMS_MODE=live
+  // in the shell must never make a test send a real SMS.
+  process.env['AUTH_SMS_MODE'] = 'test';
   process.env['AUTH_PORT'] = String(port);
   // Preset hosts win: append the port hosts instead of overwriting, so a
   // file that presets e.g. *.faah.net (consume host-check tests) keeps it.
