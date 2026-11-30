@@ -48,6 +48,25 @@
 //     the allowedHosts array converges even with no auth traffic —
 //     a lazy-only refresh could never run, because an unlisted host
 //     500s at baseURL resolution before trustedOrigins is consulted.
+//
+// STORED ROWS GO STALE (live bug 2026-11-30): a tenant's SUBDOMAIN row
+// is written once, at creation, as `<slug>.<primaryDomain-at-the-time>`
+// — and never rewritten when the primary domain moves. The platform
+// backend does not care (its resolver is dynamic: `<slug>.<live base>`
+// resolves from the live domain config), and neither does Caddy/TLS
+// (see isTlsHostAllowed in apps/platform-api/src/domains/
+// domains.service.ts). But this client trusted the stored rows alone,
+// so a tenant created under an old base vanished from the snapshot on
+// the live base: `getTenantIdForHost('<slug>.staging.faah.net')`
+// returned null and `/auth/social/start` answered 400
+// `invalid_request` for the staging Features tenant, while the console
+// (which bypasses the registry) kept working. The registry payload
+// already ships the live domain config (`domains: primaryDomain +
+// baseDomains`), so parseRegistryPayload ALSO derives the live
+// subdomain host `<slug>.<base>` per KNOWN tenant slug (never for an
+// unknown slug — an unregistered host still fails closed, and reserved
+// slugs never derive). Stored rows stay the source for custom domains
+// and for subdomains whose rows are already current.
 import { logger } from './logger.js';
 
 export const TENANT_REGISTRY_CACHE_TTL_MS = 60_000;
@@ -67,11 +86,76 @@ export function normalizeRegistryHost(host: string): string {
   return host.trim().toLowerCase().split(':')[0];
 }
 
+const HOSTNAME_LABEL_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/i;
+
+function isValidHostname(host: string): boolean {
+  if (!host || host.length > 253) return false;
+  return host.split('.').every((label) => HOSTNAME_LABEL_RE.test(label));
+}
+
+/**
+ * Slugs that can never be a tenant (kept in sync with
+ * RESERVED_TENANT_SLUGS in apps/backend/src/tenancy/tenant-host.ts):
+ * deriving `<reserved>.<base>` would mint a platform host as a tenant
+ * host. Tenant creation blocks these slugs, so this is belt-and-braces.
+ */
+const RESERVED_TENANT_SLUGS = new Set([
+  'www',
+  'api',
+  'saas',
+  'admin',
+  'app',
+  'status',
+  'docs',
+  'mail',
+  'webhooks',
+  'cname',
+  'support',
+  'blog',
+]);
+
+/**
+ * Live tenant base domains from the registry payload's `domains`
+ * section (the platform's live domain config: primaryDomain +
+ * baseDomains). Pure (unit-testable). Returns [] when the section is
+ * missing or its primary domain is not a valid hostname — derivation
+ * then stays off and stored rows alone decide. A non-array or
+ * partially-invalid baseDomains list is tolerated: valid entries are
+ * kept, the rest dropped.
+ */
+export function parseRegistryDomainBases(body: unknown): string[] {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return [];
+  const raw = (body as Record<string, unknown>)['domains'];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const record = raw as Record<string, unknown>;
+  const primary =
+    typeof record['primaryDomain'] === 'string'
+      ? record['primaryDomain'].trim().toLowerCase()
+      : '';
+  if (!primary || !isValidHostname(primary)) return [];
+  const bases = new Set<string>([primary]);
+  const list = record['baseDomains'];
+  if (Array.isArray(list)) {
+    for (const entry of list) {
+      if (typeof entry !== 'string') continue;
+      const base = entry.trim().toLowerCase();
+      if (base && isValidHostname(base)) bases.add(base);
+    }
+  }
+  return [...bases];
+}
+
 /**
  * Parse a `GET /internal/tenants/registry` payload into per-tenant host
  * sets. Pure (unit-testable). Unknown shapes yield empty sets, never a
  * throw — a malformed registry must degrade to "nothing registered",
  * not crash the auth service.
+ *
+ * Besides the stored rows, each tenant's LIVE subdomain hosts are
+ * derived from the payload's `domains` config (see the module header):
+ * `<slug>.<base>` for every live base, for known single-label
+ * non-reserved slugs only. A tenant with no usable slug, or a payload
+ * with no valid domains section, yields stored rows only.
  */
 export function parseRegistryPayload(
   body: unknown,
@@ -83,6 +167,7 @@ export function parseRegistryPayload(
     )
       ? ((body as Record<string, unknown>)['tenants'] as unknown[])
       : [];
+  const slugs = new Map<string, string>();
   for (const entry of list) {
     if (!entry || typeof entry !== 'object') continue;
     const record = entry as Record<string, unknown>;
@@ -96,6 +181,18 @@ export function parseRegistryPayload(
       set.add(normalizeRegistryHost(host));
     }
     tenants.set(id, set);
+    if (typeof record['slug'] === 'string') slugs.set(id, record['slug']);
+  }
+  const bases = parseRegistryDomainBases(body);
+  if (bases.length > 0) {
+    for (const [id, slug] of slugs) {
+      const normalized = slug.trim().toLowerCase();
+      if (!HOSTNAME_LABEL_RE.test(normalized)) continue;
+      if (RESERVED_TENANT_SLUGS.has(normalized)) continue;
+      const set = tenants.get(id);
+      if (!set) continue;
+      for (const base of bases) set.add(`${normalized}.${base}`);
+    }
   }
   return tenants;
 }

@@ -25,6 +25,7 @@ import {
 import { buildAuthOptions } from '../src/auth-options.js';
 import {
   normalizeRegistryHost,
+  parseRegistryDomainBases,
   parseRegistryPayload,
   TenantRegistry,
   TENANT_REGISTRY_CACHE_TTL_MS,
@@ -66,6 +67,10 @@ const registryTenants: RegistryTenant[] = [
   // A second org's hosts (consume must reject them for org-A tokens).
   { id: 'org_other-tenant', slug: 'other-store', hosts: [SECOND_CUSTOM_HOST] },
 ];
+// Live domain config served alongside the tenants (the platform's
+// `GET /internal/tenants/registry` returns `domains` too). Null = the
+// section is absent, as in the original fake payload.
+let registryDomains: unknown = null;
 let registryHits = 0;
 const fakeRegistry = http.createServer((req, res) => {
   if (req.url === '/internal/tenants/registry') {
@@ -79,6 +84,7 @@ const fakeRegistry = http.createServer((req, res) => {
     res.end(
       JSON.stringify({
         generatedAt: new Date().toISOString(),
+        ...(registryDomains ? { domains: registryDomains } : {}),
         tenants: registryTenants,
       }),
     );
@@ -109,6 +115,73 @@ test('parseRegistryPayload: malformed payloads yield empty maps, never throw', (
   for (const bad of [null, undefined, {}, { tenants: 'nope' }, { tenants: [null, { id: 1 }, { id: 'x' }] }]) {
     assert.equal(parseRegistryPayload(bad).size, 0, JSON.stringify(bad));
   }
+});
+
+// Live bug 2026-11-30: the staging Features tenant's stored SUBDOMAIN
+// row still carries the host from the primary domain in effect when the
+// tenant was created (`features-test-store.faah.net`), while the live
+// staging host is `features-test-store.staging.faah.net`. The registry
+// payload carries the live domain config, so the client derives the
+// live subdomain host per known tenant slug instead of trusting the
+// stored row alone.
+test('parseRegistryPayload: derives live subdomain hosts from the payload domains config (stale stored rows)', () => {
+  const parsed = parseRegistryPayload({
+    domains: {
+      primaryDomain: 'staging.faah.net',
+      baseDomains: ['staging.faah.net'],
+    },
+    tenants: [
+      { id: 't-features', slug: 'features-test-store', hosts: ['features-test-store.faah.net'] },
+      { id: 't-canary', slug: 'canary-test-store', hosts: ['canary-test-store.staging.faah.net'] },
+    ],
+  });
+  assert.deepEqual([...(parsed.get('t-features') ?? [])].sort(), [
+    'features-test-store.faah.net',
+    'features-test-store.staging.faah.net',
+  ]);
+  // Already-current stored row: derivation adds nothing new.
+  assert.deepEqual([...(parsed.get('t-canary') ?? [])].sort(), [
+    'canary-test-store.staging.faah.net',
+  ]);
+});
+
+test('parseRegistryPayload: derivation only for known single-label non-reserved slugs; bad domains config disables it, never throws', () => {
+  // No domains section at all: stored rows only.
+  const noDomains = parseRegistryPayload({
+    tenants: [{ id: 't1', slug: 'shop', hosts: ['shop.faah.net'] }],
+  });
+  assert.deepEqual([...(noDomains.get('t1') ?? [])], ['shop.faah.net']);
+  // Missing/invalid primary domain: no derivation (stored rows stand).
+  for (const bad of [
+    { domains: { primaryDomain: 'not a host!!' }, tenants: [{ id: 't1', slug: 'shop', hosts: [] }] },
+    { domains: { primaryDomain: '' }, tenants: [{ id: 't1', slug: 'shop', hosts: [] }] },
+    { domains: 'nope', tenants: [{ id: 't1', slug: 'shop', hosts: [] }] },
+    { tenants: [{ id: 't1', slug: 'shop', hosts: [] }] },
+  ]) {
+    assert.deepEqual([...(parseRegistryPayload(bad).get('t1') ?? [])], [], JSON.stringify(bad));
+  }
+  assert.deepEqual(parseRegistryDomainBases(null), []);
+  assert.deepEqual(parseRegistryDomainBases({ domains: { primaryDomain: 'staging.faah.net', baseDomains: ['staging.faah.net', 'not a host!!', 42] } }), ['staging.faah.net']);
+  // Dotted slug, reserved slug, missing slug: no derived host.
+  const guarded = parseRegistryPayload({
+    domains: { primaryDomain: 'staging.faah.net', baseDomains: ['staging.faah.net'] },
+    tenants: [
+      { id: 't-dotted', slug: 'a.b', hosts: [] },
+      { id: 't-reserved', slug: 'api', hosts: [] },
+      { id: 't-noslug', hosts: [] },
+      { id: 't-ok', slug: 'shop', hosts: [] },
+    ],
+  });
+  assert.deepEqual([...(guarded.get('t-dotted') ?? [])], []);
+  assert.deepEqual([...(guarded.get('t-reserved') ?? [])], []);
+  assert.deepEqual([...(guarded.get('t-noslug') ?? [])], []);
+  assert.deepEqual([...(guarded.get('t-ok') ?? [])], ['shop.staging.faah.net']);
+  // Alias bases derive too.
+  const alias = parseRegistryPayload({
+    domains: { primaryDomain: 'staging.faah.net', baseDomains: ['staging.faah.net', 'faah.net'] },
+    tenants: [{ id: 't1', slug: 'shop', hosts: [] }],
+  });
+  assert.deepEqual([...(alias.get('t1') ?? [])].sort(), ['shop.faah.net', 'shop.staging.faah.net']);
 });
 
 test('TenantRegistry: fetch → cache → last-good on failure → null with no snapshot', async () => {
@@ -157,6 +230,35 @@ test('TenantRegistry: fetch → cache → last-good on failure → null with no 
   assert.equal(unconfigured.isConfigured, false);
   assert.equal(await unconfigured.isRegisteredHost('one.example'), false);
   assert.equal(await unconfigured.refresh(), null);
+});
+
+test('TenantRegistry.getTenantIdForHost: resolves a live staging host whose stored row is stale', async () => {
+  const registry = new TenantRegistry({
+    platformApiUrl: 'http://127.0.0.1:9',
+    internalSecret: 'x',
+    fetchFn: (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        domains: { primaryDomain: 'staging.faah.net', baseDomains: ['staging.faah.net'] },
+        tenants: [
+          { id: 'tenant-features', slug: 'features-test-store', hosts: ['features-test-store.faah.net'] },
+        ],
+      }),
+    })) as typeof fetch,
+  });
+  assert.equal(
+    await registry.getTenantIdForHost('features-test-store.staging.faah.net'),
+    'tenant-features',
+  );
+  assert.equal(
+    await registry.getTenantIdForHost('features-test-store.faah.net'),
+    'tenant-features',
+    'the stale stored host still resolves too',
+  );
+  // Unknown slug on the same live base: still unresolvable (fail closed).
+  assert.equal(await registry.getTenantIdForHost('evil.staging.faah.net'), null);
+  assert.equal(await registry.isRegisteredHost('features-test-store.staging.faah.net'), true);
 });
 
 test('TenantRegistry.syncAllowedHosts: adds registry hosts, removes dropped ones, never touches static entries', async () => {
@@ -477,6 +579,49 @@ test('advanced.ipAddress: per-IP rate-limit buckets separate X-Forwarded-For cli
   // the X-Forwarded-For addresses into distinct buckets.
   const otherIp = await badSignIn('203.0.113.2', testEmail('unknown-b-0'));
   assert.equal(otherIp.status, 401, otherIp.text);
+});
+
+test('social start (registry): stale-row staging tenant host validates — exact live bug 2026-11-30', async () => {
+  // Staging Features tenant: the stored SUBDOMAIN row still carries the
+  // host from the primary domain in effect at creation; the live domain
+  // config says staging.faah.net.
+  registryTenants.push({
+    id: 'org_features-test-store',
+    slug: 'features-test-store',
+    hosts: ['features-test-store.faah.net'],
+  });
+  registryDomains = {
+    primaryDomain: 'staging.faah.net',
+    baseDomains: ['staging.faah.net'],
+  };
+  await srv.registry?.refresh();
+  assert.equal(
+    await srv.registry?.getTenantIdForHost('features-test-store.staging.faah.net'),
+    'org_features-test-store',
+  );
+  // The exact live-failing request: was 400 {"error":"invalid_request"}.
+  const ok = await api(
+    srv.baseUrl,
+    '/auth/social/start?provider=google&rt=' +
+      encodeURIComponent('https://features-test-store.staging.faah.net/admin/'),
+  );
+  assert.equal(ok.status, 200, ok.text);
+  assert.match(ok.text, /Google/);
+  // Unknown slug on the same live base: still 400 (fail closed).
+  const evil = await api(
+    srv.baseUrl,
+    '/auth/social/start?provider=google&rt=' +
+      encodeURIComponent('https://evil.staging.faah.net/admin/'),
+  );
+  assert.equal(evil.status, 400);
+  assert.deepEqual(evil.json, { error: 'invalid_request' });
+  // Console return-to still bypasses the registry entirely.
+  const consoleOk = await api(
+    srv.baseUrl,
+    '/auth/social/start?provider=google&rt=' +
+      encodeURIComponent('https://saas.staging.em.commercians.com/login'),
+  );
+  assert.equal(consoleOk.status, 200, consoleOk.text);
 });
 
 // Runs LAST: stops the fake registry, so later tests cannot use it.
