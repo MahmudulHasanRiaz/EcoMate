@@ -393,10 +393,22 @@ describe('SystemSettingsController', () => {
   describe('getPublicBranding socialProviders (login round 3)', () => {
     function mockController(
       settings: { key: string; value: string }[] = [],
+      // Platform OAuth phase: when provided, the 9th ctor arg is a stub
+      // PlatformOAuthProvidersService answering this list; when omitted
+      // the service is undefined and the list is env-only.
+      platformProviders?: string[],
     ) {
       const prisma = {
         systemSetting: { findMany: jest.fn().mockResolvedValue(settings) },
       };
+      const platformOAuthProviders =
+        platformProviders === undefined
+          ? undefined
+          : {
+              getPlatformProviders: jest
+                .fn()
+                .mockResolvedValue(platformProviders),
+            };
       return new SystemSettingsController(
         prisma as any,
         {} as any,
@@ -405,6 +417,9 @@ describe('SystemSettingsController', () => {
         {} as any,
         {} as any,
         {} as any,
+        undefined as any,
+        undefined as any,
+        platformOAuthProviders as any,
       );
     }
 
@@ -475,6 +490,52 @@ describe('SystemSettingsController', () => {
 
       const branding = await mockController().getPublicBranding();
       expect(branding.socialProviders).toEqual([]);
+    });
+
+    it('lists platform-configured providers with no env configured', async () => {
+      const branding = await mockController([], ['google']).getPublicBranding();
+      expect(branding.socialProviders).toEqual(['google']);
+    });
+
+    it('lists all three platform providers when all are configured', async () => {
+      const branding = await mockController([], [
+        'google',
+        'github',
+        'facebook',
+      ]).getPublicBranding();
+      expect(branding.socialProviders).toEqual([
+        'google',
+        'github',
+        'facebook',
+      ]);
+    });
+
+    it('unions env and platform providers in canonical order', async () => {
+      process.env.AUTH_GITHUB_ID = 'gh-id';
+      process.env.AUTH_GITHUB_SECRET = 'gh-secret';
+      const branding = await mockController([], [
+        'google',
+        'facebook',
+      ]).getPublicBranding();
+      expect(branding.socialProviders).toEqual([
+        'google',
+        'github',
+        'facebook',
+      ]);
+    });
+
+    it('dedupes a provider configured in both places', async () => {
+      process.env.AUTH_GOOGLE_ID = 'g-id';
+      process.env.AUTH_GOOGLE_SECRET = 'g-secret';
+      const branding = await mockController([], ['google']).getPublicBranding();
+      expect(branding.socialProviders).toEqual(['google']);
+    });
+
+    it('falls back to the env-only list when the platform list is empty', async () => {
+      process.env.AUTH_GOOGLE_ID = 'g-id';
+      process.env.AUTH_GOOGLE_SECRET = 'g-secret';
+      const branding = await mockController([], []).getPublicBranding();
+      expect(branding.socialProviders).toEqual(['google']);
     });
   });
 

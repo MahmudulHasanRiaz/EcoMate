@@ -20,6 +20,7 @@ import { CacheService } from '../cache/cache.service';
 import { CachePurgeService } from '../cache-purge/cache-purge.service';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { SmsAvailabilityService } from './sms-availability.service';
+import { PlatformOAuthProvidersService } from './platform-oauth-providers.service';
 import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
@@ -296,6 +297,11 @@ export class SystemSettingsController {
     // which fails closed to phone OTP off.
     @Optional()
     private readonly smsAvailability?: SmsAvailabilityService,
+    // Platform OAuth phase: 10th param, @Optional so existing direct
+    // constructions (specs) keep working — undefined means "unknown",
+    // which fails closed to the env-only list below.
+    @Optional()
+    private readonly platformOAuthProviders?: PlatformOAuthProvidersService,
   ) {}
 
   /**
@@ -484,30 +490,56 @@ export class SystemSettingsController {
   }
 
   /**
-   * Login round 3: which social providers the login may actually
-   * offer. The source of truth is the central auth service's own
-   * config — `AUTH_*_ID/SECRET` env (empty = disabled, same shape
-   * as the auth service's `config.social` and the backend's own
-   * legacy `auth.config.ts`). This backend reads the SAME stack env
-   * vars (see the backend service env in docker-compose.yml), so the
-   * list it reports is exactly the list the auth service will
-   * accept — the admin renders only these, never a dead button.
-   * A provider counts only when BOTH its id and its secret are set:
-   * an id without a secret cannot complete OAuth either.
-   * Fail-closed: any missing var (or an old stack file that does not
-   * pass them through) means no social row, never a guessed one.
+   * Login round 3 (+ platform OAuth): which social providers the login
+   * may actually offer. Two sources, unioned — a provider shows when
+   * EITHER configures it, so the row is never skipped for a missing
+   * half:
+   *  - platform OAuth (DEFAULT for all tenants): the console-saved
+   *    settings, read by PlatformOAuthProvidersService from
+   *    platform-api `GET /public/oauth-providers` (provider ids only,
+   *    never secrets). This is the list the central auth service
+   *    itself resolves for sign-in, so the button the login offers is
+   *    exactly the one the auth service will accept.
+   *  - this backend's own env (`AUTH_*_ID/SECRET`, empty = disabled,
+   *    same shape as the auth service's `config.social` and the
+   *    backend's own legacy `auth.config.ts`): the single-tenant
+   *    behaviour, still working — a stack that wires OAuth via env
+   *    keeps its buttons with no console setting.
+   * A provider counts only when BOTH its id and its secret are set on
+   * the env side (an id without a secret cannot complete OAuth
+   * either); the platform side already applies the same rule before
+   * advertising a provider. Fail-closed: any missing var, any
+   * platform fetch failure (or an old stack file that does not pass
+   * PLATFORM_API_URL through) means the env-only list, never a
+   * guessed provider. Order is fixed (google, github, facebook) so
+   * the login's count-based button layout is stable.
    */
-  private socialProviders(): ('google' | 'github' | 'facebook')[] {
+  private async socialProviders(): Promise<
+    ('google' | 'github' | 'facebook')[]
+  > {
     const configured = (idVar: string, secretVar: string): boolean =>
       Boolean(
         (process.env[idVar] || '').trim() &&
           (process.env[secretVar] || '').trim(),
       );
-    const out: ('google' | 'github' | 'facebook')[] = [];
-    if (configured('AUTH_GOOGLE_ID', 'AUTH_GOOGLE_SECRET')) out.push('google');
-    if (configured('AUTH_GITHUB_ID', 'AUTH_GITHUB_SECRET')) out.push('github');
+    const envProviders: ('google' | 'github' | 'facebook')[] = [];
+    if (configured('AUTH_GOOGLE_ID', 'AUTH_GOOGLE_SECRET'))
+      envProviders.push('google');
+    if (configured('AUTH_GITHUB_ID', 'AUTH_GITHUB_SECRET'))
+      envProviders.push('github');
     if (configured('AUTH_FACEBOOK_ID', 'AUTH_FACEBOOK_SECRET'))
-      out.push('facebook');
+      envProviders.push('facebook');
+    const platformProviders =
+      (await this.platformOAuthProviders?.getPlatformProviders()) ?? [];
+    const out: ('google' | 'github' | 'facebook')[] = [];
+    for (const provider of ['google', 'github', 'facebook'] as const) {
+      if (
+        envProviders.includes(provider) ||
+        platformProviders.includes(provider)
+      ) {
+        out.push(provider);
+      }
+    }
     return out;
   }
 
@@ -594,11 +626,12 @@ export class SystemSettingsController {
       // row can be enabled at all. Served unauthenticated like the
       // rest of the branding: it is a capability flag, not a secret.
       smsAvailable,
-      // Login round 3: social providers actually configured on the
-      // central service (see socialProviders above). Served
-      // unauthenticated for the same reason — the login renders only
-      // configured providers, never a dead button.
-      socialProviders: this.socialProviders(),
+      // Login round 3 (+ platform OAuth): social providers actually
+      // configured — platform settings unioned with this backend's
+      // env (see socialProviders above). Served unauthenticated for
+      // the same reason — the login renders only configured
+      // providers, never a dead button.
+      socialProviders: await this.socialProviders(),
       // Central-redirect OAuth (plan §4.2): the central auth host the
       // login's social buttons navigate to (the start page lives
       // there). From AUTH_PUBLIC_URL — the same var the auth service
