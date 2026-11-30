@@ -1,0 +1,14 @@
+/* EcoMate brand tokens — v1.0, 30 Nov 2026
+   Source of truth: EcoMate Brand Guideline (this page).
+   Tenant brand colours in the product are separate — these are EcoMate's own. */
+:root {
+  --ecomate-brand: #1446CB;        /* Primary brand blue — the mark, "Eco" on light */
+  --ecomate-bright: #0555FF;       /* Bright blue — glows, highlights, DP gradient */
+  --ecomate-navy: #031233;         /* Navy — "Mate" on light, headings */
+  --ecomate-deep: #020923;         /* Deep navy — DP background, darkest surface */
+  --ecomate-dark-blue: #5B8CFF;    /* Brand blue lifted for dark backgrounds */
+  --ecomate-dark-bg: #04060F;      /* Dark lockup / dark surface background */
+  --ecomate-white: #FFFFFF;
+
+  --ecomate-font-wordmark: "Plus Jakarta Sans", sans-serif; /* Bold 700, tracking -2% */
+}
