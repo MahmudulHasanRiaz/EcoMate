@@ -2,12 +2,17 @@ import { type SVGProps } from 'react'
 import { cn } from '@/lib/utils'
 
 /**
- * The REAL EcoMate logo — the leaf mark from the storefront
- * (`apps/storefront/public/icons/ecomate.svg`, the "on EcoMate"
- * attribution mark) and the admin favicon (`public/images/favicon.svg`,
- * the same leaf in a navy circle). Two overlapping petals, drawn in
- * `currentColor` so it follows the text/brand colour of wherever it
- * sits (light + dark themes).
+ * The REAL EcoMate logo — the V2 Polished three-leaf "E" mark
+ * (brand/01_Main-Icon/EcoMate_Icon_Final.svg; the same three paths
+ * the storefront bundles as `EcoMateLogo` and the console login
+ * bundles in `apps/platform-admin/src/assets/ecomate-logo.tsx`).
+ * Drawn in `currentColor` so it follows the text/brand colour of
+ * wherever it sits (light + dark themes).
+ *
+ * Do NOT substitute the old two-petal mark (the two overlapping
+ * petals in the old `public/icons/ecomate.svg`, viewBox `0 0 16 14`)
+ * or any icon-font glyph: the V2 three-leaf mark is the final brand
+ * since 2026-11-30.
  *
  * Login round 4: the auth brand header used to render the shadcn
  * `Command` icon (`@/assets/logo`, the ⌘-like mark) as the "EcoMate
@@ -19,21 +24,16 @@ export function EcoMateLogo({ className, ...props }: SVGProps<SVGSVGElement>) {
   return (
     <svg
       id='ecomate-logo'
-      viewBox='0 0 16 14'
+      viewBox='0 0 192 192'
       xmlns='http://www.w3.org/2000/svg'
       fill='currentColor'
       className={cn('size-6', className)}
       {...props}
     >
       <title>EcoMate</title>
-      <path
-        d='M8 1C8 1 3.5 3.5 2 7C0.5 10.5 3 13 8 13C13 13 15.5 10.5 14 7C12.5 3.5 8 1 8 1Z'
-        opacity='0.35'
-      />
-      <path
-        d='M8 3C8 3 5 4.75 4 7C3 9.25 4.5 11 8 11C11.5 11 13 9.25 12 7C11 4.75 8 3 8 3Z'
-        opacity='0.5'
-      />
+      <path d='M 98.33 26.71 C 75.42 43.69 34.42 82.87 66.20 107.43 C 59.44 98.66 60.88 81.85 86.90 61.92 C 102.94 49.73 105.11 36.19 98.33 26.71 Z' />
+      <path d='M 115.08 56.21 C 92.17 73.19 51.17 112.37 82.95 136.93 C 76.19 128.16 77.63 111.35 103.65 91.42 C 119.69 79.23 121.86 65.69 115.08 56.21 Z' />
+      <path d='M 131.83 85.71 C 108.92 102.69 67.92 141.87 99.70 166.43 C 92.94 157.66 94.38 140.85 120.40 120.92 C 136.44 108.73 138.61 95.19 131.83 85.71 Z' />
     </svg>
   )
 }
