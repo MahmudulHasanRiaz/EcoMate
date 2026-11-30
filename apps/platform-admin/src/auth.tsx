@@ -54,6 +54,22 @@ interface AuthValue {
   isCentralBa: boolean;
   login: (email: string, password: string) => Promise<LoginOutcome>;
   /**
+   * Email-OTP first factor (central-ba mode only, 2026-11-30): send a
+   * 6-digit sign-in code to the operator's mailbox. Unknown addresses
+   * get the server's `USER_NOT_FOUND` message (no mail is sent).
+   * Throws ApiError on failure; the login page surfaces it on the
+   * email step. No-op guard: legacy mode has no email-OTP endpoint.
+   */
+  sendEmailOtp: (email: string) => Promise<void>;
+  /**
+   * Email-OTP first factor (central-ba mode only): verify the code.
+   * On success the outcome mirrors `login` — either a session, or
+   * the mandatory TOTP step (`kind: 'mfa'`). The server challenges
+   * TOTP-enabled operators after EITHER first factor, so this never
+   * signs an operator in without the second factor.
+   */
+  loginWithEmailOtp: (email: string, otp: string) => Promise<LoginOutcome>;
+  /**
    * Complete the login second step for an MFA-enrolled account.
    * Central-ba mode: `password` is the password the operator just
    * signed in with — BA's `generate-backup-codes` needs password proof
@@ -487,6 +503,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  /**
+   * Shared post-first-factor completion for central-ba sign-ins
+   * (password in `loginCentral`, email OTP in `loginWithEmailOtp`):
+   * resolve the canonical operator, force SUPERADMIN MFA enrolment,
+   * issue fresh recovery codes once (password path only — the OTP path
+   * has no password to prove with), then publish the session.
+   * Callers hold the bridge (`holdRef.current = true`) before calling;
+   * this clears the hold on the publish path and leaves it held on the
+   * enrolment / fresh-codes paths, exactly as `loginCentral` did.
+   */
+  const finishCentralLogin = useCallback(
+    async (
+      me: PlatformUser,
+      password?: string,
+    ): Promise<LoginOutcome> => {
+      if (deriveMfaSetupRequired(me)) {
+        // Hold stays on: no context session until enrolment completes.
+        return { kind: 'mfa', mfaSetupRequired: true };
+      }
+      if (me.mfaEnabled === true) {
+        const codes = await maybeIssueFreshBackupCodes(me, password ?? '');
+        if (codes) {
+          pendingSessionRef.current = { user: me };
+          return { kind: 'session', user: me, recoveryCodes: codes };
+        }
+      }
+      holdRef.current = false;
+      storeSession({ user: me });
+      return { kind: 'session', user: me };
+    },
+    [maybeIssueFreshBackupCodes, storeSession],
+  );
+
   const loginLegacy = useCallback(
     async (email: string, password: string): Promise<LoginOutcome> => {
       let response: Response;
@@ -541,26 +590,74 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Signed in. The canonical operator comes from /auth/me (the
         // platform-api central shim), never from the BA session user.
         const me = await fetchMe();
-        if (deriveMfaSetupRequired(me)) {
-          // Hold stays on: no context session until enrolment completes.
-          return { kind: 'mfa', mfaSetupRequired: true };
-        }
-        if (me.mfaEnabled === true) {
-          const codes = await maybeIssueFreshBackupCodes(me, password);
-          if (codes) {
-            pendingSessionRef.current = { user: me };
-            return { kind: 'session', user: me, recoveryCodes: codes };
-          }
-        }
-        holdRef.current = false;
-        storeSession({ user: me });
-        return { kind: 'session', user: me };
+        return finishCentralLogin(me, password);
       } catch (err) {
         holdRef.current = false;
         throw err;
       }
     },
-    [maybeIssueFreshBackupCodes, storeSession],
+    [finishCentralLogin],
+  );
+
+  /**
+   * Email-OTP first factor (central-ba mode only, 2026-11-30).
+   * The server's OTP gate accepts platform operators (they are central
+   * users); a TOTP-enabled operator is challenged after the code, by
+   * the auth-service hook — the outcome shape is identical to the
+   * password flow, so the login page needs no OTP-specific MFA branch.
+   */
+  const sendEmailOtp = useCallback(
+    async (email: string): Promise<void> => {
+      const nextMode = await resolveMode();
+      if (nextMode !== 'central-ba') {
+        throw new ApiError('Email sign-in is not available in this mode.', 0);
+      }
+      const { error } = await authClient.emailOtp.sendVerificationOtp({
+        email,
+        type: 'sign-in',
+      });
+      if (error) {
+        throw new ApiError(
+          baErrorMessage(error, 'Could not send the code. Please try again.'),
+          error?.status ?? 0,
+        );
+      }
+    },
+    [resolveMode],
+  );
+
+  const loginWithEmailOtp = useCallback(
+    async (email: string, otp: string): Promise<LoginOutcome> => {
+      const nextMode = await resolveMode();
+      if (nextMode !== 'central-ba') {
+        throw new ApiError('Email sign-in is not available in this mode.', 0);
+      }
+      holdRef.current = true;
+      try {
+        const { data, error } = await authClient.signIn.emailOtp({
+          email,
+          otp: otp.trim(),
+        });
+        if (isBaTwoFactorChallenge(data, error)) {
+          return { kind: 'mfa', mfaSetupRequired: false };
+        }
+        if (error || !data?.user) {
+          throw new ApiError(
+            baErrorMessage(error, 'Invalid code. Please try again.'),
+            error?.status ?? 0,
+          );
+        }
+        const me = await fetchMe();
+        // No password on this path: fresh recovery codes are skipped
+        // (generate-backup-codes needs password proof); the operator
+        // can issue codes from the account page instead.
+        return finishCentralLogin(me);
+      } catch (err) {
+        holdRef.current = false;
+        throw err;
+      }
+    },
+    [finishCentralLogin, resolveMode],
   );
 
   const login = useCallback(
@@ -821,6 +918,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       authMode: mode,
       isCentralBa: mode === 'central-ba',
       login,
+      sendEmailOtp,
+      loginWithEmailOtp,
       completeMfa,
       startMfaSetup,
       verifyMfaSetup,
@@ -833,6 +932,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       session,
       mode,
       login,
+      sendEmailOtp,
+      loginWithEmailOtp,
       completeMfa,
       startMfaSetup,
       verifyMfaSetup,

@@ -12,6 +12,7 @@ import { isSocialProviderId, type SocialProviderId } from '../lib/social';
 
 type Step =
   | 'password'
+  | 'otp'
   | 'code'
   | 'setup'
   | 'setup-code'
@@ -33,11 +34,18 @@ type Step =
  * configured there is no row at all.
  *
  * The AUTH FLOW is unchanged from the old split-layout page — same
- * steps, same calls, same order: email + password first, then the
- * TOTP second-factor step (6-digit authenticator-app code, or a
- * recovery code), forced MFA enrolment (QR + secret) for a SUPERADMIN
- * without MFA, and the recovery-codes screen shown once. The console
- * has no forgot-password flow; none is invented here.
+ * steps, same calls, same order — with ONE addition (2026-11-30):
+ * email OTP as an ALTERNATIVE first factor, same widget, tenant-admin
+ * pattern (email-first one-step-at-a-time, "Change email" on the code
+ * screen, 60s resend cooldown). After EITHER first factor verifies,
+ * the TOTP second-factor step follows unchanged — including forced MFA
+ * enrolment (QR + secret) for a SUPERADMIN without MFA, and the
+ * recovery-codes screen shown once. The server challenges
+ * TOTP-enabled operators after either first factor, so email OTP never
+ * signs an operator in without the second factor. Email OTP is a
+ * central-ba feature only (legacy mode has no email-OTP endpoint, so
+ * the toggle never renders there). The console has no forgot-password
+ * flow; none is invented here.
  *
  * Social sign-in (same pattern as the tenant admin login): the
  * configured OAuth providers are fetched from the PUBLIC endpoint
@@ -54,6 +62,8 @@ export function LoginPage() {
     session,
     isCentralBa,
     login,
+    sendEmailOtp,
+    loginWithEmailOtp,
     completeMfa,
     startMfaSetup,
     verifyMfaSetup,
@@ -64,6 +74,18 @@ export function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
+  // First-factor method shown on the sign-in step (central-ba only).
+  const [method, setMethod] = useState<'password' | 'email-otp'>('password');
+  // First factor actually used — decides where Back goes, and whether
+  // the MFA setup step must ask for the password (the OTP path never
+  // typed one; BA's twoFactor.enable requires it).
+  const [firstFactor, setFirstFactor] = useState<'password' | 'email-otp'>(
+    'password',
+  );
+  // Password typed on the MFA setup step (OTP path only).
+  const [setupPassword, setSetupPassword] = useState('');
+  // Seconds until the OTP resend button re-enables (60s cooldown).
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [setup, setSetup] = useState<MfaSetup | null>(null);
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   // Enrolment codes come from the setup flow; fresh codes are issued
@@ -127,6 +149,16 @@ export function LoginPage() {
     };
   }, [api]);
 
+  // OTP resend cooldown ticker (60s after each send).
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(
+      () => setResendCooldown((value) => Math.max(0, value - 1)),
+      1000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
+
   // Mid-login MFA enrollment stores the session as soon as the setup code
   // verifies — but the user must still see the recovery-codes step before
   // leaving. Without the step check the redirect below fires first and the
@@ -140,6 +172,7 @@ export function LoginPage() {
     setBusy(true);
     setError(null);
     setSocialError(null);
+    setFirstFactor('password');
     try {
       const outcome = await login(email.trim(), password);
       if (outcome.kind === 'session') {
@@ -166,6 +199,89 @@ export function LoginPage() {
       const next = await startMfaSetup(password);
       setSetup(next);
       setStep('setup');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitEmailOtp(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setSocialError(null);
+    try {
+      await sendEmailOtp(email.trim());
+      setFirstFactor('email-otp');
+      setCode('');
+      setResendCooldown(60);
+      setStep('otp');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitOtpCode(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const outcome = await loginWithEmailOtp(email.trim(), code.trim());
+      if (outcome.kind === 'session') {
+        if (outcome.recoveryCodes && outcome.recoveryCodes.length > 0) {
+          setRecoveryCodes(outcome.recoveryCodes);
+          setRecoveryKind('fresh-codes');
+          setStep('recovery');
+          return;
+        }
+        await navigate({ to: '/' });
+        return;
+      }
+      setCode('');
+      if (!outcome.mfaSetupRequired) {
+        setStep('code');
+        return;
+      }
+      // SUPERADMIN without MFA: enrolment needs the password (BA's
+      // twoFactor.enable requires it) — the setup step asks for it,
+      // because this path never typed one.
+      setSetup(null);
+      setStep('setup');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resendOtp() {
+    if (busy || resendCooldown > 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await sendEmailOtp(email.trim());
+      setResendCooldown(60);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitSetupPassword(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await startMfaSetup(setupPassword);
+      setSetup(next);
+      setSetupPassword('');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : errorMessage(err));
     } finally {
@@ -230,8 +346,8 @@ export function LoginPage() {
       .catch(() => undefined);
   }
 
-  function backToPassword() {
-    setStep('password');
+  function backToSignIn() {
+    setStep(firstFactor === 'email-otp' ? 'otp' : 'password');
     setSetup(null);
     setCode('');
     setError(null);
@@ -253,31 +369,128 @@ export function LoginPage() {
                 providers={socialProviders}
                 centralAuthHost={centralAuthHost}
               />
-              <form onSubmit={submitPassword}>
+              {isCentralBa ? (
+                <div className="button-row" role="tablist" aria-label="Sign-in method">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={method === 'password'}
+                    className={`button auth-btn ${
+                      method === 'password'
+                        ? 'auth-btn-primary'
+                        : 'button--ghost'
+                    }`}
+                    onClick={() => {
+                      setMethod('password');
+                      setError(null);
+                    }}
+                    disabled={busy}
+                  >
+                    Password
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={method === 'email-otp'}
+                    className={`button auth-btn ${
+                      method === 'email-otp'
+                        ? 'auth-btn-primary'
+                        : 'button--ghost'
+                    }`}
+                    onClick={() => {
+                      setMethod('email-otp');
+                      setError(null);
+                    }}
+                    disabled={busy}
+                  >
+                    Email code
+                  </button>
+                </div>
+              ) : null}
+              {method === 'email-otp' && isCentralBa ? (
+                <form onSubmit={submitEmailOtp}>
+                  <label className="field auth-field">
+                    <span>Email</span>
+                    <input
+                      type="email"
+                      autoComplete="username"
+                      required
+                      value={email}
+                      onChange={(event) => setEmail(event.target.value)}
+                      placeholder="admin@example.com"
+                    />
+                  </label>
+                  {error ? (
+                    <div className="notice notice--error" role="alert">
+                      {error}
+                    </div>
+                  ) : null}
+                  <button
+                    className="button auth-btn auth-btn-primary auth-btn-block"
+                    type="submit"
+                    disabled={busy}
+                  >
+                    {busy ? 'Sending…' : 'Send code'}
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={submitPassword}>
+                  <label className="field auth-field">
+                    <span>Email</span>
+                    <input
+                      type="email"
+                      autoComplete="username"
+                      required
+                      value={email}
+                      onChange={(event) => setEmail(event.target.value)}
+                      placeholder="admin@example.com"
+                    />
+                  </label>
+                  <label className="field auth-field">
+                    <span>Password</span>
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      required
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      placeholder="••••••••••••"
+                    />
+                  </label>
+                  {error ? (
+                    <div className="notice notice--error" role="alert">
+                      {error}
+                    </div>
+                  ) : null}
+                  <button
+                    className="button auth-btn auth-btn-primary auth-btn-block"
+                    type="submit"
+                    disabled={busy}
+                  >
+                    {busy ? 'Signing in…' : 'Sign in'}
+                  </button>
+                </form>
+              )}
+            </>
+          ) : null}
+
+          {step === 'otp' ? (
+            <form onSubmit={submitOtpCode}>
+              <h2 className="auth-step-title">Check your email</h2>
               <p className="muted-note">
-                Operator accounts only. Tenant users sign in on their own
-                store host.
+                We sent a 6-digit code to {email}. It expires in 15
+                minutes.
               </p>
               <label className="field auth-field">
-                <span>Email</span>
+                <span>Code</span>
                 <input
-                  type="email"
-                  autoComplete="username"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
                   required
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  placeholder="admin@example.com"
-                />
-              </label>
-              <label className="field auth-field">
-                <span>Password</span>
-                <input
-                  type="password"
-                  autoComplete="current-password"
-                  required
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  placeholder="••••••••••••"
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                  placeholder="123456"
                 />
               </label>
               {error ? (
@@ -290,10 +503,33 @@ export function LoginPage() {
                 type="submit"
                 disabled={busy}
               >
-                {busy ? 'Signing in…' : 'Sign in'}
+                {busy ? 'Verifying…' : 'Verify and sign in'}
               </button>
-              </form>
-            </>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="button auth-btn button--ghost"
+                  onClick={() => void resendOtp()}
+                  disabled={busy || resendCooldown > 0}
+                >
+                  {resendCooldown > 0
+                    ? `Resend code in ${resendCooldown}s`
+                    : 'Resend code'}
+                </button>
+                <button
+                  type="button"
+                  className="button auth-btn button--ghost"
+                  onClick={() => {
+                    setMethod('email-otp');
+                    setStep('password');
+                    setCode('');
+                    setError(null);
+                  }}
+                >
+                  Change email
+                </button>
+              </div>
+            </form>
           ) : null}
 
           {step === 'code' ? (
@@ -331,7 +567,7 @@ export function LoginPage() {
                 <button
                   type="button"
                   className="button auth-btn button--ghost"
-                  onClick={backToPassword}
+                  onClick={backToSignIn}
                 >
                   Back
                 </button>
@@ -339,9 +575,10 @@ export function LoginPage() {
             </form>
           ) : null}
 
-          {step === 'setup' && setup ? (
-            <div>
-              <h2 className="auth-step-title">Set up MFA</h2>
+          {step === 'setup' ? (
+            setup ? (
+              <div>
+                <h2 className="auth-step-title">Set up MFA</h2>
               <p className="muted-note">
                 Superadmin accounts must use two-factor authentication. Add
                 this account to your authenticator app, then enter a code to
@@ -387,7 +624,51 @@ export function LoginPage() {
               >
                 I added it — enter a code
               </button>
-            </div>
+              </div>
+            ) : (
+              <form onSubmit={submitSetupPassword}>
+                <h2 className="auth-step-title">Set up MFA</h2>
+                <p className="muted-note">
+                  Superadmin accounts must use two-factor authentication.
+                  Enter your password to start the setup — your
+                  authenticator app is next.
+                </p>
+                <label className="field auth-field">
+                  <span>Password</span>
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    value={setupPassword}
+                    onChange={(event) =>
+                      setSetupPassword(event.target.value)
+                    }
+                    placeholder="••••••••••••"
+                  />
+                </label>
+                {error ? (
+                  <div className="notice notice--error" role="alert">
+                    {error}
+                  </div>
+                ) : null}
+                <div className="button-row">
+                  <button
+                    className="button auth-btn auth-btn-primary"
+                    type="submit"
+                    disabled={busy}
+                  >
+                    {busy ? 'Starting…' : 'Continue'}
+                  </button>
+                  <button
+                    type="button"
+                    className="button auth-btn button--ghost"
+                    onClick={backToSignIn}
+                  >
+                    Back
+                  </button>
+                </div>
+              </form>
+            )
           ) : null}
 
           {step === 'setup-code' ? (

@@ -20,7 +20,9 @@ import { twoFactor } from 'better-auth/plugins/two-factor';
 import { emailOTP } from 'better-auth/plugins/email-otp';
 import { phoneNumber } from 'better-auth/plugins/phone-number';
 import { APIError } from '@better-auth/core/error';
+import { createAuthMiddleware } from '@better-auth/core/api';
 import { createHMAC } from '@better-auth/utils/hmac';
+import { deleteSessionCookie } from 'better-auth/cookies';
 import bcrypt from 'bcryptjs';
 import type { AuthServiceConfig } from './config.js';
 import type { Mailer } from './mailer.js';
@@ -455,6 +457,137 @@ export function buildAuthOptions(deps: {
           },
         },
       },
+    },
+    // --- Root after-hooks -------------------------------------------------
+    // Email-OTP sign-in TOTP gate for CONSOLE OPERATORS (2026-11-30).
+    // BA 1.7.28's twoFactor plugin gates ONLY credential sign-ins: its
+    // after-hook matcher is signInPaths = { /sign-in/email,
+    // /sign-in/username, /sign-in/phone-number }
+    // (dist/plugins/two-factor/index.mjs) — /sign-in/email-otp is NOT
+    // in it, and the emailOTP plugin's signInEmailOTP creates a session
+    // directly (dist/plugins/email-otp/routes.mjs) with no 2FA check.
+    // A naive console email-OTP wiring would therefore sign a
+    // TOTP-enabled operator in WITHOUT the second factor. The tenant
+    // side accepts that by design (mailbox OTP is itself the
+    // possession proof, and the same mailbox already resets the
+    // password without TOTP), but console operators MUST still prove
+    // TOTP after either first factor.
+    //
+    // This after-hook replicates the plugin's credential after-hook
+    // for /sign-in/email-otp, OPERATOR-ONLY: when the just-signed-in
+    // user has twoFactorEnabled, the session (and its cookies,
+    // including the cookie-cached session data) is deleted, the 2fa
+    // challenge is minted, and the response becomes the same 200
+    // { twoFactorRedirect: true, twoFactorMethods: ['totp'] } the
+    // password flow returns — so the console's existing
+    // isBaTwoFactorChallenge detection + code step work unchanged,
+    // and server.ts IP accounting sees a 200 (challenge), never a
+    // failed sign-in. Trust-device is honored exactly like the
+    // credential flow (Q11 pattern): a TOTP user on a trusted device
+    // is not re-challenged. Tenant staff (no platformRole) are NOT
+    // challenged here, locking in the documented tenant behaviour;
+    // a global hook would also break the packing app's email-OTP
+    // sign-in for any TOTP-enabled packing assistant.
+    // Root hooks are a single AuthMiddleware each (not the plugin's
+    // { matcher, handler } array), so the path check lives inside.
+    hooks: {
+      after: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== '/sign-in/email-otp') return;
+        const newSession = ctx.context.newSession;
+        const userId = newSession?.user?.id;
+        if (!newSession || !userId) return;
+        const user = (await ctx.context.internalAdapter.findUserById(
+          userId,
+        )) as {
+          id: string;
+          twoFactorEnabled?: boolean;
+          platformRole?: string | null;
+        } | null;
+        if (!user?.twoFactorEnabled) return;
+        // Operators only: tenant staff sign in by mailbox OTP
+        // alone by design (see above); operators are global
+        // users with a platformRole, tenant members have none.
+        if (!user.platformRole) return;
+        // Trust-device (Q11 pattern, replicates the plugin's
+        // readSignInTwoFactorState): a valid trust cookie means
+        // no re-challenge. Any failure of the check fails CLOSED.
+        let trusted = false;
+        try {
+          const trustCookie = ctx.context.createAuthCookie(
+            TRUST_DEVICE_COOKIE_NAME,
+            { maxAge: TRUST_DEVICE_MAX_AGE },
+          );
+          const signed = await ctx.getSignedCookie(
+            trustCookie.name,
+            ctx.context.secret,
+          );
+          if (signed) {
+            const [token, trustIdentifier] = signed.split('!');
+            if (token && trustIdentifier) {
+              const expected = await createHMAC(
+                'SHA-256',
+                'base64urlnopad',
+              ).sign(ctx.context.secret, `${user.id}!${trustIdentifier}`);
+              if (token === expected) {
+                const record =
+                  await ctx.context.internalAdapter.findVerificationValue(
+                    trustIdentifier,
+                  );
+                trusted =
+                  !!record &&
+                  record.value === user.id &&
+                  new Date(record.expiresAt).getTime() > Date.now();
+              }
+            }
+          }
+        } catch {
+          trusted = false;
+        }
+        if (trusted) return;
+        // Mint the challenge EXACTLY like the plugin's credential
+        // after-hook (plugins/two-factor/index.mjs:330-375):
+        // delete the just-created session + its cookies, create
+        // the 2fa-* verification values, set the signed
+        // two_factor cookie, return the challenge shape.
+        await ctx.context.internalAdapter.deleteSession(
+          newSession.session.token,
+        );
+        // The middleware ctx is wider than the GenericEndpointContext
+        // deleteSessionCookie expects, and two copies of
+        // @better-auth/core live in the tree (1.7.29 vs 1.7.28) so even
+        // an explicit GenericEndpointContext import resolves to the
+        // wrong copy — same class of mismatch as the `as never` casts
+        // in impersonation-handoff.ts / social-handoff.ts; the
+        // runtime value is the endpoint context it requires.
+        deleteSessionCookie(ctx as never, true);
+        ctx.context.setNewSession(null);
+        const maxAge = 600; // == twoFactorCookieMaxAge default
+        const identifier = `2fa-${randomBytes(10).toString('hex')}`;
+        const expiresAt = new Date(Date.now() + maxAge * 1000);
+        await ctx.context.internalAdapter.createVerificationValue({
+          value: user.id,
+          identifier,
+          expiresAt,
+        });
+        await ctx.context.internalAdapter.createVerificationValue({
+          value: '0',
+          identifier: `2fa-attempts-${identifier}`,
+          expiresAt,
+        });
+        const cookie = ctx.context.createAuthCookie('two_factor', {
+          maxAge,
+        });
+        await ctx.setSignedCookie(
+          cookie.name,
+          identifier,
+          ctx.context.secret,
+          cookie.attributes,
+        );
+        return ctx.json({
+          twoFactorRedirect: true,
+          twoFactorMethods: ['totp'],
+        });
+      }),
     },
     // Rate limiting — BA 1.7.28 built-ins, configured explicitly.
     // Source: dist/context/create-context.mjs:170-175 (enabled defaults to

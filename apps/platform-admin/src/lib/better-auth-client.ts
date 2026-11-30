@@ -1,5 +1,5 @@
 import { createAuthClient } from 'better-auth/react';
-import { twoFactorClient } from 'better-auth/client/plugins';
+import { emailOTPClient, twoFactorClient } from 'better-auth/client/plugins';
 
 /**
  * Central Better Auth client for the SaaS console (Phase 4 cutover).
@@ -16,7 +16,9 @@ import { twoFactorClient } from 'better-auth/client/plugins';
  * is an escape hatch for local dev only — it must stay unset in deployed
  * builds, or sign-in bypasses the same-origin proxy.
  *
- * Plugins: twoFactor ONLY (survey Q10). Operators are global (D5=A
+ * Plugins: twoFactor + emailOTP (survey Q10; email OTP added 2026-11-30
+ * as the alternative first factor on console login — password OR email
+ * OTP, then the mandatory TOTP step). Operators are global (D5=A
  * `platformRole` field); they hold no org membership and never switch
  * orgs, so there is no `organizationClient()` here — it would imply an
  * org switcher that must never exist. No `adminClient()` either:
@@ -31,7 +33,7 @@ const origin =
 export const authClient = createAuthClient({
   baseURL: import.meta.env.VITE_BETTER_AUTH_URL || origin,
   basePath: '/api/better-auth',
-  plugins: [twoFactorClient()],
+  plugins: [twoFactorClient(), emailOTPClient()],
 });
 
 /**
