@@ -159,7 +159,21 @@ class HttpPackingApi implements PackingApi {
       '/packing/history',
       query: const {'packerId': 'me'},
     );
-    return apiClient.request(method: 'GET', uri: uri, origin: origin);
+    // The backend returns a bare JSON list, and `ApiClient.request`
+    // only accepts a JSON object — a bare list threw
+    // 'Unexpected response from .../api/packing/history?packerId=me.'
+    // on the Packing screen (2026-12-01, Build #6). Read the raw body
+    // and normalise both shapes to `{ history: [...] }` for the
+    // repository, which reads `json['history'] ?? json['entries']`.
+    final response = await apiClient.requestRaw(
+      method: 'GET',
+      uri: uri,
+      origin: origin,
+    );
+    final body = response.body;
+    if (body is List) return {'history': body};
+    if (body is Map<String, dynamic>) return body;
+    return const {'history': <Object?>[]};
   }
 
   @override

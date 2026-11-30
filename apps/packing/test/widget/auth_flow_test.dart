@@ -176,7 +176,7 @@ void main() {
     await tester.pumpWidget(
       wrap(LoginPage(authRepository: repo, tenantApi: tenantApi)),
     );
-    expect(find.textContaining('Build 5'), findsOneWidget);
+    expect(find.textContaining('Build 6'), findsOneWidget);
 
     await tester.pumpWidget(
       wrap(
@@ -189,7 +189,7 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.textContaining('Build 5'), findsOneWidget);
+    expect(find.textContaining('Build 6'), findsOneWidget);
   });
 
   testWidgets('login page stays usable with the keyboard open', (tester) async {
