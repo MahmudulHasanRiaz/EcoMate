@@ -52,6 +52,13 @@ function makeController() {
       .mockResolvedValue({ gatewayConfigured: true, balance: 10, available: true }),
     createTopUp: jest.fn().mockResolvedValue({ id: 'topup-1' }),
   };
+  const settings = {
+    getOAuth: jest.fn().mockReturnValue({
+      google: { enabled: true, clientId: 'g-id', clientSecret: 'g-secret' },
+      github: { enabled: false, clientId: null, clientSecret: null },
+      facebook: { enabled: false, clientId: null, clientSecret: null },
+    }),
+  };
   return {
     prisma,
     domainConfig,
@@ -60,6 +67,7 @@ function makeController() {
     rateLimit,
     emailBalance,
     smsBalance,
+    settings,
     // Registry + entitlements only use prisma; the other services are
     // stubs (billing/invoices predate this spec; emailBalance is the
     // SMTP worker's param). Phase 4 removed the ImpersonationService
@@ -75,6 +83,7 @@ function makeController() {
       audit as any,
       platformMail as any,
       rateLimit as any,
+      settings as any,
     ),
   };
 }
@@ -246,6 +255,19 @@ describe('InternalController — organization-limit (Phase 3, D12)', () => {
     expect(await controller.organizationLimit()).toEqual({
       limit: 1000,
       source: 'setting',
+    });
+  });
+});
+
+describe('InternalController — oauth settings (console OAuth UI)', () => {
+  it('returns the full stored OAuth config (secrets included) for the auth service', async () => {
+    const { controller, settings } = makeController();
+    const result = await controller.oauthSettings();
+    expect(settings.getOAuth).toHaveBeenCalled();
+    expect(result).toEqual({
+      google: { enabled: true, clientId: 'g-id', clientSecret: 'g-secret' },
+      github: { enabled: false, clientId: null, clientSecret: null },
+      facebook: { enabled: false, clientId: null, clientSecret: null },
     });
   });
 });
@@ -578,18 +600,18 @@ describe('InternalController — auth-mail/send (Option 2, 2026-11-27)', () => {
     await controller.authMailSend({
       to: 'Owner@Test.com',
       kind: 'otp-forget-password',
-      otp: '654321',
+      otp: '123456',
     } as any);
     await controller.authMailSend({
       to: 'owner@test.com',
       kind: 'otp-email-verification',
-      otp: '000001',
+      otp: '123456',
     } as any);
 
     expect(platformMail.sendAuthMail).toHaveBeenNthCalledWith(1, {
       to: 'Owner@Test.com',
       kind: 'otp-forget-password',
-      otp: '654321',
+      otp: '123456',
       url: undefined,
     });
     expect(rateLimit.assert).toHaveBeenCalledWith(
@@ -606,12 +628,12 @@ describe('InternalController — auth-mail/send (Option 2, 2026-11-27)', () => {
     await controller.authMailSend({
       to: 'owner@test.com',
       kind: 'verification',
-      url: 'https://auth.staging.em.commercians.com/api/better-auth/verify-email?token=abc',
+      url: 'https://auth.staging.em.commercians.com/verify?token=test-token',
     } as any);
     await controller.authMailSend({
       to: 'owner@test.com',
       kind: 'reset',
-      url: 'https://features-test-store.staging.faah.net/admin/reset-password?token=abc',
+      url: 'https://auth.staging.em.commercians.com/reset?token=test-token',
     } as any);
 
     expect(platformMail.sendAuthMail).toHaveBeenCalledTimes(2);
@@ -621,7 +643,7 @@ describe('InternalController — auth-mail/send (Option 2, 2026-11-27)', () => {
     ['OTP kind without an OTP', { to: 'a@b.co', kind: 'otp-sign-in' }],
     ['OTP too short', { to: 'a@b.co', kind: 'otp-sign-in', otp: '12345' }],
     ['OTP too long', { to: 'a@b.co', kind: 'otp-sign-in', otp: '1234567' }],
-    ['OTP non-numeric', { to: 'a@b.co', kind: 'otp-sign-in', otp: 'abcdef' }],
+    ['OTP non-numeric', { to: 'a@b.co', kind: 'otp-sign-in', otp: '12345a' }],
     [
       'OTP kind with a URL',
       { to: 'a@b.co', kind: 'otp-sign-in', otp: '123456', url: 'https://auth.staging.em.commercians.com/x' },
@@ -638,15 +660,15 @@ describe('InternalController — auth-mail/send (Option 2, 2026-11-27)', () => {
     ],
     [
       'unrelated host',
-      { to: 'a@b.co', kind: 'reset', url: 'https://evil.example.com/reset?token=abc' },
+      { to: 'a@b.co', kind: 'reset', url: 'https://evil.example.com/reset?token=test-token' },
     ],
     [
       'bare tenant base domain is not a tenant host',
-      { to: 'a@b.co', kind: 'reset', url: 'https://faah.net/reset?token=abc' },
+      { to: 'a@b.co', kind: 'reset', url: 'https://faah.net/reset?token=test-token' },
     ],
     [
       'credentials in the URL',
-      { to: 'a@b.co', kind: 'reset', url: 'https://user:pass@auth.staging.em.commercians.com/x' },
+      { to: 'a@b.co', kind: 'reset', url: 'https://user:pass@auth.staging.em.commercians.com/reset?token=test-token' },
     ],
     ['not a URL at all', { to: 'a@b.co', kind: 'reset', url: 'not-a-url' }],
   ])('rejects %s with 400 and sends nothing', async (_label, body) => {

@@ -33,6 +33,7 @@ import { CreateTopUpDto as CreateSmsTopUpDto } from '../sms-balance/dto/create-t
 import { EmailBalanceService } from '../email-balance/email-balance.service';
 import { SmsBalanceService } from '../sms-balance/sms-balance.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { SettingsService } from '../settings/settings.service';
 import { resolveBlockedAreas, resolveBlockingConfig } from '../pricing/blocking';
 import {
   parsePricingDocument,
@@ -83,6 +84,7 @@ export class InternalController {
     private readonly audit: AuditService,
     private readonly platformMail: PlatformMailService,
     private readonly rateLimit: RedisRateLimitService,
+    private readonly settings: SettingsService,
   ) {}
 
   @Get('tenants/registry')
@@ -363,6 +365,21 @@ export class InternalController {
       where: { key: ORGANIZATION_LIMIT_SETTING_KEY },
     });
     return parseOrganizationLimitSetting(row?.value ?? null);
+  }
+
+  /**
+   * OAuth provider config for the central auth service (console OAuth
+   * settings UI). The service fetches this (60 s cache) and falls back
+   * to its AUTH_*_ID/SECRET env vars while the endpoint 404s or the
+   * row is empty — see src/oauth-settings-loader.ts. Returns the FULL
+   * stored config INCLUDING the decrypted clientSecrets: this route
+   * sits behind the InternalServiceGuard (service token only) and must
+   * never be exposed to the console — the console uses
+   * GET /settings/oauth (public view, no secrets).
+   */
+  @Get('settings/oauth')
+  async oauthSettings() {
+    return this.settings.getOAuth();
   }
 
   /** Active payment methods, for the tenant billing page (via the backend). */

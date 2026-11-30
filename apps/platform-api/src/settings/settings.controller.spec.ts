@@ -24,6 +24,31 @@ function makeController() {
     updateSmsGateway: jest
       .fn()
       .mockResolvedValue({ provider: 'mimsms', configured: true }),
+    getOAuthPublic: jest.fn().mockReturnValue({
+      providers: {
+        google: {
+          enabled: false,
+          hasClientId: false,
+          hasClientSecret: false,
+          configured: false,
+        },
+      },
+      redirectUris: { google: '' },
+    }),
+    updateOAuth: jest.fn().mockResolvedValue({
+      providers: {
+        google: {
+          enabled: true,
+          hasClientId: true,
+          hasClientSecret: true,
+          configured: true,
+        },
+      },
+      redirectUris: {
+        google:
+          'https://auth.staging.em.commercians.com/api/better-auth/callback/google',
+      },
+    }),
     getSaasSms: jest.fn().mockReturnValue({ unit: 'PER_SMS', pricePerUnit: null }),
     updateSaasSms: jest
       .fn()
@@ -341,7 +366,37 @@ describe('SettingsController — SMS gateway', () => {
       provider: 'mimsms',
     });
   });
+});
 
+describe('SettingsController — OAuth providers', () => {
+  it('returns the public OAuth view (never the clientSecrets)', () => {
+    const { controller, settings } = makeController();
+    const result = controller.getOAuth();
+    expect(settings.getOAuthPublic).toHaveBeenCalled();
+    expect(JSON.stringify(result)).not.toContain('secret');
+    expect(result.providers.google.configured).toBe(false);
+  });
+
+  it('updates OAuth providers and audits the public view', async () => {
+    const { controller, settings, audit } = makeController();
+    const result = await controller.updateOAuth(
+      { google: { enabled: true, clientId: 'g-id', clientSecret: 'g-secret' } } as any,
+      { id: 'admin-1' } as any,
+    );
+    expect(settings.updateOAuth).toHaveBeenCalledWith({
+      google: { enabled: true, clientId: 'g-id', clientSecret: 'g-secret' },
+    });
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'settings.oauth.update',
+        entityId: 'oauth',
+      }),
+    );
+    expect(result.providers.google.configured).toBe(true);
+  });
+});
+
+describe('SettingsController — SaaS SMS', () => {
   it('returns and updates the saas-sms rate rules', async () => {
     const { controller, settings, audit } = makeController();
     expect(controller.getSaasSms()).toEqual({

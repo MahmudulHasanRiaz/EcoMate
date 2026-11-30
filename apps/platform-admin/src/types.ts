@@ -732,6 +732,37 @@ export interface SmsGatewaySettingsPublic {
   configured: boolean;
 }
 
+/**
+ * One OAuth provider, public view (mirrors SmsGatewaySettingsPublic).
+ * Secrets are NEVER in this shape — `hasClientId` / `hasClientSecret`
+ * say whether one is stored. `configured` is true when the provider is
+ * enabled AND both credentials are stored.
+ */
+export interface OAuthProviderSettingsPublic {
+  enabled: boolean;
+  hasClientId: boolean;
+  hasClientSecret: boolean;
+  configured: boolean;
+}
+
+export interface OAuthSettingsPublic {
+  providers: {
+    google: OAuthProviderSettingsPublic;
+    github: OAuthProviderSettingsPublic;
+    facebook: OAuthProviderSettingsPublic;
+  };
+  /**
+   * The exact redirect URI to register in each provider's app for this
+   * environment. Empty string when the platform API cannot derive the
+   * central auth host.
+   */
+  redirectUris: {
+    google: string;
+    github: string;
+    facebook: string;
+  };
+}
+
 export interface SaasSmsSettings {
   unit: 'PER_SMS' | 'PER_1000';
   /** BDT per unit. null = SaaS SMS not priced yet → top-ups disabled. */
@@ -763,6 +794,13 @@ export interface PlatformSettings {
    */
   smsGateway?: SmsGatewaySettingsPublic;
   saasSms?: SaasSmsSettings;
+  /**
+   * OAuth providers (Google/GitHub/Facebook). Optional — absent until
+   * the platform API reports it (the `GET /settings` shape gains the
+   * key with the OAuth settings backend half); the OAuth section
+   * renders nothing until it arrives, like organizationLimit below.
+   */
+  oauth?: OAuthSettingsPublic;
   /** Per-platform ad tracking config (CMS batch 2, item 21). */
   adTracking: AdTrackingSettings;
   /**

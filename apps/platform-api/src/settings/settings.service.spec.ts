@@ -700,4 +700,129 @@ describe('SettingsService', () => {
       BadRequestException,
     );
   });
+
+  describe('SettingsService — OAuth provider settings', () => {
+  it('defaults all providers to disabled with no stored row', async () => {
+    const { service } = buildService();
+    await service.onModuleInit();
+    expect(service.getOAuth()).toEqual({
+      google: { enabled: false, clientId: null, clientSecret: null },
+      github: { enabled: false, clientId: null, clientSecret: null },
+      facebook: { enabled: false, clientId: null, clientSecret: null },
+    });
+    const pub = service.getOAuthPublic();
+    expect(pub.providers.google).toEqual({
+      enabled: false,
+      hasClientId: false,
+      hasClientSecret: false,
+      configured: false,
+    });
+    // No DomainConfigService in this spec's buildService: no URIs.
+    expect(pub.redirectUris.google).toBe('');
+  });
+
+  it('stores clientSecrets encrypted and never exposes them in the public view', async () => {
+    const { service, stored } = buildService();
+    await service.onModuleInit();
+    const pub = await service.updateOAuth({
+      google: { enabled: true, clientId: 'g-id', clientSecret: 'g-secret' },
+    });
+    expect(pub.providers.google).toEqual({
+      enabled: true,
+      hasClientId: true,
+      hasClientSecret: true,
+      configured: true,
+    });
+    expect(pub.providers.github.configured).toBe(false);
+    expect('clientSecret' in pub.providers.google).toBe(false);
+    expect('clientId' in pub.providers.google).toBe(false);
+    const raw = (stored.oauth as any).google.clientSecret as string;
+    expect(raw).not.toBe('g-secret');
+    expect(EncryptionService.isEncrypted(raw)).toBe(true);
+    // Reload decrypts: the full view returns the plaintext secret.
+    expect(service.getOAuth().google).toEqual({
+      enabled: true,
+      clientId: 'g-id',
+      clientSecret: 'g-secret',
+    });
+  });
+
+  it('keeps omitted fields and clears on explicit empty string', async () => {
+    const { service } = buildService();
+    await service.onModuleInit();
+    await service.updateOAuth({
+      github: { enabled: true, clientId: 'gh-id', clientSecret: 'gh-secret' },
+    });
+    await service.updateOAuth({ github: { clientSecret: '' } });
+    expect(service.getOAuth().github).toEqual({
+      enabled: true,
+      clientId: 'gh-id',
+      clientSecret: null,
+    });
+    await service.updateOAuth({ github: { enabled: false } });
+    expect(service.getOAuth().github.enabled).toBe(false);
+    expect(service.getOAuth().github.clientId).toBe('gh-id');
+  });
+
+  it('rejects over-long client ids/secrets', async () => {
+    const { service } = buildService();
+    await service.onModuleInit();
+    await expect(
+      service.updateOAuth({ google: { clientId: 'x'.repeat(513) } }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateOAuth({ google: { clientSecret: 'x'.repeat(513) } }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('derives the central callback URIs from the domain config', async () => {
+    const { prisma } = buildService();
+    const domainConfig = {
+      getConfig: () => ({
+        appDomain: 'staging.em.commercians.com',
+        primaryDomain: 'faah.net',
+      }),
+    };
+    const service = new SettingsService(
+      prisma,
+      new EncryptionService(),
+      domainConfig as any,
+    );
+    await service.onModuleInit();
+    expect(service.getOAuthPublic().redirectUris).toEqual({
+      google:
+        'https://auth.staging.em.commercians.com/api/better-auth/callback/google',
+      github:
+        'https://auth.staging.em.commercians.com/api/better-auth/callback/github',
+      facebook:
+        'https://auth.staging.em.commercians.com/api/better-auth/callback/facebook',
+    });
+  });
+
+  it('loads a stored oauth row on boot (defensive parse)', async () => {
+    const { service } = buildService({
+      oauth: {
+        google: { enabled: true, clientId: 'g', clientSecret: 's' },
+        github: { enabled: 'yes' },
+        facebook: null,
+      },
+    });
+    await service.onModuleInit();
+    expect(service.getOAuth().google).toEqual({
+      enabled: true,
+      clientId: 'g',
+      clientSecret: 's',
+    });
+    expect(service.getOAuth().github).toEqual({
+      enabled: false,
+      clientId: null,
+      clientSecret: null,
+    });
+    expect(service.getOAuth().facebook).toEqual({
+      enabled: false,
+      clientId: null,
+      clientSecret: null,
+    });
+  });
+  });
 });

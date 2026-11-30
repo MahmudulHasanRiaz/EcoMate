@@ -3,8 +3,10 @@ import {
   Injectable,
   Logger,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { EncryptionService } from '../common/encryption.service';
+import { DomainConfigService } from '../config/domain-config.service';
 import {
   AD_PLATFORMS,
   getAdPlatform,
@@ -26,6 +28,16 @@ import {
   type SmsGatewaySettings,
   type SmsProviderId,
 } from '../sms-gateway/sms-gateway.types';
+import {
+  DEFAULT_OAUTH_SETTINGS,
+  OAUTH_PROVIDERS,
+  buildOAuthCallbackUrl,
+  isOAuthProviderConfigured,
+  type OAuthProviderId,
+  type OAuthProviderSettings,
+  type OAuthSettings,
+  type OAuthSettingsPublic,
+} from './oauth-settings';
 import { LeadStatus } from '../generated/prisma/client';
 import {
   DEFAULT_ORGANIZATION_LIMIT,
@@ -174,6 +186,8 @@ export interface AllSettings {
   smsGateway: SmsGatewayPublic;
   saasSms: SaasSmsSettings;
   adTracking: AdTrackingSettingsPublic;
+  /** Platform OAuth providers (Google/GitHub/Facebook) — the `oauth` row. */
+  oauth: OAuthSettingsPublic;
   /** Max organizations per user (D12) — the `organization_limit` row. */
   organizationLimit: { limit: number; source: 'setting' | 'default' };
 }
@@ -358,6 +372,19 @@ export class SettingsService implements OnModuleInit {
     ...DEFAULT_SAAS_SMS,
     expiry: { ...DEFAULT_SAAS_SMS.expiry },
   };
+  /**
+   * Stored OAuth provider config (decrypted clientSecrets held in
+   * memory, same posture as the SMTP password and the SMS gateway
+   * apiKey). The auth service reads the same row through
+   * GET /internal/settings/oauth; a change takes effect there only
+   * after an auth-service restart (Better Auth holds provider config
+   * in the auth instance — it cannot hot-reload).
+   */
+  private oauth: OAuthSettings = {
+    google: { ...DEFAULT_OAUTH_SETTINGS.google },
+    github: { ...DEFAULT_OAUTH_SETTINGS.github },
+    facebook: { ...DEFAULT_OAUTH_SETTINGS.facebook },
+  };
   private adTracking: AdTrackingSettingsInternal = defaultAdTracking();
   /**
    * Organization limit (D12) — cached like every other setting (loaded
@@ -374,6 +401,11 @@ export class SettingsService implements OnModuleInit {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly encryption: EncryptionService,
+    // Optional so existing 2-arg constructions (specs) keep compiling;
+    // the module always provides it (SettingsModule imports
+    // DomainConfigModule). Without it the OAuth redirect URIs are empty
+    // (unit tests only — production always derives the central host).
+    @Optional() private readonly domainConfig?: DomainConfigService,
   ) {}
 
   async onModuleInit() {
@@ -392,6 +424,7 @@ export class SettingsService implements OnModuleInit {
       saasSmtp: this.getSaasSmtp(),
       smsGateway: this.getSmsGatewayPublic(),
       saasSms: this.getSaasSms(),
+      oauth: this.getOAuthPublic(),
       adTracking: this.getAdTracking(),
       organizationLimit: this.getOrganizationLimit(),
     };
@@ -478,6 +511,60 @@ export class SettingsService implements OnModuleInit {
       endpoint: cfg.endpoint ?? null,
       configured: isStoredSmsGatewayConfigured(cfg),
     };
+  }
+
+  /**
+   * Full stored OAuth config (INCLUDING the decrypted clientSecrets)
+   * for the auth service (GET /internal/settings/oauth). Never expose
+   * via a console API — the controller uses getOAuthPublic(). Deep copy.
+   */
+  getOAuth(): OAuthSettings {
+    return {
+      google: { ...this.oauth.google },
+      github: { ...this.oauth.github },
+      facebook: { ...this.oauth.facebook },
+    };
+  }
+
+  /**
+   * Public OAuth view: each clientSecret is replaced by
+   * `hasClientSecret` (the secret value NEVER leaves this service via
+   * this getter) and `configured` says whether the stored row alone is
+   * usable (env overrides are layered by the auth-service loader).
+   * `redirectUris` is the exact callback URI to register in each
+   * provider's app, derived from the central auth host.
+   */
+  getOAuthPublic(): OAuthSettingsPublic {
+    const authHost = this.getCentralAuthHost();
+    const providers = {} as Record<
+      OAuthProviderId,
+      OAuthSettingsPublic['providers'][OAuthProviderId]
+    >;
+    const redirectUris = {} as Record<OAuthProviderId, string>;
+    for (const provider of OAUTH_PROVIDERS) {
+      const cfg = this.oauth[provider];
+      providers[provider] = {
+        enabled: cfg.enabled,
+        hasClientId: Boolean(cfg.clientId?.trim()),
+        hasClientSecret: Boolean(cfg.clientSecret?.trim()),
+        configured: isOAuthProviderConfigured(cfg),
+      };
+      redirectUris[provider] = authHost
+        ? buildOAuthCallbackUrl(authHost, provider)
+        : '';
+    }
+    return { providers, redirectUris };
+  }
+
+  /**
+   * Central auth host (`auth.<app-domain>`) — same derivation as the
+   * internal auth-mail allowlist. Empty when DomainConfigService is
+   * unavailable (unit tests without the optional dep).
+   */
+  private getCentralAuthHost(): string {
+    const cfg = this.domainConfig?.getConfig();
+    if (!cfg) return '';
+    return `auth.${cfg.appDomain ?? cfg.primaryDomain}`;
   }
 
   /** SaaS SMS rate + free allowance + expiry settings. A deep copy — callers must not mutate the cached row. */
@@ -901,6 +988,65 @@ export class SettingsService implements OnModuleInit {
     return this.getSmsGatewayPublic();
   }
 
+  /**
+   * Update the stored OAuth provider config. Per provider, omitted
+   * fields keep their stored value; an explicit empty string clears
+   * the field (secrets included); `enabled` omitted keeps its stored
+   * value. The clientSecrets are re-encrypted at rest by store(); the
+   * cache is reloaded (decrypted) afterwards. Returns the public view
+   * (never the secrets). NOTE: the auth service reads provider config
+   * at boot — a change takes effect there only after an auth-service
+   * restart (see getOAuth).
+   */
+  async updateOAuth(input: {
+    google?: Partial<OAuthProviderSettings>;
+    github?: Partial<OAuthProviderSettings>;
+    facebook?: Partial<OAuthProviderSettings>;
+  }): Promise<OAuthSettingsPublic> {
+    const stored = await this.readOAuthStored();
+    const current: Partial<OAuthSettings> = isRecord(stored)
+      ? (stored as Partial<OAuthSettings>)
+      : {};
+    const pick = (
+      next: string | null | undefined,
+      prev: unknown,
+    ): string | null => {
+      if (next === undefined || next === null) {
+        const kept = asString(prev as string);
+        return kept || null;
+      }
+      const trimmed = next.trim();
+      return trimmed || null;
+    };
+    const next = {} as OAuthSettings;
+    for (const provider of OAUTH_PROVIDERS) {
+      const prev: Partial<OAuthProviderSettings> =
+        current[provider] ?? {};
+      const patch: Partial<OAuthProviderSettings> = input[provider] ?? {};
+      const enabled =
+        patch.enabled !== undefined
+          ? patch.enabled
+          : asBoolean(prev.enabled, false);
+      const clientId = pick(patch.clientId, prev.clientId);
+      const clientSecret = pick(patch.clientSecret, prev.clientSecret);
+      if (clientId !== null && clientId.length > 512) {
+        throw new BadRequestException(
+          `${provider} clientId must be at most 512 characters`,
+        );
+      }
+      if (clientSecret !== null && clientSecret.length > 512) {
+        throw new BadRequestException(
+          `${provider} clientSecret must be at most 512 characters`,
+        );
+      }
+      next[provider] = { enabled, clientId, clientSecret };
+    }
+    await this.store('oauth', next);
+    await this.loadOAuth();
+    this.logger.log('OAuth settings updated');
+    return this.getOAuthPublic();
+  }
+
   /** Mirror of updateSaasSmtp for the SMS rate rules (unit PER_SMS|PER_1000). */
   async updateSaasSms(input: {
     unit?: string;
@@ -1141,6 +1287,7 @@ export class SettingsService implements OnModuleInit {
     await this.loadLanding();
     await this.loadSaasSmtp();
     await this.loadSmsGateway();
+    await this.loadOAuth();
     await this.loadSaasSms();
     await this.loadAdTracking();
     const organizationLimit = await this.readStored(
@@ -1210,6 +1357,36 @@ export class SettingsService implements OnModuleInit {
       senderId: asString(stored.senderId) || null,
       endpoint: asString(stored.endpoint) || null,
     };
+  }
+
+  /**
+   * OAuth setting: the stored PlatformSetting, defensively parsed (a
+   * malformed row falls back to "all providers disabled", never
+   * crashing the boot). The clientSecrets arrive decrypted via
+   * readOAuthStored.
+   */
+  private async loadOAuth(): Promise<void> {
+    const stored = await this.readOAuthStored();
+    if (!isRecord(stored)) {
+      this.oauth = {
+        google: { ...DEFAULT_OAUTH_SETTINGS.google },
+        github: { ...DEFAULT_OAUTH_SETTINGS.github },
+        facebook: { ...DEFAULT_OAUTH_SETTINGS.facebook },
+      };
+      return;
+    }
+    const next = {} as OAuthSettings;
+    for (const provider of OAUTH_PROVIDERS) {
+      const row = isRecord(stored[provider])
+        ? (stored[provider] as Record<string, unknown>)
+        : {};
+      next[provider] = {
+        enabled: asBoolean(row.enabled, false),
+        clientId: asString(row.clientId) || null,
+        clientSecret: asString(row.clientSecret) || null,
+      };
+    }
+    this.oauth = next;
   }
 
   /**
@@ -1498,6 +1675,62 @@ export class SettingsService implements OnModuleInit {
     return stored;
   }
 
+  /**
+   * Read the stored OAuth setting with each clientSecret decrypted
+   * when it is ciphertext. A secret that cannot be decrypted disables
+   * just that provider (unlike the SMS gateway, where one key guards
+   * the whole gateway). A legacy PLAINTEXT secret is returned as-is
+   * for this boot and re-encrypted at rest (when a key is configured).
+   */
+  private async readOAuthStored(): Promise<unknown> {
+    const stored = await this.readStored('oauth');
+    if (!isRecord(stored)) return stored;
+    let migrated = false;
+    const next: Record<string, unknown> = { ...stored };
+    for (const provider of OAUTH_PROVIDERS) {
+      const row = stored[provider];
+      if (!isRecord(row)) continue;
+      const secret = asString(row.clientSecret);
+      if (!secret) continue;
+      if (EncryptionService.isEncrypted(secret)) {
+        try {
+          next[provider] = {
+            ...row,
+            clientSecret: this.encryption.decrypt(secret),
+          };
+        } catch (err) {
+          this.logger.error(
+            `Stored OAuth ${provider} clientSecret cannot be decrypted (APP_ENCRYPTION_KEY missing or rotated); ${provider} is disabled until the secret is re-entered: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          next[provider] = {
+            ...row,
+            clientSecret: undefined,
+            enabled: false,
+          };
+        }
+      } else if (this.encryption.isConfigured()) {
+        migrated = true;
+      }
+    }
+    if (migrated) {
+      try {
+        await this.store('oauth', stored);
+        this.logger.log(
+          'Migrated legacy plaintext OAuth clientSecrets to encrypted storage',
+        );
+      } catch (err) {
+        this.logger.warn(
+          `OAuth clientSecret re-encryption failed; using the plaintext row this boot: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+    return next;
+  }
+
   private async store(key: string, value: unknown): Promise<void> {
     // The SMTP password is encrypted at rest (AES-256-GCM); every other
     // setting is stored as-is. An already-encrypted value is left alone.
@@ -1526,6 +1759,23 @@ export class SettingsService implements OnModuleInit {
         next[platformId] =
           token && !EncryptionService.isEncrypted(token)
             ? { ...cfg, accessToken: this.encryption.encrypt(token) }
+            : cfg;
+      }
+      value = next;
+    }
+    // OAuth client secrets are encrypted the same way, per provider
+    // (the oauth row is a record keyed by provider id).
+    if (key === 'oauth' && isRecord(value)) {
+      const next: Record<string, unknown> = {};
+      for (const [providerId, cfg] of Object.entries(value)) {
+        if (!isRecord(cfg)) {
+          next[providerId] = cfg;
+          continue;
+        }
+        const secret = asString(cfg.clientSecret);
+        next[providerId] =
+          secret && !EncryptionService.isEncrypted(secret)
+            ? { ...cfg, clientSecret: this.encryption.encrypt(secret) }
             : cfg;
       }
       value = next;

@@ -25,13 +25,15 @@ describe('settings sections registry', () => {
     // library) is the 8th; SaaS SMTP (email-balance rate + expiry) is
     // the 9th; Ad tracking (CMS batch 2, item 21) is the 10th;
     // Organization limit (Phase 4, D12) is the 11th; SMS gateway +
-    // SaaS SMS (SMS-balance rate + expiry) are the 12th and 13th.
+    // SaaS SMS (SMS-balance rate + expiry) are the 12th and 13th;
+    // OAuth providers (Google/GitHub/Facebook) are the 14th.
     expect(SETTINGS_SECTIONS.map((s) => s.id).sort()).toEqual([
       'ad-tracking',
       'branding',
       'landing',
       'maintenance',
       'media',
+      'oauth',
       'organization-limit',
       'payment-methods',
       'saas-sms',
@@ -56,6 +58,7 @@ describe('settings sections registry', () => {
       'Billing',
       'Email',
       'SMS',
+      'Auth',
       'Platform',
       'Website',
     ]);

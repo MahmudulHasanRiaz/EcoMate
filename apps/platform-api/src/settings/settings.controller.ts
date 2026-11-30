@@ -25,6 +25,7 @@ import { UpdateBrandingSettingsDto } from './dto/update-branding-settings.dto';
 import { UpdateLandingSettingsDto } from './dto/update-landing-settings.dto';
 import { UpdateMaintenanceSettingsDto } from './dto/update-maintenance-settings.dto';
 import { UpdateOrganizationLimitSettingsDto } from './dto/update-organization-limit-settings.dto';
+import { UpdateOAuthSettingsDto } from './dto/update-oauth-settings.dto';
 import { UpdateSaasSmsSettingsDto } from './dto/update-saas-sms-settings.dto';
 import { UpdateSaasSmtpSettingsDto } from './dto/update-saas-smtp-settings.dto';
 import { UpdateSmsGatewaySettingsDto } from './dto/update-sms-gateway-settings.dto';
@@ -279,6 +280,37 @@ export class SettingsController {
       action: 'settings.sms-gateway.update',
       entity: 'PlatformSetting',
       entityId: 'sms_gateway',
+      before,
+      after: next,
+    });
+    return next;
+  }
+
+  @Get('oauth')
+  @Roles(...READ_ROLES)
+  getOAuth() {
+    return this.settings.getOAuthPublic();
+  }
+
+  /**
+   * The audit record carries the public view only — the clientSecrets
+   * never appear in before/after (they are not in the public view at
+   * all). NOTE: the auth service reads provider config at boot, so a
+   * change here takes effect there only after an auth-service restart.
+   */
+  @Patch('oauth')
+  @Roles('SUPERADMIN')
+  async updateOAuth(
+    @Body() dto: UpdateOAuthSettingsDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    const before = this.settings.getOAuthPublic();
+    const next = await this.settings.updateOAuth(dto);
+    await this.audit.record({
+      actorId: user?.id,
+      action: 'settings.oauth.update',
+      entity: 'PlatformSetting',
+      entityId: 'oauth',
       before,
       after: next,
     });

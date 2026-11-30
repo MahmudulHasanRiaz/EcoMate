@@ -4,6 +4,7 @@ import {
   CreditCard,
   Globe,
   HardDrive,
+  KeyRound,
   Mail,
   Megaphone,
   MessageSquare,
@@ -22,6 +23,7 @@ import { LandingSection } from './landing';
 import { MaintenanceSection } from './maintenance';
 import { MediaSection } from './media';
 import { OrganizationLimitSection } from './organization-limit';
+import { OAuthSection } from './oauth';
 import { PaymentMethodsSection } from './payment-methods';
 import { SaasSmsSection } from './saas-sms';
 import { SaasSmtpSection } from './saas-smtp';
@@ -123,6 +125,13 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     icon: MessageSquare,
     group: 'SMS',
     component: SaasSmsSection,
+  },
+  {
+    id: 'oauth',
+    label: 'OAuth',
+    icon: KeyRound,
+    group: 'Auth',
+    component: OAuthSection,
   },
   {
     id: 'maintenance',

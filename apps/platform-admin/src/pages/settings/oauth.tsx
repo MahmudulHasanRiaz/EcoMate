@@ -1,0 +1,253 @@
+import { useEffect, useState } from 'react';
+import { useAuth } from '../../auth';
+import { errorMessage, readJson } from '../../lib/api';
+import type { SettingsSectionProps } from './sections';
+import type { OAuthSettingsPublic } from '../../types';
+
+type OAuthProviderId = 'google' | 'github' | 'facebook';
+
+const PROVIDERS: {
+  id: OAuthProviderId;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    id: 'google',
+    label: 'Google',
+    hint: 'Register the redirect URI below in Google Cloud Console → APIs & Services → Credentials, under the OAuth client’s Authorized redirect URIs.',
+  },
+  {
+    id: 'github',
+    label: 'GitHub',
+    hint: 'Register the redirect URI below in the GitHub App settings (or OAuth App settings) as the Authorization callback URL.',
+  },
+  {
+    id: 'facebook',
+    label: 'Facebook',
+    hint: 'Register the redirect URI below in the Facebook App settings → Facebook Login → Valid OAuth Redirect URIs.',
+  },
+];
+
+interface ProviderForm {
+  enabled: boolean;
+  clientId: string;
+  clientSecret: string;
+}
+
+type OAuthForm = Record<OAuthProviderId, ProviderForm>;
+
+function emptyForm(): OAuthForm {
+  return {
+    google: { enabled: false, clientId: '', clientSecret: '' },
+    github: { enabled: false, clientId: '', clientSecret: '' },
+    facebook: { enabled: false, clientId: '', clientSecret: '' },
+  };
+}
+
+export function OAuthSection({
+  settings,
+  onSaved,
+  onError,
+}: SettingsSectionProps) {
+  const { api, session } = useAuth();
+  const isSuperadmin = session?.user.role === 'SUPERADMIN';
+  const [form, setForm] = useState<OAuthForm>(emptyForm);
+  const [busy, setBusy] = useState(false);
+
+  const oauth: OAuthSettingsPublic | undefined = settings?.oauth;
+
+  useEffect(() => {
+    if (!oauth) return;
+    setForm((current) => {
+      const next = { ...current };
+      for (const provider of PROVIDERS) {
+        const stored = oauth.providers[provider.id];
+        next[provider.id] = {
+          enabled: stored.enabled,
+          clientId: '',
+          clientSecret: '',
+        };
+      }
+      return next;
+    });
+  }, [oauth]);
+
+  if (!oauth) return null;
+
+  function updateProvider(id: OAuthProviderId, patch: Partial<ProviderForm>) {
+    setForm((current) => ({
+      ...current,
+      [id]: { ...current[id], ...patch },
+    }));
+  }
+
+  async function saveOAuth() {
+    if (!isSuperadmin || !oauth) return;
+    setBusy(true);
+    onError('');
+    try {
+      const body: Record<string, unknown> = {};
+      for (const provider of PROVIDERS) {
+        const fields = form[provider.id];
+        const entry: Record<string, unknown> = { enabled: fields.enabled };
+        // IDs and secrets are send-only: a blank field keeps the stored
+        // value (never rendered back, same as the SMS gateway API key).
+        if (fields.clientId.trim()) entry.clientId = fields.clientId.trim();
+        if (fields.clientSecret.trim())
+          entry.clientSecret = fields.clientSecret.trim();
+        body[provider.id] = entry;
+      }
+      await api('/settings/oauth', {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }).then((r) => readJson(r));
+      setForm((current) => {
+        const next = { ...current };
+        for (const provider of PROVIDERS) {
+          next[provider.id] = { ...current[provider.id], clientId: '', clientSecret: '' };
+        }
+        return next;
+      });
+      onSaved(
+        'OAuth settings saved. Restart the auth service for the change to take effect.',
+      );
+    } catch (err) {
+      onError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2>OAuth</h2>
+          <p>
+            The shared social sign-in providers tenants use on the login
+            pages — one platform configuration, like SMTP and the SMS
+            gateway. A provider shows on a login page only when it is
+            enabled here and has both a client ID and a client secret.
+          </p>
+        </div>
+      </div>
+      {PROVIDERS.map((provider, index) => {
+        const stored = oauth.providers[provider.id];
+        const fields = form[provider.id];
+        const redirectUri = oauth.redirectUris[provider.id];
+        return (
+          <div key={provider.id}>
+            {index > 0 ? (
+              <div className="section-divider" aria-hidden="true" />
+            ) : null}
+            <div className="card-head">
+              <div>
+                <h3 className="subsection-title">{provider.label}</h3>
+              </div>
+              <span
+                className={`badge badge--${stored.configured ? 'accent' : 'neutral'}`}
+              >
+                {stored.configured ? 'Configured' : 'Not configured'}
+              </span>
+            </div>
+            <p className="muted-note">{provider.hint}</p>
+            <div className="domain-flags">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={fields.enabled}
+                  onChange={(event) =>
+                    updateProvider(provider.id, {
+                      enabled: event.target.checked,
+                    })
+                  }
+                  disabled={!isSuperadmin}
+                />
+                {`Enable ${provider.label} sign-in`}
+              </label>
+            </div>
+            <div className="domain-config-grid">
+              <label className="inline-field">
+                <span>Client ID</span>
+                <input
+                  value={fields.clientId}
+                  onChange={(event) =>
+                    updateProvider(provider.id, {
+                      clientId: event.target.value,
+                    })
+                  }
+                  placeholder={
+                    stored.hasClientId
+                      ? 'Saved — leave blank to keep it'
+                      : `Paste the ${provider.label} client ID`
+                  }
+                  aria-label={`${provider.label} client ID`}
+                  autoComplete="off"
+                  disabled={!isSuperadmin}
+                />
+              </label>
+              <label className="inline-field">
+                <span>Client secret</span>
+                <input
+                  type="password"
+                  value={fields.clientSecret}
+                  onChange={(event) =>
+                    updateProvider(provider.id, {
+                      clientSecret: event.target.value,
+                    })
+                  }
+                  placeholder={
+                    stored.hasClientSecret
+                      ? 'Saved — leave blank to keep it'
+                      : `Paste the ${provider.label} client secret`
+                  }
+                  aria-label={`${provider.label} client secret`}
+                  autoComplete="new-password"
+                  disabled={!isSuperadmin}
+                />
+              </label>
+              {redirectUri ? (
+                <label className="inline-field">
+                  <span>Redirect URI (register exactly this)</span>
+                  <input
+                    value={redirectUri}
+                    readOnly
+                    aria-label={`${provider.label} redirect URI`}
+                    onFocus={(event) => event.target.select()}
+                  />
+                </label>
+              ) : (
+                <p className="muted-note">
+                  The redirect URI will show here once the platform API
+                  can derive the central auth host.
+                </p>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      <p className="muted-note">
+        If the same provider is also configured by environment variables
+        on the auth service, those values take precedence over the ones
+        saved here. After saving, restart the auth service — Better Auth
+        reads the provider configuration at boot and cannot pick up a
+        change while running.
+      </p>
+      {!isSuperadmin ? (
+        <p className="muted-note">
+          Only a superadmin can change OAuth settings.
+        </p>
+      ) : null}
+      <div className="progress-actions">
+        <button
+          type="button"
+          className="button button--accent"
+          onClick={() => void saveOAuth()}
+          disabled={busy || !isSuperadmin}
+        >
+          {busy ? 'Saving…' : 'Save OAuth settings'}
+        </button>
+      </div>
+    </section>
+  );
+}
