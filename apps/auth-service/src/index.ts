@@ -9,7 +9,7 @@ import { socialHandoffSweeper } from './social-handoff.js';
 import { logger } from './logger.js';
 
 const config = loadConfig();
-const { auth, prisma, registry } = createAuth(config);
+const { auth, prisma, registry } = await createAuth(config);
 const server = createServer({ auth, prisma, config, registry });
 
 // Prime the tenant-registry snapshot at boot (best-effort): a newly
@@ -60,3 +60,4 @@ function shutdown(signal: string): void {
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
+

@@ -18,8 +18,9 @@ import { getPrisma } from './prisma.js';
 import { createMailer } from './mailer.js';
 import { createSmsSender } from './sms-sender.js';
 import { createTenantRegistry } from './tenant-registry.js';
+import { getOAuthSettings } from './oauth-settings-loader.js';
 
-export function createAuth(config: AuthServiceConfig) {
+export async function createAuth(config: AuthServiceConfig) {
   const prisma = getPrisma(config);
   const mailer = createMailer(config);
   // Live platform tenant registry (Phase 3): null when the platform-api
@@ -39,9 +40,23 @@ export function createAuth(config: AuthServiceConfig) {
   // (Origin) + user + membership before spending an SMS (see
   // src/sms-sender.ts header).
   const smsSender = createSmsSender({ config, prisma, registry });
+  // Platform OAuth provider settings (console OAuth settings UI,
+  // 2026-11-30): resolve the stored settings over the env fallback
+  // (config.social) once at boot, and hand the RESOLVED credentials to
+  // Better Auth. BA holds provider config in the auth instance, so a
+  // settings change needs an auth-service restart to take effect. Env
+  // wins per provider when both its id and secret are set; a stored
+  // `enabled: false` disables the provider even with env present (see
+  // src/oauth-settings-loader.ts — the export is getOAuthSettings and
+  // its token option is `internalSecret`).
+  const social = await getOAuthSettings({
+    platformApiUrl: config.platformApiUrl,
+    internalSecret: config.internalServiceSecret,
+    env: config.social,
+  });
   const auth = betterAuth(
     buildAuthOptions({
-      config,
+      config: { ...config, social },
       database: prismaAdapter(prisma, { provider: 'postgresql' }),
       mailer,
       smsSender,

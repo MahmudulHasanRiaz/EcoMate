@@ -1,10 +1,10 @@
 // Platform OAuth provider settings loader — ONE implementation, two
 // call sites (mirrors src/org-limits.ts, the organization-limit loader):
-//   1. the boot-time resolution in createAuth (see the wiring note in
-//      the report — NOT wired yet: auth-options.ts is owned by the
-//      concurrent OTP-gating work, and Better Auth holds provider config
-//      in the auth instance, so a settings change needs an auth-service
-//      restart to take effect)
+//   1. the boot-time resolution in createAuth (wired 2026-11-30:
+//      createAuth awaits getOAuthSettings and passes the resolved
+//      social config to buildAuthOptions; Better Auth holds provider
+//      config in the auth instance, so a settings change needs an
+//      auth-service restart to take effect)
 //   2. any future per-request read (same 60 s cache shape).
 //
 // Resolution order (decided with the console OAuth settings UI):
