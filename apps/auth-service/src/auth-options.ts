@@ -643,6 +643,7 @@ export function buildAuthOptions(deps: {
         // nothing; a right code works exactly once).
         '/social/landing': { window: 60, max: 20 },
         '/social/consume': { window: 60, max: 20 },
+        '/social/app-exchange': { window: 60, max: 20 },
         // D7 flip — OTP verify paths (override the plugin's own 3/60
         // rules, which would 429 a user on their 4th guess and make the
         // configured allowedAttempts: 5 unreachable within a minute).

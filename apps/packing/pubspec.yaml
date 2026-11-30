@@ -40,6 +40,7 @@ dependencies:
   # Offline (Drift/SQLite — the maintained 2026 default; NOT Hive/Isar/Realm)
   drift: ^2.20.0
   sqlite3_flutter_libs: ^0.5.0
+  flutter_web_auth_2: ^6.1.0
 
 dev_dependencies:
   flutter_test:
@@ -58,3 +59,9 @@ flutter:
     # from brand/01_Main-Icon. Blue on light surfaces, white on dark.
     - assets/brand/ecomate_mark.svg
     - assets/brand/ecomate_mark_white.svg
+    # Social provider marks (same SVGs as the console login). GitHub
+    # ships in two inks: near-black for light surfaces, white for dark.
+    - assets/social/provider_google.svg
+    - assets/social/provider_github.svg
+    - assets/social/provider_github_white.svg
+    - assets/social/provider_facebook.svg

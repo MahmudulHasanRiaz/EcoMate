@@ -21,6 +21,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/api/api_exceptions.dart';
 import '../../../core/printing/sticker_printer.dart';
 import '../../../core/scanning/scan_router.dart';
+import '../../../shared/widgets/brand_mark.dart';
 import '../data/order_sticker.dart';
 import '../data/packing_models.dart';
 import '../data/packing_repository.dart';
@@ -751,13 +752,9 @@ class _OrderPageState extends State<OrderPage> {
                                     ? () => _cubit.pack()
                                     : null,
                                 child: state.isPacking
-                                    ? const SizedBox(
-                                        width: 20,
-                                        height: 20,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: Colors.white,
-                                        ),
+                                    ? const EcoMateLoader(
+                                        size: EcoMateLoader.small,
+                                        white: true,
                                       )
                                     : const Text('Pack'),
                               ),

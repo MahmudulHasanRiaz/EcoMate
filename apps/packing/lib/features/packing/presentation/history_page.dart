@@ -9,6 +9,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../core/api/api_exceptions.dart';
 import '../../../core/printing/sticker_printer.dart';
+import '../../../shared/widgets/brand_mark.dart';
 import '../data/packing_models.dart';
 import '../data/packing_repository.dart';
 import 'order_page.dart';
@@ -159,7 +160,7 @@ class _HistoryPageState extends State<HistoryPage>
           builder: (context, state) {
             if (state.status == HistoryStatus.loading &&
                 state.entries.isEmpty) {
-              return const Center(child: CircularProgressIndicator());
+              return const Center(child: EcoMateLoader(size: EcoMateLoader.large));
             }
             if (state.errorMessage != null) {
               return Center(child: Text(state.errorMessage!));

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/auth/auth_repository.dart';
 import '../core/theme/app_theme.dart';
 import '../core/utils/logger.dart';
+import '../shared/widgets/brand_mark.dart';
 import 'router.dart';
 
 /// [MaterialApp] wiring: token-driven light/dark themes + router.
@@ -137,6 +138,6 @@ class _StartupGateState extends State<_StartupGate> {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    return const Scaffold(body: Center(child: EcoMateLoader(size: EcoMateLoader.large)));
   }
 }

@@ -513,6 +513,28 @@ export function createServer(deps: ServerDeps): http.Server {
         );
         return;
       }
+      if (method === 'GET' && pathname === '/auth/social/app-return') {
+        // Mobile-app marker return-to (plan §4.2 app flow): the browser
+        // only ever lands here from a Cancel link on the start or 2FA
+        // page — the successful flow never navigates here (the landing
+        // redirects straight to the app's custom scheme). Bounce back
+        // to the app so the system-browser flow resolves instead of
+        // hanging on a 404.
+        res.writeHead(302, {
+          Location: 'ecomate://auth/social?error=cancelled',
+          'x-request-id': requestId,
+        });
+        res.end();
+        metrics.observeRequest('/auth/social/app-return', 302);
+        logger.info('http.request', {
+          requestId,
+          method,
+          route: '/auth/social/app-return',
+          status: 302,
+          ms: Date.now() - startedAt,
+        });
+        return;
+      }
 
       if (!pathname.startsWith(BASE_PATH)) {
         sendJson(404, { error: 'not_found' });

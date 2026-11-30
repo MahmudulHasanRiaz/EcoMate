@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/api/api_exceptions.dart';
 import '../../../core/api/tenant_api.dart';
 import '../../../core/auth/auth_repository.dart';
+import '../../../shared/widgets/brand_mark.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/error_view.dart';
 
@@ -70,7 +71,7 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
           future: _orgsFuture,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Center(child: CircularProgressIndicator());
+              return const Center(child: EcoMateLoader(size: EcoMateLoader.large));
             }
             if (snapshot.hasError) {
               final error = snapshot.error;
@@ -97,11 +98,7 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
                     title: Text(org.name),
                     subtitle: Text(org.slug),
                     trailing: activating
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
+                        ? const EcoMateLoader(size: EcoMateLoader.small)
                         : const Icon(Icons.chevron_right),
                     onTap: activating ? null : () => _pick(org),
                   ),

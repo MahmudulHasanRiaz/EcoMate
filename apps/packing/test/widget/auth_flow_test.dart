@@ -1,10 +1,17 @@
 import 'package:ecomate_packing/app/router.dart';
+import 'package:ecomate_packing/core/api/api_exceptions.dart';
+import 'package:ecomate_packing/core/api/social_providers_api.dart';
 import 'package:ecomate_packing/core/api/tenant_api.dart';
 import 'package:ecomate_packing/core/auth/auth_repository.dart';
+import 'package:ecomate_packing/core/auth/social_auth_service.dart';
 import 'package:ecomate_packing/core/theme/app_theme.dart';
 import 'package:ecomate_packing/features/auth/presentation/login_page.dart';
 import 'package:ecomate_packing/features/auth/presentation/org_picker_page.dart';
 import 'package:ecomate_packing/features/auth/presentation/otp_page.dart';
+import 'package:ecomate_packing/features/auth/presentation/social_sign_in.dart';
+import 'package:ecomate_packing/shared/widgets/app_button.dart';
+import 'package:ecomate_packing/shared/widgets/brand_mark.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -12,6 +19,18 @@ import 'package:mocktail/mocktail.dart';
 class MockAuthRepository extends Mock implements AuthRepository {}
 
 class MockTenantApi extends Mock implements TenantApi {}
+
+class MockSocialAuthService extends Mock implements SocialAuthService {}
+
+/// Asset path of the SVG picture with the given semantics label.
+String svgAsset(WidgetTester tester, String semanticsLabel) {
+  final picture = tester.widget<SvgPicture>(
+    find.byWidgetPredicate(
+      (w) => w is SvgPicture && w.semanticsLabel == semanticsLabel,
+    ),
+  );
+  return (picture.bytesLoader as SvgAssetLoader).assetName;
+}
 
 void main() {
   late MockAuthRepository repo;
@@ -316,5 +335,242 @@ void main() {
 
     expect(find.text('Switch store'), findsOneWidget);
     expect(find.text('No store is assigned to this account yet.'), findsOneWidget);
+  });
+
+  group('social sign-in row', () {
+    late MockSocialAuthService social;
+
+    setUp(() {
+      social = MockSocialAuthService();
+    });
+
+    Widget loginWithSocial() {
+      return MaterialApp(
+        theme: AppTheme.light,
+        home: LoginPage(
+          authRepository: repo,
+          tenantApi: tenantApi,
+          socialAuthService: social,
+        ),
+      );
+    }
+
+    testWidgets('one configured provider renders a full-width button', (tester) async {
+      when(() => social.loadProviders()).thenAnswer(
+        (_) async => const SocialProvidersResult(
+          providers: [SocialProviderId.google],
+          centralAuthHost: 'https://auth.staging.em.commercians.com',
+        ),
+      );
+
+      await tester.pumpWidget(loginWithSocial());
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Continue with Google'), findsOneWidget);
+      expect(find.text('or'), findsOneWidget);
+      expect(svgAsset(tester, 'Google'), 'assets/social/provider_google.svg');
+    });
+
+    testWidgets('no configured provider renders no row and no divider', (tester) async {
+      when(() => social.loadProviders()).thenAnswer(
+        (_) async => const SocialProvidersResult(providers: [], centralAuthHost: ''),
+      );
+
+      await tester.pumpWidget(loginWithSocial());
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.textContaining('Continue with'), findsNothing);
+      expect(find.text('or'), findsNothing);
+    });
+
+    testWidgets('two providers render side by side with plain names', (tester) async {
+      when(() => social.loadProviders()).thenAnswer(
+        (_) async => const SocialProvidersResult(
+          providers: [SocialProviderId.google, SocialProviderId.github],
+          centralAuthHost: 'https://auth.staging.em.commercians.com',
+        ),
+      );
+
+      await tester.pumpWidget(loginWithSocial());
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Google'), findsOneWidget);
+      expect(find.text('GitHub'), findsOneWidget);
+      expect(find.text('Continue with Google'), findsNothing);
+      // Light theme: the near-black GitHub mark.
+      expect(svgAsset(tester, 'GitHub'), 'assets/social/provider_github.svg');
+    });
+
+    testWidgets('tapping a provider that fails shows the error', (tester) async {
+      when(() => social.loadProviders()).thenAnswer(
+        (_) async => const SocialProvidersResult(
+          providers: [SocialProviderId.google],
+          centralAuthHost: 'https://auth.staging.em.commercians.com',
+        ),
+      );
+      when(
+        () => social.signInWithProvider(SocialProviderId.google),
+      ).thenThrow(const ApiException('Social sign-in failed. Please try again.'));
+
+      await tester.pumpWidget(loginWithSocial());
+      await tester.pump();
+      await tester.pump();
+
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Social sign-in failed. Please try again.'), findsOneWidget);
+      expect(find.text('Email'), findsOneWidget);
+    });
+
+    testWidgets('cancelling the browser flow stays silent on login', (tester) async {
+      when(() => social.loadProviders()).thenAnswer(
+        (_) async => const SocialProvidersResult(
+          providers: [SocialProviderId.google],
+          centralAuthHost: 'https://auth.staging.em.commercians.com',
+        ),
+      );
+      when(
+        () => social.signInWithProvider(SocialProviderId.google),
+      ).thenThrow(const SocialSignInCancelled());
+
+      await tester.pumpWidget(loginWithSocial());
+      await tester.pump();
+      await tester.pump();
+
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.textContaining('failed'), findsNothing);
+      expect(find.text('Email'), findsOneWidget);
+    });
+
+    testWidgets('social sign-in success routes through post-login', (tester) async {
+      when(() => social.loadProviders()).thenAnswer(
+        (_) async => const SocialProvidersResult(
+          providers: [SocialProviderId.google],
+          centralAuthHost: 'https://auth.staging.em.commercians.com',
+        ),
+      );
+      when(
+        () => social.signInWithProvider(SocialProviderId.google),
+      ).thenAnswer(
+        (_) async => const SessionUser(id: 'u1', email: 'packer@example.com'),
+      );
+      when(() => repo.fetchSession()).thenAnswer(
+        (_) async => const SessionUser(id: 'u1', email: 'packer@example.com'),
+      );
+      when(() => repo.listOrganizations()).thenAnswer(
+        (_) async => const [
+          OrgItem(id: 'org-1', name: 'Canary Store', slug: 'canary'),
+          OrgItem(id: 'org-2', name: 'Features Store', slug: 'features'),
+        ],
+      );
+      final router = AppRouter(
+        authRepository: repo,
+        tenantApi: tenantApi,
+        socialAuthService: social,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          onGenerateRoute: router.onGenerateRoute,
+          initialRoute: '/login',
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Choose your store'), findsOneWidget);
+      expect(find.text('Canary Store'), findsOneWidget);
+    });
+  });
+
+  group('EcoMate loader', () {
+    testWidgets('renders the blue mark in light mode', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: const Scaffold(body: Center(child: EcoMateLoader())),
+        ),
+      );
+      await tester.pump();
+
+      expect(svgAsset(tester, 'EcoMate'), 'assets/brand/ecomate_mark.svg');
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    });
+
+    testWidgets('renders the white mark in dark mode', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          darkTheme: AppTheme.dark,
+          themeMode: ThemeMode.dark,
+          home: const Scaffold(body: Center(child: EcoMateLoader())),
+        ),
+      );
+      await tester.pump();
+
+      expect(svgAsset(tester, 'EcoMate'), 'assets/brand/ecomate_mark_white.svg');
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    });
+
+    testWidgets('white variant forces the white mark on light surfaces', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: const Scaffold(
+            body: Center(child: EcoMateLoader(white: true)),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(svgAsset(tester, 'EcoMate'), 'assets/brand/ecomate_mark_white.svg');
+    });
+
+    testWidgets('social row uses the white GitHub mark in dark mode', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          darkTheme: AppTheme.dark,
+          themeMode: ThemeMode.dark,
+          home: Scaffold(
+            body: SocialSignInRow(
+              providers: [SocialProviderId.github],
+              onSignIn: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(svgAsset(tester, 'GitHub'), 'assets/social/provider_github_white.svg');
+    });
+
+    testWidgets('primary button loading shows the EcoMate mark, not a spinner', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: AppButton(label: 'Sign in', loading: true, onPressed: () {}),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(EcoMateLoader), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    });
   });
 }

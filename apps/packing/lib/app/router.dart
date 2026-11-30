@@ -4,9 +4,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/api/tenant_api.dart';
 import '../core/auth/auth_repository.dart';
+import '../core/auth/social_auth_service.dart';
 import '../features/auth/presentation/login_page.dart';
 import '../features/auth/presentation/org_picker_page.dart';
 import '../features/auth/presentation/otp_page.dart';
+import '../shared/widgets/brand_mark.dart';
 import 'app_shell.dart';
 import 'module_registry.dart';
 
@@ -16,10 +18,17 @@ import 'module_registry.dart';
 /// active org — otherwise redirect to `/login`, or to `/orgs` when
 /// signed in but no org is active yet.
 class AppRouter {
-  AppRouter({required this.authRepository, required this.tenantApi});
+  AppRouter({
+    required this.authRepository,
+    required this.tenantApi,
+    this.socialAuthService,
+  });
 
   final AuthRepository authRepository;
   final TenantApi tenantApi;
+
+  /// Social sign-in (optional: null keeps the login email-only).
+  final SocialAuthService? socialAuthService;
 
   Route<dynamic>? onGenerateRoute(RouteSettings settings) {
     final name = settings.name ?? '/';
@@ -36,6 +45,7 @@ class AppRouter {
             authRepository: authRepository,
             tenantApi: tenantApi,
             initialEmail: args['email'] as String?,
+            socialAuthService: socialAuthService,
           ),
           settings: settings,
         );
@@ -73,7 +83,11 @@ class AppRouter {
           return _guarded(ModulePlaceholderPage(title: title), settings);
         }
         return MaterialPageRoute(
-          builder: (_) => LoginPage(authRepository: authRepository, tenantApi: tenantApi),
+          builder: (_) => LoginPage(
+            authRepository: authRepository,
+            tenantApi: tenantApi,
+            socialAuthService: socialAuthService,
+          ),
           settings: settings,
         );
     }
@@ -160,7 +174,7 @@ class _RouteGuardState extends State<_RouteGuard> {
   @override
   Widget build(BuildContext context) {
     if (!_checked || !_allowed) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const Scaffold(body: Center(child: EcoMateLoader(size: EcoMateLoader.large)));
     }
     return widget.child;
   }

@@ -50,6 +50,16 @@ class AuthApi {
     });
   }
 
+  /// `POST /social/app-exchange {code}` — claims a one-time app handoff
+  /// code (minted by the central host after a social sign-in) for a
+  /// session. Returns `{token, cookieName, user}` where `token` is the
+  /// SIGNED session-cookie value (`token.signature`) — the value the app
+  /// sends back as a `Cookie` header. A raw token would be rejected by
+  /// Better Auth's `getSignedCookie` on `/get-session`.
+  Future<ApiResponse> exchangeSocialAppCode(String code) {
+    return _post('social/app-exchange', {'code': code});
+  }
+
   /// `GET /get-session?disableCookieCache=true`.
   Future<ApiResponse> getSession() {
     return _client.requestRaw(

@@ -387,6 +387,56 @@ test('validateReturnTo: console return-to (allowlisted host, no tenant)', async 
   );
 });
 
+test('validateReturnTo: mobile-app marker return-to (central host, exact path)', async () => {
+  const consoleHosts = ['saas.ecomate.bd', CONSOLE_HOST];
+  const staging = await validateReturnTo(
+    'https://auth.staging.em.commercians.com/auth/social/app-return',
+    srv.registry,
+    consoleHosts,
+  );
+  assert.equal(staging?.host, 'auth.staging.em.commercians.com');
+  assert.equal(staging?.organizationId, CONSOLE_SOCIAL_ORG_ID);
+  assert.equal(staging?.appReturn, true);
+  // Prod central host too, and the marker needs no registry at all.
+  assert.equal(
+    (
+      await validateReturnTo(
+        'https://auth.em.commercians.com/auth/social/app-return',
+        srv.registry,
+        [],
+      )
+    )?.appReturn,
+    true,
+  );
+  assert.equal(
+    (
+      await validateReturnTo(
+        'https://auth.staging.em.commercians.com/auth/social/app-return',
+        null,
+        [],
+      )
+    )?.appReturn,
+    true,
+  );
+  for (const bad of [
+    // Central host, any other path: still rejected.
+    'https://auth.staging.em.commercians.com/login',
+    'https://auth.staging.em.commercians.com/auth/social/app-return/extra',
+    'https://auth.staging.em.commercians.com/auth/social/start',
+    // Marker path on a non-central host: rejected.
+    'https://saas.staging.em.commercians.com/auth/social/app-return',
+    `https://${CANARY_HOST}/auth/social/app-return`,
+    // Wrong scheme.
+    'http://auth.staging.em.commercians.com/auth/social/app-return',
+  ]) {
+    assert.equal(
+      await validateReturnTo(bad, srv.registry, consoleHosts),
+      null,
+      `rejected: ${bad}`,
+    );
+  }
+});
+
 test('start page: valid request renders, bad provider / forged rt 400', async () => {
   const rt = `https://${CANARY_HOST}/admin`;
   const good = await api(
@@ -425,6 +475,27 @@ test('start page: console return-to renders', async () => {
     `/auth/social/start?provider=google&rt=${encodeURIComponent(`https://${CONSOLE_HOST}/settings`)}`,
   );
   assert.equal(badPath.status, 400);
+});
+
+test('start page: app marker return-to renders', async () => {
+  const rt = 'https://auth.staging.em.commercians.com/auth/social/app-return';
+  const good = await api(
+    srv.baseUrl,
+    `/auth/social/start?provider=google&rt=${encodeURIComponent(rt)}`,
+  );
+  assert.equal(good.status, 200, good.text);
+  assert.ok(good.text.includes('/api/better-auth/sign-in/social'));
+  assert.ok(good.text.includes('/social/landing'));
+  assert.ok(good.text.includes(encodeURIComponent(rt)));
+});
+
+test('app-return page: cancel bounces back to the app scheme', async () => {
+  const res = await api(srv.baseUrl, '/auth/social/app-return');
+  assert.equal(res.status, 302);
+  assert.equal(
+    res.headers.get('location'),
+    'ecomate://auth/social?error=cancelled',
+  );
 });
 
 test('two-factor page: valid rt renders, forged rt 400', async () => {
@@ -489,6 +560,61 @@ test('full flow: central callback → landing → consume → tenant session (no
   assert.ok(
     !sessJson.session?.activeOrganizationId,
     'non-member session has no active org',
+  );
+});
+
+test('full flow: app return-to → landing redirects to the app scheme, code exchanges', async () => {
+  const rt = 'https://auth.staging.em.commercians.com/auth/social/app-return';
+  const cb = await runCentralSocialFlow(rt, plainUser.email);
+  assert.equal(cb.status, 302, 'callback redirects to landing');
+  const landing = await fetch(cb.location as string, {
+    headers: { cookie: cb.jar.header() },
+    redirect: 'manual',
+  });
+  assert.equal(landing.status, 302, 'landing redirects to the app');
+  const location = landing.headers.get('location') ?? '';
+  assert.ok(
+    /^ecomate:\/\/auth\/social\?code=[0-9a-f]{64}$/.test(location),
+    `landing → app scheme with code, got ${location}`,
+  );
+  // The code the landing minted is a live app code: exchange it for
+  // a session token (the app's whole return path, end to end).
+  const code = new URL(location).searchParams.get('code') as string;
+  const exchanged = await api(
+    srv.baseUrl,
+    '/api/better-auth/social/app-exchange',
+    { body: { code } },
+  );
+  assert.equal(exchanged.status, 200, exchanged.text);
+  assert.ok(String(exchanged.json?.token ?? '').length > 10, 'token returned');
+  assert.equal(exchanged.json?.user?.email, plainUser.email);
+});
+
+test('error landing: app return-to bounces errors to the app scheme', async () => {
+  const rt = 'https://auth.staging.em.commercians.com/auth/social/app-return';
+  const denied = await api(
+    srv.baseUrl,
+    `/api/better-auth/social/error?rt=${encodeURIComponent(rt)}&error=access_denied`,
+  );
+  assert.equal(denied.status, 302);
+  assert.equal(
+    denied.headers.get('location'),
+    'ecomate://auth/social?error=access_denied',
+  );
+  // TOTP still goes to the central 2FA page, which resumes to the
+  // landing with the same rt after verification.
+  const totp = await api(
+    srv.baseUrl,
+    `/api/better-auth/social/error?rt=${encodeURIComponent(rt)}&error=TWO_FACTOR_REQUIRED`,
+  );
+  assert.equal(totp.status, 302);
+  assert.ok(
+    totp.headers.get('location')?.startsWith('/auth/two-factor?rt='),
+    `TWO_FACTOR_REQUIRED → central 2FA page, got ${totp.headers.get('location')}`,
+  );
+  assert.ok(
+    totp.headers.get('location')?.includes(encodeURIComponent(rt)),
+    '2FA page keeps the app return-to',
   );
 });
 
@@ -645,7 +771,7 @@ test('expired code fails', async () => {
   const code = 'a'.repeat(64);
   await srv.prisma.socialHandoff.upsert({
     where: { codeHash: hashSocialHandoffCode(code) },
-    update: { usedAt: null, expiresAt: new Date(Date.now() - 1000) },
+    update: { usedAt: null, userId: plainUser.userId, expiresAt: new Date(Date.now() - 1000) },
     create: {
       codeHash: hashSocialHandoffCode(code),
       userId: plainUser.userId,
@@ -676,7 +802,7 @@ test('consume failure with a valid rt lands back on that surface (storefront /ac
   const code = 'c'.repeat(64);
   await srv.prisma.socialHandoff.upsert({
     where: { codeHash: hashSocialHandoffCode(code) },
-    update: { usedAt: null, expiresAt: new Date(Date.now() - 1000) },
+    update: { usedAt: null, userId: plainUser.userId, expiresAt: new Date(Date.now() - 1000) },
     create: {
       codeHash: hashSocialHandoffCode(code),
       userId: plainUser.userId,
@@ -698,6 +824,12 @@ test('consume failure with a valid rt lands back on that surface (storefront /ac
 });
 
 test('consume failure with a forged rt falls back to the admin sign-in', async () => {
+  // The sweeper test below reuses code 'd' with a 60s TTL — a row left
+  // over from a previous run could still be live and claimable, so
+  // remove it first: this test needs the claim to fail deterministically.
+  await srv.prisma.socialHandoff.deleteMany({
+    where: { codeHash: hashSocialHandoffCode('d'.repeat(64)) },
+  });
   const res = await hostGet(
     CANARY_HOST,
     `/api/better-auth/social/consume?code=${'d'.repeat(64)}&rt=${encodeURIComponent('https://evil.example/admin')}`,
@@ -748,6 +880,7 @@ test('sweeper: deletes rows older than 30 days, keeps fresh rows', async () => {
   await srv.prisma.socialHandoff.upsert({
     where: { codeHash: hashSocialHandoffCode(oldCode) },
     update: {
+      userId: plainUser.userId,
       expiresAt: new Date(Date.now() + 60_000),
       createdAt: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000),
     },
@@ -762,7 +895,7 @@ test('sweeper: deletes rows older than 30 days, keeps fresh rows', async () => {
   });
   await srv.prisma.socialHandoff.upsert({
     where: { codeHash: hashSocialHandoffCode(freshCode) },
-    update: { expiresAt: new Date(Date.now() + 60_000) },
+    update: { userId: plainUser.userId, expiresAt: new Date(Date.now() + 60_000) },
     create: {
       codeHash: hashSocialHandoffCode(freshCode),
       userId: plainUser.userId,
@@ -784,4 +917,118 @@ test('sweeper: deletes rows older than 30 days, keeps fresh rows', async () => {
       where: { codeHash: hashSocialHandoffCode(freshCode) },
     }),
   );
+});
+
+test('app-exchange: app code returns a session token usable on /get-session', async () => {
+  const code = 'e'.repeat(64);
+  await srv.prisma.socialHandoff.upsert({
+    where: { codeHash: hashSocialHandoffCode(code) },
+    update: {
+      usedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+      returnTo: 'app',
+      organizationId: CONSOLE_SOCIAL_ORG_ID,
+      userId: plainUser.userId,
+    },
+    create: {
+      codeHash: hashSocialHandoffCode(code),
+      userId: plainUser.userId,
+      organizationId: CONSOLE_SOCIAL_ORG_ID,
+      returnTo: 'app',
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+  });
+  const res = await api(srv.baseUrl, '/api/better-auth/social/app-exchange', {
+    body: { code },
+  });
+  assert.equal(res.status, 200, res.text);
+  const token = String(res.json?.token ?? '');
+  assert.ok(token.length > 10, 'token returned');
+  // The token is the SIGNED session-cookie value (`token.signature`),
+  // not the raw session token: BA reads the session cookie through
+  // getSignedCookie, which rejects an unsigned value.
+  assert.ok(token.includes('.'), 'token is signed (token.signature)');
+  assert.equal(res.json?.cookieName, '__Secure-better-auth.session_token');
+  assert.ok(
+    res.setCookie.some((s) =>
+      s.startsWith(`__Secure-better-auth.session_token=${token}`),
+    ),
+    'same signed value is also set as Set-Cookie',
+  );
+  assert.equal(res.json?.user?.email, plainUser.email);
+  // The token is a live session on the central host, under the secure
+  // cookie name the app sends it back as.
+  const sess = await api(srv.baseUrl, '/api/better-auth/get-session', {
+    headers: { cookie: `__Secure-better-auth.session_token=${token}` },
+  });
+  assert.equal(sess.status, 200, sess.text);
+  assert.equal(sess.json?.user?.email, plainUser.email);
+  // The session carries no active org — the app picks the org itself.
+  assert.ok(!sess.json?.session?.activeOrganizationId);
+  // Replay: the code is spent.
+  const replay = await api(srv.baseUrl, '/api/better-auth/social/app-exchange', {
+    body: { code },
+  });
+  assert.equal(replay.status, 400);
+});
+
+test('app-exchange: a web handoff code is rejected (and burned)', async () => {
+  const code = 'f'.repeat(64);
+  await srv.prisma.socialHandoff.upsert({
+    where: { codeHash: hashSocialHandoffCode(code) },
+    update: {
+      usedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+      returnTo: `https://${CANARY_HOST}/admin`,
+      organizationId: CANARY_ORG,
+      userId: plainUser.userId,
+    },
+    create: {
+      codeHash: hashSocialHandoffCode(code),
+      userId: plainUser.userId,
+      organizationId: CANARY_ORG,
+      returnTo: `https://${CANARY_HOST}/admin`,
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+  });
+  const res = await api(srv.baseUrl, '/api/better-auth/social/app-exchange', {
+    body: { code },
+  });
+  assert.equal(res.status, 400);
+  // Burned: the web consume can no longer use it either.
+  const consume = await hostGet(
+    CANARY_HOST,
+    `/api/better-auth/social/consume?code=${code}`,
+  );
+  assert.equal(consume.status, 302);
+  assert.ok(consume.location?.includes('error=social_failed'));
+});
+
+test('app-exchange: malformed, unknown and expired codes are rejected', async () => {
+  for (const bad of ['not-a-code', 'a'.repeat(63), 'g'.repeat(64)]) {
+    const res = await api(srv.baseUrl, '/api/better-auth/social/app-exchange', {
+      body: { code: bad },
+    });
+    assert.equal(res.status, 400, `rejected: ${bad}`);
+  }
+  const missing = await api(srv.baseUrl, '/api/better-auth/social/app-exchange', {
+    body: {},
+  });
+  assert.equal(missing.status, 400);
+  const code = '1'.repeat(64);
+  await srv.prisma.socialHandoff.upsert({
+    where: { codeHash: hashSocialHandoffCode(code) },
+    update: { usedAt: null, userId: plainUser.userId, expiresAt: new Date(Date.now() - 1000) },
+    create: {
+      codeHash: hashSocialHandoffCode(code),
+      userId: plainUser.userId,
+      organizationId: CONSOLE_SOCIAL_ORG_ID,
+      returnTo: 'app',
+      expiresAt: new Date(Date.now() - 1000),
+    },
+  });
+  const expired = await api(srv.baseUrl, '/api/better-auth/social/app-exchange', {
+    body: { code },
+  });
+  assert.equal(expired.status, 400);
 });

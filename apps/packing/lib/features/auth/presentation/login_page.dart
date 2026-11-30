@@ -2,14 +2,17 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/api/api_exceptions.dart';
+import '../../../core/api/social_providers_api.dart';
 import '../../../core/api/tenant_api.dart';
 import '../../../core/auth/auth_repository.dart';
+import '../../../core/auth/social_auth_service.dart';
 import '../../../core/theme/design_tokens.dart';
 import '../../../core/utils/app_version.dart';
 import '../../../shared/widgets/app_button.dart';
 import '../../../shared/widgets/app_text_field.dart';
 import 'auth_layout.dart';
 import 'post_login.dart';
+import 'social_sign_in.dart';
 
 /// Which sign-in methods the tenant allows, from
 /// `GET /system-settings/branding` → `login_methods`.
@@ -62,6 +65,7 @@ class LoginPage extends StatefulWidget {
     required this.tenantApi,
     this.loginMethods = const LoginMethods(),
     this.initialEmail,
+    this.socialAuthService,
   });
 
   final AuthRepository authRepository;
@@ -72,6 +76,11 @@ class LoginPage extends StatefulWidget {
   /// typo, or after a password reset) — survives a rebuild of this
   /// page, unlike the controller state of a previous instance.
   final String? initialEmail;
+
+  /// Social sign-in (optional: null keeps the login email-only, e.g.
+  /// in tests). When present, the enabled providers load once and
+  /// render below the email step — configured only, never an error.
+  final SocialAuthService? socialAuthService;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -84,6 +93,8 @@ class _LoginPageState extends State<LoginPage> {
   final _newPasswordController = TextEditingController();
   bool _busy = false;
   String? _error;
+  List<SocialProviderId> _socialProviders = const [];
+  SocialProviderId? _socialBusy;
 
   @override
   void initState() {
@@ -91,6 +102,39 @@ class _LoginPageState extends State<LoginPage> {
     final initial = widget.initialEmail;
     if (initial != null && initial.isNotEmpty) {
       _emailController.text = initial;
+    }
+    _loadSocialProviders();
+  }
+
+  /// Enabled providers load once, in the background. A failed load
+  /// yields an empty list — the social row simply stays hidden.
+  Future<void> _loadSocialProviders() async {
+    final service = widget.socialAuthService;
+    if (service == null) return;
+    final loaded = await service.loadProviders();
+    if (mounted) {
+      setState(() => _socialProviders = loaded.providers);
+    }
+  }
+
+  Future<void> _signInWithSocial(SocialProviderId provider) async {
+    final service = widget.socialAuthService;
+    if (service == null || _socialBusy != null) return;
+    setState(() {
+      _socialBusy = provider;
+      _error = null;
+    });
+    try {
+      await service.signInWithProvider(provider);
+      if (!mounted) return;
+      await handlePostLogin(context, widget.authRepository, widget.tenantApi);
+    } on SocialSignInCancelled {
+      // The user backed out of the browser — stay on the login page
+      // with no error text.
+    } on ApiException catch (e) {
+      setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _socialBusy = null);
     }
   }
 
@@ -329,6 +373,16 @@ class _LoginPageState extends State<LoginPage> {
                               style: TextStyle(color: theme.colorScheme.error, fontSize: 13),
                             ),
                           ],
+                          if (_socialProviders.isNotEmpty) ...[
+                            const SizedBox(height: 16),
+                            const _OrDivider(),
+                            const SizedBox(height: 12),
+                            SocialSignInRow(
+                              providers: _socialProviders,
+                              busyProvider: _socialBusy,
+                              onSignIn: _signInWithSocial,
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -382,6 +436,29 @@ class _BrandHeader extends StatelessWidget {
           'EcoMate',
           style: theme.textTheme.titleMedium?.copyWith(fontSize: 18),
         ),
+      ],
+    );
+  }
+}
+
+/// "or" divider between the email flow and the social buttons.
+class _OrDivider extends StatelessWidget {
+  const _OrDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      children: [
+        const Expanded(child: Divider()),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            'or',
+            style: theme.textTheme.bodySmall,
+          ),
+        ),
+        const Expanded(child: Divider()),
       ],
     );
   }

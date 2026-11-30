@@ -128,6 +128,25 @@ class AuthRepository {
     }
   }
 
+  /// Signs in with a one-time social app code (from
+  /// [SocialAuthService]): exchanges it for a session and loads the
+  /// user, like any other sign-in. The exchange response carries the
+  /// session cookie (Set-Cookie first, signed body token fallback —
+  /// see [_saveSessionFromResponse]); there is no TOTP step here, the
+  /// browser flow already passed the central 2FA page when required.
+  Future<SessionUser?> signInWithSocialCode(String code) async {
+    try {
+      final response = await authApi.exchangeSocialAppCode(code);
+      await _saveSessionFromResponse(response);
+      final user = await fetchSession();
+      await _emitPostSignInState();
+      return user;
+    } on UnauthorizedException {
+      await _clearSession();
+      rethrow;
+    }
+  }
+
   /// Sends a 6-digit sign-in code to [email].
   Future<void> sendEmailOtp(String email) async {
     await authApi.sendEmailOtp(email);

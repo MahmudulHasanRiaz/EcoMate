@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/design_tokens.dart';
+import 'brand_mark.dart';
 
 /// Primary button — 42px, token-driven. Full width by default.
 class AppButton extends StatelessWidget {
@@ -25,11 +26,7 @@ class AppButton extends StatelessWidget {
       child: ElevatedButton(
         onPressed: loading ? null : onPressed,
         child: loading
-            ? const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
+            ? const EcoMateLoader(size: EcoMateLoader.small, white: true)
             : Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [

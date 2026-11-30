@@ -45,4 +45,11 @@ class AppConfig {
         ? 'https://api.ecomate.bd'
         : 'https://api.staging.em.commercians.com';
   }
+
+  /// Console (platform-admin) host — the public source of the enabled
+  /// social providers (`GET /api/public/oauth-providers`, same source
+  /// the console login uses). Production `saas.ecomate.bd`.
+  static String get consoleHost => isProduction
+      ? 'https://saas.ecomate.bd'
+      : 'https://saas.staging.em.commercians.com';
 }

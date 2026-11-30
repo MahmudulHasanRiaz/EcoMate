@@ -20,6 +20,7 @@ import '../../../core/api/api_exceptions.dart';
 import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
 import '../../../core/printing/sticker_printer.dart';
+import '../../../shared/widgets/brand_mark.dart';
 import '../../printing/presentation/printer_settings_page.dart';
 import '../data/packing_models.dart';
 import '../data/packing_repository.dart';
@@ -484,7 +485,7 @@ class _QueueTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (state.status == QueueStatus.loading && state.orders.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: EcoMateLoader(size: EcoMateLoader.large));
     }
     if (state.orders.isEmpty) {
       return const Center(child: Text('Queue is empty.'));

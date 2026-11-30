@@ -13,6 +13,17 @@
 //     → claims the code ONCE, mints a FRESH tenant session, redirects
 //       to the original return-to URL.
 //
+// Mobile app (packing app, plan §4.2 app flow): the app has no tenant
+// host, so its return-to is the marker URL
+// `https://<central-host>/auth/social/app-return`. The landing mints an
+// app code (returnTo `'app'`, sentinel org `'platform'`) and redirects
+// to the app's custom scheme `ecomate://auth/social?code=...`; the app
+// exchanges the code for a session token via
+// `POST /api/better-auth/social/app-exchange` (JSON, no cookie).
+// Errors and Cancel links bounce to the same scheme with
+// `?error=...` so the system-browser flow always resolves back to
+// the app instead of hanging.
+//
 // Security (§7): the return-to URL is validated against the tenant
 // registry (allowlist only — a raw URL is never echoed); the code is
 // single-use (atomic claim), 5-minute TTL, stored hashed; the consuming
@@ -40,6 +51,34 @@ import type { TenantRegistry } from './tenant-registry.js';
 // rejects anything else.
 export const SOCIAL_PROVIDERS = ['google', 'github', 'facebook'] as const;
 export type SocialProvider = (typeof SOCIAL_PROVIDERS)[number];
+
+// Mobile-app return-to (plan §4.2 app flow). The packing app has no
+// tenant host of its own, so its return-to is a MARKER URL on the
+// CENTRAL host — the exact path /auth/social/app-return. The landing
+// treats this rt as "hand the session back to the app": it mints a
+// one-time app code and redirects straight to the app's custom scheme
+// (ecomate://auth/social?code=...), and the app exchanges the code
+// for a session token (POST /social/app-exchange). The token itself
+// never travels in a URL. Any other central-host path still fails
+// closed, and the marker carries no session data.
+export const APP_RETURN_PATH = '/auth/social/app-return';
+export const APP_CALLBACK_SCHEME = 'ecomate';
+export const APP_HANDOFF_RETURN_TO = 'app';
+
+/** The URL the app's system-browser flow ends on: the one-time app
+ * code travels here, never the session token. */
+export function appCallbackUrl(code: string): string {
+  return `${APP_CALLBACK_SCHEME}://auth/social?code=${code}`;
+}
+
+export function appCallbackErrorUrl(error: string): string {
+  return `${APP_CALLBACK_SCHEME}://auth/social?error=${error}`;
+}
+
+const CENTRAL_HOSTS: readonly string[] = [
+  'auth.em.commercians.com',
+  'auth.staging.em.commercians.com',
+];
 
 // Tenant login surfaces a return-to URL may point at (plan §4.2 step
 // 2): admin dashboard, POS, storefront account, storefront home, and
@@ -94,7 +133,15 @@ export async function validateReturnTo(
   raw: string | null | undefined,
   registry: TenantRegistry | null,
   consoleHosts: readonly string[] = [],
-): Promise<{ returnTo: string; host: string; organizationId: string } | null> {
+): Promise<{
+  returnTo: string;
+  host: string;
+  organizationId: string;
+  /** True only for the mobile app's marker return-to (central host,
+   * exact app-return path) — the landing hands the session back to
+   * the app instead of a tenant consume. */
+  appReturn: boolean;
+} | null> {
   if (!raw) return null;
   let url: URL;
   try {
@@ -107,18 +154,31 @@ export async function validateReturnTo(
   if (url.searchParams.has('code') || url.searchParams.has('token')) return null;
   const host = url.hostname.toLowerCase();
   if (!host) return null;
-  // The central host is not a tenant — a return-to there would loop.
-  if (host === 'auth.em.commercians.com' || host === 'auth.staging.em.commercians.com') return null;
+  // The central host is not a tenant — a return-to there would loop,
+  // with ONE exception: the mobile app's marker return-to (exact
+  // path, central host only). Any other central-host path still
+  // fails closed.
+  if (CENTRAL_HOSTS.includes(host)) {
+    if (url.pathname === APP_RETURN_PATH) {
+      return {
+        returnTo: url.toString(),
+        host,
+        organizationId: CONSOLE_SOCIAL_ORG_ID,
+        appReturn: true,
+      };
+    }
+    return null;
+  }
   const path = url.pathname;
   if (!RETURN_TO_PATHS.some((p) => (p === '/' ? path === '/' : path === p || path.startsWith(`${p}/`)))) return null;
   // Console return-to: allowlisted host, no registry, sentinel org.
   if (consoleHosts.some((h) => h.toLowerCase() === host)) {
-    return { returnTo: url.toString(), host, organizationId: CONSOLE_SOCIAL_ORG_ID };
+    return { returnTo: url.toString(), host, organizationId: CONSOLE_SOCIAL_ORG_ID, appReturn: false };
   }
   if (!registry) return null;
   const organizationId = await registry.getTenantIdForHost(host);
   if (!organizationId) return null;
-  return { returnTo: url.toString(), host, organizationId };
+  return { returnTo: url.toString(), host, organizationId, appReturn: false };
 }
 
 /** Consume-side host check (§7 S4): is this host a host of this org?
@@ -234,8 +294,17 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
         config.socialHandoffTtlSeconds,
         session.user.id,
         valid.organizationId,
-        valid.returnTo,
+        valid.appReturn ? APP_HANDOFF_RETURN_TO : valid.returnTo,
       );
+      // Mobile-app return-to: the app has no tenant host to consume
+      // on, so hand the one-time code straight back to the app's
+      // custom scheme. The app exchanges the code for a session token
+      // (POST /social/app-exchange) — the token itself never travels
+      // in a URL, and the code is single-use with the same 5-minute
+      // TTL as the web handoff.
+      if (valid.appReturn) {
+        throw ctx.redirect(appCallbackUrl(code));
+      }
       // The consume URL carries the validated return-to back with it
       // (`rt`): consume failures redirect to THAT surface
       // (storefront /account, POS /pos) instead of the hardcoded admin
@@ -269,10 +338,17 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
           `/auth/two-factor?rt=${encodeURIComponent(valid.returnTo)}`,
         );
       }
-      const fail = new URL(valid.returnTo);
       const safe = rawError && /^[a-z0-9_-]{1,64}$/i.test(rawError)
         ? rawError
         : 'social_failed';
+      // Mobile-app return-to: the browser must leave for the app's
+      // custom scheme (with only the sanitized error code) instead of
+      // a web login page — otherwise the system-browser flow hangs
+      // with no callback for the app to receive.
+      if (valid.appReturn) {
+        throw ctx.redirect(appCallbackErrorUrl(safe));
+      }
+      const fail = new URL(valid.returnTo);
       fail.searchParams.set('error', safe);
       throw ctx.redirect(fail.toString());
     },
@@ -367,6 +443,106 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
     },
   );
 
+  /**
+   * Mobile-app exchange: `POST /social/app-exchange { code }` →
+   * `200 { token, cookieName, user }`. The packing app cannot receive a
+   * cookie from the system browser, so it claims its one-time app code
+   * here and stores the returned value itself — the app sends it back
+   * as a `Cookie` header under `cookieName`, exactly like a password
+   * sign-in.
+   *
+   * The returned `token` is the SIGNED session-cookie value
+   * (`token.signature`, HMAC-SHA-256 with the auth secret), NOT the raw
+   * session token: BA 1.7 reads the session cookie through
+   * `getSignedCookie`, which rejects an unsigned value outright — a raw
+   * token sent back as a cookie makes `/get-session` answer "no
+   * session". The same signed value is also set as a `Set-Cookie`
+   * header on this response (the app's session capture reads that
+   * first); the body copy covers API clients that don't read it.
+   *
+   * Only codes minted for the app flow are accepted
+   * (`returnTo = 'app'`, sentinel org `'platform'`): a web handoff
+   * code presented here is rejected — and, like consume's wrong-host
+   * case, it is already burned by the claim, which is the fail-closed
+   * choice. The session is plain (no activeOrganizationId): the app
+   * lists the user's orgs and sets the active one itself, exactly as
+   * after a password/OTP sign-in.
+   */
+  const appExchange = createAuthEndpoint(
+    '/social/app-exchange',
+    { method: 'POST', requireHeaders: true },
+    async (ctx) => {
+      const body = ctx.body as { code?: unknown } | undefined;
+      const code = typeof body?.code === 'string' ? body.code : '';
+      if (!code || !CODE_RE.test(code)) {
+        throw new APIError('BAD_REQUEST', { message: 'invalid or expired code' });
+      }
+      const codeHash = hashSocialHandoffCode(code);
+      const now = new Date();
+      // Atomic claim: only one request can mark the code used.
+      const claimed = await prisma.socialHandoff.updateMany({
+        where: { codeHash, usedAt: null, expiresAt: { gt: now } },
+        data: {
+          usedAt: now,
+          consumedIp: ctx.headers?.get('x-forwarded-for') ?? null,
+          consumedUserAgent: ctx.headers?.get('user-agent') ?? null,
+        },
+      });
+      if (claimed.count !== 1) {
+        // Expired, already used, or unknown — replay protection (§7 S3).
+        throw new APIError('BAD_REQUEST', { message: 'invalid or expired code' });
+      }
+      const row = await prisma.socialHandoff.findUnique({
+        where: { codeHash },
+      });
+      if (
+        !row ||
+        row.returnTo !== APP_HANDOFF_RETURN_TO ||
+        row.organizationId !== CONSOLE_SOCIAL_ORG_ID
+      ) {
+        // Not an app code (e.g. a web handoff code): already burned by
+        // the claim above, fail closed.
+        throw new APIError('BAD_REQUEST', { message: 'invalid or expired code' });
+      }
+      const user = await prisma.user.findUnique({ where: { id: row.userId } });
+      if (!user || user.banned) {
+        throw new APIError('BAD_REQUEST', { message: 'invalid or expired code' });
+      }
+      const session = await ctx.context.internalAdapter.createSession(
+        row.userId,
+        false,
+        {} as never,
+        true,
+      );
+      const token = (session as { token?: unknown }).token;
+      if (typeof token !== 'string' || token.length === 0) {
+        throw new APIError('INTERNAL_SERVER_ERROR', { message: 'session creation failed' });
+      }
+      // Sign the token the way BA signs its session cookie
+      // (`token.signature`); the raw token is rejected by getSignedCookie
+      // on /get-session. setSignedCookie also drops the same value into
+      // a Set-Cookie header for clients that read it.
+      const cookieName = ctx.context.authCookies.sessionToken.name;
+      const serialized = await ctx.setSignedCookie(
+        cookieName,
+        token,
+        ctx.context.secret,
+        ctx.context.authCookies.sessionToken.attributes,
+      );
+      const signedValue = serialized
+        .split(';')[0]
+        .slice(cookieName.length + 1);
+      if (!signedValue || !signedValue.includes('.')) {
+        throw new APIError('INTERNAL_SERVER_ERROR', { message: 'session creation failed' });
+      }
+      return ctx.json({
+        token: signedValue,
+        cookieName,
+        user: { id: user.id, email: user.email, name: user.name ?? null },
+      });
+    },
+  );
+
   return {
     id: 'social',
     // Endpoint KEYS must be globally unique across plugins: BA merges
@@ -380,6 +556,7 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
       socialLanding: landing,
       socialError: errorLanding,
       socialConsume: consume,
+      socialAppExchange: appExchange,
     },
   };
 }

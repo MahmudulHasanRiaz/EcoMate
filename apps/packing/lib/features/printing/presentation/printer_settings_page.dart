@@ -17,6 +17,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
+import '../../../shared/widgets/brand_mark.dart';
 import 'printer_settings_cubit.dart';
 import 'printer_settings_widgets.dart';
 
@@ -105,11 +106,7 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
                     ),
                   ),
                   child: state.isScanning
-                      ? const SizedBox(
-                          height: 18,
-                          width: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
+                      ? const EcoMateLoader(size: 18, white: true)
                       : const Text('Scan for printers'),
                 ),
               ),
@@ -165,11 +162,7 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
                     ),
                   ),
                   child: state.isBusy
-                      ? const SizedBox(
-                          height: 18,
-                          width: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
+                      ? const EcoMateLoader(size: 18, white: true)
                       : const Text('Print test page'),
                 ),
               ),

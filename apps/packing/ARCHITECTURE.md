@@ -303,6 +303,48 @@ one-step-at-a-time, OTP code inside the widget) — it is not the same
 React widget, it is a Flutter screen with the same behaviour and the
 same compact visual language (§7).
 
+### 4.4 Social sign-in — same central flow, app return (2026-11-30)
+
+All login features everywhere (Boss order): the app offers the same
+social providers as the tenant admin / console logins. Providers come
+from the platform public endpoint (`GET
+{console-host}/api/public/oauth-providers` — provider ids + central
+auth host only, never secrets; `SocialProvidersApi`, fail-closed to an
+empty list). Only configured providers render (1 = full-width
+"Continue with Google", 2–3 = side by side, 0 = no row, no divider);
+the UI is always built.
+
+Flow (`SocialAuthService`, `flutter_web_auth_2`, custom scheme
+`ecomate` — registered in AndroidManifest + iOS/macOS Info.plists):
+1. Tap opens the system browser at
+   `{centralAuthHost}/auth/social/start?provider=X&rt={app-return}`,
+   where the return-to is the https marker
+   `{centralAuthHost}/auth/social/app-return` — the central host's own
+   path, accepted by `validateReturnTo` without a tenant-registry
+   lookup (auth-service `social-handoff.ts`).
+2. After the provider (and the central TOTP page, when the operator
+   has it) the central host mints a one-time app code and redirects
+   to `ecomate://auth/social?code=...` (errors/cancel to
+   `ecomate://auth/social?error=...` so the browser flow always
+   resolves).
+3. The app exchanges the code via `POST /social/app-exchange`
+   (`AuthRepository.signInWithSocialCode`) and continues through the
+   normal post-login path (org picker).
+
+**The exchange returns the SIGNED session-cookie value**
+(`token.signature`, HMAC-SHA-256) as `token`, plus `cookieName` — NOT
+the raw session token. BA 1.7 reads the session cookie through
+`getSignedCookie`, which rejects an unsigned value outright: a raw
+token sent back as a cookie makes `/get-session` answer "no session"
+(proven by a failing-then-passing test, 2026-11-30). The same signed
+value is also set as a `Set-Cookie` header on the exchange response.
+The session lands in the same `SessionStore` as password/OTP sign-ins.
+Only app-minted codes (`returnTo = 'app'`, sentinel org `'platform'`)
+are accepted; web handoff codes are rejected and burned (fail-closed).
+Server glue for this flow lives in `apps/auth-service/src/
+social-handoff.ts` (`socialAppExchange` + `app-return` handling) —
+the only auth-service change in this feature.
+
 ---
 
 ## 5. Flutter app structure — feature-first, module-ready
@@ -508,6 +550,18 @@ help page (`help_page.dart`) states plainly, in Bangla + English:
 - `AndroidManifest.xml` must declare `android.permission.INTERNET` —
   it was missing, so every API call would have failed even after the
   login screen rendered.
+
+### 5.7 Loader — one animated EcoMate mark, no spinners (2026-11-30)
+
+Every loading state in the app uses `EcoMateLoader`
+(`shared/widgets/brand_mark.dart`) — the V2 mark breathing gently
+(scale 0.92 → 1.08, 1100 ms, ease-in-out). The mark is NEVER rotated
+and NEVER a `CircularProgressIndicator`: no spinner may remain in
+`lib/` (gated by grep in review). Theme-aware per the brand
+guideline: brand blue #1446CB on light, white mark on dark; the
+`white` variant is for filled primary surfaces only (inside
+`AppButton`'s loading state, the Pack button, printer buttons).
+Sizes: small 20 (inline), medium 36, large 56 (full-page gates).
 
 ---
 
