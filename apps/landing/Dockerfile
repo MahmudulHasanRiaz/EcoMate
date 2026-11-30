@@ -40,9 +40,12 @@ RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
 # Standalone output: apps/landing/server.js + node_modules/ at root
 COPY --from=builder --chown=nextjs:nodejs /app/apps/landing/.next/standalone ./
-# Static assets go next to server.js (monorepo path). There is no public/
-# directory in the landing app (no COPY for it — COPY of a missing source
-# fails the build).
+# Public and static assets go next to server.js (monorepo path).
+# public/ exists since the brand guideline page landed there
+# (public/brand-guideline.html) — without this COPY the standalone server
+# has no public files to serve (proven live 2026-11-30: the footer link
+# shipped but /brand-guideline.html 404'd).
+COPY --from=builder --chown=nextjs:nodejs /app/apps/landing/public ./apps/landing/public
 COPY --from=builder --chown=nextjs:nodejs /app/apps/landing/.next/static ./apps/landing/.next/static
 COPY --chown=nextjs:nodejs apps/landing/startup.sh ./apps/landing/startup.sh
 USER nextjs
