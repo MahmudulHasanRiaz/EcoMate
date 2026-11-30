@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from 'react';
-import { Loader2 } from 'lucide-react';
+import { EcoMateLoader } from '@/components/EcoMateLoader';
 import { useAuth } from '@/context/AuthContext';
 import apiClient from '@/lib/api-client';
 import {
@@ -139,7 +139,7 @@ export default function AccountPage() {
   if (loading) {
     return (
       <div className="max-w-md mx-auto px-4 py-24 flex items-center justify-center">
-        <Loader2 className="animate-spin text-brand-blue" size={32} />
+        <EcoMateLoader size="lg" />
       </div>
     );
   }
@@ -182,7 +182,7 @@ export default function AccountPage() {
             )}
             {error && <div className="text-red-500 text-xs font-medium bg-red-50 p-3 rounded-xl">{error}</div>}
             <button type="submit" disabled={submitting || (!useBackupCode && challengeCode.length < 6) || (useBackupCode && !backupCode.trim())} className="w-full h-12 bg-brand-blue hover:bg-brand-blue/90 text-white font-bold rounded-xl transition-all shadow-lg shadow-brand-blue/20 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center">
-              {submitting ? <Loader2 className="animate-spin" size={20} /> : 'Verify and sign in'}
+              {submitting ? <EcoMateLoader size="sm" tone="current" /> : 'Verify and sign in'}
             </button>
           </form>
           <div className="mt-6 flex items-center justify-between text-sm">
@@ -230,7 +230,7 @@ export default function AccountPage() {
               </div>
               {error && <div className="text-red-500 text-xs font-medium bg-red-50 p-3 rounded-xl">{error}</div>}
               <button type="submit" disabled={submitting} className="w-full h-12 bg-brand-blue hover:bg-brand-blue/90 text-white font-bold rounded-xl transition-all shadow-lg shadow-brand-blue/20 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center">
-                {submitting ? <Loader2 className="animate-spin" size={20} /> : 'Send OTP'}
+                {submitting ? <EcoMateLoader size="sm" tone="current" /> : 'Send OTP'}
               </button>
             </form>
           ) : (
@@ -248,7 +248,7 @@ export default function AccountPage() {
               </div>
               {error && <div className="text-red-500 text-xs font-medium bg-red-50 p-3 rounded-xl">{error}</div>}
               <button type="submit" disabled={submitting || otpCode.length < 6} className="w-full h-12 bg-brand-blue hover:bg-brand-blue/90 text-white font-bold rounded-xl transition-all shadow-lg shadow-brand-blue/20 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center">
-                {submitting ? <Loader2 className="animate-spin" size={20} /> : 'Verify and sign in'}
+                {submitting ? <EcoMateLoader size="sm" tone="current" /> : 'Verify and sign in'}
               </button>
             </form>
           )}
@@ -328,7 +328,7 @@ export default function AccountPage() {
             </div>
             {error && <div className="text-red-500 text-xs font-medium bg-red-50 p-3 rounded-xl">{error}</div>}
             <button type="submit" disabled={submitting} className="w-full h-12 bg-brand-blue hover:bg-brand-blue/90 text-white font-bold rounded-xl transition-all shadow-lg shadow-brand-blue/20 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center">
-              {submitting ? <Loader2 className="animate-spin" size={20} /> : (isLoginMode ? 'Sign In' : 'Create Account')}
+              {submitting ? <EcoMateLoader size="sm" tone="current" /> : (isLoginMode ? 'Sign In' : 'Create Account')}
             </button>
           </form>
 

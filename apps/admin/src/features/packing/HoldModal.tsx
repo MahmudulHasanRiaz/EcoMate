@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { X, Loader2, AlertTriangle, Check } from 'lucide-react'
+import { X, AlertTriangle, Check } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import type { HoldFormData } from './types'
 
 const HOLD_REASONS = [
@@ -94,7 +95,7 @@ export function HoldModal({ orderId, onClose, onSubmit, isSubmitting }: Props) {
               className="flex-1 rounded-xl bg-warning py-3 text-sm font-semibold text-white hover:opacity-90 active:opacity-80 transition-all duration-200 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
             >
               {isSubmitting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <EcoMateLoader size="sm" className="text-white dark:text-white" />
               ) : (
                 'Confirm Hold'
               )}

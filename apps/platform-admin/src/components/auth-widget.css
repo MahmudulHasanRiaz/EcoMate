@@ -160,20 +160,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@keyframes auth-social-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.auth-widget .auth-social-spinner {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  border: 2px solid var(--em-border);
-  border-top-color: var(--auth-brand);
-  border-radius: 50%;
-  animation: auth-social-spin 0.8s linear infinite;
-}
 .auth-widget .auth-social-divider {
   display: flex;
   align-items: center;

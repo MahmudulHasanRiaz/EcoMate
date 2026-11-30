@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { EcoMateLoader } from './ecomate-loader';
 import {
   socialProviderLabel,
   socialStartUrl,
@@ -128,7 +129,7 @@ export function SocialSignIn({
               onClick={() => handleSocial(id)}
             >
               {pending ? (
-                <span className="auth-social-spinner" aria-hidden />
+                <EcoMateLoader size="sm" />
               ) : (
                 <Mark />
               )}

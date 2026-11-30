@@ -3456,6 +3456,46 @@ input[type='checkbox']:disabled {
   }
 }
 
+/* ---------- EcoMate brand loader (V2 mark, animated) ---------- */
+
+/* The ONLY loader in the console: the FINAL V2 Polished three-leaf
+   "E" mark, gently spinning (rendered by `EcoMateLoader` in
+   components/ecomate-loader.tsx). No lucide loader icon, no shadcn
+   spinner icon, no border-circle spinner anywhere — the old ring
+   spinner is gone. */
+@keyframes ecomate-loader-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.ecomate-loader {
+  flex: none;
+  /* Dark theme (default): the V2 dark-mode companion blue. */
+  color: #5b8cff;
+  animation: ecomate-loader-spin 1s linear infinite;
+}
+[data-theme='light'] .ecomate-loader {
+  /* Light theme: the primary brand blue. */
+  color: #1446cb;
+}
+.ecomate-loader--sm {
+  width: 16px;
+  height: 16px;
+}
+.ecomate-loader--md {
+  width: 24px;
+  height: 24px;
+}
+.ecomate-loader--lg {
+  width: 48px;
+  height: 48px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ecomate-loader {
+    animation: none;
+  }
+}
+
 /* ---------- settings content column ---------- */
 
 /* Live StackMate: form sections max ~640px wide; tables and wide
