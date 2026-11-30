@@ -195,6 +195,7 @@ jobs:
     permissions:
       contents: write
     steps:
+    - uses: actions/checkout@v5
       - name: Download Android APK artifact
         if: ${{ needs.build-ecomate-android.result == 'success' }}
         uses: actions/download-artifact@v5
