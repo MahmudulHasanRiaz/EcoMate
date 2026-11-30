@@ -22,11 +22,11 @@ import type { AuthServiceConfig } from '../src/config.js';
 export interface TestServer {
   port: number;
   baseUrl: string;
-  auth: ReturnType<typeof createAuth>['auth'];
-  prisma: ReturnType<typeof createAuth>['prisma'];
+  auth: Awaited<ReturnType<typeof createAuth>>['auth'];
+  prisma: Awaited<ReturnType<typeof createAuth>>['prisma'];
   config: AuthServiceConfig;
   /** Live tenant registry (null when no platform-api is configured). */
-  registry: ReturnType<typeof createAuth>['registry'];
+  registry: Awaited<ReturnType<typeof createAuth>>['registry'];
   close: () => Promise<void>;
 }
 
@@ -57,7 +57,12 @@ export function testEnv(port: number): void {
 export async function startTestServer(port: number): Promise<TestServer> {
   testEnv(port);
   const config = loadConfig();
-  const { auth, prisma, registry } = createAuth(config);
+  // createAuth is async since the OAuth-settings wiring (2026-11-30):
+  // it awaits getOAuthSettings before building the Better Auth instance.
+  // Destructuring the Promise without awaiting left auth/prisma/registry
+  // undefined, so every route failed with auth.handler / $queryRaw /
+  // $transaction on undefined (Build Images #71: 97/145 tests failed).
+  const { auth, prisma, registry } = await createAuth(config);
   const server = createServer({ auth, prisma, config, registry });
   await new Promise<void>((resolve, reject) => {
     // Reject on listen error (e.g. EADDRINUSE): without this the
