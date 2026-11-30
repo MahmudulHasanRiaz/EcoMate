@@ -2548,6 +2548,12 @@ button.table-link {
 
 /* ---------- login ---------- */
 
+/* Split-layout rules — still used by /accept-invite (which keeps the
+   old split layout; only the /login page moved to the centered
+   floating widget — see components/auth-widget.css). Do NOT delete
+   these while accept-invite renders .login-page/.login-brand/
+   .login-panel/.login-card. */
+
 .login-page {
   min-height: 100vh;
   display: grid;

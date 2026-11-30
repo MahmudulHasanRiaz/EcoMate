@@ -1,8 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import { Navigate, useNavigate } from '@tanstack/react-router';
 import { useAuth, type MfaSetup } from '../auth';
+import { AuthBrandHeader } from '../components/auth-brand-header';
+import { AuthCardFooter } from '../components/auth-card-footer';
+import { AuthLayout } from '../components/auth-layout';
 import { QrCode } from '../components/qr-code';
-import { useBranding } from '../lib/branding';
 import { errorMessage, ApiError } from '../lib/api';
 import { groupSecret } from '../lib/mfa';
 
@@ -13,6 +15,27 @@ type Step =
   | 'setup-code'
   | 'recovery';
 
+/**
+ * Console sign-in (login redesign, console step — the same centered
+ * floating widget as the tenant admin login, EcoMate official brand).
+ *
+ * ONE compact 400px card and nothing else on the page (AuthLayout):
+ * the brand header (EcoMate logo + name, no tagline) is the FIRST
+ * thing inside the card; the page footer sits at the very bottom of
+ * the PAGE, below the card. The console has no /terms or /privacy
+ * routes, so the footer is plain "© <year> EcoMate" text, never dead
+ * links. There is no sign-up row: operators are invited
+ * (/accept-invite), there is no public operator sign-up. There is no
+ * social row: no provider is configured on staging yet, and an
+ * unconfigured provider must never render.
+ *
+ * The AUTH FLOW is unchanged from the old split-layout page — same
+ * steps, same calls, same order: email + password first, then the
+ * TOTP second-factor step (6-digit authenticator-app code, or a
+ * recovery code), forced MFA enrolment (QR + secret) for a SUPERADMIN
+ * without MFA, and the recovery-codes screen shown once. The console
+ * has no forgot-password flow; none is invented here.
+ */
 export function LoginPage() {
   const {
     session,
@@ -23,7 +46,6 @@ export function LoginPage() {
     verifyMfaSetup,
     acknowledgeBackupCodes,
   } = useAuth();
-  const { platformName, logoUrl } = useBranding();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -151,256 +173,229 @@ export function LoginPage() {
   }
 
   return (
-    <div className="login-page">
-      <section className="login-brand">
-        {logoUrl ? (
-          <img
-            className="brand-logo-img brand-mark--large"
-            src={logoUrl}
-            alt={`${platformName} logo`}
-          />
-        ) : (
-          <span className="brand-mark brand-mark--large" aria-hidden>
-            {platformName.slice(0, 1).toUpperCase()}
-          </span>
-        )}
-        <p className="eyebrow">{platformName}</p>
-        <h1>Run the platform behind every store.</h1>
-        <p>
-          Tenants, plans, trials and domains — one operator console, separate
-          from every tenant workspace.
-        </p>
-        <ul>
-          <li>Tenant lifecycle and provisioning state</li>
-          <li>Plans, subscriptions and trial windows</li>
-          <li>Domains, verification and routing health</li>
-        </ul>
-      </section>
-
-      <section className="login-panel">
-        {step === 'password' ? (
-          <form className="card login-card" onSubmit={submitPassword}>
-            <p className="eyebrow">Platform access</p>
-            <h2>Sign in</h2>
-            <p className="muted-note">
-              Operator accounts only. Tenant users sign in on their own store
-              host.
-            </p>
-            <label className="field">
-              <span>Email</span>
-              <input
-                type="email"
-                autoComplete="username"
-                required
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                placeholder="admin@example.com"
-              />
-            </label>
-            <label className="field">
-              <span>Password</span>
-              <input
-                type="password"
-                autoComplete="current-password"
-                required
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder="••••••••••••"
-              />
-            </label>
-            {error ? (
-              <div className="notice notice--error" role="alert">
-                {error}
-              </div>
-            ) : null}
-            <button
-              className="button button--primary"
-              type="submit"
-              disabled={busy}
-            >
-              {busy ? 'Signing in…' : 'Sign in'}
-            </button>
-          </form>
-        ) : null}
-
-        {step === 'code' ? (
-          <form className="card login-card" onSubmit={submitCode}>
-            <p className="eyebrow">Two-factor authentication</p>
-            <h2>Enter your code</h2>
-            <p className="muted-note">
-              Enter the 6-digit code from your authenticator app. Lost your
-              device? Use one of your recovery codes instead.
-            </p>
-            <label className="field">
-              <span>Code</span>
-              <input
-                type="text"
-                inputMode="text"
-                autoComplete="one-time-code"
-                required
-                value={code}
-                onChange={(event) => setCode(event.target.value)}
-                placeholder="123456 or XXXX-XXXXX"
-              />
-            </label>
-            {error ? (
-              <div className="notice notice--error" role="alert">
-                {error}
-              </div>
-            ) : null}
-            <div className="button-row">
+    <AuthLayout>
+      <div className="card auth-card">
+        <div className="auth-step" key={step}>
+          <AuthBrandHeader />
+          {step === 'password' ? (
+            <form onSubmit={submitPassword}>
+              <p className="muted-note">
+                Operator accounts only. Tenant users sign in on their own
+                store host.
+              </p>
+              <label className="field auth-field">
+                <span>Email</span>
+                <input
+                  type="email"
+                  autoComplete="username"
+                  required
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="admin@example.com"
+                />
+              </label>
+              <label className="field auth-field">
+                <span>Password</span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="••••••••••••"
+                />
+              </label>
+              {error ? (
+                <div className="notice notice--error" role="alert">
+                  {error}
+                </div>
+              ) : null}
               <button
-                className="button button--primary"
+                className="button auth-btn auth-btn-primary auth-btn-block"
                 type="submit"
                 disabled={busy}
               >
-                {busy ? 'Verifying…' : 'Verify and sign in'}
+                {busy ? 'Signing in…' : 'Sign in'}
               </button>
-              <button
-                type="button"
-                className="button button--ghost"
-                onClick={backToPassword}
-              >
-                Back
-              </button>
-            </div>
-          </form>
-        ) : null}
+            </form>
+          ) : null}
 
-        {step === 'setup' && setup ? (
-          <div className="card login-card">
-            <p className="eyebrow">Two-factor authentication</p>
-            <h2>Set up MFA</h2>
-            <p className="muted-note">
-              Superadmin accounts must use two-factor authentication. Add this
-              account to your authenticator app, then enter a code to finish
-              signing in.
-            </p>
-            <p className="muted-note">
-              Scan the code with your authenticator app, or enter the key
-              manually:
-            </p>
-            <QrCode
-              value={setup.otpauthUrl}
-              label="Scan this QR code with your authenticator app"
-            />
-            <p className="mono">{groupSecret(setup.secret)}</p>
-            <div className="button-row">
-              <button
-                type="button"
-                className="button button--ghost"
-                onClick={() => copyText(setup.secret)}
-              >
-                {copied ? 'Copied' : 'Copy key'}
-              </button>
-              <button
-                type="button"
-                className="button button--ghost"
-                onClick={() => copyText(setup.otpauthUrl)}
-              >
-                Copy setup link
-              </button>
-            </div>
-            {error ? (
-              <div className="notice notice--error" role="alert">
-                {error}
+          {step === 'code' ? (
+            <form onSubmit={submitCode}>
+              <h2 className="auth-step-title">Enter your code</h2>
+              <p className="muted-note">
+                Enter the 6-digit code from your authenticator app. Lost your
+                device? Use one of your recovery codes instead.
+              </p>
+              <label className="field auth-field">
+                <span>Code</span>
+                <input
+                  type="text"
+                  inputMode="text"
+                  autoComplete="one-time-code"
+                  required
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                  placeholder="123456 or XXXX-XXXXX"
+                />
+              </label>
+              {error ? (
+                <div className="notice notice--error" role="alert">
+                  {error}
+                </div>
+              ) : null}
+              <div className="button-row">
+                <button
+                  className="button auth-btn auth-btn-primary"
+                  type="submit"
+                  disabled={busy}
+                >
+                  {busy ? 'Verifying…' : 'Verify and sign in'}
+                </button>
+                <button
+                  type="button"
+                  className="button auth-btn button--ghost"
+                  onClick={backToPassword}
+                >
+                  Back
+                </button>
               </div>
-            ) : null}
-            <button
-              type="button"
-              className="button button--primary"
-              onClick={() => {
-                setCode('');
-                setStep('setup-code');
-              }}
-            >
-              I added it — enter a code
-            </button>
-          </div>
-        ) : null}
+            </form>
+          ) : null}
 
-        {step === 'setup-code' ? (
-          <form className="card login-card" onSubmit={submitSetupCode}>
-            <p className="eyebrow">Two-factor authentication</p>
-            <h2>Confirm the setup</h2>
-            <p className="muted-note">
-              Enter the 6-digit code your authenticator app shows for{' '}
-              {platformName} to prove the setup works.
-            </p>
-            <label className="field">
-              <span>Code</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                required
-                value={code}
-                onChange={(event) => setCode(event.target.value)}
-                placeholder="123456"
+          {step === 'setup' && setup ? (
+            <div>
+              <h2 className="auth-step-title">Set up MFA</h2>
+              <p className="muted-note">
+                Superadmin accounts must use two-factor authentication. Add
+                this account to your authenticator app, then enter a code to
+                finish signing in.
+              </p>
+              <p className="muted-note">
+                Scan the code with your authenticator app, or enter the key
+                manually:
+              </p>
+              <QrCode
+                value={setup.otpauthUrl}
+                label="Scan this QR code with your authenticator app"
               />
-            </label>
-            {error ? (
-              <div className="notice notice--error" role="alert">
-                {error}
+              <p className="mono">{groupSecret(setup.secret)}</p>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="button auth-btn button--ghost"
+                  onClick={() => copyText(setup.secret)}
+                >
+                  {copied ? 'Copied' : 'Copy key'}
+                </button>
+                <button
+                  type="button"
+                  className="button auth-btn button--ghost"
+                  onClick={() => copyText(setup.otpauthUrl)}
+                >
+                  Copy setup link
+                </button>
               </div>
-            ) : null}
-            <div className="button-row">
-              <button
-                className="button button--primary"
-                type="submit"
-                disabled={busy}
-              >
-                {busy ? 'Verifying…' : 'Verify and sign in'}
-              </button>
+              {error ? (
+                <div className="notice notice--error" role="alert">
+                  {error}
+                </div>
+              ) : null}
               <button
                 type="button"
-                className="button button--ghost"
-                onClick={() => setStep('setup')}
+                className="button auth-btn auth-btn-primary auth-btn-block"
+                onClick={() => {
+                  setCode('');
+                  setStep('setup-code');
+                }}
               >
-                Back
+                I added it — enter a code
               </button>
             </div>
-          </form>
-        ) : null}
+          ) : null}
 
-        {step === 'recovery' ? (
-          <div className="card login-card">
-            <p className="eyebrow">Two-factor authentication</p>
-            <h2>Save your recovery codes</h2>
-            {recoveryKind === 'fresh-codes' ? (
+          {step === 'setup-code' ? (
+            <form onSubmit={submitSetupCode}>
+              <h2 className="auth-step-title">Confirm the setup</h2>
               <p className="muted-note">
-                These are new recovery codes for your account. Your old
-                recovery codes no longer work — keep these somewhere safe.
-                Each one signs you in once if you lose your authenticator.
-                They are shown only this once.
+                Enter the 6-digit code your authenticator app shows for
+                EcoMate to prove the setup works.
               </p>
-            ) : (
-              <p className="muted-note">
-                MFA is on. Keep these codes somewhere safe — each one signs
-                you in once if you lose your authenticator. They are shown
-                only this once.
-              </p>
-            )}
-            <ul className="recovery-codes">
-              {recoveryCodes.map((rc) => (
-                <li key={rc}>{rc}</li>
-              ))}
-            </ul>
-            <button
-              type="button"
-              className="button button--primary"
-              onClick={() => {
-                // Central-ba mode holds the session until the codes have
-                // been seen; release it, then enter the console.
-                if (isCentralBa) acknowledgeBackupCodes();
-                void navigate({ to: '/' });
-              }}
-            >
-              Continue to the console
-            </button>
-          </div>
-        ) : null}
-      </section>
-    </div>
+              <label className="field auth-field">
+                <span>Code</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  required
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                  placeholder="123456"
+                />
+              </label>
+              {error ? (
+                <div className="notice notice--error" role="alert">
+                  {error}
+                </div>
+              ) : null}
+              <div className="button-row">
+                <button
+                  className="button auth-btn auth-btn-primary"
+                  type="submit"
+                  disabled={busy}
+                >
+                  {busy ? 'Verifying…' : 'Verify and sign in'}
+                </button>
+                <button
+                  type="button"
+                  className="button auth-btn button--ghost"
+                  onClick={() => setStep('setup')}
+                >
+                  Back
+                </button>
+              </div>
+            </form>
+          ) : null}
+
+          {step === 'recovery' ? (
+            <div>
+              <h2 className="auth-step-title">Save your recovery codes</h2>
+              {recoveryKind === 'fresh-codes' ? (
+                <p className="muted-note">
+                  These are new recovery codes for your account. Your old
+                  recovery codes no longer work — keep these somewhere safe.
+                  Each one signs you in once if you lose your authenticator.
+                  They are shown only this once.
+                </p>
+              ) : (
+                <p className="muted-note">
+                  MFA is on. Keep these codes somewhere safe — each one signs
+                  you in once if you lose your authenticator. They are shown
+                  only this once.
+                </p>
+              )}
+              <ul className="recovery-codes">
+                {recoveryCodes.map((rc) => (
+                  <li key={rc}>{rc}</li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                className="button auth-btn auth-btn-primary auth-btn-block"
+                onClick={() => {
+                  // Central-ba mode holds the session until the codes have
+                  // been seen; release it, then enter the console.
+                  if (isCentralBa) acknowledgeBackupCodes();
+                  void navigate({ to: '/' });
+                }}
+              >
+                Continue to the console
+              </button>
+            </div>
+          ) : null}
+        </div>
+        <AuthCardFooter />
+      </div>
+    </AuthLayout>
   );
 }

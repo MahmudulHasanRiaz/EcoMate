@@ -1,0 +1,293 @@
+/**
+ * Clerk-style compact auth widget for the console login (login
+ * redesign, console step — the same design as the tenant admin login,
+ * ported to the console's plain-CSS setup; the admin version is
+ * Tailwind, so this is a plain-CSS port of the same tokens, not a
+ * copy of its classes).
+ *
+ * EVERY rule here is scoped under `.auth-widget` (set on the
+ * AuthLayout wrapper), so it overrides the console's global styles
+ * only inside the login page. The global `--em-*` tokens and the
+ * console button system are never touched — the logged-in console
+ * keeps its fixed brand. The console brand is FIXED EcoMate official
+ * (#1446CB, dark companion #0F3497 — the derived dark shade already
+ * accepted for the packing app), never tenant-driven: the vars below
+ * are the defaults AND the live values (AuthLayout sets the same
+ * values inline; there is no branding fetch on this page beyond the
+ * platform logo/name, which arrive from useBranding).
+ *
+ * Tokens (from the tenant admin widget): 34px field/button height,
+ * 3px radius, 150ms single ease.
+ *
+ * Theme: the console applies `data-theme="dark" | "light"` on <html>
+ * (dark is the default). Base rules below are the DARK theme; light
+ * overrides live under `html[data-theme='light']`.
+ */
+.auth-widget {
+  --auth-brand: #1446cb;
+  --auth-brand-dark: #0f3497;
+  --auth-accent: #e77250;
+  --auth-border: #e5e7eb;
+  --auth-danger: #ef4444;
+  --auth-success: #22c55e;
+}
+
+/* ---- Page shell: one centered 400px card that floats on the page.
+   Nothing sits above the card except the card itself; the page
+   footer sits at the very bottom of the PAGE, below the card. ---- */
+.auth-widget {
+  min-height: 100svh;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding-inline: 16px;
+}
+@media (min-width: 640px) {
+  .auth-widget {
+    padding-inline: 32px;
+  }
+}
+.auth-widget-center {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-block: 32px;
+}
+.auth-widget-card-wrap {
+  width: 100%;
+  max-width: 400px;
+}
+.auth-page-footer {
+  padding-block: 8px 20px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--em-text-muted);
+}
+
+/* ---- 34px fields & buttons, 3px radius ---- */
+.auth-widget .auth-field {
+  border-radius: 3px;
+}
+.auth-widget .auth-field input {
+  height: 34px;
+  min-height: 34px;
+}
+.auth-widget .auth-btn {
+  height: 34px;
+  min-height: 34px;
+  border-radius: 3px;
+}
+
+/* ---- Brand primary button (scoped; the console's global
+   .button--primary stays solid white/black) — a soft brand shadow
+   so it stands off the card, and a deeper hover. White text on
+   #1446CB is 4.8:1. ---- */
+.auth-widget .auth-btn-primary {
+  background-color: var(--auth-brand);
+  border-color: transparent;
+  color: #fff;
+  box-shadow:
+    0 1px 2px rgb(15 22 48 / 0.18),
+    0 6px 16px -6px color-mix(in srgb, var(--auth-brand) 55%, transparent);
+}
+.auth-widget .auth-btn-primary:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--auth-brand) 82%, #000);
+  color: #fff;
+}
+.auth-widget .auth-btn-primary:focus-visible {
+  outline-color: var(--auth-brand);
+}
+
+/* ---- Standalone primary action (password / setup / recovery
+   steps): full-width, 18px below the last field — the old
+   .login-card .button rule. Buttons inside a .button-row instead
+   share the row (Verify + Back). ---- */
+.auth-widget .auth-btn-block {
+  width: 100%;
+  margin-top: 18px;
+}
+.auth-widget .button-row .button {
+  flex: 1;
+}
+
+/* ---- Brand-tinted focus rings on auth fields ---- */
+.auth-widget .auth-field input:focus-visible,
+.auth-widget .auth-btn:focus-visible {
+  outline-color: var(--auth-brand);
+}
+
+/* ---- Brand links inside the widget ---- */
+.auth-widget .auth-link {
+  color: var(--auth-brand);
+}
+.auth-widget .auth-link:hover {
+  color: var(--auth-brand-dark);
+}
+
+/* ---- The floating card: 3px radius, brand-wash page background.
+   Light: white card on a deeper grey-blue page; dark: raised card
+   (#141414, the console's --em-surface-raised) on a near-black page.
+   Border + layered soft shadow do the floating. ONE restrained
+   treatment, CSS only — a soft radial brand wash (top glow + faint
+   bottom glow) over a slightly deeper page base. No grid, no image,
+   no decorative icons, no clutter — the card stays the only thing
+   on the page. ---- */
+.auth-widget {
+  background-color: #04060f;
+  background-image:
+    radial-gradient(
+      640px 320px at 50% -60px,
+      color-mix(in srgb, var(--auth-brand) 24%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      520px 280px at 50% 112%,
+      color-mix(in srgb, var(--auth-brand) 13%, transparent),
+      transparent 70%
+    );
+}
+html[data-theme='light'] .auth-widget {
+  background-color: #dfe6f2;
+  background-image:
+    radial-gradient(
+      640px 320px at 50% -60px,
+      color-mix(in srgb, var(--auth-brand) 18%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      520px 280px at 50% 112%,
+      color-mix(in srgb, var(--auth-brand) 12%, transparent),
+      transparent 70%
+    );
+}
+.auth-widget .auth-card {
+  border-radius: 3px;
+  border-color: #2b3559;
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.5),
+    0 8px 24px -8px rgb(0 0 0 / 0.6),
+    0 24px 48px -16px rgb(0 0 0 / 0.5);
+  /* Bottom padding is 0: the "Secured by EcoMate" strip runs flush
+     to the card's bottom edge (its own margin cancels the card's
+     horizontal padding). overflow hidden keeps the strip inside the
+     card's rounded corners. */
+  padding: 20px 20px 0;
+  overflow: hidden;
+}
+html[data-theme='light'] .auth-widget .auth-card {
+  border-color: #c2cede;
+  box-shadow:
+    0 1px 2px rgb(15 22 48 / 0.06),
+    0 8px 24px -8px rgb(15 22 48 / 0.14),
+    0 24px 48px -16px rgb(15 22 48 / 0.12);
+}
+
+/* ---- Brand header inside the card: logo + name, centred, no
+   tagline under the name. ---- */
+.auth-widget .auth-brand-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  margin-bottom: 16px;
+}
+.auth-widget .auth-brand-header h1 {
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 24px;
+  margin: 0;
+}
+.auth-widget .auth-brand-logo {
+  width: 40px;
+  height: 40px;
+  color: var(--auth-brand);
+}
+.auth-widget .auth-brand-logo-img {
+  height: 40px;
+  width: auto;
+  max-width: 240px;
+  object-fit: contain;
+}
+
+/* ---- Step headings inside the card: compact, console card-h2
+   size (16px semibold). ---- */
+.auth-widget .auth-step-title {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  margin: 0 0 4px;
+}
+
+/* ---- "Secured by EcoMate" strip: a DISTINCT muted strip — tinted
+   background, smaller medium copy, small shield icon. It reads as
+   the card's footer seal, flush to the card's bottom edge. There is
+   no sign-up row on the console: operators are invited, there is no
+   public operator sign-up. ---- */
+.auth-widget .auth-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-top: 1px solid var(--em-border);
+  background: var(--em-surface-muted);
+  margin: 20px -20px 0;
+  padding: 10px 20px;
+}
+.auth-widget .auth-card-footer-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--em-text-muted);
+}
+.auth-widget .auth-card-footer p {
+  margin: 0;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--em-text-muted);
+}
+
+/* ---- Recovery codes inside the widget: 3px radius like the card. ---- */
+.auth-widget .recovery-codes {
+  border-radius: 3px;
+}
+
+/* ---- Contrast inside the widget (light mode only — dark muted
+   already reads fine on the dark card): muted text a step darker so
+   it stops looking washed-out against the pale page. ---- */
+html[data-theme='light'] .auth-widget .muted-note {
+  color: #4b5563;
+}
+html[data-theme='light'] .auth-widget .auth-page-footer {
+  color: #4b5563;
+}
+
+/* ---- Step swap: 150ms fade + 4px rise, no layout shift ---- */
+@keyframes auth-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.auth-widget .auth-step {
+  animation: auth-step-in 150ms ease;
+}
+
+/* ---- Reduced motion: no movement anywhere in the widget ---- */
+@media (prefers-reduced-motion: reduce) {
+  .auth-widget *,
+  .auth-widget *::before,
+  .auth-widget *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
