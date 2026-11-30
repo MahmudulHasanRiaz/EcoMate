@@ -272,7 +272,7 @@ class EscPosBuilder {
   Uint8List buildTestPrint() {
     init();
     alignCenter();
-    text('EcoMate Packing', bold: true, doubleSize: true);
+    text('EcoMate', bold: true, doubleSize: true);
     lineFeed();
     text('Test print');
     text('Printer OK');

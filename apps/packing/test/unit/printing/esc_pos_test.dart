@@ -74,7 +74,7 @@ void main() {
     test('test print contains the app name and a success line', () {
       final bytes = EscPosBuilder().buildTestPrint();
       final text = printableText(bytes);
-      expect(text, contains('EcoMate Packing'));
+      expect(text, contains('EcoMate'));
       expect(text, contains('Printer OK'));
       expect(endsWith(bytes, EscPosCommands.cut), isTrue);
     });

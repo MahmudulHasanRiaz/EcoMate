@@ -3,7 +3,7 @@
          this the app renders but every network request fails. -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <application
-        android:label="EcoMate Packing"
+        android:label="EcoMate"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

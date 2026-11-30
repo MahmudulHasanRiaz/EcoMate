@@ -1,6 +1,6 @@
 {
-    "name": "EcoMate Packing",
-    "short_name": "EcoMate Packing",
+    "name": "EcoMate",
+    "short_name": "EcoMate",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#1446CB",

@@ -332,7 +332,7 @@ class _BrandHeader extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Text(
-          'EcoMate Packing',
+          'EcoMate',
           style: theme.textTheme.titleMedium?.copyWith(fontSize: 18),
         ),
       ],

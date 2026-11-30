@@ -51,7 +51,7 @@ class _StartupErrorScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'EcoMate Packing could not start',
+                'EcoMate could not start',
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,

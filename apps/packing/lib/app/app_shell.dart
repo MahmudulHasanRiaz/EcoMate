@@ -78,7 +78,7 @@ class _AppShellState extends State<AppShell> {
     final modules = widget.modules;
     if (modules.isEmpty) {
       return const ModulePlaceholderPage(
-        title: 'EcoMate Packing',
+        title: 'EcoMate',
         message: 'No modules are available for your role.',
       );
     }
