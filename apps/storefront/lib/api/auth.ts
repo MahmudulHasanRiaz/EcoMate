@@ -100,6 +100,41 @@ export async function loginWithOtp(
   return { user: await getMe() };
 }
 
+/**
+ * Forgot password (login redesign Step 2): a 6-digit code to the email
+ * (valid 15 minutes; 5 wrong tries lock that code), then a new
+ * password — the same `emailOtp` plugin the admin forgot flow uses
+ * (`requestPasswordReset` → `resetPassword`, D7 flip 2026-11-26).
+ * The response is generic by design (anti-enumeration): the caller
+ * shows the same confirmation whether or not the email exists, and
+ * always advances to the code step.
+ */
+export async function requestPasswordReset(email: string): Promise<void> {
+  const { error } = await authClient.emailOtp.requestPasswordReset({
+    email,
+  });
+  if (error) {
+    throw new Error(baErrorMessage(error, "Could not send the code"));
+  }
+}
+
+export async function resetPassword(
+  email: string,
+  otp: string,
+  password: string,
+): Promise<void> {
+  const { error } = await authClient.emailOtp.resetPassword({
+    email,
+    otp,
+    password,
+  });
+  if (error) {
+    throw new Error(
+      baErrorMessage(error, "Could not reset your password. Please try again."),
+    );
+  }
+}
+
 export async function register(data: {
   firstName: string;
   lastName: string;

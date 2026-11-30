@@ -34,6 +34,9 @@ interface AuthContextValue {
   /** OTP login (D7 flip): send a code, then sign in with it. */
   requestLoginOtp: (email: string) => Promise<void>;
   loginWithOtp: (email: string, otp: string) => Promise<void>;
+  /** Forgot password (login redesign Step 2): send a reset code, then reset. */
+  requestPasswordReset: (email: string) => Promise<void>;
+  resetPassword: (email: string, otp: string, password: string) => Promise<void>;
   register: (data: {
     firstName: string;
     lastName: string;
@@ -140,6 +143,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(res.user);
   };
 
+  const requestPasswordReset = async (email: string) => {
+    await authApi.requestPasswordReset(email);
+  };
+
+  const resetPassword = async (
+    email: string,
+    otp: string,
+    password: string,
+  ) => {
+    await authApi.resetPassword(email, otp, password);
+  };
+
   const clearTwoFactor = () => setTwoFactorRequired(false);
 
   const register = async (data: {
@@ -167,6 +182,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         login,
         requestLoginOtp,
         loginWithOtp,
+        requestPasswordReset,
+        resetPassword,
         register,
         logout,
         refreshUser,
