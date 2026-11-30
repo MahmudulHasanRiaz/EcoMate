@@ -96,7 +96,7 @@ class AuthRepository {
   /// Restores the session on app start: stored cookie → `/get-session`.
   Future<void> restoreSession() async {
     final cookie = await sessionStore.getSessionCookie();
-    if (cookie == null || cookie.isEmpty) {
+    if (cookie == null || cookie.value.isEmpty) {
       _emit(AuthState.unauthenticated);
       return;
     }
@@ -252,10 +252,18 @@ class AuthRepository {
   }
 
   Future<void> _saveSessionFromResponse(ApiResponse response) async {
-    var token = AuthApi.extractSessionCookie(response.headers);
-    token ??= _sessionTokenFromBody(response.bodyAsMap);
+    final cookie = AuthApi.extractSessionCookie(response.headers);
+    if (cookie != null) {
+      await sessionStore.saveSessionCookie(cookie);
+      return;
+    }
+    // No Set-Cookie to learn the name from: the auth host always uses
+    // secure cookies, so store the body token under the secure name.
+    final token = _sessionTokenFromBody(response.bodyAsMap);
     if (token != null && token.isNotEmpty) {
-      await sessionStore.saveSessionCookie(token);
+      await sessionStore.saveSessionCookie(
+        SessionCookie(name: SessionCookie.defaultName, value: token),
+      );
     }
   }
 

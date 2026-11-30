@@ -270,11 +270,21 @@ Sessions are **host-only, per-origin cookies** (`httpOnly, secure,
 sameSite: lax`, no `Domain`). A mobile HTTP client must not rely on
 platform cookie storage (domains differ between auth host and tenant
 host). The app therefore:
-- stores the raw `better-auth.session_token` value in
-  `flutter_secure_storage` after sign-in (read from the `Set-Cookie`
-  response header);
-- sends it as a literal `Cookie: better-auth.session_token=<value>`
-  header on **every** API call (auth host and tenant host alike);
+- stores the session cookie **name + value** in
+  `flutter_secure_storage` after sign-in (name and value read from
+  the `Set-Cookie` response header — `AuthApi.extractSessionCookie`);
+- sends it as a literal `Cookie: <stored-name>=<value>` header on
+  **every** API call (auth host and tenant host alike). The name is
+  the one the server set: the auth host always sets
+  `__Secure-better-auth.session_token` (`useSecureCookies: true`),
+  and Better Auth only reads the cookie under that name — sending
+  the value under the plain name makes `/get-session` answer "no
+  session" (the 2026-11-30 OTP-login bug: sign-in succeeded, session
+  load failed). A plain `Set-Cookie` (plain-HTTP dev host) stores the
+  plain name instead; a token that arrives only in the response body
+  (no `Set-Cookie`) is stored under the secure name, the auth host's
+  default. A value stored by a pre-fix build (no name key) reads back
+  under the secure name, so old sessions self-heal.
 - sends `Origin: https://<tenant-host>` on tenant-host calls (the backend
   guard forwards Origin; a missing Origin on a cookie-bearing POST has
   403'd before — see the change-password fix, commit `98689694`);

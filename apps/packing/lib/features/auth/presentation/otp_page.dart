@@ -18,6 +18,8 @@ import 'post_login.dart';
 /// - mode `'reset'`: verify via [AuthRepository.resetPassword] with the
 ///   new password, then back to login to sign in with it.
 /// Resend has a 60s cooldown. Codes are 6 digits, valid 15 minutes.
+/// "Change email" pops back to the login screen with the typed email
+/// kept, so a typo does not force an app restart.
 class OtpPage extends StatefulWidget {
   const OtpPage({
     super.key,
@@ -104,7 +106,9 @@ class _OtpPageState extends State<OtpPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Password changed. Sign in with the new password.')),
         );
-        Navigator.of(context).pushReplacementNamed('/login');
+        Navigator.of(
+          context,
+        ).pushReplacementNamed('/login', arguments: {'email': widget.email});
         return;
       }
       await widget.authRepository.signInWithEmailOtp(widget.email, code);
@@ -139,6 +143,15 @@ class _OtpPageState extends State<OtpPage> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Back to the login screen to fix the email (e.g. a typo) — the
+  /// login page below is still in the stack with the typed email in
+  /// its field, so the user edits it instead of starting over. (If
+  /// the login page is ever rebuilt, [LoginPage.initialEmail] carries
+  /// the value instead — see router '/login'.)
+  void _changeEmail() {
+    Navigator.of(context).pop();
   }
 
   @override
@@ -187,6 +200,13 @@ class _OtpPageState extends State<OtpPage> {
                                 ? 'Resend code in ${_secondsLeft}s'
                                 : 'Resend code',
                           ),
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.center,
+                        child: TextButton(
+                          onPressed: _busy ? null : _changeEmail,
+                          child: const Text('Change email'),
                         ),
                       ),
                       if (_error != null) ...[

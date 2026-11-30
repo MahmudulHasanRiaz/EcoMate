@@ -59,11 +59,17 @@ class LoginPage extends StatefulWidget {
     required this.authRepository,
     required this.tenantApi,
     this.loginMethods = const LoginMethods(),
+    this.initialEmail,
   });
 
   final AuthRepository authRepository;
   final TenantApi tenantApi;
   final LoginMethods loginMethods;
+
+  /// Email to pre-fill (e.g. coming back from the OTP screen to fix a
+  /// typo, or after a password reset) — survives a rebuild of this
+  /// page, unlike the controller state of a previous instance.
+  final String? initialEmail;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -76,6 +82,15 @@ class _LoginPageState extends State<LoginPage> {
   final _newPasswordController = TextEditingController();
   bool _busy = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialEmail;
+    if (initial != null && initial.isNotEmpty) {
+      _emailController.text = initial;
+    }
+  }
 
   @override
   void dispose() {

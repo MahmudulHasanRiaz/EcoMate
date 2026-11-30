@@ -1,4 +1,5 @@
 import '../../app/app_config.dart';
+import '../auth/session_store.dart';
 import 'api_client.dart';
 
 /// Better Auth 1.7.28 calls (ARCHITECTURE.md §4.1).
@@ -78,13 +79,16 @@ class AuthApi {
     return _client.requestRaw(method: 'POST', uri: _authBase.resolve(path), body: body);
   }
 
-  /// Reads the Better Auth session token out of a `Set-Cookie` header.
+  /// Reads the Better Auth session cookie out of a `Set-Cookie` header.
   ///
-  /// Accepts both `better-auth.session_token` and the secure-prefixed
-  /// `__Secure-better-auth.session_token`. Returns the raw value, or
-  /// `null` when no session cookie is present. The regex anchors on the
-  /// cookie name, so commas inside `Expires=...` dates cannot confuse it.
-  static String? extractSessionCookie(Map<String, String> headers) {
+  /// Returns the cookie WITH the name the server set it under — the
+  /// `__Secure-` name when present, else the plain name. The name is
+  /// part of the session: [ApiClient] sends the cookie back under this
+  /// exact name, and Better Auth ignores it under any other name
+  /// (ARCHITECTURE.md §4.2). Returns `null` when no session cookie is
+  /// present. The regex anchors on the cookie name, so commas inside
+  /// `Expires=...` dates cannot confuse it.
+  static SessionCookie? extractSessionCookie(Map<String, String> headers) {
     String? raw;
     for (final entry in headers.entries) {
       if (entry.key.toLowerCase() == 'set-cookie') {
@@ -96,10 +100,19 @@ class AuthApi {
     final secure = RegExp(
       r'(?:^|,)\s*__Secure-better-auth\.session_token=([^;]+)',
     ).firstMatch(raw);
-    if (secure != null) return secure.group(1);
+    if (secure != null) {
+      final value = secure.group(1);
+      if (value != null && value.isNotEmpty) {
+        return SessionCookie(name: SessionCookie.secureName, value: value);
+      }
+    }
     final plain = RegExp(
       r'(?:^|,)\s*better-auth\.session_token=([^;]+)',
     ).firstMatch(raw);
-    return plain?.group(1);
+    final value = plain?.group(1);
+    if (value != null && value.isNotEmpty) {
+      return SessionCookie(name: SessionCookie.plainName, value: value);
+    }
+    return null;
   }
 }

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import '../auth/session_store.dart';
 import '../utils/logger.dart';
 import 'api_exceptions.dart';
 
@@ -34,8 +35,11 @@ class ApiResponse {
 /// Thin HTTP client. No business logic here.
 ///
 /// - Sends the stored Better Auth session cookie as
-///   `Cookie: better-auth.session_token=<value>` when the provider
-///   returns one (ARCHITECTURE.md §4.2 — manual cookies, no jar).
+///   `Cookie: <stored-name>=<value>` when the provider returns one
+///   (ARCHITECTURE.md §4.2 — manual cookies, no jar). The name is the
+///   one the server set (`__Secure-better-auth.session_token` on the
+///   auth host); sending the value under any other name makes
+///   `/get-session` answer "no session".
 /// - Sends an `Origin` header when one is supplied (required on
 ///   cookie-bearing POSTs to the tenant host).
 /// - Decodes JSON and maps HTTP statuses to typed [ApiException]s.
@@ -50,12 +54,10 @@ class ApiClient {
 
   final http.Client _httpClient;
 
-  /// Provides the stored session cookie value, or null when signed out.
-  final Future<String?> Function()? sessionCookieProvider;
+  /// Provides the stored session cookie (name + value), or null when
+  /// signed out.
+  final Future<SessionCookie?> Function()? sessionCookieProvider;
   final Duration timeout;
-
-  /// Cookie name sent on every API call (ARCHITECTURE.md §4.2).
-  static const String sessionCookieName = 'better-auth.session_token';
 
   /// Full request: status mapping + decoded body + headers.
   Future<ApiResponse> requestRaw({
@@ -70,8 +72,8 @@ class ApiClient {
       requestHeaders.putIfAbsent('Content-Type', () => 'application/json');
     }
     final cookie = await sessionCookieProvider?.call();
-    if (cookie != null && cookie.isNotEmpty) {
-      requestHeaders['Cookie'] = '$sessionCookieName=$cookie';
+    if (cookie != null && cookie.value.isNotEmpty) {
+      requestHeaders['Cookie'] = '${cookie.name}=${cookie.value}';
     }
     if (origin != null && origin.isNotEmpty) {
       requestHeaders['Origin'] = origin;

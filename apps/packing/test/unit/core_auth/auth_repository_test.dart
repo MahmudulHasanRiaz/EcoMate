@@ -58,7 +58,8 @@ void main() {
     final user = await repo.signInWithPassword('packer@example.com', 'pw123456');
 
     expect(user?.email, 'packer@example.com');
-    expect(await store.getSessionCookie(), 'tok-123');
+    expect((await store.getSessionCookie())?.value, 'tok-123');
+    expect((await store.getSessionCookie())?.name, SessionCookie.plainName);
     // Broadcast stream delivery is async — let it land before asserting.
     await Future<void>.delayed(Duration.zero);
     expect(states, [AuthState.needsOrg]);
@@ -88,7 +89,9 @@ void main() {
   });
 
   test('sign-in 401 clears the session and emits unauthenticated', () async {
-    await store.saveSessionCookie('stale-token');
+    await store.saveSessionCookie(
+      const SessionCookie(name: SessionCookie.plainName, value: 'stale-token'),
+    );
     when(
       () => authApi.signInEmail(any(), any()),
     ).thenThrow(const UnauthorizedException());
@@ -108,7 +111,9 @@ void main() {
   });
 
   test('fetchSession 401 clears the session', () async {
-    await store.saveSessionCookie('stale-token');
+    await store.saveSessionCookie(
+      const SessionCookie(name: SessionCookie.plainName, value: 'stale-token'),
+    );
     when(() => authApi.getSession()).thenThrow(const UnauthorizedException());
 
     await expectLater(repo.fetchSession(), throwsA(isA<UnauthorizedException>()));
@@ -118,7 +123,9 @@ void main() {
   });
 
   test('restoreSession with a live session and no org emits needsOrg', () async {
-    await store.saveSessionCookie('tok-123');
+    await store.saveSessionCookie(
+      const SessionCookie(name: SessionCookie.plainName, value: 'tok-123'),
+    );
     when(() => authApi.getSession()).thenAnswer((_) async => sessionResponse());
 
     await repo.restoreSession();
@@ -158,8 +165,51 @@ void main() {
     expect(repo.currentRoles, ['packing_assistant', 'admin']);
   });
 
+  test('sign-in success with a __Secure- cookie stores the secure name', () async {
+    when(
+      () => authApi.signInEmail(any(), any()),
+    ).thenAnswer(
+      (_) async => _okResponse(
+        body: {'user': {'id': 'user-1'}},
+        headers: {
+          'set-cookie':
+              '__Secure-better-auth.session_token=tok-secure; Path=/; HttpOnly; Secure',
+        },
+      ),
+    );
+    when(() => authApi.getSession()).thenAnswer((_) async => sessionResponse());
+
+    await repo.signInWithPassword('packer@example.com', 'pw123456');
+
+    final cookie = await store.getSessionCookie();
+    expect(cookie?.value, 'tok-secure');
+    expect(cookie?.name, SessionCookie.secureName);
+  });
+
+  test('sign-in without Set-Cookie stores the body token under the secure name', () async {
+    when(
+      () => authApi.signInEmail(any(), any()),
+    ).thenAnswer(
+      (_) async => _okResponse(
+        body: {
+          'session': {'token': 'tok-body'},
+          'user': {'id': 'user-1'},
+        },
+      ),
+    );
+    when(() => authApi.getSession()).thenAnswer((_) async => sessionResponse());
+
+    await repo.signInWithPassword('packer@example.com', 'pw123456');
+
+    final cookie = await store.getSessionCookie();
+    expect(cookie?.value, 'tok-body');
+    expect(cookie?.name, SessionCookie.secureName);
+  });
+
   test('signOut clears everything even when the server call fails', () async {
-    await store.saveSessionCookie('tok-123');
+    await store.saveSessionCookie(
+      const SessionCookie(name: SessionCookie.plainName, value: 'tok-123'),
+    );
     await store.saveActiveOrg(id: 'org-1', name: 'Canary Store');
     when(() => authApi.signOut()).thenThrow(const ServerException('boom'));
 

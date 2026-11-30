@@ -32,7 +32,11 @@ class AppRouter {
       case '/':
       case '/login':
         return MaterialPageRoute(
-          builder: (_) => LoginPage(authRepository: authRepository, tenantApi: tenantApi),
+          builder: (_) => LoginPage(
+            authRepository: authRepository,
+            tenantApi: tenantApi,
+            initialEmail: args['email'] as String?,
+          ),
           settings: settings,
         );
       case '/otp':
