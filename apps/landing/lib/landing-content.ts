@@ -620,6 +620,7 @@ export function mergeLandingContent(
       'copyright',
       'privacyLabel',
       'termsLabel',
+      'brandLabel',
     ]);
   }
 

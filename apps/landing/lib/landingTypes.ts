@@ -157,6 +157,8 @@ export interface LandingContent {
     defaultPlatformLinks: NavItem[];
     privacyLabel: string;
     termsLabel: string;
+    /** Public brand guideline link label — unconditional, no config gate. */
+    brandLabel: string;
   };
   heroTabs: {
     tabs: {

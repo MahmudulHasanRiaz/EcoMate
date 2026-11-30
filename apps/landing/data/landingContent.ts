@@ -209,6 +209,7 @@ export const landingContent: Record<Locale, LandingContent> = {
       ],
       privacyLabel: 'Privacy Policy',
       termsLabel: 'Terms of Service',
+      brandLabel: 'Brand Guidelines',
     },
     heroTabs: {
       tabs: [
@@ -728,6 +729,7 @@ export const landingContent: Record<Locale, LandingContent> = {
       ],
       privacyLabel: 'গোপনীয়তা নীতি',
       termsLabel: 'সেবার শর্তাবলি',
+      brandLabel: 'ব্র্যান্ড গাইডলাইন',
     },
     heroTabs: {
       tabs: [

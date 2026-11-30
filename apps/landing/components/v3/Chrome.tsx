@@ -298,7 +298,8 @@ export function MkFooter({ hasPricing = true }: { hasPricing?: boolean } = {}) {
         </div>
         <div className="mk-foot-base">
           {footer.copyright} · <a href="/privacy">{footer.privacyLabel}</a> ·{' '}
-          <a href="/terms">{footer.termsLabel}</a>
+          <a href="/terms">{footer.termsLabel}</a> ·{' '}
+          <a href="/brand-guideline.html">{footer.brandLabel}</a>
         </div>
       </div>
     </footer>
