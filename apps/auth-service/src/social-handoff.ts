@@ -185,7 +185,11 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
       if (!valid) {
         throw new APIError('BAD_REQUEST', { message: 'invalid return-to URL' });
       }
-      const session = await getAuthoritativeSessionFromCtx(ctx);
+      // Two copies of @better-auth/core exist in the tree (root 1.7.29 vs
+      // the 1.7.28 better-auth pins exactly), so EndpointContext from one
+      // copy is never assignable to GenericEndpointContext from the other.
+      // Type-only cast — no runtime change.
+      const session = await getAuthoritativeSessionFromCtx(ctx as never);
       if (!session?.user) {
         const fail = new URL(valid.returnTo);
         fail.searchParams.set('error', 'social_failed');
@@ -321,7 +325,7 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
         true,
       );
       await setSessionCookie(
-        ctx,
+        ctx as never,
         { session, user } as never,
         false,
       );

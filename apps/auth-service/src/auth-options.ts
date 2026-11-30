@@ -647,6 +647,22 @@ export function buildAuthOptions(deps: {
         disableSignUp: true,
         resendStrategy: 'rotate',
         sendVerificationOTP: async ({ email, otp, type }) => {
+          // Defense in depth for the server.ts OTP-send gate (Bug 2,
+          // 2026-11-30): Better Auth never calls this callback for an
+          // unknown email (it answers generic success first), so this
+          // check normally never fires — it exists so a future BA
+          // version that does call it cannot mail a code to a
+          // nonexistent account. `prisma` is null only in the
+          // schema-generation context, where no request ever runs.
+          if (prisma) {
+            const user = await prisma.user.findUnique({ where: { email } });
+            if (!user) {
+              throw APIError.from('BAD_REQUEST', {
+                code: 'USER_NOT_FOUND',
+                message: 'No account with this email.',
+              });
+            }
+          }
           await mailer.sendVerificationOTP(email, otp, type);
         },
       }),

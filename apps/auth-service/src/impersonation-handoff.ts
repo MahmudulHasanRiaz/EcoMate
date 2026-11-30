@@ -279,7 +279,12 @@ export function createImpersonationHandoffPlugin(
       // does not decode signed cookies, and console logins never set
       // dont_remember, so the empty value is the realistic one).
       await setSessionCookie(
-        ctx,
+        // Two copies of @better-auth/core exist in the tree (root 1.7.29
+        // vs the 1.7.28 better-auth pins exactly), so EndpointContext from
+        // one copy is never assignable to GenericEndpointContext from the
+        // other. Type-only cast — no runtime change. Aligning the versions
+        // in the lockfile is the long-term fix.
+        ctx as never,
         { session, user: targetUser } as never,
         true,
       );

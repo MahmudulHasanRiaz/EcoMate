@@ -3,11 +3,15 @@
 //
 // Rate-limit budgets in this file (single in-process server, one shared
 // per-path bucket — no client IP is resolvable in tests, see helpers):
-//   POST /email-otp/send-verification-otp — plugin 3/60 s: exactly 3 calls
-//     (sign-in to A, forget-password to B, unknown email).
+//   POST /email-otp/send-verification-otp — plugin 3/60 s: exactly 2 calls
+//     (sign-in to A, forget-password to B). The unknown-email call
+//     answers 400 in server.ts before reaching the plugin (Bug 2 gate)
+//     and costs no plugin budget.
 //   POST /sign-in/email-otp — customRule 10/60 s: exactly 10 calls
 //     (1 success + 6 wrong-attempts + 1 rotate + 1 expiry + 1 disableSignUp).
-//   POST /email-otp/request-password-reset — plugin 3/60 s: 1 call.
+//   POST /email-otp/request-password-reset — plugin 3/60 s: 1 call (reset
+//     for A). The unknown-email reset call answers 400 in server.ts
+//     before reaching the plugin and costs no plugin budget.
 //   POST /email-otp/reset-password — customRule 10/60 s: 1 call.
 //   Per-IP sign-in pacing (server.ts): 9 failed OTP verifies < the 10/60 s
 //     block threshold; the success test runs first and resets the counter.
@@ -201,17 +205,22 @@ test('expired OTP → 400 OTP_EXPIRED', async () => {
   assert.equal(res.json?.code, 'OTP_EXPIRED');
 });
 
-test('disableSignUp: unknown email gets no mail and cannot sign in', async () => {
+test('unknown email gets a clear 400, no mail, and cannot sign in', async () => {
   const unknown = testEmail(`otp-unknown-${RUN}`);
   const send = await api(srv.baseUrl, '/api/better-auth/email-otp/send-verification-otp', {
     body: { email: unknown, type: 'sign-in' },
   });
-  // Generic success (anti-enumeration) — but nothing was mailed.
-  assert.equal(send.status, 200, send.text);
+  // Bug 2 gate (server.ts): fail fast with a plain message instead of
+  // generic success — the app shows it and stays on the login screen,
+  // so a mistyped email can be fixed instead of waiting for a code
+  // that will never arrive. Nothing was mailed.
+  assert.equal(send.status, 400, send.text);
+  assert.equal(send.json?.code, 'USER_NOT_FOUND');
+  assert.equal(send.json?.message, 'No account with this email.');
   assert.equal(
     getCapturedMail().filter((m) => m.type === 'otp' && m.to === unknown).length,
     0,
-    'no OTP mail for an unknown email when disableSignUp is true',
+    'no OTP mail for an unknown email',
   );
   const signIn = await api(srv.baseUrl, '/api/better-auth/sign-in/email-otp', {
     body: { email: unknown, otp: '123456' },
@@ -220,6 +229,25 @@ test('disableSignUp: unknown email gets no mail and cannot sign in', async () =>
   assert.equal(signIn.json?.code, 'INVALID_OTP');
   const nobody = await srv.prisma.user.findUnique({ where: { email: unknown } });
   assert.equal(nobody, null, 'OTP login never auto-creates a user');
+});
+
+test('request-password-reset for an unknown email answers 400 and mails nothing', async () => {
+  const unknown = testEmail(`otp-unknown-reset-${RUN}`);
+  const req = await api(srv.baseUrl, '/api/better-auth/email-otp/request-password-reset', {
+    body: { email: unknown },
+  });
+  // Same Bug 2 gate as the sign-in send path: fail fast so the app
+  // shows the message and stays on the login screen.
+  assert.equal(req.status, 400, req.text);
+  assert.equal(req.json?.code, 'USER_NOT_FOUND');
+  assert.equal(req.json?.message, 'No account with this email.');
+  assert.equal(
+    getCapturedMail().filter(
+      (m) => m.type === 'otp' && m.to === unknown && m.otpType === 'forget-password',
+    ).length,
+    0,
+    'no reset OTP mail for an unknown email',
+  );
 });
 
 test('send-verification-otp dispatches the forget-password type', async () => {

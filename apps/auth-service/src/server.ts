@@ -77,6 +77,12 @@ const OTP_SIGN_IN_PATH = '/sign-in/email-otp';
 // successful verify clears the IP's failures, failed verifies count
 // toward the block, never toward the DB account lockout.
 const SMS_OTP_VERIFY_PATH = '/phone-number/verify';
+// OTP-send user-existence gate (Bug 2, 2026-11-30): the two endpoints
+// that mail an OTP code. See the gate before dispatch.
+const OTP_SEND_PATHS = new Set([
+  '/email-otp/send-verification-otp',
+  '/email-otp/request-password-reset',
+]);
 const MFA_CHALLENGE_PATHS = new Set([
   '/two-factor/verify-totp',
   '/two-factor/verify-backup-code',
@@ -658,6 +664,41 @@ export function createServer(deps: ServerDeps): http.Server {
             ip,
           });
           sendJson(404, { error: 'not_found' });
+          return;
+        }
+      }
+
+      // OTP-send user-existence gate (Bug 2, 2026-11-30): Better
+      // Auth's emailOTP endpoints answer generic `{success: true}`
+      // for an unknown email (anti-enumeration — the plugin deletes
+      // the issued OTP and never calls our sendVerificationOTP), so
+      // a mistyped email strands the user on the OTP screen with a
+      // code that will never arrive. The product decision is to fail
+      // fast instead: an OTP send for an email with no account
+      // answers 400 `USER_NOT_FOUND` with a plain message, so the
+      // app shows it and stays on the login screen (the user fixes
+      // the typo there instead of waiting for a code). This
+      // deliberately trades a small amount of account-enumeration
+      // protection for correctness. The check MUST live here, before
+      // dispatch: BA short-circuits unknown emails before our
+      // sendVerificationOTP callback ever runs (email-otp routes.mjs
+      // sendVerificationOTP / requestPasswordResetEmailOTP), so a
+      // check inside that callback cannot produce the 400 — the
+      // callback still re-checks (auth-options.ts, defense in
+      // depth) in case a future BA version calls it for an unknown
+      // user. In-process auth.api.* calls are unaffected (they never
+      // pass through server.ts).
+      if (method === 'POST' && OTP_SEND_PATHS.has(endpoint) && email) {
+        const otpUser = await prisma.user.findFirst({
+          where: { email: { equals: email, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (!otpUser) {
+          logger.audit('auth.otp.unknown_email', { requestId, email });
+          sendJson(400, {
+            code: 'USER_NOT_FOUND',
+            message: 'No account with this email.',
+          });
           return;
         }
       }
