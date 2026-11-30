@@ -107,6 +107,18 @@
   width: 100%;
   margin-top: 18px;
 }
+/* ---- Action rows (Verify + Back, Continue + Back, Resend +
+   Change email, Copy key + Copy link): same 18px below the last
+   field/text as the standalone button above — the global
+   .button-row has NO top margin, so without this the row sat
+   directly on the field (the 2FA "Verify and sign in" button
+   touched the Code field, 0px gap). The sign-in-method toggle
+   row (role="tablist") is excluded: the "or" divider above it
+   already spaces it. Width-independent, so it holds on mobile
+   too. ---- */
+.auth-widget .button-row:not([role='tablist']) {
+  margin-top: 18px;
+}
 .auth-widget .button-row .button {
   flex: 1;
 }
