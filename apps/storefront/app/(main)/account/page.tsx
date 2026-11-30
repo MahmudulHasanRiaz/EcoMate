@@ -12,6 +12,13 @@ import {
   socialStartUrl,
   type SocialProviderId,
 } from '@/lib/ba-auth-errors';
+import {
+  resolveBrandMark,
+  brandMarkInputFromBranding,
+  type BrandMarkInput,
+  type ResolvedBrandMark,
+} from '@/lib/brand-mark';
+import { BrandMark } from '@/components/BrandMark';
 import { Sidebar } from './Sidebar';
 import { ProfileSection } from './sections/ProfileSection';
 import { OrdersSection } from './sections/OrdersSection';
@@ -21,6 +28,22 @@ import { HrSection } from './sections/HrSection';
 import { useRouter } from 'next/navigation';
 
 type Section = 'profile' | 'orders' | 'addresses' | 'settings' | 'hr';
+
+/**
+ * Brand header for the customer auth cards — the store's own mark from
+ * the same display mode as the storefront header, EcoMate's V2 mark
+ * when the tenant has no logo set up (never the bare name alone, never
+ * the old two-leaf mark). While the branding is still loading the
+ * generic EcoMate mark shows, so the header never flashes a wrong
+ * brand. Same rules as the tenant admin login's brand header.
+ */
+function AccountBrandHeader({ mark }: { mark: ResolvedBrandMark }) {
+  return (
+    <div className="mb-6 flex justify-center">
+      <BrandMark mark={mark} stack />
+    </div>
+  );
+}
 
 export default function AccountPage() {
   const {
@@ -57,6 +80,11 @@ export default function AccountPage() {
   // an unconfigured provider never renders.
   const [configuredProviders, setConfiguredProviders] = useState<SocialProviderId[]>([]);
   const [centralAuthHost, setCentralAuthHost] = useState(DEFAULT_CENTRAL_AUTH_HOST);
+  // Brand header for the login form (same endpoint, same fetch): the
+  // store's name / logo / favicon / display mode. Null while loading
+  // or when the fetch fails — the header then shows the generic
+  // EcoMate mark, never a broken image.
+  const [brandInput, setBrandInput] = useState<BrandMarkInput | null>(null);
 
   // Fetch the public branding only while the login form is showing —
   // the social row lives there, and a signed-in user never sees it.
@@ -70,6 +98,7 @@ export default function AccountPage() {
         const data = (res.data ?? {}) as Record<string, unknown>;
         setConfiguredProviders(normalizeSocialProviders(data['socialProviders']));
         setCentralAuthHost(normalizeCentralAuthHost(data['centralAuthHost']));
+        setBrandInput(brandMarkInputFromBranding(data));
       })
       .catch(() => {}) // silently fall back: no social row
     return () => {
@@ -104,6 +133,9 @@ export default function AccountPage() {
     window.location.assign(socialStartUrl(provider, centralAuthHost));
   }
 
+  // Brand header for the auth cards below (computed once — pure).
+  const brandMark = resolveBrandMark(brandInput ?? {});
+
   if (loading) {
     return (
       <div className="max-w-md mx-auto px-4 py-24 flex items-center justify-center">
@@ -120,6 +152,7 @@ export default function AccountPage() {
     return (
       <div className="max-w-md mx-auto px-4 py-12 md:py-24">
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-8">
+          <AccountBrandHeader mark={brandMark} />
           <div className="text-center mb-8">
             <h2 className="text-2xl font-bold text-gray-800 mb-2">Two-factor authentication</h2>
             <p className="text-sm text-gray-500">
@@ -169,6 +202,7 @@ export default function AccountPage() {
     return (
       <div className="max-w-md mx-auto px-4 py-12 md:py-24">
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-8">
+          <AccountBrandHeader mark={brandMark} />
           <div className="text-center mb-8">
             <h2 className="text-2xl font-bold text-gray-800 mb-2">
               {otpStage === 'otp-email' ? 'OTP diye login' : 'Enter the code'}
@@ -237,6 +271,7 @@ export default function AccountPage() {
     return (
       <div className="max-w-md mx-auto px-4 py-12 md:py-24">
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-8">
+          <AccountBrandHeader mark={brandMark} />
           <div className="text-center mb-8">
             <h2 className="text-2xl font-bold text-gray-800 mb-2">
               {isLoginMode ? 'Welcome Back' : 'Create Account'}

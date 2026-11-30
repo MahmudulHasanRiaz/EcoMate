@@ -14,38 +14,39 @@ import { MapPin, Phone, Mail } from 'lucide-react';
 import EcoMateAttribution from "./EcoMateAttribution";
 import FooterAppLinks from "./FooterAppLinks";
 import CmsFooterLinks from "./CmsFooterLinks";
+import { BrandMark } from "./BrandMark";
+import { resolveBrandMark } from "@/lib/brand-mark";
 import type { StorefrontConfig } from "@/lib/api/storefront-config";
 import { resolveDerivativeUrl } from "@/lib/image-derivative";
 import Link from 'next/link';
 
 function FooterBrand({ config }: { config: StorefrontConfig }) {
-  const display = config.systems?.[0]?.display || 'name';
+  // The brand block renders the SAME mark the storefront header renders
+  // for this tenant, from the same display mode — tenant logo when one
+  // is set up, else the V2 EcoMate mark (never the bare name alone when
+  // the tenant has no logo at all; see resolveBrandMark, the same rules
+  // as the tenant admin login). Tenant images keep their small /
+  // thumbnail derivatives, exactly as before.
+  const mark = resolveBrandMark({
+    display: config.systems?.[0]?.display,
+    storeLogo: config.branding?.storeLogo
+      ? resolveDerivativeUrl(config._mediaMeta, config.branding.storeLogo, 'small')
+      : '',
+    storefrontFavicon: config.branding?.storefrontFavicon
+      ? resolveDerivativeUrl(config._mediaMeta, config.branding.storefrontFavicon, 'thumbnail')
+      : '',
+    name: config.store.name,
+  });
 
-  if (display === 'logo') {
-    return config.branding.storeLogo ? (
-      <img
-        // Small derivative, not the raw original — see StoreBrand.
-        src={resolveDerivativeUrl(config._mediaMeta, config.branding.storeLogo, 'small')}
-        alt={config.store.name}
-        className="h-8 w-auto object-contain"
-      />
-    ) : (
-      <span className="text-xl font-black text-brand-blue tracking-tight">{config.store.name}</span>
-    );
-  }
-
-  if (display === 'name+logo') {
-    return (
-      <div className="flex items-center gap-2">
-        {config.branding.storefrontFavicon ? (
-          <img src={resolveDerivativeUrl(config._mediaMeta, config.branding.storefrontFavicon, 'thumbnail')} alt="" className="w-8 h-8 rounded object-contain" />
-        ) : null}
-        <span className="text-xl font-black text-brand-blue tracking-tight">{config.store.name}</span>
-      </div>
-    );
-  }
-
-  return <span className="text-xl font-black text-brand-blue tracking-tight">{config.store.name}</span>;
+  return (
+    <BrandMark
+      mark={mark}
+      logoClassName="h-8 w-auto object-contain"
+      faviconClassName="w-8 h-8 rounded object-contain"
+      ecomateClassName="h-8 w-auto text-[#1446CB]"
+      nameClassName="text-xl font-black text-brand-blue tracking-tight"
+    />
+  );
 }
 
 export default function Footer({ config }: { config: StorefrontConfig }) {

@@ -1,3 +1,5 @@
+import { EcoMateLogo } from './EcoMateLogo';
+
 interface Props {
   storeName: string
 }
@@ -15,10 +17,16 @@ export default function EcoMateAttribution({ storeName }: Props) {
         rel="noopener noreferrer"
         className="flex items-center justify-center no-underline text-gray-400 hover:opacity-70 transition-opacity mt-[6px]"
       >
-        <img
-          src="/icons/ecomate.svg"
-          alt=""
-          className="h-[14px] w-auto"
+        {/*
+          The EcoMate mark is the V2 Polished three-leaf mark
+          (components/EcoMateLogo), in EcoMate blue — never the old
+          two-petal `/icons/ecomate.svg` (backdated; replaced in
+          public/icons with the same V2 mark so the file itself is
+          no longer wrong anywhere).
+        */}
+        <EcoMateLogo
+          aria-hidden="true"
+          className="h-[14px] w-auto text-[#1446CB]"
         />
         <span className="text-[11px] font-medium leading-[1] text-gray-400 ml-[6px]">
           on EcoMate

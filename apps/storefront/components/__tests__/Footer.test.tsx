@@ -141,3 +141,106 @@ describe('Footer hydration safety', () => {
     expect(screen.queryByText('Get it on')).toBeNull();
   });
 });
+
+/**
+ * Footer brand fallback — the brand block renders the same mark the
+ * storefront header renders for this tenant, from the same display
+ * mode. Tenant logo when one is set up, else the V2 EcoMate mark
+ * (never the bare name alone when the tenant has no logo at all, and
+ * never the old two-petal `/icons/ecomate.svg` — EcoMateAttribution
+ * is mocked here, so any EcoMate svg in this HTML comes from the
+ * brand block itself).
+ */
+describe('Footer brand fallback', () => {
+  const ECOMATE_MARK = '<title>EcoMate</title>';
+  const V2_VIEWBOX = 'viewBox="0 0 192 192"';
+
+  const configWith = (overrides: Record<string, unknown>) =>
+    ({
+      ...CONFIG,
+      systems: [{ display: 'name' }],
+      branding: {},
+      ...overrides,
+    }) as unknown as StorefrontConfig;
+
+  it("renders the tenant logo when one is configured ('logo' mode)", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'logo' }],
+          branding: { storeLogo: 'https://cdn.example/logo.png' },
+        })}
+      />,
+    );
+    expect(html).toContain('https://cdn.example/logo.png');
+    expect(html).not.toContain(ECOMATE_MARK);
+  });
+
+  it("renders the V2 EcoMate mark when no logo is configured ('logo' mode)", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'logo' }],
+          branding: {},
+        })}
+      />,
+    );
+    expect(html).toContain(ECOMATE_MARK);
+    expect(html).toContain(V2_VIEWBOX);
+    expect(html).not.toContain('/icons/ecomate.svg');
+    expect(html).not.toContain('https://cdn.example/logo.png');
+  });
+
+  it("renders the V2 EcoMate mark + name when no favicon is configured ('name+logo' mode)", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'name+logo' }],
+          branding: {},
+        })}
+      />,
+    );
+    expect(html).toContain(ECOMATE_MARK);
+    expect(html).toContain(V2_VIEWBOX);
+    expect(html).not.toContain('/icons/ecomate.svg');
+  });
+
+  it("renders the tenant favicon + name when one is configured ('name+logo' mode)", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'name+logo' }],
+          branding: { storefrontFavicon: 'https://cdn.example/favicon.png' },
+        })}
+      />,
+    );
+    expect(html).toContain('https://cdn.example/favicon.png');
+    expect(html).not.toContain(ECOMATE_MARK);
+  });
+
+  it("keeps the bare name when the tenant has a logo but chose 'name' display", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'name' }],
+          branding: { storeLogo: 'https://cdn.example/logo.png' },
+        })}
+      />,
+    );
+    expect(html).not.toContain(ECOMATE_MARK);
+  });
+
+  it("renders the V2 EcoMate mark + name when the tenant has NO logo at all ('name' mode)", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'name' }],
+          branding: {},
+        })}
+      />,
+    );
+    expect(html).toContain(ECOMATE_MARK);
+    expect(html).toContain(V2_VIEWBOX);
+    expect(html).not.toContain('/icons/ecomate.svg');
+  });
+});
