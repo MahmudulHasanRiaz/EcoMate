@@ -85,8 +85,21 @@ class AuthApi {
     return _post('organization/set-active', {'organizationId': organizationId});
   }
 
+  /// Every auth POST carries `Origin: <auth host>`. Better Auth 1.7.28
+  /// enforces its origin/CSRF gate (`disableOriginCheck: false` on the
+  /// auth service) and rejects an origin-less POST with 403
+  /// "Missing or null Origin" — a native client sends no Origin by
+  /// default, so the app must supply it. The auth host itself is in
+  /// the service's trusted-hosts allowlist, so this origin passes.
+  /// (Live bug 2026-12-01, Build #5: OTP send + social exchange both
+  /// failed with exactly that error until this header was added.)
   Future<ApiResponse> _post(String path, Map<String, dynamic> body) {
-    return _client.requestRaw(method: 'POST', uri: _authBase.resolve(path), body: body);
+    return _client.requestRaw(
+      method: 'POST',
+      uri: _authBase.resolve(path),
+      body: body,
+      origin: _authBase.origin,
+    );
   }
 
   /// Reads the Better Auth session cookie out of a `Set-Cookie` header.

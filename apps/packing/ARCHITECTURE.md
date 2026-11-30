@@ -288,6 +288,10 @@ host). The app therefore:
 - sends `Origin: https://<tenant-host>` on tenant-host calls (the backend
   guard forwards Origin; a missing Origin on a cookie-bearing POST has
   403'd before — see the change-password fix, commit `98689694`);
+- sends `Origin: https://<auth-host>` on every auth-host POST (Better
+  Auth's origin/CSRF gate rejects an origin-less POST with 403
+  "Missing or null Origin" — the 2026-12-01 Build #5 login bug: OTP
+  send + social exchange failed while GETs worked);
 - treats a 401 from any call as "session dead" → clear stored session →
   login screen. No silent re-login, no token refresh dance (BA sessions
   are 7-day, `updateAge` 1 day).
