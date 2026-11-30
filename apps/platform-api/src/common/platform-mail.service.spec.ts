@@ -664,11 +664,11 @@ describe('PlatformMailService', () => {
       );
       const mail = mockSendMail.mock.calls[0][0];
       expect(mail.text).toBe(
-        'Use this code to sign in to EcoMate. Your code is [credential:a5deb819-d8c8-41f5-b511-db30f70c93c9]. ' +
+        'Use this code to sign in to EcoMate. Your code is [credential:cde9af90-7f6f-4c9f-9657-379a5013458d]. ' +
           'It expires in 15 minutes. If you did not request this code, you can ignore this email.',
       );
       expect(mail.html).toContain('Use this code to sign in to EcoMate.');
-      expect(mail.html).toContain('[credential:f56bcd22-503f-4ee7-9d03-990264fe125b]');
+      expect(mail.html).toContain('[credential:cde9af90-7f6f-4c9f-9657-379a5013458d]');
       expect(mail.html).toContain('The code expires in 15 minutes.');
       expect(mail.html).toContain('<!DOCTYPE html>');
     });
@@ -685,7 +685,7 @@ describe('PlatformMailService', () => {
       expect(mail.text).toContain(
         'Use this code to reset your EcoMate password.',
       );
-      expect(mail.text).toContain('[credential:da0146a1-1fc8-4e15-8f5e-b5da1021cad1]');
+      expect(mail.text).toContain('[credential:dd186f95-27de-489d-b6ad-28c0f1101386]');
 
       jest.clearAllMocks();
       await service.sendAuthMail({
@@ -728,7 +728,7 @@ describe('PlatformMailService', () => {
       expect(mail.subject).toBe('Reset your EcoMate password');
       expect(mail.text).toBe(
         'Reset your EcoMate password (link expires in 15 minutes): ' +
-          '[credential:6c3edbff-6979-4188-8a29-8728ee321af2]',
+          '[credential:c8c54c80-948d-4fc3-b545-723a468cc03c]',
       );
       expect(mail.html).toContain('>Reset my password</a>');
       expect(mail.html).toContain(
