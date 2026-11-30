@@ -469,7 +469,7 @@ export function createServer(deps: ServerDeps): http.Server {
       if (method === 'GET' && pathname === '/auth/social/start') {
         const params = new URL(rawUrl, 'http://internal').searchParams;
         const provider = params.get('provider') ?? '';
-        const valid = await validateReturnTo(params.get('rt'), registry ?? null);
+        const valid = await validateReturnTo(params.get('rt'), registry ?? null, config.consoleHosts);
         if (
           !(SOCIAL_PROVIDERS as readonly string[]).includes(provider) ||
           !valid
@@ -501,7 +501,7 @@ export function createServer(deps: ServerDeps): http.Server {
       }
       if (method === 'GET' && pathname === '/auth/two-factor') {
         const params = new URL(rawUrl, 'http://internal').searchParams;
-        const valid = await validateReturnTo(params.get('rt'), registry ?? null);
+        const valid = await validateReturnTo(params.get('rt'), registry ?? null, config.consoleHosts);
         if (!valid) {
           sendJson(400, { error: 'invalid_request' });
           return;

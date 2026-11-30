@@ -20,6 +20,7 @@ import {
 } from './helpers.js';
 import { setFakeIdpEmail } from '../src/test-fake-idp.js';
 import {
+  CONSOLE_SOCIAL_ORG_ID,
   hashSocialHandoffCode,
   socialHandoffSweeper,
   validateReturnTo,
@@ -32,6 +33,7 @@ const INTERNAL_SECRET = 'test-internal-secret-social-handoff';
 const CANARY_HOST = 'canary-test-store.staging.faah.net';
 const FEATURES_HOST = 'features-test-store.staging.faah.net';
 const CUSTOM_HOST = 'shop.custom.example';
+const CONSOLE_HOST = 'saas.staging.em.commercians.com';
 const CANARY_ORG = 'org_canary';
 const FEATURES_ORG = 'org_features';
 
@@ -44,7 +46,7 @@ process.env['INTERNAL_SERVICE_SECRET'] = INTERNAL_SECRET;
 process.env['AUTH_PLATFORM_API_URL'] = `http://127.0.0.1:${REGISTRY_PORT}`;
 process.env['AUTH_TRUSTED_HOSTS'] = 'faah.net,em.commercians.com,ecomate.bd';
 process.env['AUTH_ALLOWED_HOSTS'] =
-  `127.0.0.1:${PORT},localhost:${PORT},*.faah.net,faah.net,${CUSTOM_HOST}`;
+  `127.0.0.1:${PORT},localhost:${PORT},*.faah.net,faah.net,${CUSTOM_HOST},${CONSOLE_HOST}`;
 process.env['AUTH_TENANT_PRIMARY_DOMAIN'] = 'staging.faah.net';
 
 let srv: TestServer;
@@ -330,6 +332,61 @@ test('validateReturnTo: allowlist only', async () => {
   );
 });
 
+test('validateReturnTo: console return-to (allowlisted host, no tenant)', async () => {
+  const consoleHosts = ['saas.ecomate.bd', CONSOLE_HOST];
+  const ok = await validateReturnTo(
+    `https://${CONSOLE_HOST}/login`,
+    srv.registry,
+    consoleHosts,
+  );
+  assert.equal(ok?.host, CONSOLE_HOST);
+  assert.equal(ok?.organizationId, CONSOLE_SOCIAL_ORG_ID);
+  assert.equal(ok?.returnTo, `https://${CONSOLE_HOST}/login`);
+  // Prod console host too.
+  const prod = await validateReturnTo(
+    'https://saas.ecomate.bd/login',
+    srv.registry,
+    consoleHosts,
+  );
+  assert.equal(prod?.organizationId, CONSOLE_SOCIAL_ORG_ID);
+  // A console return-to needs no registry at all (the registry can
+  // never resolve a non-tenant host).
+  assert.equal(
+    (
+      await validateReturnTo(
+        `https://${CONSOLE_HOST}/login`,
+        null,
+        consoleHosts,
+      )
+    )?.organizationId,
+    CONSOLE_SOCIAL_ORG_ID,
+  );
+  for (const bad of [
+    // Console host, non-login path.
+    `https://${CONSOLE_HOST}/settings`,
+    `https://${CONSOLE_HOST}/api/better-auth/get-session`,
+    // Console host, wrong scheme.
+    `http://${CONSOLE_HOST}/login`,
+    // Not an allowlisted console host.
+    'https://saas.evil.example/login',
+    // Central host is never a return-to, even with an allowlist.
+    'https://auth.staging.em.commercians.com/login',
+  ]) {
+    assert.equal(
+      await validateReturnTo(bad, srv.registry, consoleHosts),
+      null,
+      `rejected: ${bad}`,
+    );
+  }
+  // Console host but no allowlist passed: the registry cannot resolve
+  // it, so it fails closed like any unknown host.
+  assert.equal(
+    await validateReturnTo(`https://${CONSOLE_HOST}/login`, srv.registry),
+    null,
+    'console host without an allowlist fails closed',
+  );
+});
+
 test('start page: valid request renders, bad provider / forged rt 400', async () => {
   const rt = `https://${CANARY_HOST}/admin`;
   const good = await api(
@@ -350,6 +407,24 @@ test('start page: valid request renders, bad provider / forged rt 400', async ()
     `/auth/social/start?provider=google&rt=${encodeURIComponent('https://evil.example/admin')}`,
   );
   assert.equal(forged.status, 400);
+});
+
+test('start page: console return-to renders', async () => {
+  const rt = `https://${CONSOLE_HOST}/login`;
+  const good = await api(
+    srv.baseUrl,
+    `/auth/social/start?provider=google&rt=${encodeURIComponent(rt)}`,
+  );
+  assert.equal(good.status, 200, good.text);
+  assert.ok(good.text.includes('/api/better-auth/sign-in/social'));
+  assert.ok(good.text.includes('/social/landing'));
+  assert.ok(good.text.includes(encodeURIComponent(rt)));
+  // Console host, non-login path: still 400.
+  const badPath = await api(
+    srv.baseUrl,
+    `/auth/social/start?provider=google&rt=${encodeURIComponent(`https://${CONSOLE_HOST}/settings`)}`,
+  );
+  assert.equal(badPath.status, 400);
 });
 
 test('two-factor page: valid rt renders, forged rt 400', async () => {
@@ -474,6 +549,74 @@ test('custom domain: consume on a registered custom host works', async () => {
   assert.equal(consumed.status, 302);
   assert.equal(consumed.location, rt);
   assert.ok(consumed.setCookie.some((s) => s.includes('session_token')));
+});
+
+test('full flow: console return-to → landing → consume → plain operator session', async () => {
+  const rt = `https://${CONSOLE_HOST}/login`;
+  const cb = await runCentralSocialFlow(rt, plainUser.email);
+  assert.equal(cb.status, 302, 'callback redirects to landing');
+  assert.ok(cb.location?.includes('/social/landing?rt='));
+  const landing = await fetch(cb.location as string, {
+    headers: { cookie: cb.jar.header() },
+    redirect: 'manual',
+  });
+  assert.equal(landing.status, 302, 'landing redirects to consume');
+  assert.ok(
+    landing.headers.get('location')?.includes('/social/consume?code='),
+    `landing → consume URL, got ${landing.headers.get('location')}`,
+  );
+  assert.ok(
+    landing.headers.get('location')?.includes(`rt=${encodeURIComponent(rt)}`),
+    `landing → consume carries rt, got ${landing.headers.get('location')}`,
+  );
+  const consumed = await consumeOn(
+    landing.headers.get('location'),
+    CONSOLE_HOST,
+  );
+  assert.equal(consumed.status, 302, 'consume redirects to return-to');
+  assert.equal(consumed.location, rt);
+  const cookieNames = consumed.setCookie.map(
+    (s) => s.split(';')[0].split('=')[0],
+  );
+  assert.ok(
+    cookieNames.some((n) => n.includes('session_token')),
+    `console session cookie set, got ${cookieNames.join(',')}`,
+  );
+  // The console session is live on the console host — and carries NO
+  // activeOrganizationId (a console operator holds no org membership).
+  const consoleJar = new Jar();
+  consoleJar.addFrom(consumed.setCookie);
+  const sess = await hostGet(
+    CONSOLE_HOST,
+    '/api/better-auth/get-session',
+    consoleJar.header(),
+  );
+  assert.equal(sess.status, 200, sess.body);
+  const sessJson = JSON.parse(sess.body) as Record<string, any>;
+  assert.equal(sessJson.user?.email, plainUser.email);
+  assert.ok(
+    !sessJson.session?.activeOrganizationId,
+    'console session has no active org',
+  );
+});
+
+test('console code consumed on a tenant host fails', async () => {
+  const rt = `https://${CONSOLE_HOST}/login`;
+  const cb = await runCentralSocialFlow(rt, plainUser.email);
+  const landing = await fetch(cb.location as string, {
+    headers: { cookie: cb.jar.header() },
+    redirect: 'manual',
+  });
+  const consumeLocation = landing.headers.get('location');
+  assert.ok(consumeLocation, 'landing redirected');
+  const consumeUrl = new URL(consumeLocation);
+  const wrong = await hostGet(
+    CANARY_HOST,
+    `${consumeUrl.pathname}${consumeUrl.search}`,
+  );
+  assert.equal(wrong.status, 302);
+  assert.ok(wrong.location?.includes('error=social_failed'));
+  assert.ok(!wrong.setCookie.some((s) => s.includes('session_token')));
 });
 
 test('member session: org member gets activeOrganizationId', async () => {

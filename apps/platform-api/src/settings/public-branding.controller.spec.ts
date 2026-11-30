@@ -47,4 +47,40 @@ describe('PublicBrandingController', () => {
       tenantDomain: 'ecomate.bd',
     });
   });
+
+  it('returns only the enabled OAuth providers + the central auth host for the console login', () => {
+    const settings = {
+      getOAuthProvidersPublic: jest.fn().mockReturnValue({
+        providers: ['google'],
+        centralAuthHost: 'https://auth.staging.em.commercians.com',
+      }),
+    };
+    const controller = new PublicBrandingController(
+      settings as any,
+      domainConfig as any,
+    );
+
+    expect(controller.oauthProviders()).toEqual({
+      providers: ['google'],
+      centralAuthHost: 'https://auth.staging.em.commercians.com',
+    });
+  });
+
+  it('returns an empty provider list when no OAuth provider is configured', () => {
+    const settings = {
+      getOAuthProvidersPublic: jest.fn().mockReturnValue({
+        providers: [],
+        centralAuthHost: 'https://auth.staging.em.commercians.com',
+      }),
+    };
+    const controller = new PublicBrandingController(
+      settings as any,
+      domainConfig as any,
+    );
+
+    expect(controller.oauthProviders()).toEqual({
+      providers: [],
+      centralAuthHost: 'https://auth.staging.em.commercians.com',
+    });
+  });
 });

@@ -111,6 +111,85 @@
   flex: 1;
 }
 
+/* ---- Social sign-in row (console login): named buttons for the
+   OAuth providers the platform has configured. 1 provider =
+   full-width "Login with Google", 2–3 = icon + provider name side by
+   side; 0 providers = no row at all (the component returns null).
+   The divider ("or") sits BELOW the buttons, like the tenant admin
+   login — the password form follows it. Buttons are outline style
+   (the global .button--ghost is borderless, so the border lives
+   here); 34px like the fields. ---- */
+.auth-widget .auth-social {
+  margin-bottom: 4px;
+}
+.auth-widget .auth-social-row {
+  display: grid;
+  gap: 8px;
+}
+.auth-widget .auth-social-row--1 {
+  grid-template-columns: 1fr;
+}
+.auth-widget .auth-social-row--2 {
+  grid-template-columns: 1fr 1fr;
+}
+.auth-widget .auth-social-row--3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+.auth-widget .auth-social-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  border: 1px solid var(--em-border);
+  background: transparent;
+  color: var(--em-text);
+  font-weight: 500;
+  padding-inline: 8px;
+}
+.auth-widget .auth-social-btn:hover:not(:disabled) {
+  background: var(--em-surface-hover);
+}
+.auth-widget .auth-social-mark {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.auth-widget .auth-social-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@keyframes auth-social-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.auth-widget .auth-social-spinner {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border: 2px solid var(--em-border);
+  border-top-color: var(--auth-brand);
+  border-radius: 50%;
+  animation: auth-social-spin 0.8s linear infinite;
+}
+.auth-widget .auth-social-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0 4px;
+  color: var(--em-text-muted);
+  font-size: 12px;
+}
+.auth-widget .auth-social-divider::before,
+.auth-widget .auth-social-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--em-border);
+}
+
 /* ---- Brand-tinted focus rings on auth fields ---- */
 .auth-widget .auth-field input:focus-visible,
 .auth-widget .auth-btn:focus-visible {

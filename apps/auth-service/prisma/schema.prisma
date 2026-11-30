@@ -230,7 +230,7 @@ model SocialHandoff {
   id             String    @id @default(uuid())
   codeHash       String    @unique // SHA-256 hex of the raw code
   userId         String // central user id of the authenticated user
-  organizationId String // tenant UUID == organization.id (from return-to host)
+  organizationId String // tenant UUID == organization.id (from return-to host), or 'platform' for a console return-to (no org — see social-handoff.ts CONSOLE_SOCIAL_ORG_ID)
   returnTo       String    @db.Text // full validated return-to URL (tenant host)
   expiresAt      DateTime
   usedAt         DateTime?

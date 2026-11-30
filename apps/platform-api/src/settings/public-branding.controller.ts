@@ -30,6 +30,19 @@ export class PublicBrandingController {
   }
 
   /**
+   * Console-login social providers (public): which OAuth providers the
+   * unauthenticated console login may offer, and the central auth host
+   * the buttons navigate to. No auth guard — the login page needs this
+   * before sign-in, exactly like branding. Only provider ids + the
+   * public central host are returned — never client ids, secrets, or
+   * any other setting. An empty list means no social row.
+   */
+  @Get('oauth-providers')
+  oauthProviders() {
+    return this.settings.getOAuthProvidersPublic();
+  }
+
+  /**
    * Public landing behaviour: default locale + search-indexing flag, plus
    * the UI-managed landing origin and tenant base domain. Both domains
    * are public information (the landing URL is the site's own address;

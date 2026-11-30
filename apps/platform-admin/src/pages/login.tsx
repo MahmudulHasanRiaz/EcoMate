@@ -1,12 +1,14 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Navigate, useNavigate } from '@tanstack/react-router';
 import { useAuth, type MfaSetup } from '../auth';
 import { AuthBrandHeader } from '../components/auth-brand-header';
 import { AuthCardFooter } from '../components/auth-card-footer';
 import { AuthLayout } from '../components/auth-layout';
 import { QrCode } from '../components/qr-code';
-import { errorMessage, ApiError } from '../lib/api';
+import { SocialSignIn } from '../components/social-sign-in';
+import { errorMessage, ApiError, readJson } from '../lib/api';
 import { groupSecret } from '../lib/mfa';
+import { isSocialProviderId, type SocialProviderId } from '../lib/social';
 
 type Step =
   | 'password'
@@ -25,9 +27,10 @@ type Step =
  * the PAGE, below the card. The console has no /terms or /privacy
  * routes, so the footer is plain "© <year> EcoMate" text, never dead
  * links. There is no sign-up row: operators are invited
- * (/accept-invite), there is no public operator sign-up. There is no
- * social row: no provider is configured on staging yet, and an
- * unconfigured provider must never render.
+ * (/accept-invite), there is no public operator sign-up. The social
+ * row renders only for providers configured in Settings → OAuth
+ * (fetched from the public endpoint before sign-in); with none
+ * configured there is no row at all.
  *
  * The AUTH FLOW is unchanged from the old split-layout page — same
  * steps, same calls, same order: email + password first, then the
@@ -35,6 +38,16 @@ type Step =
  * recovery code), forced MFA enrolment (QR + secret) for a SUPERADMIN
  * without MFA, and the recovery-codes screen shown once. The console
  * has no forgot-password flow; none is invented here.
+ *
+ * Social sign-in (same pattern as the tenant admin login): the
+ * configured OAuth providers are fetched from the PUBLIC endpoint
+ * `GET /public/oauth-providers` before sign-in (no session needed)
+ * and rendered as named buttons above the password form — 1 provider
+ * full-width, 2–3 side by side, 0 providers no row at all (and no
+ * "or" divider). A failed social flow lands back here with
+ * ?error=social_failed and shows the banner above the buttons. An
+ * unconfigured provider never renders — unconfigured means hidden at
+ * runtime, never missing from the code.
  */
 export function LoginPage() {
   const {
@@ -45,6 +58,7 @@ export function LoginPage() {
     startMfaSetup,
     verifyMfaSetup,
     acknowledgeBackupCodes,
+    api,
   } = useAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
@@ -62,6 +76,56 @@ export function LoginPage() {
   const [step, setStep] = useState<Step>('password');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Social sign-in: enabled providers + central auth host, fetched
+  // once from the public endpoint before sign-in. A failed fetch (or
+  // an empty list) means no social row — never a guessed button.
+  const [socialProviders, setSocialProviders] = useState<SocialProviderId[]>(
+    [],
+  );
+  const [centralAuthHost, setCentralAuthHost] = useState('');
+  // A failed social flow lands back here with ?error=… (set by the
+  // central service, same as the tenant admin login).
+  const [socialError, setSocialError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api('/public/oauth-providers')
+      .then((response) =>
+        readJson<{
+          providers: unknown;
+          centralAuthHost: unknown;
+        }>(response),
+      )
+      .then((body) => {
+        if (cancelled) return;
+        const providers = Array.isArray(body.providers)
+          ? body.providers.filter(isSocialProviderId)
+          : [];
+        const host =
+          typeof body.centralAuthHost === 'string'
+            ? body.centralAuthHost
+            : '';
+        // Without a central host the buttons could not start the flow.
+        setSocialProviders(host ? providers : []);
+        setCentralAuthHost(host);
+      })
+      .catch(() => {
+        // No social row — a branding fetch failure is not a login
+        // failure (same posture as the branding provider).
+      });
+    const params = new URLSearchParams(window.location.search);
+    const failed = params.get('error');
+    if (failed) {
+      setSocialError(
+        failed === 'access_denied'
+          ? 'Social sign-in was cancelled. Please try again or sign in with your password.'
+          : 'Social sign-in failed. Please try again or sign in with your password.',
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
 
   // Mid-login MFA enrollment stores the session as soon as the setup code
   // verifies — but the user must still see the recovery-codes step before
@@ -75,6 +139,7 @@ export function LoginPage() {
     if (busy) return;
     setBusy(true);
     setError(null);
+    setSocialError(null);
     try {
       const outcome = await login(email.trim(), password);
       if (outcome.kind === 'session') {
@@ -178,7 +243,17 @@ export function LoginPage() {
         <div className="auth-step" key={step}>
           <AuthBrandHeader />
           {step === 'password' ? (
-            <form onSubmit={submitPassword}>
+            <>
+              {socialError ? (
+                <div className="notice notice--error" role="alert">
+                  {socialError}
+                </div>
+              ) : null}
+              <SocialSignIn
+                providers={socialProviders}
+                centralAuthHost={centralAuthHost}
+              />
+              <form onSubmit={submitPassword}>
               <p className="muted-note">
                 Operator accounts only. Tenant users sign in on their own
                 store host.
@@ -217,7 +292,8 @@ export function LoginPage() {
               >
                 {busy ? 'Signing in…' : 'Sign in'}
               </button>
-            </form>
+              </form>
+            </>
           ) : null}
 
           {step === 'code' ? (

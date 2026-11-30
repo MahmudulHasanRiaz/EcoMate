@@ -799,6 +799,49 @@ describe('SettingsService', () => {
     });
   });
 
+  it('lists only the configured providers + the central auth host for the console login', async () => {
+    const { service } = buildService();
+    await service.onModuleInit();
+    // Nothing configured: no providers (and no central host without a
+    // DomainConfigService in this spec's buildService).
+    expect(service.getOAuthProvidersPublic()).toEqual({
+      providers: [],
+      centralAuthHost: '',
+    });
+    await service.updateOAuth({
+      google: { enabled: true, clientId: 'g-id', clientSecret: 'g-secret' },
+      // Enabled but missing the secret: not usable, never listed.
+      github: { enabled: true, clientId: 'gh-id', clientSecret: '' },
+    });
+    expect(service.getOAuthProvidersPublic()).toEqual({
+      providers: ['google'],
+      centralAuthHost: '',
+    });
+  });
+
+  it('derives the public central auth host from the domain config', async () => {
+    const { prisma } = buildService();
+    const domainConfig = {
+      getConfig: () => ({
+        appDomain: 'staging.em.commercians.com',
+        primaryDomain: 'faah.net',
+      }),
+    };
+    const service = new SettingsService(
+      prisma,
+      new EncryptionService(),
+      domainConfig as any,
+    );
+    await service.onModuleInit();
+    await service.updateOAuth({
+      google: { enabled: true, clientId: 'g-id', clientSecret: 'g-secret' },
+    });
+    expect(service.getOAuthProvidersPublic()).toEqual({
+      providers: ['google'],
+      centralAuthHost: 'https://auth.staging.em.commercians.com',
+    });
+  });
+
   it('loads a stored oauth row on boot (defensive parse)', async () => {
     const { service } = buildService({
       oauth: {

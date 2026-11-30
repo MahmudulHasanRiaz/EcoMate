@@ -42,10 +42,25 @@ export const SOCIAL_PROVIDERS = ['google', 'github', 'facebook'] as const;
 export type SocialProvider = (typeof SOCIAL_PROVIDERS)[number];
 
 // Tenant login surfaces a return-to URL may point at (plan §4.2 step
-// 2): admin dashboard, POS, storefront account, storefront home.
-// Anything else (e.g. /settings, /api/*, a random path) is rejected —
-// the handoff only ever lands a user on a login surface.
-const RETURN_TO_PATHS: readonly string[] = ['/', '/admin', '/pos', '/account'];
+// 2): admin dashboard, POS, storefront account, storefront home, and
+// the console login page (the console return-to lands on /login so a
+// failed social flow shows its banner there). Anything else (e.g.
+// /settings, /api/*, a random path) is rejected — the handoff only
+// ever lands a user on a login surface.
+const RETURN_TO_PATHS: readonly string[] = [
+  '/',
+  '/admin',
+  '/pos',
+  '/account',
+  '/login',
+];
+
+// Handoff rows minted for a CONSOLE return-to carry this sentinel
+// instead of a tenant UUID: the console has no organization, and the
+// SocialHandoff.organizationId column is a plain string (not a FK),
+// so no migration is needed. Consume mints a plain operator session
+// for these rows (no activeOrganizationId, no membership check).
+export const CONSOLE_SOCIAL_ORG_ID = 'platform';
 
 const CODE_BYTES = 32;
 const CODE_RE = /^[0-9a-f]{64}$/;
@@ -67,12 +82,20 @@ export function hashSocialHandoffCode(code: string): string {
  * tenant identity is carried in the flow (registry lookup at mint
  * time), never in pre-registered per-tenant provider data — a tenant
  * created today works with zero config on either side.
+ *
+ * Console return-tos are the one exception to the registry lookup:
+ * the SaaS console host (config.consoleHosts) is not a tenant host,
+ * so the registry can never resolve it — but a social sign-in that
+ * started on the console must land back on the console. Console hosts
+ * are an explicit allowlist and need no registry at all; their rows
+ * carry CONSOLE_SOCIAL_ORG_ID instead of a tenant UUID.
  */
 export async function validateReturnTo(
   raw: string | null | undefined,
   registry: TenantRegistry | null,
+  consoleHosts: readonly string[] = [],
 ): Promise<{ returnTo: string; host: string; organizationId: string } | null> {
-  if (!raw || !registry) return null;
+  if (!raw) return null;
   let url: URL;
   try {
     url = new URL(raw);
@@ -88,6 +111,11 @@ export async function validateReturnTo(
   if (host === 'auth.em.commercians.com' || host === 'auth.staging.em.commercians.com') return null;
   const path = url.pathname;
   if (!RETURN_TO_PATHS.some((p) => (p === '/' ? path === '/' : path === p || path.startsWith(`${p}/`)))) return null;
+  // Console return-to: allowlisted host, no registry, sentinel org.
+  if (consoleHosts.some((h) => h.toLowerCase() === host)) {
+    return { returnTo: url.toString(), host, organizationId: CONSOLE_SOCIAL_ORG_ID };
+  }
+  if (!registry) return null;
   const organizationId = await registry.getTenantIdForHost(host);
   if (!organizationId) return null;
   return { returnTo: url.toString(), host, organizationId };
@@ -105,8 +133,14 @@ export async function isHostOfOrganization(
   prisma: PrismaClient,
   registry: TenantRegistry | null,
   tenantPrimaryDomain: string,
+  consoleHosts: readonly string[] = [],
 ): Promise<boolean> {
   const normalized = host.toLowerCase();
+  // Console handoff (sentinel org): the console host is not a tenant
+  // host — it is valid iff it is an allowlisted console host.
+  if (organizationId === CONSOLE_SOCIAL_ORG_ID) {
+    return consoleHosts.some((h) => h.toLowerCase() === normalized);
+  }
   // Proof A — tenant subdomain: <slug>.<tenantPrimaryDomain> where the
   // org slug matches the DB row (works with no registry available).
   const suffix = `.${tenantPrimaryDomain.toLowerCase()}`;
@@ -181,7 +215,7 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
     { method: 'GET', requireHeaders: true },
     async (ctx) => {
       const rt = ctx.query?.['rt'] as string | undefined;
-      const valid = await validateReturnTo(rt, registry);
+      const valid = await validateReturnTo(rt, registry, config.consoleHosts);
       if (!valid) {
         throw new APIError('BAD_REQUEST', { message: 'invalid return-to URL' });
       }
@@ -225,7 +259,7 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
     { method: 'GET', requireHeaders: true },
     async (ctx) => {
       const rt = ctx.query?.['rt'] as string | undefined;
-      const valid = await validateReturnTo(rt, registry);
+      const valid = await validateReturnTo(rt, registry, config.consoleHosts);
       if (!valid) {
         throw new APIError('BAD_REQUEST', { message: 'invalid return-to URL' });
       }
@@ -263,7 +297,7 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
     { method: 'GET', requireHeaders: true },
     async (ctx) => {
       const rtRaw = ctx.query?.['rt'] as string | undefined;
-      const rtValid = await validateReturnTo(rtRaw, registry);
+      const rtValid = await validateReturnTo(rtRaw, registry, config.consoleHosts);
       const failTarget = rtValid
         ? (() => {
             const u = new URL(rtValid.returnTo);
@@ -297,7 +331,7 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
         throw ctx.redirect(failTarget);
       }
       const host = (ctx.headers?.get('host') ?? '').split(':')[0].toLowerCase();
-      if (!host || !(await isHostOfOrganization(host, row.organizationId, prisma, registry, config.tenantPrimaryDomain))) {
+      if (!host || !(await isHostOfOrganization(host, row.organizationId, prisma, registry, config.tenantPrimaryDomain, config.consoleHosts))) {
         // Cross-tenant isolation (§7 S4): a code for tenant A never
         // yields a session on tenant B. The code is already consumed
         // (marked used) — it cannot be retried on the right host

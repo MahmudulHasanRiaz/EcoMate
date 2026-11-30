@@ -147,6 +147,16 @@ export interface AuthServiceConfig {
   /** Primary tenant domain for handoff URLs + consume host check. */
   tenantPrimaryDomain: string;
   /**
+   * SaaS console hosts that may receive a social-sign-in handoff
+   * (validateReturnTo console branch). The console is not a tenant,
+   * so the tenant registry can never resolve it — these hosts are an
+   * explicit allowlist (bare hostnames, no scheme). Defaults:
+   * production saas.ecomate.bd + staging
+   * saas.staging.em.commercians.com. Override with
+   * AUTH_CONSOLE_HOSTS (comma-separated).
+   */
+  consoleHosts: string[];
+  /**
    * Q11 kill-switch (design §3): when true, `POST /sign-in/social` rejects
    * a TOTP-enabled user before redirecting to the provider — but only when
    * the request carries `loginHint` with the user's email (the only point
@@ -270,6 +280,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AuthServiceCon
       900,
     ),
     tenantPrimaryDomain: env.AUTH_TENANT_PRIMARY_DOMAIN || 'faah.net',
+    consoleHosts: splitList(env.AUTH_CONSOLE_HOSTS, [
+      'saas.ecomate.bd',
+      'saas.staging.em.commercians.com',
+    ]),
     socialTotpStrict: env.AUTH_SOCIAL_TOTP_STRICT === 'true',
     fakeIdp,
   };

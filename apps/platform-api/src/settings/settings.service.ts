@@ -557,6 +557,37 @@ export class SettingsService implements OnModuleInit {
   }
 
   /**
+   * Console-login social row (public): the OAuth providers the
+   * unauthenticated console login may actually offer, plus the central
+   * auth host the buttons navigate to. Only the CONSOLE-CONFIGURED
+   * providers are listed — a provider counts only when its stored row
+   * is enabled AND has both a client id and a client secret
+   * (isOAuthProviderConfigured). Env-only credentials on the auth
+   * service are NOT advertised here: OAuth is configured from the
+   * console UI only, never env vars, so the stored row is the whole
+   * source of truth for this endpoint. No secrets leave this service:
+   * only provider ids + the public central host (the same hostname
+   * the branding endpoint already serves). An empty list means no
+   * social row, never a guessed button.
+   */
+  getOAuthProvidersPublic(): {
+    providers: OAuthProviderId[];
+    centralAuthHost: string;
+  } {
+    const providers = OAUTH_PROVIDERS.filter((provider) =>
+      isOAuthProviderConfigured(this.oauth[provider]),
+    );
+    const authHost = this.getCentralAuthHost();
+    // Full URL (not the bare host): the login navigates straight to
+    // `<centralAuthHost>/auth/social/start` — same shape as the
+    // tenant branding endpoint's `centralAuthHost`.
+    return {
+      providers,
+      centralAuthHost: authHost ? `https://${authHost}` : '',
+    };
+  }
+
+  /**
    * Central auth host (`auth.<app-domain>`) — same derivation as the
    * internal auth-mail allowlist. Empty when DomainConfigService is
    * unavailable (unit tests without the optional dep).
