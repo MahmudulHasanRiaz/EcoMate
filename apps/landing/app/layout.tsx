@@ -6,6 +6,7 @@ import {
   Instrument_Serif,
   Inter,
   JetBrains_Mono,
+  Plus_Jakarta_Sans,
 } from 'next/font/google';
 import {
   fetchPublicPlans,
@@ -20,11 +21,19 @@ import './globals.css';
 
 // next/font self-hosts the families and defines these variables on <html>;
 // app/globals.css maps them onto the --font-sans / --font-serif /
-// --font-bangla / --font-mono names the mk-* classes use.
+// --font-bangla / --font-mono / --font-wordmark names the mk-* classes use.
+// Plus Jakarta Sans is the brand wordmark font (Bold 700, tracking -2%)
+// and is used ONLY for the wordmark — body copy stays Inter.
 const inter = Inter({
   subsets: ['latin'],
   display: 'swap',
   variable: '--font-inter',
+});
+const jakarta = Plus_Jakarta_Sans({
+  subsets: ['latin'],
+  weight: ['700'],
+  display: 'swap',
+  variable: '--font-plus-jakarta-sans',
 });
 const serif = Instrument_Serif({
   subsets: ['latin'],
@@ -69,14 +78,33 @@ export async function generateMetadata(): Promise<Metadata> {
   const title =
     typeof seo?.title === 'string' && seo.title.trim()
       ? seo.title.trim()
-      : 'EcoMate — a commerce workspace you own';
+      : 'EcoMate — The Operating System for Modern Commerce';
   const baseDescription =
     typeof seo?.description === 'string' && seo.description.trim()
       ? seo.description.trim()
-      : 'Launch your storefront, run orders and inventory, and keep your data.';
+      : 'The Operating System for Modern Commerce. Launch your storefront, run orders and inventory, and keep your data.';
+  const description = `${baseDescription} ${cta}.`;
   return {
+    // Canonical origin for the OG/Twitter image URLs (console-managed
+    // landingUrl, else https://www.ecomate.bd). Without this Next.js
+    // resolves social images against localhost during the build.
+    metadataBase: new URL(settings.landingUrl),
     title,
-    description: `${baseDescription} ${cta}.`,
+    description,
+    openGraph: {
+      title,
+      description,
+      siteName: 'EcoMate',
+      type: 'website',
+      locale: 'en_US',
+      // Image comes from app/opengraph-image.tsx (V2 mark + tagline);
+      // Next.js discovers that route automatically.
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title,
+      description,
+    },
     // Search-engine kill-switch (console Settings → Landing, or the
     // SEO_INDEXING_ENABLED env var): off = noindex + nofollow meta on
     // every page, plus robots.txt disallow-all and an empty sitemap.
@@ -102,7 +130,7 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${inter.variable} ${serif.variable} ${bangla.variable} ${mono.variable}`}
+      className={`${inter.variable} ${jakarta.variable} ${serif.variable} ${bangla.variable} ${mono.variable}`}
     >
       <body>
         {/* Apply the stored theme (default dark) before paint so the first

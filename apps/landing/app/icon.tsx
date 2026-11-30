@@ -1,16 +1,19 @@
 /**
- * Dynamic favicon (Batch 1, item 1): serves the operator-managed
- * favicon from GET /public/branding when one is set (a data:image/*
- * upload decoded inline, or an https URL fetched and proxied), and
- * falls back to the built-in SVG bytes otherwise. Replaces the static
- * app/icon.svg (deleted) — the browser's /favicon.ico and /icon.*
- * requests all resolve to this route.
+ * Dynamic favicon: serves the operator-managed favicon from
+ * GET /public/branding when one is set (a data:image/* upload decoded
+ * inline, or an https URL fetched and proxied), and falls back to the
+ * built-in EcoMate brand tile otherwise — brand blue (#1446CB) tile
+ * with the white V2 leaf mark, byte-faithful to
+ * brand/app-tile-and-favicon/EcoMate_Icon_Final_White_on_Brand.svg.
+ * Replaces the static app/icon.svg (deleted) — the browser's
+ * /favicon.ico and /icon.* requests all resolve to this route.
  */
 import { fetchBranding } from '@/lib/branding';
+import { V2_LEAF_PATHS } from '@/components/brand-mark';
 
-const BUILT_IN_ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#15803d"/>
-  <text x="32" y="45" font-family="system-ui, sans-serif" font-size="38" font-weight="700" fill="#ffffff" text-anchor="middle">E</text>
+const BUILT_IN_ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+  <rect x="0" y="0" width="192" height="192" rx="43" fill="#1446CB"/>
+  <g transform="translate(-8.42,-10.13) scale(1.099)" fill="#FFFFFF">${V2_LEAF_PATHS.map((d) => `<path d="${d}"/>`).join('')}</g>
 </svg>
 `;
 

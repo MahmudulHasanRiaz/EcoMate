@@ -30,7 +30,7 @@ export const landingContent: Record<Locale, LandingContent> = {
       signInLabel: 'Sign in',
     },
     hero: {
-      badge: 'The modern commerce operating system',
+      badge: 'The Operating System for Modern Commerce',
       headlinePart1: 'Ten disconnected tools, done. ',
       headlineHighlight: 'Run it all from one central OS.',
       headlinePart2: '',
@@ -186,7 +186,7 @@ export const landingContent: Record<Locale, LandingContent> = {
       },
     },
     footer: {
-      tagline: 'Commerce OS built for Bangladesh',
+      tagline: 'The Operating System for Modern Commerce',
       linksTitle: 'Platform',
       operationsTitle: 'Capabilities',
       contactTitle: 'Contact',
@@ -551,7 +551,7 @@ export const landingContent: Record<Locale, LandingContent> = {
       signInLabel: 'সাইন ইন',
     },
     hero: {
-      badge: 'আধুনিক কমার্স অপারেটিং সিস্টেম',
+      badge: 'আধুনিক বাণিজ্যের অপারেটিং সিস্টেম',
       headlinePart1: '১০টি বিচ্ছিন্ন টুলের ঝামেলা শেষ। ',
       headlineHighlight: 'একটি সেন্ট্রাল সিস্টেম থেকে চালান।',
       headlinePart2: '',
@@ -707,7 +707,7 @@ export const landingContent: Record<Locale, LandingContent> = {
       },
     },
     footer: {
-      tagline: 'বাংলাদেশের জন্য কমার্স অপারেটিং সিস্টেম',
+      tagline: 'আধুনিক বাণিজ্যের অপারেটিং সিস্টেম',
       linksTitle: 'প্ল্যাটফর্ম',
       operationsTitle: 'ফিচারসমূহ',
       contactTitle: 'যোগাযোগ',

@@ -76,6 +76,8 @@ video {
    classes use --font-sans / --font-serif / --font-bangla / --font-mono. */
 :root {
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  /* Wordmark only: Plus Jakarta Sans Bold, tracking -2% (brand guideline). */
+  --font-wordmark: var(--font-plus-jakarta-sans), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-serif: var(--font-instrument-serif), ui-serif, Georgia, serif;
   --font-bangla: var(--font-hind-siliguri), var(--font-inter), sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
@@ -110,14 +112,14 @@ video {
     scroll-margin-top: 84px;
   }
 
-  /* Designed light system: indigo-tinted paper, not flat inversion.
+  /* Designed light system: brand-blue-tinted paper, not flat inversion.
      Dark navy stays for dark mode. Light gets its own depth cues:
-     tinted borders, indigo-washed shadows, warmer slate text. */
+     tinted borders, brand-blue-washed shadows, warmer slate text. */
   :root {
     --surface-light: #ffffff;
     --surface-sunken-light: #eceef7;
     --border-light: #dde1f0;
-    --shadow-tint-light: 99 102 241;
+    --shadow-tint-light: 20 70 203;
   }
 
   /* Landing redesign v3 tokens — verbatim from the reference mockup
@@ -128,16 +130,25 @@ video {
     --mk-s1: #f8fafc;
     --mk-s2: #f1f5f9;
     --mk-bd: #e2e8f0;
-    --mk-ac: #4f46e5;
-    --mk-gl: rgba(79, 70, 229, 0.08);
+    --mk-ac: #1446CB;
+    --mk-gl: rgba(20, 70, 203, 0.08);
     --mk-tx: #0f172a;
     --mk-mu: #475569;
     --mk-ok: #059669;
     --mk-wn: #d97706;
     --mk-bad: #dc2626;
     --mk-gr: rgba(15, 23, 42, 0.06);
-    --mk-g1: rgba(79, 70, 229, 0.15);
-    --mk-g2: rgba(147, 51, 234, 0.1);
+    --mk-g1: rgba(20, 70, 203, 0.15);
+    --mk-g2: rgba(5, 85, 255, 0.1);
+    /* EcoMate brand tokens — single source: brand/tokens/brand-tokens.css.
+       --mk-ac above IS --ecomate-brand on light; on dark it is
+       --ecomate-dark-blue (see html.dark). */
+    --ecomate-brand: #1446CB;
+    --ecomate-bright: #0555FF;
+    --ecomate-navy: #031233;
+    --ecomate-deep: #020923;
+    --ecomate-dark-blue: #5B8CFF;
+    --ecomate-dark-bg: #04060F;
     --mk-wa: #25d366;
     --mk-msg1: #00b2ff;
     --mk-msg2: #006aff;
@@ -149,8 +160,8 @@ video {
     --v2-text: #0f172a;
     --v2-muted: #475569;
     --v2-line: #e2e8f0;
-    --v2-accent: #4f46e5;
-    --v2-accent-soft: rgba(79, 70, 229, 0.08);
+    --v2-accent: #1446CB;
+    --v2-accent-soft: rgba(20, 70, 203, 0.08);
     --v2-blue: #006aff;
     --v2-ok: #059669;
     --v2-ok-alt: #25d366;
@@ -163,16 +174,16 @@ video {
     --mk-s1: #11131a;
     --mk-s2: #1a1d27;
     --mk-bd: #242836;
-    --mk-ac: #6366f1;
-    --mk-gl: rgba(99, 102, 241, 0.15);
+    --mk-ac: #5B8CFF;
+    --mk-gl: rgba(91, 140, 255, 0.15);
     --mk-tx: #f8fafc;
     --mk-mu: #94a3b8;
     --mk-ok: #10b981;
     --mk-wn: #f59e0b;
     --mk-bad: #ef4444;
     --mk-gr: rgba(255, 255, 255, 0.07);
-    --mk-g1: rgba(99, 102, 241, 0.24);
-    --mk-g2: rgba(168, 85, 247, 0.15);
+    --mk-g1: rgba(91, 140, 255, 0.24);
+    --mk-g2: rgba(5, 85, 255, 0.15);
     --v2-bg: #090a0f;
     --v2-bg-2: #11131a;
     --v2-bg-3: #1a1d27;
@@ -180,8 +191,8 @@ video {
     --v2-text: #f8fafc;
     --v2-muted: #94a3b8;
     --v2-line: #242836;
-    --v2-accent: #6366f1;
-    --v2-accent-soft: rgba(99, 102, 241, 0.15);
+    --v2-accent: #5B8CFF;
+    --v2-accent-soft: rgba(91, 140, 255, 0.15);
     --v2-blue: #00b2ff;
     --v2-ok: #10b981;
     --v2-warn: #f59e0b;
@@ -447,18 +458,44 @@ html.dark body {
 }
 
 .mk-logo-mark {
+  /* V2 leaf mark container: the inline SVG fills the box and paints with
+     currentColor — brand blue (#1446CB) on light, lifted brand blue
+     (#5B8CFF) on dark, via --mk-ac. No border, no letter. */
   width: 26px;
   height: 26px;
-  border: 1px solid var(--mk-ac);
-  border-radius: 6px;
-  background: var(--mk-gl);
   color: var(--mk-ac);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
+}
+
+.mk-logo-mark svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Two-tone wordmark: Plus Jakarta Sans Bold, tracking -2% (guideline).
+   "Eco" = brand blue on both themes (--mk-ac); "Mate" = navy #031233 on
+   light, white on dark. Plain names (non-EcoMate operator brands) render
+   in the normal header colour. */
+.mk-logo-word {
+  font-family: var(--font-wordmark);
   font-weight: 700;
-  font-size: 14px;
+  letter-spacing: -0.02em;
+}
+
+.mk-logo-word .mk-logo-eco {
+  color: var(--mk-ac);
+}
+
+.mk-logo-word .mk-logo-mate {
+  color: #031233;
+}
+
+html.dark .mk-logo-word .mk-logo-mate {
+  color: #fff;
 }
 
 /* CMS-uploaded logo: exact 26px box, contained, crisp on retina. */
@@ -1044,6 +1081,14 @@ html.dark body {
   display: block;
   color: var(--mk-tx);
   margin-bottom: 6px;
+}
+
+/* Footer lockup: same inline-flex row as the header (mark + wordmark),
+   not the muted block link style of the other footer anchors. */
+.mk-foot-grid a.mk-logo {
+  display: inline-flex;
+  margin: 0 0 6px;
+  color: var(--mk-tx);
 }
 
 .mk-foot-grid a,

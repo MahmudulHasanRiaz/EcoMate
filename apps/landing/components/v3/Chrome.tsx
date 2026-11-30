@@ -12,6 +12,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Menu, Moon, Sun } from 'lucide-react';
 import { useLanding } from '@/components/shell/useLanding';
+import { BrandWordmark, EcoMateMark } from '@/components/brand-mark';
 import { buildHttpUrl, buildTelUrl, buildWhatsAppUrl } from '@/lib/contact';
 import {
   CalendarIcon,
@@ -100,7 +101,7 @@ export function MkHeader({
             {logoUrl ? (
               <img
                 src={logoUrl}
-                alt={brandName}
+                alt=""
                 width={26}
                 height={26}
                 className="mk-logo-img motion-img is-loaded"
@@ -109,11 +110,11 @@ export function MkHeader({
                 onLoad={(e) => e.currentTarget.classList.add('is-loaded')}
               />
             ) : (
-              <span className="mk-logo-mark" aria-hidden="true">
-                E
+              <span className="mk-logo-mark">
+                <EcoMateMark />
               </span>
             )}
-            {brandName}
+            <BrandWordmark name={brandName} twoTone={!logoUrl} />
           </a>
           <nav className="mk-nav-links" aria-label="Primary">
             {nav.map((item) => (
@@ -188,7 +189,22 @@ export function MkHeader({
         inert={!drawerOpen}
       >
         <div className="mk-drawer-head">
-          <span className="mk-logo">{brandName}</span>
+          <span className="mk-logo">
+            {logoUrl ? (
+              <img
+                src={logoUrl}
+                alt=""
+                width={26}
+                height={26}
+                className="mk-logo-img"
+              />
+            ) : (
+              <span className="mk-logo-mark">
+                <EcoMateMark />
+              </span>
+            )}
+            <BrandWordmark name={brandName} twoTone={!logoUrl} />
+          </span>
           <button
             type="button"
             className="mk-icon-btn"
@@ -278,7 +294,12 @@ export function MkFooter({ hasPricing = true }: { hasPricing?: boolean } = {}) {
       <div className="mk-w">
         <div className="mk-foot-grid">
           <div>
-            <b>EcoMate</b>
+            <a href="#top" className="mk-logo" aria-label="EcoMate">
+              <span className="mk-logo-mark">
+                <EcoMateMark />
+              </span>
+              <BrandWordmark name="EcoMate" />
+            </a>
             <p>{footer.tagline}</p>
           </div>
           <div>
