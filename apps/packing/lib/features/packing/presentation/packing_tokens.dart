@@ -15,10 +15,10 @@ import 'package:material_ui/material_ui.dart';
 class PackingTokens {
   PackingTokens._();
 
-  // Colors — light / dark.
-  static const Color primaryLight = Color(0xFF00A651);
-  static const Color primaryDark = Color(0xFF2FE07F);
-  static const Color backgroundLight = Color(0xFFF7F9F7);
+  // Colors — light / dark (EcoMate brand tokens, brand/05_Tokens).
+  static const Color primaryLight = Color(0xFF1446CB);
+  static const Color primaryDark = Color(0xFF5B8CFF);
+  static const Color backgroundLight = Color(0xFFF7F9FB);
   static const Color backgroundDark = Color(0xFF04060F);
   static const Color cardLight = Colors.white;
   static const Color cardDark = Color(0xFF0D1226);

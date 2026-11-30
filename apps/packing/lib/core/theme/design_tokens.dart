@@ -7,16 +7,17 @@ import 'package:flutter/widgets.dart';
 class DesignTokens {
   const DesignTokens._();
 
-  // -- Primary green -------------------------------------------------------
-  static const Color primaryLight = Color(0xFF00A651);
-  static const Color primaryDark = Color(0xFF2FE07F);
+  // -- Primary brand blue (EcoMate brand tokens, brand/05_Tokens) --------
+  // Light: brand #1446CB. Dark: lifted #5B8CFF (readable on dark surfaces).
+  static const Color primaryLight = Color(0xFF1446CB);
+  static const Color primaryDark = Color(0xFF5B8CFF);
 
   /// Text/icons on a filled primary surface.
   static const Color onPrimaryLight = Color(0xFFFFFFFF);
   static const Color onPrimaryDark = Color(0xFF04060F);
 
   // -- Background / card ---------------------------------------------------
-  static const Color backgroundLight = Color(0xFFF7F9F7);
+  static const Color backgroundLight = Color(0xFFF7F9FB);
   static const Color backgroundDark = Color(0xFF04060F);
   static const Color cardLight = Color(0xFFFFFFFF);
   static const Color cardDark = Color(0xFF0D1226);

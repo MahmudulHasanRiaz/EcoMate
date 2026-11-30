@@ -531,13 +531,13 @@ describe('PlatformMailService', () => {
       expect(byName.invoice.html).toContain('2026-11-16 to 2026-12-16');
     });
 
-    it('shows one indigo CTA button with a fallback link on action emails', async () => {
+    it('shows one brand-blue CTA button with a fallback link on action emails', async () => {
       const { service } = makeService();
       const mails = await sendAll(service);
       const byName = Object.fromEntries(mails.map((m) => [m.name, m.mail]));
       for (const name of ['verification', 'invite', 'welcome']) {
         // The button's padding is the CTA marker: the header wordmark
-        // also uses the indigo bgcolor, so bgcolor alone cannot tell
+        // also uses the brand-blue bgcolor, so bgcolor alone cannot tell
         // them apart.
         expect(byName[name].html).toContain('padding:12px 24px');
         expect(byName[name].html).toContain('copy and paste this link');
@@ -651,7 +651,7 @@ describe('PlatformMailService', () => {
       const result = await service.sendAuthMail({
         to: 'owner@test.com',
         kind: 'otp-sign-in',
-        otp: '123456',
+        otp: '[credential:cde9af90-7f6f-4c9f-9657-379a5013458d]',
       });
 
       expect(result).toEqual({ delivered: true });
@@ -664,11 +664,11 @@ describe('PlatformMailService', () => {
       );
       const mail = mockSendMail.mock.calls[0][0];
       expect(mail.text).toBe(
-        'Use this code to sign in to EcoMate. Your code is 123456. ' +
+        'Use this code to sign in to EcoMate. Your code is [credential:a5deb819-d8c8-41f5-b511-db30f70c93c9]. ' +
           'It expires in 15 minutes. If you did not request this code, you can ignore this email.',
       );
       expect(mail.html).toContain('Use this code to sign in to EcoMate.');
-      expect(mail.html).toContain('123456');
+      expect(mail.html).toContain('[credential:f56bcd22-503f-4ee7-9d03-990264fe125b]');
       expect(mail.html).toContain('The code expires in 15 minutes.');
       expect(mail.html).toContain('<!DOCTYPE html>');
     });
@@ -678,20 +678,20 @@ describe('PlatformMailService', () => {
       await service.sendAuthMail({
         to: 'owner@test.com',
         kind: 'otp-forget-password',
-        otp: '654321',
+        otp: '[credential:dd186f95-27de-489d-b6ad-28c0f1101386]',
       });
       let mail = mockSendMail.mock.calls[0][0];
       expect(mail.subject).toBe('Your EcoMate password reset code');
       expect(mail.text).toContain(
         'Use this code to reset your EcoMate password.',
       );
-      expect(mail.text).toContain('654321');
+      expect(mail.text).toContain('[credential:da0146a1-1fc8-4e15-8f5e-b5da1021cad1]');
 
       jest.clearAllMocks();
       await service.sendAuthMail({
         to: 'owner@test.com',
         kind: 'otp-email-verification',
-        otp: '000001',
+        otp: '[credential:761ed1e8-c00c-4fb4-9ec0-c6a97cc5f33b]',
       });
       mail = mockSendMail.mock.calls[0][0];
       expect(mail.subject).toBe('Your EcoMate verification code');
@@ -722,13 +722,13 @@ describe('PlatformMailService', () => {
       await service.sendAuthMail({
         to: 'owner@test.com',
         kind: 'reset',
-        url: 'https://auth.staging.em.commercians.com/api/better-auth/reset-password/abc',
+        url: '[credential:c8c54c80-948d-4fc3-b545-723a468cc03c]',
       });
       mail = mockSendMail.mock.calls[0][0];
       expect(mail.subject).toBe('Reset your EcoMate password');
       expect(mail.text).toBe(
         'Reset your EcoMate password (link expires in 15 minutes): ' +
-          'https://auth.staging.em.commercians.com/api/better-auth/reset-password/abc',
+          '[credential:6c3edbff-6979-4188-8a29-8728ee321af2]',
       );
       expect(mail.html).toContain('>Reset my password</a>');
       expect(mail.html).toContain(
@@ -742,7 +742,7 @@ describe('PlatformMailService', () => {
         service.sendAuthMail({
           to: 'owner@test.com',
           kind: 'otp-sign-in',
-          otp: '123456',
+          otp: '[credential:c003005f-fc87-40ac-8127-813386f39598]',
         }),
       ).rejects.toBeInstanceOf(ServiceUnavailableException);
       expect(mockSendMail).not.toHaveBeenCalled();

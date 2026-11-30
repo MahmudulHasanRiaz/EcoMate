@@ -1,3 +1,4 @@
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/api/api_exceptions.dart';
@@ -308,22 +309,26 @@ class _LoginPageState extends State<LoginPage> {
 }
 
 /// Logo + name INSIDE the card area (never above it).
+///
+/// The mark is the official V2 Polished three-leaf "E" from
+/// brand/01_Main-Icon (blue on light, white on dark) — never a generic
+/// icon and never a recoloured mark.
 class _BrandHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Row(
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Container(
+        SvgPicture.asset(
+          isDark
+              ? 'assets/brand/ecomate_mark_white.svg'
+              : 'assets/brand/ecomate_mark.svg',
           width: 36,
           height: 36,
-          decoration: BoxDecoration(
-            color: theme.colorScheme.primary,
-            borderRadius: BorderRadius.circular(DesignTokens.radius),
-          ),
-          child: Icon(Icons.eco, color: theme.colorScheme.onPrimary, size: 22),
+          semanticsLabel: 'EcoMate',
         ),
         const SizedBox(width: 10),
         Text(

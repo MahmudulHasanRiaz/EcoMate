@@ -137,8 +137,8 @@ describe('SystemSettingsController', () => {
     it('returns the storefront-default colour family when no brand keys are set', async () => {
       const branding = await mockController().getPublicBranding();
       expect(branding.colors).toEqual({
-        primary: '#0078B5',
-        primaryDark: '#005A87',
+        primary: '#1446CB',
+        primaryDark: '#0F3497',
         accent: '#E77250',
         text: '#0a0a0a',
         background: '#FFFFFF',
@@ -156,7 +156,7 @@ describe('SystemSettingsController', () => {
       expect(branding.colors.primary).toBe('#123456');
       expect(branding.colors.accent).toBe('#abcdef');
       // Untouched keys keep their defaults.
-      expect(branding.colors.primaryDark).toBe('#005A87');
+      expect(branding.colors.primaryDark).toBe('#0F3497');
     });
 
     it('falls back on invalid stored hex instead of passing it through', async () => {
@@ -165,7 +165,7 @@ describe('SystemSettingsController', () => {
         { key: 'brand_accent', value: '#12' },
         { key: 'brand_text', value: 'javascript:alert(1)' },
       ]).getPublicBranding();
-      expect(branding.colors.primary).toBe('#0078B5');
+      expect(branding.colors.primary).toBe('#1446CB');
       expect(branding.colors.accent).toBe('#E77250');
       expect(branding.colors.text).toBe('#0a0a0a');
     });

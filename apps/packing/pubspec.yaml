@@ -28,6 +28,9 @@ dependencies:
   flutter_secure_storage: ^9.0.0
   path_provider: ^2.1.0
 
+  # Brand mark (SVG master from brand/01_Main-Icon)
+  flutter_svg: ^2.2.0
+
   # Scanning / hardware
   mobile_scanner: ^7.0.0
   flutter_blue_plus: ^1.0.0
@@ -49,3 +52,9 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+
+  assets:
+    # EcoMate brand mark (V2 Polished three-leaf "E") — SVG masters copied
+    # from brand/01_Main-Icon. Blue on light surfaces, white on dark.
+    - assets/brand/ecomate_mark.svg
+    - assets/brand/ecomate_mark_white.svg

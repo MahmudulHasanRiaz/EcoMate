@@ -3,7 +3,7 @@
  *
  * Every user-facing template renders through renderEmailLayout() so all
  * mail looks like it comes from the same product: a clean, minimal,
- * standard design — EcoMate wordmark header, one indigo primary CTA,
+ * standard design — EcoMate wordmark header, one brand-blue primary CTA,
  * restrained footer. Quiet and confident, not loud: no banners, no
  * social-icon clutter, no marketing noise.
  *
@@ -39,7 +39,8 @@ export function escapeHtml(value: string): string {
 const FONT_STACK =
   "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
 
-const ACCENT = '#4f46e5'; // EcoMate landing indigo
+const ACCENT = '#1446CB'; // EcoMate brand blue (brand guideline §03 —
+// the old #0078B5 is retired and Meta blue #0866FF is not EcoMate)
 const PAGE_BG = '#f6f7f9';
 const CARD_BG = '#ffffff';
 const BORDER = '#e5e7eb';
@@ -130,7 +131,7 @@ function renderHeader(brand: EmailBrand): string {
       `style="display:block;height:32px;width:auto;max-width:200px;border:0;" />`
     );
   }
-  // Text wordmark: indigo initial-mark + platform name.
+  // Text wordmark: brand-blue initial-mark + platform name.
   const initial = escapeHtml(
     (brand.platformName.trim().charAt(0) || 'E').toUpperCase(),
   );

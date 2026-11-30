@@ -575,8 +575,8 @@ export class SystemSettingsController {
       // sign-in. Same keys + defaults as GET /storefront — one default
       // family everywhere, never a per-endpoint guess.
       colors: {
-        primary: this.brandColor(map, 'brand_primary', '#0078B5'),
-        primaryDark: this.brandColor(map, 'brand_primary_dark', '#005A87'),
+        primary: this.brandColor(map, 'brand_primary', '#1446CB'),
+        primaryDark: this.brandColor(map, 'brand_primary_dark', '#0F3497'),
         accent: this.brandColor(map, 'brand_accent', '#E77250'),
         text: this.brandColor(map, 'brand_text', '#0a0a0a'),
         background: this.brandColor(map, 'brand_bg', '#FFFFFF'),
@@ -812,8 +812,8 @@ export class SystemSettingsController {
           adminFavicon: map['admin_favicon'] || '',
           adminTagline: map['admin_tagline'] || '',
           colors: {
-            primary: map['brand_primary'] || '#0078B5',
-            primaryDark: map['brand_primary_dark'] || '#005A87',
+            primary: map['brand_primary'] || '#1446CB',
+            primaryDark: map['brand_primary_dark'] || '#0F3497',
             accent: map['brand_accent'] || '#E77250',
             text: map['brand_text'] || '#0a0a0a',
             background: map['brand_bg'] || '#FFFFFF',
@@ -821,10 +821,10 @@ export class SystemSettingsController {
             danger: map['brand_danger'] || '#EF4444',
             border: map['brand_border'] || '#E5E7EB',
             shadowSoft:
-              map['brand_shadow_soft'] || '0 8px 25px rgba(0,120,181,0.15)',
+              map['brand_shadow_soft'] || '0 8px 25px rgba(20,70,203,0.15)',
             shadowStrong:
               map['brand_shadow_strong'] ||
-              '0 15px 45px -5px rgba(0,120,181,0.6)',
+              '0 15px 45px -5px rgba(20,70,203,0.6)',
           },
         },
         seo: {
@@ -1057,7 +1057,7 @@ export class SystemSettingsController {
         start_url: '/admin/',
         display: 'browser',
         background_color: '#ffffff',
-        theme_color: '#0078B5',
+        theme_color: '#1446CB',
       };
     }
     const settings = await this.prisma.systemSetting.findMany({
@@ -1077,7 +1077,7 @@ export class SystemSettingsController {
       display: 'standalone',
       display_override: ['window-controls-overlay', 'standalone'],
       background_color: map['brand_bg'] || '#ffffff',
-      theme_color: this.brandColor(map, 'brand_primary', '#0078B5'),
+      theme_color: this.brandColor(map, 'brand_primary', '#1446CB'),
       orientation: 'portrait-primary',
       categories: ['business', 'ecommerce'],
       lang: 'en',
@@ -1101,7 +1101,7 @@ export class SystemSettingsController {
         start_url: '/pos/',
         display: 'browser',
         background_color: '#ffffff',
-        theme_color: '#0078B5',
+        theme_color: '#1446CB',
       };
     }
     const settings = await this.prisma.systemSetting.findMany({
@@ -1121,7 +1121,7 @@ export class SystemSettingsController {
       display: 'standalone',
       display_override: ['window-controls-overlay', 'standalone'],
       background_color: map['brand_bg'] || '#ffffff',
-      theme_color: this.brandColor(map, 'brand_primary', '#0078B5'),
+      theme_color: this.brandColor(map, 'brand_primary', '#1446CB'),
       orientation: 'portrait-primary',
       categories: ['business', 'ecommerce'],
       lang: 'en',

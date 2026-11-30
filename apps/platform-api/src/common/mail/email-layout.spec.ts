@@ -34,7 +34,7 @@ describe('para / link / renderDetails', () => {
     const html = link('https://x.test/a?b=1&c=2', 'Open <here>');
     expect(html).toContain('href="https://x.test/a?b=1&amp;c=2"');
     expect(html).toContain('>Open &lt;here&gt;</a>');
-    expect(html).toContain('color:#4f46e5');
+    expect(html).toContain('color:#1446CB');
   });
 
   it('renders a details box with escaped labels and values', () => {
@@ -80,7 +80,7 @@ describe('renderEmailLayout', () => {
     expect(html).toContain('mso-hide:all');
   });
 
-  it('renders one indigo CTA button plus a plain-text fallback link', () => {
+  it('renders one brand-blue CTA button plus a plain-text fallback link', () => {
     const html = renderEmailLayout({
       ...base,
       cta: {
@@ -88,7 +88,7 @@ describe('renderEmailLayout', () => {
         url: 'https://x.test/verify?token=abc&next=1',
       },
     });
-    expect(html).toContain('bgcolor="#4f46e5"');
+    expect(html).toContain('bgcolor="#1446CB"');
     expect(html).toContain('padding:12px 24px');
     expect(html).toContain('>Verify email</a>');
     expect(html).toContain('href="https://x.test/verify?token=abc&amp;next=1"');
@@ -100,7 +100,7 @@ describe('renderEmailLayout', () => {
     const html = renderEmailLayout(base);
     expect(html).not.toContain('copy and paste this link');
     // The button's padding is the CTA marker: the header wordmark also
-    // uses the indigo bgcolor, so bgcolor alone cannot tell them apart.
+    // uses the brand-blue bgcolor, so bgcolor alone cannot tell them apart.
     expect(html).not.toContain('padding:12px 24px');
   });
 

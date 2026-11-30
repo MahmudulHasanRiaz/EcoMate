@@ -551,8 +551,8 @@ only consumes them. **Preview tokens must match the real build exactly**
 
 | Token | Light | Dark |
 |---|---|---|
-| Primary green | `#00a651` | `#2fe07f` |
-| Background | near-white `#f7f9f7` | `#04060f` |
+| Primary brand blue | `#1446CB` | `#5B8CFF` (lifted for dark) |
+| Background | near-white `#f7f9fb` | `#04060f` |
 | Card surface | white | `#0d1226` |
 | Text | near-black | near-white |
 | Warning amber | crisp amber (not muted) | same, lifted |
@@ -571,6 +571,11 @@ Android **and** iOS, any phone. No heavy cards, less padding than a
 generic app. The login screen follows the redesigned admin widget's
 visual language (compact floating card, minimal text, logo+name inside
 the widget, Terms/Privacy in the page footer, never inside the card).
+The login brand mark is the official V2 three-leaf "E" from
+brand/01_Main-Icon (blue on light, white on dark), rendered from the
+bundled SVGs in `assets/brand/` — never a generic icon. The app primary
+is the EcoMate brand blue (`#1446CB` light / `#5B8CFF` dark) from
+brand/05_Tokens, not the earlier preview green.
 
 ---
 

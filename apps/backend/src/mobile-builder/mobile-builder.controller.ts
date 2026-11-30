@@ -94,7 +94,7 @@ export class MobileBuilderController {
       versionName: '1.0.0',
       versionCode: 1,
       iconUrl: map['storefront_favicon'] || '',
-      splashColor: map['brand_primary'] || '#0089CD',
+      splashColor: map['brand_primary'] || '#1446CB',
     };
   }
 
@@ -120,7 +120,7 @@ export class MobileBuilderController {
       versionName: build.versionName,
       versionCode: build.versionCode,
       iconUrl: map['storefront_favicon'] || '',
-      splashColor: map['brand_primary'] || '#0089CD',
+      splashColor: map['brand_primary'] || '#1446CB',
     };
   }
 
