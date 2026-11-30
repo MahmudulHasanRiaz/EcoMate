@@ -117,6 +117,7 @@ class AuthRepository {
   Future<SessionUser?> signInWithPassword(String email, String password) async {
     try {
       final response = await authApi.signInEmail(email, password);
+      _throwIfTwoFactorChallenge(response);
       await _saveSessionFromResponse(response);
       final user = await fetchSession();
       await _emitPostSignInState();
@@ -136,6 +137,7 @@ class AuthRepository {
   Future<SessionUser?> signInWithEmailOtp(String email, String otp) async {
     try {
       final response = await authApi.signInEmailOtp(email, otp);
+      _throwIfTwoFactorChallenge(response);
       await _saveSessionFromResponse(response);
       final user = await fetchSession();
       await _emitPostSignInState();
@@ -268,12 +270,35 @@ class AuthRepository {
   }
 
   static String? _sessionTokenFromBody(Map<String, dynamic> body) {
+    // Better Auth 1.7.28 returns the session token at the TOP level of
+    // the sign-in body — `{ token, user }` — on BOTH /sign-in/email and
+    // /sign-in/email-otp (dist/api/routes/sign-in.mjs,
+    // dist/plugins/email-otp/routes.mjs). There is no `session.token`
+    // key; an earlier version of this fallback read only that key, so
+    // it was dead on the OTP path whenever the Set-Cookie header was
+    // not captured, and the next /get-session answered "no session".
+    final topLevel = body['token'];
+    if (topLevel is String && topLevel.isNotEmpty) return topLevel;
     final session = body['session'];
     if (session is Map<String, dynamic>) {
       final token = session['token'];
       if (token is String && token.isNotEmpty) return token;
     }
     return null;
+  }
+
+  /// A 200 `{ twoFactorRedirect: true }` means the server created no
+  /// session (it deleted the fresh one and minted a 2FA challenge).
+  /// Without this guard the caller falls through to `fetchSession`,
+  /// which answers "no session", and the user sees the misleading
+  /// "Could not load your session" error. The packing app has no TOTP
+  /// step, so fail loudly and clearly instead.
+  static void _throwIfTwoFactorChallenge(ApiResponse response) {
+    if (response.bodyAsMap['twoFactorRedirect'] == true) {
+      throw const ApiException(
+        'Two-factor authentication is required for this account.',
+      );
+    }
   }
 
   Future<void> _clearSession() async {

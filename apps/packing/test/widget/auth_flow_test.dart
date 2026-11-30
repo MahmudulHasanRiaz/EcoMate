@@ -85,7 +85,7 @@ void main() {
     expect(find.textContaining('packer@example.com'), findsOneWidget);
   });
 
-  testWidgets('otp page Change email pops back to login with the email kept', (tester) async {
+  testWidgets('otp page Change email returns to the email step with the email editable', (tester) async {
     when(
       () => repo.sendEmailOtp(any()),
     ).thenAnswer((_) async {});
@@ -107,16 +107,148 @@ void main() {
     await tester.pump();
 
     expect(find.text('Enter code'), findsOneWidget);
-    expect(find.text('Change email'), findsOneWidget);
+    // Two "Change email" buttons are in the tree: the login page's
+    // (password step, below in the stack) and this page's on top —
+    // scope the tap to the OTP page.
+    expect(find.text('Change email'), findsNWidgets(2));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(OtpPage),
+        matching: find.text('Change email'),
+      ),
+    );
+    // Wait out the route transition — the replaced OTP page stays
+    // mounted until the new route's animation completes.
+    await tester.pumpAndSettle();
+
+    // Back on the login page at the EMAIL step — not the password
+    // step, whose email field is disabled — with the typed email
+    // still in the field and editable, so a typo is fixable without
+    // restarting the app.
+    expect(find.text('Enter code'), findsNothing);
+    expect(find.text('Continue'), findsOneWidget);
+    expect(find.text('Password'), findsNothing);
+    final emailField = tester.widget<TextField>(find.byType(TextField).first);
+    expect(emailField.controller?.text, 'packer@example.com');
+    expect(emailField.enabled, isTrue);
+  });
+
+  testWidgets('password step Change email returns to the email step', (tester) async {
+    await tester.pumpWidget(
+      wrap(LoginPage(authRepository: repo, tenantApi: tenantApi)),
+    );
+
+    await tester.enterText(find.byType(TextField).first, 'packer@example.com');
+    await tester.tap(find.text('Continue'));
+    await tester.pump();
+    expect(find.text('Password'), findsOneWidget);
+
     await tester.tap(find.text('Change email'));
     await tester.pump();
+
+    expect(find.text('Password'), findsNothing);
+    expect(find.text('Continue'), findsOneWidget);
+    final emailField = tester.widget<TextField>(find.byType(TextField).first);
+    expect(emailField.controller?.text, 'packer@example.com');
+    expect(emailField.enabled, isTrue);
+  });
+
+  testWidgets('login and OTP screens show the build label', (tester) async {
+    await tester.pumpWidget(
+      wrap(LoginPage(authRepository: repo, tenantApi: tenantApi)),
+    );
+    expect(find.textContaining('Build 5'), findsOneWidget);
+
+    await tester.pumpWidget(
+      wrap(
+        OtpPage(
+          email: 'packer@example.com',
+          mode: 'sign-in',
+          authRepository: repo,
+          tenantApi: tenantApi,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('Build 5'), findsOneWidget);
+  });
+
+  testWidgets('login page stays usable with the keyboard open', (tester) async {
+    // Small phone viewport + an open keyboard covering the bottom half.
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: MediaQuery(
+          data: const MediaQueryData(
+            viewInsets: EdgeInsets.only(bottom: 300),
+          ),
+          child: LoginPage(authRepository: repo, tenantApi: tenantApi),
+        ),
+      ),
+    );
     await tester.pump();
 
-    // Back on the login page (password step, state preserved) with the
-    // typed email still in the field — no app restart to fix a typo.
-    expect(find.text('Enter code'), findsNothing);
-    expect(find.text('Password'), findsOneWidget);
-    expect(find.text('packer@example.com'), findsOneWidget);
+    // No overflow from the shrunken viewport.
+    expect(tester.takeException(), isNull);
+    // The primary action stays reachable above the keyboard.
+    await tester.ensureVisible(find.text('Continue'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Continue'));
+    await tester.pump();
+    expect(find.text('Enter a valid email address.'), findsOneWidget);
+  });
+
+  testWidgets('otp page Verify stays reachable with the keyboard open', (tester) async {
+    // Sign-in "succeeds" but the session load returns no user, so the
+    // shared post-login step reports its real session error — the
+    // point of this test is the Verify button was reachable and
+    // tappable above the keyboard.
+    when(
+      () => repo.signInWithEmailOtp(any(), any()),
+    ).thenAnswer(
+      (_) async => const SessionUser(id: 'u1', email: 'packer@example.com'),
+    );
+    when(() => repo.fetchSession()).thenAnswer((_) async => null);
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: MediaQuery(
+          data: const MediaQueryData(
+            viewInsets: EdgeInsets.only(bottom: 300),
+          ),
+          child: OtpPage(
+            email: 'packer@example.com',
+            mode: 'sign-in',
+            authRepository: repo,
+            tenantApi: tenantApi,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+    await tester.enterText(find.byType(TextField).first, '123456');
+    // Let the focused field's auto-scroll finish before scrolling the
+    // Verify button into view — the two scroll animations fight if
+    // they run together, and the tap then misses the button.
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.ensureVisible(find.text('Verify'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Verify'));
+    await tester.pump();
+    await tester.pump();
+    // The tap registered and the post-login step reported the session
+    // error — the button was reachable and tappable above the keyboard.
+    expect(find.textContaining('Could not load your session'), findsOneWidget);
   });
 
   testWidgets('login page pre-fills initialEmail', (tester) async {

@@ -7,8 +7,10 @@ import '../../../core/api/api_exceptions.dart';
 import '../../../core/api/tenant_api.dart';
 import '../../../core/auth/auth_repository.dart';
 import '../../../core/theme/design_tokens.dart';
+import '../../../core/utils/app_version.dart';
 import '../../../shared/widgets/app_button.dart';
 import '../../../shared/widgets/app_text_field.dart';
+import 'auth_layout.dart';
 import 'post_login.dart';
 
 /// 6-digit code entry inside the auth flow.
@@ -145,13 +147,17 @@ class _OtpPageState extends State<OtpPage> {
     }
   }
 
-  /// Back to the login screen to fix the email (e.g. a typo) — the
-  /// login page below is still in the stack with the typed email in
-  /// its field, so the user edits it instead of starting over. (If
-  /// the login page is ever rebuilt, [LoginPage.initialEmail] carries
-  /// the value instead — see router '/login'.)
+  /// Back to the login screen to fix the email (e.g. a typo) — a
+  /// FRESH login page at the email step, with the typed email
+  /// pre-filled and editable. A bare pop used to land on whatever
+  /// step the login page was on — after "Use email code instead" that
+  /// is the password step, whose email field is disabled, so a typo
+  /// could not be fixed without restarting the app.
   void _changeEmail() {
-    Navigator.of(context).pop();
+    Navigator.of(context).pushReplacementNamed(
+      '/login',
+      arguments: {'email': widget.email},
+    );
   }
 
   @override
@@ -159,11 +165,11 @@ class _OtpPageState extends State<OtpPage> {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(_isReset ? 'Reset password' : 'Enter code')),
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(DesignTokens.pagePadding),
-            child: ConstrainedBox(
+      body: AuthScrollLayout(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 400),
               child: Card(
                 child: Padding(
@@ -221,7 +227,15 @@ class _OtpPageState extends State<OtpPage> {
                 ),
               ),
             ),
-          ),
+            const SizedBox(height: 12),
+            Text(
+              AppVersion.label,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
         ),
       ),
     );

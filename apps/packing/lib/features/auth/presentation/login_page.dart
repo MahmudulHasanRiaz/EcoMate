@@ -5,8 +5,10 @@ import '../../../core/api/api_exceptions.dart';
 import '../../../core/api/tenant_api.dart';
 import '../../../core/auth/auth_repository.dart';
 import '../../../core/theme/design_tokens.dart';
+import '../../../core/utils/app_version.dart';
 import '../../../shared/widgets/app_button.dart';
 import '../../../shared/widgets/app_text_field.dart';
+import 'auth_layout.dart';
 import 'post_login.dart';
 
 /// Which sign-in methods the tenant allows, from
@@ -187,30 +189,40 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
+  /// Back to the email step with the typed email kept and editable —
+  /// e.g. a typo spotted on the password step. (The password step's
+  /// email field is disabled, so without this the email could not be
+  /// fixed without restarting the app.)
+  void _changeEmail() {
+    _passwordController.clear();
+    _newPasswordController.clear();
+    setState(() {
+      _step = _LoginStep.email;
+      _error = null;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final methods = widget.loginMethods;
     return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(DesignTokens.pagePadding),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 400),
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(DesignTokens.cardPadding),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _BrandHeader(),
-                          const SizedBox(height: 16),
-                          if (_step == _LoginStep.email) ...[
+      body: AuthScrollLayout(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 400),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(DesignTokens.cardPadding),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _BrandHeader(),
+                      const SizedBox(height: 16),
+                      if (_step == _LoginStep.email) ...[
                             AppTextField(
                               controller: _emailController,
                               labelText: 'Email',
@@ -264,6 +276,13 @@ class _LoginPageState extends State<LoginPage> {
                                 ),
                               ],
                             ),
+                            Align(
+                              alignment: Alignment.center,
+                              child: TextButton(
+                                onPressed: _busy ? null : _changeEmail,
+                                child: const Text('Change email'),
+                              ),
+                            ),
                           ] else ...[
                             AppTextField(
                               controller: _emailController,
@@ -286,14 +305,21 @@ class _LoginPageState extends State<LoginPage> {
                               onPressed: _sendResetCode,
                             ),
                             const SizedBox(height: 8),
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: TextButton(
-                                onPressed: _busy
-                                    ? null
-                                    : () => setState(() => _step = _LoginStep.password),
-                                child: const Text('Back to sign in'),
-                              ),
+                            Wrap(
+                              spacing: 8,
+                              alignment: WrapAlignment.spaceBetween,
+                              children: [
+                                TextButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => setState(() => _step = _LoginStep.password),
+                                  child: const Text('Back to sign in'),
+                                ),
+                                TextButton(
+                                  onPressed: _busy ? null : _changeEmail,
+                                  child: const Text('Change email'),
+                                ),
+                              ],
                             ),
                           ],
                           if (_error != null) ...[
@@ -314,13 +340,19 @@ class _LoginPageState extends State<LoginPage> {
                   style: theme.textTheme.bodySmall,
                   textAlign: TextAlign.center,
                 ),
+                const SizedBox(height: 8),
+                Text(
+                  AppVersion.label,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
+        );
+      }
 }
 
 /// Logo + name INSIDE the card area (never above it).
