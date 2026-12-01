@@ -242,9 +242,13 @@ test('Q11-1 OAuth, TOTP user → 302 TWO_FACTOR_REQUIRED, two_factor cookie, no 
     names.some((n) => n.includes('two_factor')),
     `two_factor cookie set, got ${names.join(',')}`,
   );
+  // An expired (Max-Age=0) session cookie is the fix clearing the stale
+  // session, not a live session — only a non-expired one counts.
   assert.ok(
-    !names.some((n) => n.includes('session_token')),
-    'no session cookie during the challenge',
+    !cb.setCookie.some(
+      (s) => s.includes('session_token') && !/Max-Age=0/i.test(s),
+    ),
+    'no live session cookie during the challenge',
   );
   const cbJar = new Jar();
   cbJar.addFrom(cb.setCookie);

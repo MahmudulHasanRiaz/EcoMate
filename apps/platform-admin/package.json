@@ -22,8 +22,8 @@
     "@tiptap/starter-kit": "^3.26.1",
     "better-auth": "1.7.28",
     "lucide-react": "^1.46.0",
-    "react": "19.2.5",
-    "react-dom": "19.2.5",
+    "react": "19.2.9",
+    "react-dom": "19.2.9",
     "react-qr-code": "2.2.0"
   },
   "devDependencies": {

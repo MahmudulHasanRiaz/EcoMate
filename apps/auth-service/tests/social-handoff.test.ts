@@ -1122,7 +1122,7 @@ test('stale session cookie is cleared when the social 2FA challenge is minted', 
   // (a) THE FIX: the stale session cookie is expired on the challenge
   // response (Max-Age=0, empty value).
   const sessionCookie = cb.setCookie.find((sc) =>
-    sc.startsWith('better-auth.session_token='),
+    sc.includes('session_token=; Max-Age=0'),
   );
   assert.ok(
     sessionCookie,
@@ -1134,7 +1134,7 @@ test('stale session cookie is cleared when the social 2FA challenge is minted', 
   );
   // The two_factor challenge cookie is set alongside it.
   assert.ok(
-    cb.setCookie.some((sc) => sc.startsWith('two_factor=')),
+    cb.setCookie.some((sc) => sc.includes('two_factor=')),
     'two_factor challenge cookie set',
   );
 
