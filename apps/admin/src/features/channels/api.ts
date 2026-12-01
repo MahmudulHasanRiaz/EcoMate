@@ -169,4 +169,16 @@ export const storesApi = {
   reconnect: (id: string, credentials: Record<string, unknown>) =>
     apiClient.post<StoreResponse>(`/stores/${id}/reconnect`, { credentials }).then(r => r.data),
   health: (id: string) => apiClient.get<StoreHealthCheckResponse | null>(`/stores/${id}/health`).then(r => r.data),
+  /**
+   * One-click connect (Boss D5/D18): returns the provider authorize URL
+   * for the browser to open. The backend gates it per-provider
+   * (feature + store cap) and signs the round-trip state.
+   */
+  oauthAuthorize: (
+    provider: 'shopify' | 'woocommerce',
+    params: { shop?: string; storeUrl?: string; name?: string },
+  ) =>
+    apiClient
+      .get<{ authorizeUrl: string }>(`/stores/oauth/${provider}/authorize`, { params })
+      .then(r => r.data),
 }

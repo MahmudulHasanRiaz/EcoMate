@@ -3,6 +3,7 @@ import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { StoreConnectDialog } from './store-connect-dialog'
+import { apiClient } from '@/lib/api-client'
 
 vi.mock('@/lib/api-client', () => ({
   apiClient: {
@@ -67,5 +68,60 @@ describe('StoreConnectDialog — per-provider auth step', () => {
     for (const step of ['Select Platform', 'Provider Auth', 'Verify', 'Sync Configuration', 'Complete']) {
       await expect.element(getByText(step, { exact: true })).toBeInTheDocument()
     }
+  })
+
+  it('D6: Shopify stock copy says capped pushes, never monitor-only', async () => {
+    const { getByRole, getByText } = await renderDialog()
+    await userEvent.click(getByRole('button', { name: 'Shopify' }))
+    await expect.element(getByText(/capped quantities/)).toBeInTheDocument()
+    await expect.element(getByText(/monitor-only/)).not.toBeInTheDocument()
+  })
+
+  it('D5: Shopify one-click button opens the backend authorize URL', async () => {
+    const { getByRole } = await renderDialog()
+    await userEvent.click(getByRole('button', { name: 'Shopify' }))
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const authorizeUrl = 'https://test-shop.myshopify.com/admin/oauth/authorize?client_id=x'
+    ;(apiClient.get as any).mockResolvedValueOnce({
+      data: { authorizeUrl },
+    })
+    await userEvent.fill(getByRole('textbox', { name: 'Store name' }), 'Test Shop')
+    await userEvent.fill(getByRole('textbox', { name: 'Shop domain' }), 'test-shop.myshopify.com')
+    await userEvent.click(getByRole('button', { name: 'Connect with Shopify' }))
+    expect(apiClient.get).toHaveBeenCalledWith(
+      '/stores/oauth/shopify/authorize',
+      expect.objectContaining({
+        params: expect.objectContaining({ shop: 'test-shop.myshopify.com', name: 'Test Shop' }),
+      }),
+    )
+    expect(openSpy).toHaveBeenCalledWith(authorizeUrl, '_self')
+    openSpy.mockRestore()
+  })
+
+  it('D18: WooCommerce one-click button opens the backend wc-auth URL', async () => {
+    const { getByRole } = await renderDialog()
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const authorizeUrl = 'https://shop.example.com/wc-auth/v1/authorize?app_name=EcoMate'
+    ;(apiClient.get as any).mockResolvedValueOnce({
+      data: { authorizeUrl },
+    })
+    await userEvent.fill(getByRole('textbox', { name: 'Store name' }), 'Example Shop')
+    await userEvent.fill(getByRole('textbox', { name: 'Store URL' }), 'https://shop.example.com')
+    await userEvent.click(getByRole('button', { name: 'Connect with WooCommerce' }))
+    expect(apiClient.get).toHaveBeenCalledWith(
+      '/stores/oauth/woocommerce/authorize',
+      expect.objectContaining({
+        params: expect.objectContaining({ storeUrl: 'https://shop.example.com', name: 'Example Shop' }),
+      }),
+    )
+    expect(openSpy).toHaveBeenCalledWith(authorizeUrl, '_self')
+    openSpy.mockRestore()
+  })
+
+  it('one-click button stays disabled until name + domain are filled', async () => {
+    const { getByRole } = await renderDialog()
+    await expect
+      .element(getByRole('button', { name: 'Connect with WooCommerce' }))
+      .toBeDisabled()
   })
 })

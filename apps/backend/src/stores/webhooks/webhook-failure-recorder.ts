@@ -33,7 +33,10 @@ import { Logger } from '@nestjs/common';
 
 const logger = new Logger('WebhookFailureRecorder');
 
-export type WebhookSkipReason = 'AUTO_SYNC_DISABLED' | 'ORDER_SYNC_SCOPE_DISABLED';
+export type WebhookSkipReason =
+  | 'AUTO_SYNC_DISABLED'
+  | 'ORDER_SYNC_SCOPE_DISABLED'
+  | 'PRODUCT_SYNC_SCOPE_DISABLED';
 
 export interface WebhookSkipInput {
   tenantId?: string | null;

@@ -1,10 +1,24 @@
 import {
   IsArray,
+  IsIn,
   IsOptional,
   IsString,
   IsUUID,
   MaxLength,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
+
+export class PlanChangePaymentDto {
+  /** 'manual' = proof-based (current); 'verified' = automatic gateway
+   * (FUTURE — the service rejects it until a gateway lands). */
+  @IsIn(['manual', 'verified'])
+  method!: 'manual' | 'verified';
+
+  @IsOptional()
+  @IsUUID()
+  proofId?: string;
+}
 
 /**
  * Internal create body (tenant backend → platform). The tenant id comes
@@ -35,4 +49,11 @@ export class CreatePlanChangeRequestDto {
   @IsArray()
   @IsUUID('all', { each: true })
   addOnIds?: string[];
+
+  /** C3 payment: only relevant when the target costs more than the
+   * current plan. Omitted = manual (proof-based) when a payment is due. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PlanChangePaymentDto)
+  payment?: PlanChangePaymentDto;
 }

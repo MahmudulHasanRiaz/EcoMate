@@ -13,7 +13,9 @@ describe('limit catalogue', () => {
       'staff_users',
       'orders_per_month',
       'storage_mb',
-      'external_stores',
+      'woocommerce_stores',
+      'shopify_stores',
+      'custom_stores',
     ]);
   });
 

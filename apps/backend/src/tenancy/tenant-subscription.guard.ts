@@ -10,9 +10,21 @@ import {
   TenantEntitlementsService,
 } from './tenant-entitlements.service';
 import { BILLING_AREA_KEY } from './billing-area.decorator';
+import { REVENUE_WRITE_KEY } from './revenue-write.decorator';
 import { SKIP_SUBSCRIPTION_KEY } from './skip-subscription.decorator';
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/**
+ * R-4: these areas can NEVER be blocked — order intake and storefront
+ * serving are never a payment lever. The platform enforces this
+ * server-side too (pricing/blocking.ts); this filter is the defence
+ * in depth for a stale registry payload.
+ */
+const FORBIDDEN_BLOCKING_AREAS = new Set([
+  'orders',
+  'storefront_checkout',
+]);
 
 /** Plain-language labels for the payment-required 403 (§9.2). */
 const AREA_LABELS: Record<string, string> = {
@@ -39,6 +51,22 @@ const AREA_LABELS: Record<string, string> = {
  * block_immediately config blocks the moment the tenant is PAST_DUE).
  * The platform computes blockedAreas; this guard only enforces it.
  * Reads are never area-blocked.
+ *
+ * R-14 + Never Pause Policy (2C): revenue writes (@RevenueWrite —
+ * order intake, fulfilment, dispatch, payment-proof submission, the
+ * subscription hub) are NEVER blocked for usage/overage/unpaid. The
+ * only exception is a terminally closed tenant (CANCELLED/DELETED).
+ * POS order creation is the C2b carve-out: it carries @RevenueWrite
+ * AND @BillingArea('pos'), so the guard applies the grace check to
+ * it instead of the full bypass — grace remaining → allow, grace
+ * exhausted → 403.
+ *
+ * C2b prepaid quota end (2C): when the quota is exhausted, non-revenue
+ * (back-office) writes are blocked immediately even while the
+ * subscription state is `full` — quota end is not a subscription
+ * status change, so the access-state check alone would let them
+ * through. The storefront is never blocked (C2c); orders past quota
+ * accrue as due balance, settled when the tenant pays to unblock.
  */
 @Injectable()
 export class TenantSubscriptionGuard implements CanActivate {
@@ -47,7 +75,7 @@ export class TenantSubscriptionGuard implements CanActivate {
     private readonly entitlements: TenantEntitlementsService,
   ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const skip = this.reflector.getAllAndOverride<boolean>(
       SKIP_SUBSCRIPTION_KEY,
       [context.getHandler(), context.getClass()],
@@ -56,16 +84,44 @@ export class TenantSubscriptionGuard implements CanActivate {
 
     const request = context.switchToHttp().getRequest();
     const method = String(request?.method ?? 'GET').toUpperCase();
+    // Reads are never blocked — by area, by access state, or by quota.
+    if (READ_METHODS.has(method)) return true;
 
-    // Area check first: it applies in the grace state too, where the
-    // access-state check below would otherwise let the write through.
     const areas =
       this.reflector.getAllAndOverride<string[]>(BILLING_AREA_KEY, [
         context.getHandler(),
         context.getClass(),
       ]) ?? [];
-    if (areas.length > 0 && !READ_METHODS.has(method)) {
-      const blocked = this.entitlements.getBlockedAreas();
+    const isRevenueWrite =
+      this.reflector.getAllAndOverride<boolean>(REVENUE_WRITE_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]) ?? false;
+
+    // R-14: revenue writes are never blocked for usage/overage/unpaid.
+    if (isRevenueWrite) {
+      if (this.entitlements.isTerminallyClosed()) {
+        throw new ForbiddenException(this.messageFor('suspended'));
+      }
+      // C2b carve-out: POS blocks only once the grace orders are used up.
+      if (areas.includes('pos')) {
+        const quota = await this.entitlements.getQuotaState();
+        if (quota?.exhausted && quota.graceRemaining <= 0) {
+          throw new ForbiddenException(
+            'Your plan quota has ended and the POS grace orders are used up. Please clear the payment or contact the admin to continue selling.',
+          );
+        }
+      }
+      return true;
+    }
+
+    // Area check first: it applies in the grace state too, where the
+    // access-state check below would otherwise let the write through.
+    // R-4: orders / storefront_checkout can never be blocked areas.
+    if (areas.length > 0) {
+      const blocked = this.entitlements
+        .getBlockedAreas()
+        .filter((area) => !FORBIDDEN_BLOCKING_AREAS.has(area));
       const hit = areas.find((area) => blocked.includes(area));
       if (hit) {
         throw new ForbiddenException(this.areaMessage(hit));
@@ -73,9 +129,17 @@ export class TenantSubscriptionGuard implements CanActivate {
     }
 
     const state = this.entitlements.getAccessState();
-    if (state === 'full' || state === 'grace') return true;
-
-    if (READ_METHODS.has(method)) return true;
+    if (state === 'full' || state === 'grace') {
+      // C2b: quota end blocks the back office immediately, even while
+      // the subscription state is still `full`.
+      const quota = await this.entitlements.getQuotaState();
+      if (quota?.exhausted) {
+        throw new ForbiddenException(
+          'Your plan quota has ended. Please clear the payment or contact the admin to continue using the workspace.',
+        );
+      }
+      return true;
+    }
 
     throw new ForbiddenException(this.messageFor(state));
   }

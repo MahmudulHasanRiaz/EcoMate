@@ -162,15 +162,36 @@ export const FEATURES: Record<string, FeatureFlag> = {
   db_backup: { key: 'db_backup', enabled: true },
   custom_domain: { key: 'custom_domain', enabled: true },
 
-  // ── P: External Stores (5) ──
+  // ── P: External Stores (8) ──
   // Central commerce (Phase 9, multi-tenant first): connecting external
   // WooCommerce / Shopify / custom-bridge stores and syncing products,
   // orders and stock with them. Dependencies are the EXACT upstream
   // mapping (license-types.ts): everything funnels through admin_stores.
   // Note: FeatureGuard ignores dependencies today (ruling D11) — the
-  // Option-A add-on bundles all 5 keys, which mitigates that in
+  // per-provider add-on bundles (one per provider, each granting its
+  // provider store key + the four shared sync keys) mitigate that in
   // practice; do not rely on the guard to enforce these parents.
+  //
+  // Per-provider split (Boss D1/D10, 2026-11-30): WooCommerce, Shopify
+  // and custom-bridge stores are SEPARATE features, each independently
+  // grantable with its own store limit — the old single shared
+  // `external-stores` add-on / `external_stores` limit pool is gone.
+  // The four sync keys stay SHARED (provider-agnostic): the sync engine
+  // branches on capabilities, never on slug, so splitting them per
+  // provider would fork the gating for no gain. Per-provider gating of
+  // the shared keys happens at runtime instead — connect checks the
+  // provider's store key, and the sync queues check it per store
+  // (see STORE_PROVIDER_ENTITLEMENTS in store-providers.ts).
+  //
+  // D9 (grant constraint, recorded not code-enforced — there is no
+  // separate dependency-enforcement system): no plan or add-on may
+  // grant a sync key without that provider's store feature. In
+  // practice that means a sync key is only ever granted inside a
+  // per-provider bundle that also grants the provider's store key.
   admin_stores: { key: 'admin_stores', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
+  admin_woocommerce_stores: { key: 'admin_woocommerce_stores', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
+  admin_shopify_stores: { key: 'admin_shopify_stores', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
+  admin_custom_stores: { key: 'admin_custom_stores', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
   store_product_sync: { key: 'store_product_sync', enabled: true, dependencies: ['admin_stores'] },
   store_order_sync: { key: 'store_order_sync', enabled: true, dependencies: ['admin_stores'] },
   store_stock_sync: { key: 'store_stock_sync', enabled: true, dependencies: ['admin_stores'] },

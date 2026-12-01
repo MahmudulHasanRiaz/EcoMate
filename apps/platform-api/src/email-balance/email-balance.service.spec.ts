@@ -221,7 +221,7 @@ function buildPrisma(db: FakeDb): any {
             lowBalanceNotifiedAt: null,
             ...create,
           };
-          db.accounts.set(where.tenantId, row);
+          db.accounts.set(where.tenantId, row!);
         }
         return { ...row };
       },
@@ -373,8 +373,19 @@ function buildPrisma(db: FakeDb): any {
         if (take !== undefined) rows = rows.slice(0, take);
         return rows.map((row) => project(row, select));
       },
-      count: async ({ where }: any) =>
-        db.ledger.filter((row) => row.tenantId === where?.tenantId).length,
+      count: async ({ where }: any) => {
+        let rows = db.ledger.filter((row) => row.tenantId === where?.tenantId);
+        if (where?.kind !== undefined) {
+          rows = rows.filter((row) => row.kind === where.kind);
+        }
+        if (where?.createdAt?.gte !== undefined) {
+          rows = rows.filter((row) => row.createdAt >= where.createdAt.gte);
+        }
+        if (where?.createdAt?.lt !== undefined) {
+          rows = rows.filter((row) => row.createdAt < where.createdAt.lt);
+        }
+        return rows.length;
+      },
       create: async ({ data }: any) => {
         // The partial unique index (tenantId, reference) WHERE kind='SEND'.
         if (data.kind === 'SEND' && data.reference) {
@@ -1477,5 +1488,45 @@ describe('EmailBalanceService — reads + money visibility', () => {
     });
     ctx.addLot({ emailsTotal: 3, emailsRemaining: 3, expiresAt: null });
     expect(await ctx.service.spendableBalance(TENANT_ID)).toBe(3);
+  });
+});
+
+describe('EmailBalanceService — countSendsInWindow (U3 meter, D3)', () => {
+  const FROM = new Date('2026-11-01T00:00:00.000Z');
+  const TO = new Date('2026-12-01T00:00:00.000Z');
+
+  function seedLedger(db: any, rows: Array<Partial<LedgerRow>>) {
+    for (const over of rows) {
+      db.ledger.push({
+        id: `ledger-${++db.seq}`,
+        tenantId: TENANT_ID,
+        lotId: null,
+        kind: 'SEND',
+        delta: -1,
+        balanceAfter: 0,
+        reference: `ref-${db.seq}`,
+        note: null,
+        createdAt: new Date('2026-11-15T00:00:00.000Z'),
+        ...over,
+      });
+    }
+  }
+
+  it('counts SEND rows in [from, to) — the ledger IS the counter', async () => {
+    const { service, db } = buildService();
+    seedLedger(db, [
+      {},
+      {},
+      { kind: 'ADJUSTMENT', delta: 10 },
+      { createdAt: new Date('2026-10-31T23:59:59.000Z') },
+      { createdAt: new Date('2026-12-01T00:00:00.000Z') },
+      { tenantId: OTHER_TENANT_ID },
+    ]);
+    expect(await service.countSendsInWindow(TENANT_ID, FROM, TO)).toBe(2);
+  });
+
+  it('returns 0 when nothing was sent in the window', async () => {
+    const { service } = buildService();
+    expect(await service.countSendsInWindow(TENANT_ID, FROM, TO)).toBe(0);
   });
 });

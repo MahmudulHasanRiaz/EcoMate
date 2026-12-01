@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { recordSwuRender } from "./lib/swu-meter";
 import {
   aliasRedirectTarget,
   canonicalRedirectTarget,
@@ -391,11 +392,17 @@ export async function proxy(request: NextRequest) {
     response.headers.set("x-is-landing", "true");
     if (aliasNoindex) response.headers.set("X-Robots-Tag", "noindex");
 
+    // SWU (pricing 2A): one R per page render. The classifier inside
+    // recordSwuRender excludes /api + static paths; only resolved
+    // tenants count, and metering never breaks the response.
+    recordSwuRender(resolved?.tenantId ?? "", pathname);
+
     return response;
   }
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   if (aliasNoindex) response.headers.set("X-Robots-Tag", "noindex");
+  recordSwuRender(resolved?.tenantId ?? "", pathname);
   return response;
 }
 

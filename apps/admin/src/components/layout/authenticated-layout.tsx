@@ -12,6 +12,7 @@ import { PanelProvider } from '@/context/panel-provider'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { AppSidebar } from '@/components/layout/app-sidebar'
 import { ImpersonationBanner } from '@/components/layout/impersonation-banner'
+import { QuotaPauseBanner } from '@/features/settings/subscription/quota-pause-banner'
 import { AttendanceClock } from '@/features/hr-attendance/components/attendance-clock'
 import { PurgeAllCacheButton } from '@/features/cache-purge/components/purge-all-cache-button'
 import { SkipToMain } from '@/components/skip-to-main'
@@ -283,6 +284,9 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
               <div className="px-3 pt-2 empty:hidden">
                 <ImpersonationBanner />
               </div>
+              <div className="px-3 pt-2 empty:hidden">
+                <QuotaPauseBanner />
+              </div>
               {children ?? <Outlet />}
             </main>
           </LayoutProvider>
@@ -316,6 +320,9 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
           >
             <div className="px-3 pt-2 empty:hidden">
               <ImpersonationBanner />
+            </div>
+            <div className="px-3 pt-2 empty:hidden">
+              <QuotaPauseBanner />
             </div>
             {children ?? <Outlet />}
           </SidebarInset>

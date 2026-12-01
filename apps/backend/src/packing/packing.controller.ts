@@ -11,6 +11,7 @@ import { RequiresFeature } from '@ecomate/feature-flags';
 import { PackingService } from './packing.service';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { RevenueWrite } from '../tenancy/revenue-write.decorator';
 import {
   HoldOrderDto,
   MarkDoneDto,
@@ -49,6 +50,7 @@ export class PackingController {
   }
 
   @Roles('packing_assistant', 'admin', 'superadmin')
+  @RevenueWrite()
   @Post('queue/:id/scan')
   async scanOrder(
     @Param('id') id: string,
@@ -59,6 +61,7 @@ export class PackingController {
   }
 
   @Roles('packing_assistant', 'admin', 'superadmin')
+  @RevenueWrite()
   @Post('queue/:id/done')
   async markDone(
     @Param('id') id: string,
@@ -69,6 +72,7 @@ export class PackingController {
   }
 
   @Roles('packing_assistant', 'admin', 'superadmin')
+  @RevenueWrite()
   @Post('queue/:id/hold')
   async markHold(
     @Param('id') id: string,

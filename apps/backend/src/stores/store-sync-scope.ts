@@ -28,6 +28,9 @@ export interface StoreSyncScope {
 
 export type OrderSyncSkipReason = 'AUTO_SYNC_DISABLED' | 'ORDER_SYNC_SCOPE_DISABLED';
 
+/** Product-sync skip reasons (D8 webhook product trigger — same master switch, products scope). */
+export type ProductSyncSkipReason = 'AUTO_SYNC_DISABLED' | 'PRODUCT_SYNC_SCOPE_DISABLED';
+
 /**
  * Parse `settings.syncScope` tolerantly. Non-object settings, a missing
  * scope, or non-boolean values all yield "unset" for that key (which the
@@ -65,4 +68,25 @@ export function isOrderSyncAllowed(
   store: { autoSyncEnabled?: boolean | null; settings?: unknown } | null | undefined,
 ): boolean {
   return orderSyncSkipReason(store) === null;
+}
+
+/**
+ * Why product sync is off for this store, or `null` when it is allowed
+ * (D8: the product-webhook trigger consults this before enqueueing —
+ * same master switch as orders, but the `products` scope key).
+ */
+export function productSyncSkipReason(
+  store: { autoSyncEnabled?: boolean | null; settings?: unknown } | null | undefined,
+): ProductSyncSkipReason | null {
+  if (!store) return null;
+  if (store.autoSyncEnabled === false) return 'AUTO_SYNC_DISABLED';
+  if (readSyncScope(store.settings).products === false) return 'PRODUCT_SYNC_SCOPE_DISABLED';
+  return null;
+}
+
+/** True when webhook product sync is allowed for this store. */
+export function isProductSyncAllowed(
+  store: { autoSyncEnabled?: boolean | null; settings?: unknown } | null | undefined,
+): boolean {
+  return productSyncSkipReason(store) === null;
 }

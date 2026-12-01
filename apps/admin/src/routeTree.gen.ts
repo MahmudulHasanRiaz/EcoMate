@@ -63,6 +63,7 @@ import { Route as AuthenticatedMonHelpCenterIndexRouteImport } from './routes/_a
 import { Route as AuthenticatedMonNotificationsIndexRouteImport } from './routes/_authenticated/mon/notifications/index'
 import { Route as AuthenticatedMonPagesIndexRouteImport } from './routes/_authenticated/mon/pages/index'
 import { Route as AuthenticatedMonSecurityIndexRouteImport } from './routes/_authenticated/mon/security/index'
+import { Route as AuthenticatedMonSubscriptionIndexRouteImport } from './routes/_authenticated/mon/subscription/index'
 import { Route as AuthenticatedMonUsersIndexRouteImport } from './routes/_authenticated/mon/users/index'
 import { Route as AuthenticatedMonUsersIdRouteImport } from './routes/_authenticated/mon/users/$id'
 import { Route as AuthenticatedMonUsersCreateRouteImport } from './routes/_authenticated/mon/users/create'
@@ -500,6 +501,12 @@ const AuthenticatedMonSecurityIndexRoute =
   AuthenticatedMonSecurityIndexRouteImport.update({
     id: '/mon/security/',
     path: '/mon/security/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedMonSubscriptionIndexRoute =
+  AuthenticatedMonSubscriptionIndexRouteImport.update({
+    id: '/mon/subscription/',
+    path: '/mon/subscription/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedMonUsersIndexRoute =
@@ -1414,6 +1421,7 @@ export interface FileRoutesByFullPath {
   '/mon/notifications/': typeof AuthenticatedMonNotificationsIndexRoute
   '/mon/pages/': typeof AuthenticatedMonPagesIndexRoute
   '/mon/security/': typeof AuthenticatedMonSecurityIndexRoute
+  '/mon/subscription/': typeof AuthenticatedMonSubscriptionIndexRoute
   '/mon/users/': typeof AuthenticatedMonUsersIndexRoute
   '/op/accounting/': typeof AuthenticatedOpAccountingIndexRoute
   '/op/apps/': typeof AuthenticatedOpAppsIndexRoute
@@ -1606,6 +1614,7 @@ export interface FileRoutesByTo {
   '/mon/notifications': typeof AuthenticatedMonNotificationsIndexRoute
   '/mon/pages': typeof AuthenticatedMonPagesIndexRoute
   '/mon/security': typeof AuthenticatedMonSecurityIndexRoute
+  '/mon/subscription': typeof AuthenticatedMonSubscriptionIndexRoute
   '/mon/users': typeof AuthenticatedMonUsersIndexRoute
   '/op/accounting': typeof AuthenticatedOpAccountingIndexRoute
   '/op/apps': typeof AuthenticatedOpAppsIndexRoute
@@ -1799,6 +1808,7 @@ export interface FileRoutesById {
   '/_authenticated/mon/notifications/': typeof AuthenticatedMonNotificationsIndexRoute
   '/_authenticated/mon/pages/': typeof AuthenticatedMonPagesIndexRoute
   '/_authenticated/mon/security/': typeof AuthenticatedMonSecurityIndexRoute
+  '/_authenticated/mon/subscription/': typeof AuthenticatedMonSubscriptionIndexRoute
   '/_authenticated/mon/users/': typeof AuthenticatedMonUsersIndexRoute
   '/_authenticated/op/accounting/': typeof AuthenticatedOpAccountingIndexRoute
   '/_authenticated/op/apps/': typeof AuthenticatedOpAppsIndexRoute
@@ -1993,6 +2003,7 @@ export interface FileRouteTypes {
     | '/mon/notifications/'
     | '/mon/pages/'
     | '/mon/security/'
+    | '/mon/subscription/'
     | '/mon/users/'
     | '/op/accounting/'
     | '/op/apps/'
@@ -2185,6 +2196,7 @@ export interface FileRouteTypes {
     | '/mon/notifications'
     | '/mon/pages'
     | '/mon/security'
+    | '/mon/subscription'
     | '/mon/users'
     | '/op/accounting'
     | '/op/apps'
@@ -2377,6 +2389,7 @@ export interface FileRouteTypes {
     | '/_authenticated/mon/notifications/'
     | '/_authenticated/mon/pages/'
     | '/_authenticated/mon/security/'
+    | '/_authenticated/mon/subscription/'
     | '/_authenticated/mon/users/'
     | '/_authenticated/op/accounting/'
     | '/_authenticated/op/apps/'
@@ -2872,6 +2885,13 @@ declare module '@tanstack/react-router' {
       path: '/mon/security'
       fullPath: '/mon/security/'
       preLoaderRoute: typeof AuthenticatedMonSecurityIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/mon/subscription/': {
+      id: '/_authenticated/mon/subscription/'
+      path: '/mon/subscription'
+      fullPath: '/mon/subscription/'
+      preLoaderRoute: typeof AuthenticatedMonSubscriptionIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/mon/users/': {
@@ -4069,6 +4089,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedMonNotificationsIndexRoute: typeof AuthenticatedMonNotificationsIndexRoute
   AuthenticatedMonPagesIndexRoute: typeof AuthenticatedMonPagesIndexRoute
   AuthenticatedMonSecurityIndexRoute: typeof AuthenticatedMonSecurityIndexRoute
+  AuthenticatedMonSubscriptionIndexRoute: typeof AuthenticatedMonSubscriptionIndexRoute
   AuthenticatedMonUsersIndexRoute: typeof AuthenticatedMonUsersIndexRoute
   AuthenticatedOpAccountingIndexRoute: typeof AuthenticatedOpAccountingIndexRoute
   AuthenticatedOpAppsIndexRoute: typeof AuthenticatedOpAppsIndexRoute
@@ -4248,6 +4269,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedMonNotificationsIndexRoute,
   AuthenticatedMonPagesIndexRoute: AuthenticatedMonPagesIndexRoute,
   AuthenticatedMonSecurityIndexRoute: AuthenticatedMonSecurityIndexRoute,
+  AuthenticatedMonSubscriptionIndexRoute:
+    AuthenticatedMonSubscriptionIndexRoute,
   AuthenticatedMonUsersIndexRoute: AuthenticatedMonUsersIndexRoute,
   AuthenticatedOpAccountingIndexRoute: AuthenticatedOpAccountingIndexRoute,
   AuthenticatedOpAppsIndexRoute: AuthenticatedOpAppsIndexRoute,

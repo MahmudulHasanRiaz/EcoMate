@@ -1,13 +1,41 @@
 import { Module } from '@nestjs/common';
+import { BullModule } from '@nestjs/bullmq';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { TenancyModule } from '../tenancy/tenancy.module';
 import { EntitlementsController } from './entitlements.controller';
 import { InternalUsageController } from './internal-usage.controller';
 import { TenantLimitsService } from './tenant-limits.service';
+import { StorageGaugeProcessor } from './storage-gauge/storage-gauge.processor';
+import { StorageGaugeScheduler } from './storage-gauge/storage-gauge.scheduler';
+import {
+  STORAGE_GAUGE_QUEUE,
+  StorageGaugeService,
+} from './storage-gauge/storage-gauge.service';
+import { StorefrontMeterController } from './storefront-meter/storefront-meter.controller';
+import { StorefrontMeterInterceptor } from './storefront-meter/storefront-meter.interceptor';
+import { StorefrontMeterService } from './storefront-meter/storefront-meter.service';
 
 @Module({
-  imports: [TenancyModule],
-  controllers: [EntitlementsController, InternalUsageController],
-  providers: [TenantLimitsService],
-  exports: [TenantLimitsService],
+  imports: [
+    TenancyModule,
+    BullModule.registerQueue({ name: STORAGE_GAUGE_QUEUE }),
+  ],
+  controllers: [
+    EntitlementsController,
+    InternalUsageController,
+    StorefrontMeterController,
+  ],
+  providers: [
+    TenantLimitsService,
+    StorefrontMeterService,
+    StorageGaugeService,
+    StorageGaugeScheduler,
+    StorageGaugeProcessor,
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: StorefrontMeterInterceptor,
+    },
+  ],
+  exports: [TenantLimitsService, StorefrontMeterService, StorageGaugeService],
 })
 export class EntitlementsModule {}

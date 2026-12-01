@@ -11,6 +11,18 @@ import { TenantsService } from '../tenants/tenants.service';
 
 export type PlanChangeRequestStatus = 'PENDING' | 'APPLIED' | 'REJECTED';
 
+/** Payment state for a plan-change request (C3). The operator
+ * approves the PAYMENT, not the plan change: with a verified payment
+ * (automatic gateway — FUTURE, not built) the change applies
+ * instantly on submit; with the current manual/proof payment the
+ * tenant submits and waits for operator payment approval, and the
+ * change applies immediately upon that approval. */
+export type PlanChangePaymentStatus =
+  | 'NOT_REQUIRED'
+  | 'PENDING_APPROVAL'
+  | 'APPROVED'
+  | 'VERIFIED';
+
 /**
  * A plan-change request as the tenant backend (and its admin UI) sees
  * it — the contract in the Subscription hub task. Dates serialize to
@@ -25,6 +37,11 @@ export interface PlanChangeRequestView {
   status: PlanChangeRequestStatus;
   note: string | null;
   rejectionReason: string | null;
+  /** C3 payment state + the proof the payment was made with (null
+   * when no proof was attached — the tenant then submits one and the
+   * operator approves it). */
+  paymentStatus: PlanChangePaymentStatus;
+  paymentProofId: string | null;
   /** Add-on ids the tenant chose to KEEP (trial conversion review).
    * null = no add-on choice was made; [] = keep none. Stored as a
    * non-nullable list + the addOnChoiceMade flag (Prisma has no
@@ -68,6 +85,15 @@ export interface CreatePlanChangeRequestInput {
   /** Add-on ids the tenant chose to KEEP in the conversion review.
    * Undefined = no add-on choice (plain plan change). */
   addOnIds?: string[];
+  /**
+   * C3 payment. Only relevant when the target costs more than the
+   * current plan (amount due > 0). 'manual' = proof-based payment
+   * (current): the tenant attaches a payment proof (proofId) or
+   * submits one later; the change waits for operator payment
+   * approval. 'verified' = automatic gateway verification — FUTURE,
+   * not built: rejected with a clear error until a gateway lands.
+   */
+  payment?: { method: 'manual' | 'verified'; proofId?: string };
 }
 
 /** Trial conversion review (trial-end design 2026-11-22): what the
@@ -104,6 +130,8 @@ type RequestRow = {
   status: PlanChangeRequestStatus;
   note: string | null;
   rejectionReason: string | null;
+  paymentStatus: PlanChangePaymentStatus;
+  paymentProofId: string | null;
   // Non-nullable list + explicit flag (Prisma has no nullable list):
   // addOnChoiceMade=false means no choice was made, and the list is
   // then an empty list with no meaning. NEVER read the list's
@@ -174,7 +202,11 @@ export class PlanChangeRequestsService {
   ): Promise<PlanChangeRequestView> {
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
-      select: { id: true, planVersionId: true },
+      select: {
+        id: true,
+        planVersionId: true,
+        planVersion: { select: { price: true } },
+      },
     });
     if (!tenant) throw new NotFoundException('Tenant not found');
 
@@ -200,7 +232,7 @@ export class PlanChangeRequestsService {
     const version = await this.prisma.planVersion.findFirst({
       where: { planId: plan.id, archivedAt: null },
       orderBy: { version: 'desc' },
-      select: { id: true },
+      select: { id: true, price: true },
     });
     if (!version) {
       throw new BadRequestException('This plan has no active version');
@@ -208,6 +240,40 @@ export class PlanChangeRequestsService {
 
     if (tenant.planVersionId && tenant.planVersionId === version.id) {
       throw new BadRequestException('This tenant is already on this plan');
+    }
+
+    // C3 payment split: the amount due is the price step-up (target
+    // minus current; a downgrade or equal price needs no payment).
+    // A verified (automatic-gateway) payment is FUTURE — rejected
+    // here, never silently treated as paid.
+    const amountDue =
+      Math.round(
+        (Number(version.price) - Number(tenant.planVersion?.price ?? 0)) * 100,
+      ) / 100;
+    let paymentStatus: PlanChangePaymentStatus = 'NOT_REQUIRED';
+    let paymentProofId: string | null = null;
+    if (amountDue > 0) {
+      if (input.payment?.method === 'verified') {
+        throw new BadRequestException(
+          'Automatic payment verification is not available yet — submit a manual payment proof instead',
+        );
+      }
+      paymentStatus = 'PENDING_APPROVAL';
+      if (input.payment?.proofId) {
+        const proof = await this.prisma.paymentProof.findUnique({
+          where: { id: input.payment.proofId },
+          select: { id: true, tenantId: true, status: true },
+        });
+        if (!proof || proof.tenantId !== tenantId) {
+          throw new BadRequestException(
+            'Payment proof not found for this tenant',
+          );
+        }
+        paymentProofId = proof.id;
+        // A proof the operator already approved IS the payment
+        // approval — the request can be applied without waiting.
+        if (proof.status === 'APPROVED') paymentStatus = 'APPROVED';
+      }
     }
 
     const pending = await this.prisma.planChangeRequest.findFirst({
@@ -252,6 +318,8 @@ export class PlanChangeRequestsService {
         targetPlanId: plan.id,
         targetPlanVersionId: version.id,
         note: input.note ?? null,
+        paymentStatus,
+        paymentProofId,
         // Prisma has no nullable list: the no-choice state is carried
         // by addOnChoiceMade, not by omitting the field. A choice
         // (possibly "keep none") stores the list + true; no choice
@@ -418,6 +486,14 @@ export class PlanChangeRequestsService {
         'This plan change request has already been decided',
       );
     }
+    // C3: an unverified (manual/proof) payment must be approved by an
+    // operator first — apply() never moves a tenant to a pricier plan
+    // on an unapproved payment.
+    if (existing.paymentStatus === 'PENDING_APPROVAL') {
+      throw new ConflictException(
+        'Payment not yet approved — the operator must approve the payment first',
+      );
+    }
 
     // Claim the row: only the first claimant stamps decidedAt, so a
     // concurrent apply/reject finds decidedAt set and loses with a 409.
@@ -490,6 +566,115 @@ export class PlanChangeRequestsService {
     return this.toConsoleView(decided as RequestRow, addOnsById);
   }
 
+  /**
+   * C3 operator payment approval: verify the payment for a PENDING
+   * request, then apply the plan change IMMEDIATELY — the operator
+   * approves the PAYMENT, not the plan change. Verification is either
+   * an APPROVED payment proof (by the stored proof id) or a PAID
+   * invoice covering the amount due. Without either, the approval is
+   * refused — the operator cannot wave a payment through on trust.
+   */
+  async approvePayment(
+    id: string,
+    actorId?: string,
+  ): Promise<ConsolePlanChangeRequestView> {
+    const existing = await this.prisma.planChangeRequest.findUnique({
+      where: { id },
+    });
+    if (!existing) {
+      throw new NotFoundException('Plan change request not found');
+    }
+    if (existing.status !== 'PENDING') {
+      throw new ConflictException(
+        'This plan change request has already been decided',
+      );
+    }
+    if (existing.paymentStatus === 'NOT_REQUIRED') {
+      throw new BadRequestException(
+        'No payment is required for this plan change',
+      );
+    }
+    if (
+      existing.paymentStatus === 'APPROVED' ||
+      existing.paymentStatus === 'VERIFIED'
+    ) {
+      throw new ConflictException('This payment has already been approved');
+    }
+
+    const amountDue = await this.amountDueFor(
+      existing.tenantId,
+      existing.targetPlanVersionId,
+    );
+    let verified = false;
+    if (existing.paymentProofId) {
+      const proof = await this.prisma.paymentProof.findUnique({
+        where: { id: existing.paymentProofId },
+        select: { status: true, amount: true },
+      });
+      verified =
+        !!proof &&
+        proof.status === 'APPROVED' &&
+        Number(proof.amount) >= amountDue;
+    }
+    if (!verified && amountDue > 0) {
+      const paid = await this.prisma.invoice.findFirst({
+        where: {
+          tenantId: existing.tenantId,
+          status: 'PAID',
+          total: { gte: amountDue },
+        },
+        select: { id: true },
+      });
+      verified = !!paid;
+    }
+    if (!verified) {
+      throw new ConflictException(
+        'No approved payment found for this plan change — approve the payment proof or wait for the invoice to be paid',
+      );
+    }
+
+    await this.prisma.planChangeRequest.update({
+      where: { id },
+      data: { paymentStatus: 'APPROVED' },
+    });
+    await this.audit.record({
+      actorId,
+      tenantId: existing.tenantId,
+      action: 'plan-change-request.payment-approved',
+      entity: 'PlanChangeRequest',
+      entityId: id,
+      before: { paymentStatus: 'PENDING_APPROVAL' },
+      after: { paymentStatus: 'APPROVED', amountDue },
+    });
+    // The change applies immediately upon payment approval.
+    return this.apply(id, { effectiveAt: 'immediate' }, actorId);
+  }
+
+  /** Price step-up for a change: target version price minus the
+   * tenant's CURRENT version price (never below 0). */
+  private async amountDueFor(
+    tenantId: string,
+    targetPlanVersionId: string,
+  ): Promise<number> {
+    const [tenant, target] = await Promise.all([
+      this.prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: { planVersion: { select: { price: true } } },
+      }),
+      this.prisma.planVersion.findUnique({
+        where: { id: targetPlanVersionId },
+        select: { price: true },
+      }),
+    ]);
+    if (!target) throw new NotFoundException('Target plan version not found');
+    return Math.max(
+      0,
+      Math.round(
+        (Number(target.price) - Number(tenant?.planVersion?.price ?? 0)) * 100,
+      ) / 100,
+    );
+  }
+
   async reject(
     id: string,
     dto: { reason: string },
@@ -559,6 +744,8 @@ export class PlanChangeRequestsService {
       status: row.status,
       note: row.note,
       rejectionReason: row.rejectionReason,
+      paymentStatus: row.paymentStatus,
+      paymentProofId: row.paymentProofId,
       // The API contract keeps null = no choice: the flag decides,
       // never the list's emptiness (an empty list WITH the flag set
       // is the tenant's explicit "keep none").

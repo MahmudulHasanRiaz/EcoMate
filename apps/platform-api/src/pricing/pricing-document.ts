@@ -24,12 +24,45 @@ export type BillingCycle = (typeof BILLING_CYCLES)[number];
  * period-window counter — the other keys are point-in-time counts, not
  * period usage. Future meter keys (Unified Inbox conversations_per_month,
  * messages_per_month) are added here once their counters exist (§3.3).
+ *
+ * `sync_operations` (D4 / D19, Boss 2026-12-01) is DEFINED but NOT YET
+ * PRICED: the backend counts it (one distinct object synced per run —
+ * see TenantLimitsService) and /internal/usage reports it, but no rate,
+ * allowance or billing input exists for it. validatePricingDocument
+ * below rejects any metering config that names it, and the billing path
+ * never supplies its usage — so the engine fails closed if one is ever
+ * configured. The rate card (phase 2) is what prices it; until then the
+ * registry entry exists only so the key is known, never mistyped.
+ *
+ * The phase-2 meters (2A) join the same defined-but-not-priced set:
+ * `swu` (storefront workload units, backend StorefrontMeterService),
+ * `tracked_events` (TrackingDispatch rows with attemptCount >= 1),
+ * `emails_sent` (platform EmailBalanceLedger SEND rows, D3 — the ledger
+ * IS the counter), `storage_gb_months` (average of daily storage
+ * gauges, GB-month). All four are counted and reported; none has a rate
+ * until the first measured rate card + Boss approval (G5).
  */
-export const METER_KEYS = ['orders_per_month'] as const;
+export const METER_KEYS = [
+  'orders_per_month',
+  'sync_operations',
+  'swu',
+  'tracked_events',
+  'emails_sent',
+  'storage_gb_months',
+] as const;
 export type MeterKey = (typeof METER_KEYS)[number];
 
+/** Meters known to the registry but with no rate yet — rejected as metering. */
+export const DEFINED_NOT_PRICED_METERS = [
+  'sync_operations',
+  'swu',
+  'tracked_events',
+  'emails_sent',
+  'storage_gb_months',
+] as const;
+
 export function isMeterKey(value: unknown): value is MeterKey {
-  return value === 'orders_per_month';
+  return (METER_KEYS as readonly string[]).includes(String(value));
 }
 
 /** Per-client override keys (closed set, design §5). */
@@ -87,6 +120,30 @@ export interface MeteringConfig {
 export interface BlockingConfig {
   mode: BlockingMode;
   blockedAreas: BlockingArea[];
+  /**
+   * C2b POS grace: max extra POS orders after prepaid quota end before
+   * POS also blocks. Absent = the platform default (see SettingsService
+   * posGraceOrders). The storefront never blocks (C2c).
+   */
+  posGraceOrders?: number;
+}
+
+/**
+ * A priced limit (R-5): a plan limit whose overage is BILLED per unit
+ * held above the included amount, instead of blocking. The canonical
+ * example is extra staff seats: a plan includes 5 seats and charges
+ * ৳120/month per seat held above 5. The fee is computed on the MAXIMUM
+ * held in the period (billing computes max-held; 2C) — holding 6 seats
+ * for one day still bills the 6th seat for the period.
+ *
+ * `limitKey` must be a LIMIT_KEY (staff_users today; other limits join
+ * when their max-held counting exists). `included` is the count covered
+ * by the base fee; `unitPrice` is BDT per excess unit per period.
+ */
+export interface PricedLimitConfig {
+  limitKey: string;
+  included: number;
+  unitPrice: number;
 }
 
 export interface PricingDocument {
@@ -100,6 +157,8 @@ export interface PricingDocument {
   /** Per-metric over-limit behaviour; absent = 'block' (current behaviour). */
   overLimit?: Record<string, 'block' | 'charge'>;
   blocking?: BlockingConfig;
+  /** Priced limits (R-5): billed per excess unit held, never blocking. */
+  pricedLimits?: PricedLimitConfig[];
 }
 
 /** The empty document: a legacy version before the backfill ran. */
@@ -114,6 +173,7 @@ const TOP_LEVEL_KEYS = new Set([
   'oneTimeFees',
   'overLimit',
   'blocking',
+  'pricedLimits',
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -212,6 +272,18 @@ export function validatePricingDocument(value: unknown): string[] {
         errors.push(
           `pricing.metering.metric must be one of ${METER_KEYS.join(', ')}`,
         );
+      } else if (
+        (DEFINED_NOT_PRICED_METERS as readonly string[]).includes(
+          value.metering.metric,
+        )
+      ) {
+        // Defined-but-not-yet-priced (D4 for sync_operations, 2A for the
+        // four new meters). The key is known to the registry so it is
+        // never mistyped, but no rate may be set until the phase-2 rate
+        // card lands (G5 — HOLD THE PRICES).
+        errors.push(
+          `pricing.metering.metric "${value.metering.metric}" is defined but not yet priced — no rate may be set until the rate card lands`,
+        );
       }
       if (
         value.metering.included !== undefined &&
@@ -293,7 +365,7 @@ export function validatePricingDocument(value: unknown): string[] {
       errors.push('pricing.blocking must be an object');
     } else {
       for (const key of definedKeys(value.blocking)) {
-        if (key !== 'mode' && key !== 'blockedAreas') {
+        if (key !== 'mode' && key !== 'blockedAreas' && key !== 'posGraceOrders') {
           errors.push(`pricing.blocking: unknown key "${key}"`);
         }
       }
@@ -314,10 +386,70 @@ export function validatePricingDocument(value: unknown): string[] {
               errors.push(
                 `pricing.blocking.blockedAreas: unknown area "${String(area)}"`,
               );
+            } else if (
+              // R-4 (record §1.4): orders / storefront_checkout can
+              // never be selected as blocked areas — the console
+              // enforces this in the UI and the server enforces it
+              // here, at write time, so no stored config can ever
+              // block order intake or storefront serving.
+              area === 'orders' ||
+              area === 'storefront_checkout'
+            ) {
+              errors.push(
+                `pricing.blocking.blockedAreas: "${String(area)}" can never be a blocked area (R-4 — order intake and storefront serving are never blocked)`,
+              );
             }
           }
         }
       }
+      if (
+        value.blocking.posGraceOrders !== undefined &&
+        (!Number.isInteger(value.blocking.posGraceOrders) ||
+          (value.blocking.posGraceOrders as number) < 0 ||
+          (value.blocking.posGraceOrders as number) > 10000)
+      ) {
+        errors.push(
+          'pricing.blocking.posGraceOrders must be an integer between 0 and 10000',
+        );
+      }
+    }
+  }
+
+  if (value.pricedLimits !== undefined) {
+    if (!Array.isArray(value.pricedLimits)) {
+      errors.push('pricing.pricedLimits must be an array');
+    } else {
+      const seen = new Set<string>();
+      value.pricedLimits.forEach((entry, index) => {
+        const at = `pricing.pricedLimits[${index}]`;
+        if (!isPlainObject(entry)) {
+          errors.push(`${at} must be an object`);
+          return;
+        }
+        for (const key of definedKeys(entry)) {
+          if (!['limitKey', 'included', 'unitPrice'].includes(key)) {
+            errors.push(`${at}: unknown key "${key}"`);
+          }
+        }
+        if (typeof entry.limitKey !== 'string' || !isLimitKey(entry.limitKey)) {
+          errors.push(
+            `${at}.limitKey must be one of ${LIMIT_KEYS.join(', ')}`,
+          );
+        } else if (seen.has(entry.limitKey)) {
+          errors.push(`${at}.limitKey "${entry.limitKey}" is duplicated`);
+        } else {
+          seen.add(entry.limitKey);
+        }
+        if (
+          entry.included !== undefined &&
+          (!Number.isInteger(entry.included) || (entry.included as number) < 0)
+        ) {
+          errors.push(`${at}.included must be a non-negative integer`);
+        }
+        if (!isNonNegativeNumber(entry.unitPrice)) {
+          errors.push(`${at}.unitPrice must be a non-negative number`);
+        }
+      });
     }
   }
 
@@ -487,10 +619,37 @@ export function parsePricingDocument(value: unknown): PricingDocument {
     const blocking = value.blocking;
     doc.blocking = {
       mode: isBlockingMode(blocking.mode) ? blocking.mode : 'grace_then_block',
+      // R-4: forbidden areas are dropped even at read time, so a doc
+      // stored before the guard can never surface orders /
+      // storefront_checkout as blocked anywhere downstream.
       blockedAreas: Array.isArray(blocking.blockedAreas)
-        ? blocking.blockedAreas.filter(isBlockingArea)
+        ? blocking.blockedAreas.filter(
+            (area) =>
+              isBlockingArea(area) &&
+              area !== 'orders' &&
+              area !== 'storefront_checkout',
+          )
         : [],
     };
+    if (
+      typeof blocking.posGraceOrders === 'number' &&
+      Number.isInteger(blocking.posGraceOrders) &&
+      blocking.posGraceOrders >= 0
+    ) {
+      doc.blocking.posGraceOrders = blocking.posGraceOrders;
+    }
+  }
+  if (Array.isArray(value.pricedLimits)) {
+    const pricedLimits = value.pricedLimits.filter(
+      (entry): entry is PricedLimitConfig =>
+        isPlainObject(entry) &&
+        typeof entry.limitKey === 'string' &&
+        isLimitKey(entry.limitKey) &&
+        Number.isInteger(entry.included) &&
+        (entry.included as number) >= 0 &&
+        isNonNegativeNumber(entry.unitPrice),
+    );
+    if (pricedLimits.length > 0) doc.pricedLimits = pricedLimits;
   }
   return doc;
 }
@@ -587,5 +746,6 @@ export function buildPricingDocument(
     doc.overLimit = input.overLimit;
   }
   if (input?.blocking) doc.blocking = input.blocking;
+  if (input?.pricedLimits?.length) doc.pricedLimits = input.pricedLimits;
   return doc;
 }

@@ -39,7 +39,10 @@ describe('Tenant entitlements — two-tenant isolation', () => {
 
   beforeEach(() => {
     registry = new TenantRegistryService();
-    service = new TenantEntitlementsService(registry);
+    service = new TenantEntitlementsService(
+      registry,
+      { order: { count: jest.fn().mockResolvedValue(0) } } as any,
+    );
     registry.replace([record(alpha), record(beta)]);
   });
 

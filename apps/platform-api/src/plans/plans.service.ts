@@ -31,6 +31,27 @@ import {
   normalizeVersionPrice,
 } from './plan-price';
 
+/** 30 days' rate-change notice (E2), in milliseconds. */
+export const RATE_CHANGE_NOTICE_DAYS = 30;
+const DAY_MS = 86_400_000;
+/** Bangladesh is fixed UTC+06:00 (no DST) — Dhaka wall-clock math. */
+const DHAKA_OFFSET_MS = 6 * 3_600_000;
+
+/**
+ * True when a timestamp is exactly 00:00 on the 1st of a month in
+ * Dhaka (the E2 month boundary: rate changes take effect at a month
+ * boundary, never mid-month).
+ */
+export function isDhakaMonthBoundary(at: Date): boolean {
+  const dhaka = new Date(at.getTime() + DHAKA_OFFSET_MS);
+  return (
+    dhaka.getUTCDate() === 1 &&
+    dhaka.getUTCHours() === 0 &&
+    dhaka.getUTCMinutes() === 0 &&
+    dhaka.getUTCSeconds() === 0
+  );
+}
+
 @Injectable()
 export class PlansService {
   private readonly logger = new Logger(PlansService.name);
@@ -51,6 +72,102 @@ export class PlansService {
         trialDays: DEFAULT_TRIAL_DAYS,
         graceDays: DEFAULT_GRACE_DAYS,
       };
+    }
+  }
+
+  /**
+   * Rate-change notice (E2): when a new version changes the base fee
+   * or the metering rate vs the latest version, the operator must set
+   * an effective date at least 30 days out AND on a Dhaka month
+   * boundary. Already-paid quota keeps the old rate because versions
+   * are append-only — a new version never rewrites an existing one,
+   * and no retroactive recalculation exists anywhere in the codebase.
+   * Unchanged rates need no notice (effectiveFrom defaults to now).
+   */
+  private assertRateChangeNotice(
+    latest: { price: unknown; pricing: unknown } | null,
+    resolved: { price: number; pricing: PricingDocument },
+    effectiveFrom?: string | null,
+  ): Date | undefined {
+    if (!latest) return undefined;
+    const oldDoc = parsePricingDocument(latest.pricing);
+    const oldRate = oldDoc.metering?.ratePerUnit ?? null;
+    const newRate = resolved.pricing.metering?.ratePerUnit ?? null;
+    // A missing old price (legacy/partial mock rows) is "unknown", not
+    // a change — only a known difference triggers the notice.
+    const oldPrice = Number(latest.price);
+    const priceChanged =
+      Number.isFinite(oldPrice) && oldPrice !== resolved.price;
+    const changed = priceChanged || oldRate !== newRate;
+    if (!changed) return undefined;
+    if (!effectiveFrom) {
+      throw new BadRequestException(
+        'This version changes the price or rate — set an effective date at least 30 days out, on a month boundary (E2 rate-change notice)',
+      );
+    }
+    const effective = new Date(effectiveFrom);
+    if (Number.isNaN(effective.getTime())) {
+      throw new BadRequestException('effectiveFrom must be a valid date');
+    }
+    if (effective.getTime() < Date.now() + RATE_CHANGE_NOTICE_DAYS * DAY_MS) {
+      throw new BadRequestException(
+        `Rate changes need ${RATE_CHANGE_NOTICE_DAYS} days' notice (E2) — the effective date is too soon`,
+      );
+    }
+    if (!isDhakaMonthBoundary(effective)) {
+      throw new BadRequestException(
+        'Rate changes take effect at a month boundary (E2) — the effective date must be 00:00 on the 1st of a month (Asia/Dhaka)',
+      );
+    }
+    return effective;
+  }
+
+  /**
+   * PAYG safe rates (G9): PAYG pricing is 100% SAFE (fully
+   * cost-covering + margin), set HIGHER than every other plan's
+   * per-order rate. If PAYG ever becomes loss-making, UNIT RATES rise
+   * — never a platform fee. Enforced on both sides so the invariant
+   * can never be broken by a later version of any plan.
+   */
+  private async assertPaygSafeRate(
+    planSlug: string,
+    ratePerUnit: number | null,
+  ): Promise<void> {
+    if (ratePerUnit === null || ratePerUnit === undefined) return;
+    const plans = await this.prisma.plan.findMany({
+      where: { isActive: true },
+      select: {
+        slug: true,
+        versions: {
+          orderBy: { version: 'desc' },
+          take: 1,
+          select: { pricing: true },
+        },
+      },
+    });
+    const rates = plans.map((p) => ({
+      slug: p.slug,
+      rate:
+        parsePricingDocument(p.versions[0]?.pricing).metering?.ratePerUnit ??
+        null,
+    }));
+    if (planSlug === 'payg') {
+      const others = rates
+        .filter((r) => r.slug !== 'payg' && r.rate !== null)
+        .map((r) => r.rate as number);
+      const maxOther = others.length > 0 ? Math.max(...others) : 0;
+      if (ratePerUnit <= maxOther) {
+        throw new BadRequestException(
+          `PAYG per-order rate ৳${ratePerUnit} must be higher than every other plan's rate (highest ৳${maxOther}) — PAYG is 100% safe pricing (G9)`,
+        );
+      }
+      return;
+    }
+    const payg = rates.find((r) => r.slug === 'payg');
+    if (payg && payg.rate !== null && ratePerUnit >= payg.rate) {
+      throw new BadRequestException(
+        `Per-order rate ৳${ratePerUnit} must stay below the PAYG rate ৳${payg.rate} — PAYG is priced higher than every plan (G9)`,
+      );
     }
   }
 
@@ -221,6 +338,11 @@ export class PlansService {
       dtoInterval: dto.interval,
       dtoIntervalDays: dto.intervalDays,
     });
+    // G9: a new plan's per-order rate must respect the PAYG invariant.
+    await this.assertPaygSafeRate(
+      dto.slug,
+      resolved.pricing.metering?.ratePerUnit ?? null,
+    );
     const plan = await this.prisma.plan.create({
       data: {
         slug: dto.slug,
@@ -242,6 +364,9 @@ export class PlansService {
             features: dto.features ?? [],
             limits: (dto.limits ?? {}) as any,
             graceDays: dto.graceDays ?? defaults.graceDays,
+            ...(dto.effectiveFrom
+              ? { effectiveFrom: new Date(dto.effectiveFrom) }
+              : {}),
           },
         },
       },
@@ -292,6 +417,17 @@ export class PlansService {
           }
         : null,
     });
+    // E2: a price/rate change needs 30 days' notice + a month
+    // boundary; G9: the per-order rate must respect the PAYG invariant.
+    const effectiveFrom = this.assertRateChangeNotice(
+      latest,
+      resolved,
+      dto.effectiveFrom,
+    );
+    await this.assertPaygSafeRate(
+      plan.slug,
+      resolved.pricing.metering?.ratePerUnit ?? null,
+    );
 
     const created = await this.prisma.planVersion.create({
       data: {
@@ -306,6 +442,7 @@ export class PlansService {
         features: dto.features ?? latest?.features ?? [],
         limits: (dto.limits ?? (latest?.limits as any) ?? {}) as any,
         graceDays: dto.graceDays ?? latest?.graceDays ?? defaults.graceDays,
+        ...(effectiveFrom ? { effectiveFrom } : {}),
       },
     });
 
@@ -314,7 +451,13 @@ export class PlansService {
       action: 'plan.version.create',
       entity: 'PlanVersion',
       entityId: created.id,
-      after: { planId, version },
+      after: {
+        planId,
+        version,
+        ...(effectiveFrom
+          ? { effectiveFrom: effectiveFrom.toISOString() }
+          : {}),
+      },
     });
 
     return normalizeVersionPrice(created);

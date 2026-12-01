@@ -4,14 +4,14 @@ import { PlatformMailService } from './platform-mail.service';
 
 const mockSendMail = jest.fn().mockResolvedValue({});
 const mockClose = jest.fn();
-const mockCreateTransport = jest.fn(() => ({
+const mockCreateTransport = jest.fn((..._args: any[]) => ({
   sendMail: mockSendMail,
   close: mockClose,
 }));
 
 jest.mock('nodemailer', () => ({
   __esModule: true,
-  default: { createTransport: (...args: unknown[]) => mockCreateTransport(...args) },
+  default: { createTransport: (...args: any[]) => mockCreateTransport(...args) },
 }));
 
 const SMTP_CONFIG = {
@@ -276,6 +276,24 @@ describe('PlatformMailService', () => {
       );
       expect(mockSendMail.mock.calls[0][0].text).toContain(
         'Wrong transaction id',
+      );
+    });
+
+    it('sends the 30-day renewal reminder (E2/E3)', async () => {
+      const { service } = makeService();
+      await service.sendRenewalReminder({
+        to: 'owner@acme.test',
+        tenantName: 'Acme',
+        planName: 'Growth',
+        periodEndsAt: new Date('2026-12-31T00:00:00.000Z'),
+      });
+      expect(mockSendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subject: expect.stringContaining('renews on 2026-12-31'),
+        }),
+      );
+      expect(mockSendMail.mock.calls[0][0].text).toContain(
+        'renews on 2026-12-31',
       );
     });
 

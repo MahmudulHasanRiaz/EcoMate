@@ -34,6 +34,9 @@ function makeService() {
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({ id: 'rem-1' }),
     },
+    platformUser: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   };
   prisma.$transaction = jest.fn(async (arg: any) =>
     Array.isArray(arg) ? Promise.all(arg) : arg(prisma),
@@ -53,7 +56,9 @@ function makeService() {
   const mail = {
     sendTrialEnding: jest.fn().mockResolvedValue({ delivered: true }),
     sendTrialExpired: jest.fn().mockResolvedValue({ delivered: true }),
+    sendRenewalReminder: jest.fn().mockResolvedValue({ delivered: true }),
     sendInvoice: jest.fn().mockResolvedValue({ delivered: true }),
+    sendOpsAlert: jest.fn().mockResolvedValue({ delivered: true }),
   };
   const settings = {
     getTrialDefaults: jest.fn().mockReturnValue({
@@ -104,6 +109,49 @@ function makeService() {
     }),
     reconcile: jest.fn().mockResolvedValue({ checked: 0, drifted: 0 }),
   };
+  const maxHeld = {
+    snapshotPricedLimits: jest.fn().mockResolvedValue({
+      tenantsChecked: 0,
+      snapshotsRecorded: 0,
+      errors: [],
+    }),
+    maxHeldForBilling: jest.fn().mockResolvedValue(null),
+  };
+  const ceilings = {
+    checkTenant: jest.fn().mockResolvedValue({
+      tenantId: 'tenant-1',
+      metric: 'orders_per_month',
+      state: 'ok',
+      runRateBdt: 1000,
+      accruedBdt: 100,
+      ceilings: { runRateBdt: 1000, softBdt: 2000, hardBdt: 10000 },
+      postpaid: false,
+      midCycleInvoiceId: null,
+      midCycleInvoiceSkipped: null,
+    }),
+  };
+  const margins = {
+    getDashboard: jest.fn().mockResolvedValue({
+      generatedAt: new Date().toISOString(),
+      summary: {
+        tenantCount: 2,
+        tenantsWithData: 2,
+        lossMakingCount: 1,
+        marginBreachCount: 1,
+        totalRevenueBdt: 4000,
+        totalCostBdt: 2200,
+        fleetMarginPct: 45,
+        minimumMarginPct: 30,
+        rateCardVersion: 1,
+        commercialConfigVersion: 1,
+        windowDays: 30,
+      },
+      alerts: [],
+      tenants: [],
+      notes: [],
+    }),
+  };
+  const quotes = { expireDue: jest.fn().mockResolvedValue(0) };
   return {
     prisma,
     audit,
@@ -112,6 +160,10 @@ function makeService() {
     mail,
     pricing,
     settings,
+    maxHeld,
+    ceilings,
+    margins,
+    quotes,
     service: new BillingJobsService(
       prisma as any,
       audit as any,
@@ -122,6 +174,10 @@ function makeService() {
       pricing as any,
       emailBalance as any,
       smsBalance as any,
+      maxHeld as any,
+      ceilings as any,
+      margins as any,
+      quotes as any,
     ),
   };
 }
@@ -557,6 +613,45 @@ describe('BillingJobsService', () => {
       expect(prisma.tenant.update).not.toHaveBeenCalled();
     });
 
+    it('sends the 30-day renewal reminder once per period (E2/E3)', async () => {
+      const { service, prisma, mail } = makeService();
+      const periodEnd = new Date(Date.now() + 20 * DAY_MS);
+      prisma.subscription.findMany.mockResolvedValue([
+        activeSub({ currentPeriodEnd: periodEnd }),
+      ]);
+      prisma.invoiceReminder.findUnique.mockResolvedValue(null);
+
+      const result = await service.runJob('renewal-invoices');
+
+      expect(result.counts.renewalReminders).toBe(1);
+      expect(mail.sendRenewalReminder).toHaveBeenCalledWith({
+        to: 'owner@acme.test',
+        tenantName: 'Acme',
+        planName: 'Growth',
+        periodEndsAt: periodEnd,
+      });
+      expect(prisma.invoiceReminder.create).toHaveBeenCalledWith({
+        data: {
+          tenantId: 'tenant-1',
+          kind: 'RENEWAL_REMINDER',
+          referenceId: `sub-1:${periodEnd.toISOString().slice(0, 10)}`,
+        },
+      });
+    });
+
+    it('skips the renewal reminder when one was already sent for the period', async () => {
+      const { service, prisma, mail } = makeService();
+      prisma.subscription.findMany.mockResolvedValue([activeSub()]);
+      prisma.invoiceReminder.findUnique.mockResolvedValue({
+        id: 'rem-1',
+      });
+
+      const result = await service.runJob('renewal-invoices');
+
+      expect(result.counts.renewalReminders).toBe(0);
+      expect(mail.sendRenewalReminder).not.toHaveBeenCalled();
+    });
+
     it('moves an ended period to PAST_DUE with a grace window', async () => {
       const { service, prisma } = makeService();
       prisma.subscription.findMany.mockResolvedValue([
@@ -854,7 +949,8 @@ describe('BillingJobsService', () => {
           tenantId: 'tenant-3',
           total: 3000,
           currency: 'BDT',
-          dueAt: new Date(now + 30 * DAY_MS),
+          // Outside the 30-day renewal-notice window (E2/E3).
+          dueAt: new Date(now + 31 * DAY_MS),
           periodStart: null,
           periodEnd: null,
           tenant: {
@@ -947,7 +1043,7 @@ describe('BillingJobsService', () => {
       const { service } = makeService();
       const results = await service.runAll();
 
-      expect(results).toHaveLength(9);
+      expect(results).toHaveLength(14);
       expect(results.map((r) => r.job)).toEqual([
         'trial-expiry',
         'renewal-invoices',
@@ -958,9 +1054,14 @@ describe('BillingJobsService', () => {
         'email-balance-reconcile',
         'sms-balance-expiry',
         'sms-balance-reconcile',
+        'held-limit-snapshots',
+        'ceiling-check',
+        'margin-summary',
+        'margin-alerts',
+        'quote-expiry',
       ]);
       const status = service.status();
-      expect(status.jobs).toHaveLength(9);
+      expect(status.jobs).toHaveLength(14);
       expect(status.jobs.every((j) => j.lastRunAt !== null)).toBe(true);
     });
   });
@@ -971,8 +1072,8 @@ describe('BillingJobsService', () => {
       await service.runAll();
 
       // subscription.findMany: trial endingSoon, trial expired, renewal
-      // dueSoon, cancel-at-period-end — in JOB_NAMES order.
-      expect(prisma.subscription.findMany).toHaveBeenCalledTimes(4);
+      // dueSoon, cancel-at-period-end, ceiling-check — in JOB_NAMES order.
+      expect(prisma.subscription.findMany).toHaveBeenCalledTimes(5);
       expect(prisma.subscription.findMany).toHaveBeenNthCalledWith(
         1,
         expect.objectContaining({
@@ -996,6 +1097,13 @@ describe('BillingJobsService', () => {
       );
       expect(prisma.subscription.findMany).toHaveBeenNthCalledWith(
         4,
+        expect.objectContaining({
+          take: BILLING_JOB_BATCH_SIZE,
+          orderBy: { currentPeriodEnd: 'asc' },
+        }),
+      );
+      expect(prisma.subscription.findMany).toHaveBeenNthCalledWith(
+        5,
         expect.objectContaining({
           take: BILLING_JOB_BATCH_SIZE,
           orderBy: { currentPeriodEnd: 'asc' },
@@ -1035,9 +1143,9 @@ describe('BillingJobsService', () => {
       const where = prisma.invoice.findMany.mock.calls[0][0].where;
       expect(where.status).toBe('OPEN');
       const lte = where.dueAt.lte as Date;
-      // dueAt <= now + 3 days (RENEWAL_NOTICE_DAYS), measured around the run.
-      expect(lte.getTime()).toBeGreaterThanOrEqual(before + 3 * DAY_MS);
-      expect(lte.getTime()).toBeLessThanOrEqual(after + 3 * DAY_MS);
+      // dueAt <= now + 30 days (RENEWAL_NOTICE_DAYS, E2/E3), measured around the run.
+      expect(lte.getTime()).toBeGreaterThanOrEqual(before + 30 * DAY_MS);
+      expect(lte.getTime()).toBeLessThanOrEqual(after + 30 * DAY_MS);
     });
 
     it('warns when a scan hits the batch cap', async () => {
@@ -1065,6 +1173,230 @@ describe('BillingJobsService', () => {
       await service.runAll();
       expect(warn).not.toHaveBeenCalled();
       warn.mockRestore();
+    });
+  });
+
+  describe('2C enforcement jobs', () => {
+    it('held-limit-snapshots delegates to MaxHeldService and reports counts', async () => {
+      const { service, maxHeld } = makeService();
+      maxHeld.snapshotPricedLimits.mockResolvedValueOnce({
+        tenantsChecked: 2,
+        snapshotsRecorded: 3,
+        errors: [],
+      });
+      const result = await service.runJob('held-limit-snapshots');
+      expect(maxHeld.snapshotPricedLimits).toHaveBeenCalledTimes(1);
+      expect(result.counts).toMatchObject({
+        tenantsChecked: 2,
+        snapshotsRecorded: 3,
+        snapshotErrors: 0,
+      });
+      expect(result.errors).toEqual([]);
+    });
+
+    it('ceiling-check skips fixed plans, checks metered ones, counts breaches', async () => {
+      const { service, prisma, ceilings } = makeService();
+      const metered = {
+        tenantId: 'tenant-1',
+        tenant: { status: 'ACTIVE' },
+        planVersion: {
+          pricing: {
+            baseFee: { amount: 1000, currency: 'BDT' },
+            metering: { metric: 'orders_per_month', included: 0, ratePerUnit: 5, minimumMonthly: null },
+          },
+        },
+      };
+      const fixed = {
+        tenantId: 'tenant-2',
+        tenant: { status: 'ACTIVE' },
+        planVersion: { pricing: { baseFee: { amount: 1000, currency: 'BDT' } } },
+      };
+      prisma.subscription.findMany.mockResolvedValueOnce([metered, fixed]);
+      ceilings.checkTenant.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        metric: 'orders_per_month',
+        state: 'soft',
+        runRateBdt: 1000,
+        accruedBdt: 2500,
+        ceilings: { runRateBdt: 1000, softBdt: 2000, hardBdt: 10000 },
+        postpaid: true,
+        midCycleInvoiceId: 'inv-mid',
+        midCycleInvoiceSkipped: null,
+      });
+      const result = await service.runJob('ceiling-check');
+      expect(ceilings.checkTenant).toHaveBeenCalledTimes(1);
+      expect(ceilings.checkTenant).toHaveBeenCalledWith('tenant-1');
+      expect(result.counts).toMatchObject({
+        checked: 1,
+        softBreached: 1,
+        midCycleInvoices: 1,
+        hardBreached: 0,
+      });
+    });
+
+    it('ceiling-check never pauses service: a hard breach only counts, no suspend call', async () => {
+      const { service, prisma, ceilings, tenants } = makeService();
+      prisma.subscription.findMany.mockResolvedValueOnce([
+        {
+          tenantId: 'tenant-1',
+          tenant: { status: 'ACTIVE' },
+          planVersion: {
+            pricing: {
+              baseFee: { amount: 1000, currency: 'BDT' },
+              metering: { metric: 'orders_per_month', included: 0, ratePerUnit: 5, minimumMonthly: null },
+            },
+          },
+        },
+      ]);
+      ceilings.checkTenant.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        metric: 'orders_per_month',
+        state: 'hard',
+        runRateBdt: 1000,
+        accruedBdt: 12000,
+        ceilings: { runRateBdt: 1000, softBdt: 2000, hardBdt: 10000 },
+        postpaid: true,
+        midCycleInvoiceId: null,
+        midCycleInvoiceSkipped: null,
+      });
+      const result = await service.runJob('ceiling-check');
+      expect(result.counts).toMatchObject({ hardBreached: 1 });
+      expect(tenants.updateStatus).not.toHaveBeenCalled();
+    });
+
+    it('margin-summary runs once a day and mails operators', async () => {
+      const { service, prisma, mail } = makeService();
+      prisma.platformUser.findMany.mockResolvedValueOnce([
+        { email: 'ops@example.com' },
+      ]);
+      const first = await service.runJob('margin-summary');
+      expect(first.counts.summariesSent).toBe(1);
+      expect(mail.sendOpsAlert).toHaveBeenCalledTimes(1);
+      expect(mail.sendOpsAlert).toHaveBeenCalledWith(
+        expect.objectContaining({ subject: 'EcoMate daily margin summary' }),
+      );
+      const second = await service.runJob('margin-summary');
+      expect(second.counts.skipped).toBe(1);
+      expect(mail.sendOpsAlert).toHaveBeenCalledTimes(1);
+    });
+
+    it('margin-alerts dedupes CRITICAL alerts once per tenant per day', async () => {
+      const { service, prisma, margins, mail } = makeService();
+      margins.getDashboard.mockResolvedValueOnce({
+        generatedAt: new Date().toISOString(),
+        summary: { tenantCount: 1, tenantsWithData: 1, lossMakingCount: 1, marginBreachCount: 0, totalRevenueBdt: 100, totalCostBdt: 200, fleetMarginPct: -100, minimumMarginPct: 30, rateCardVersion: 1, commercialConfigVersion: 1, windowDays: 30 },
+        alerts: [
+          { severity: 'CRITICAL', kind: 'LOSS_MAKING', tenantId: 'tenant-1', tenantName: 'Loss Co', message: 'Loss Co is loss-making (margin -100%).' },
+        ],
+        tenants: [],
+        notes: [],
+      });
+      prisma.platformUser.findMany.mockResolvedValueOnce([
+        { email: 'ops@example.com' },
+      ]);
+      const result = await service.runJob('margin-alerts');
+      expect(result.counts.alertsSent).toBe(1);
+      expect(prisma.invoiceReminder.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ kind: 'MARGIN_CRITICAL' }),
+        }),
+      );
+      expect(mail.sendOpsAlert).toHaveBeenCalledTimes(1);
+    });
+
+    it('quote-expiry expires stale quotes', async () => {
+      const { service, quotes } = makeService();
+      quotes.expireDue.mockResolvedValueOnce(3);
+      const result = await service.runJob('quote-expiry');
+      expect(result.counts.quotesExpired).toBe(3);
+    });
+
+    it('metered renewal credits mid-cycle invoices and excludes them from the idempotency guard', async () => {
+      const { service, prisma, invoices, maxHeld, pricing } = makeService();
+      const now = new Date();
+      const periodStart = new Date(now.getTime() - 30 * DAY_MS);
+      const periodEnd = now;
+      const sub = {
+        id: 'sub-1',
+        tenantId: 'tenant-1',
+        status: 'ACTIVE',
+        currentPeriodStart: periodStart,
+        currentPeriodEnd: periodEnd,
+        trialEndsAt: null,
+        freePeriodsRemaining: 0,
+        planVersionId: 'pv-1',
+        pendingPlanVersionId: null,
+        pendingPlanVersion: null,
+        pendingPlanEffectiveAt: null,
+        tenant: { id: 'tenant-1', name: 'Acme', slug: 'acme', ownerEmail: 'owner@acme.test', status: 'ACTIVE' },
+        planVersion: {
+          ...planVersion({
+            pricing: {
+              baseFee: { amount: 1000, currency: 'BDT' },
+              metering: { metric: 'orders_per_month', included: 0, ratePerUnit: 5, minimumMonthly: null },
+              pricedLimits: [{ limitKey: 'staff_users', included: 10, unitPrice: 50 }],
+            },
+            plan: { name: 'Growth' },
+          }),
+        },
+      };
+      prisma.subscription.findMany.mockResolvedValueOnce([sub]);
+      pricing.fetchPeriodUsage.mockResolvedValueOnce({
+        orders_per_month: 0,
+        staff_users: 12,
+      });
+      prisma.invoice.findMany.mockResolvedValueOnce([
+        { subtotal: 500 },
+      ]);
+      // No existing FINAL metered invoice for the period (mid-cycle is
+      // excluded from the guard, so findFirst returns null).
+      prisma.invoice.findFirst.mockResolvedValueOnce(null);
+      maxHeld.maxHeldForBilling.mockResolvedValueOnce(12);
+      const result = await service.runJob('renewal-invoices');
+      expect(result.errors).toEqual([]);
+      expect(invoices.createInvoice).toHaveBeenCalledTimes(1);
+      const call = invoices.createInvoice.mock.calls[0][0];
+      // Computed total: base 1000 + metered (usage {} → 0 orders → 0) +
+      // priced-limit (12−10)×50 = 100 → 1100; mid-cycle credit 500.
+      expect(call.discount).toBe(500);
+      expect(call.metadata).toMatchObject({ midCycleCredit: 500 });
+      expect(call.kind).toBe('METERED');
+    });
+
+    it('metered renewal fails closed when a priced limit has no held snapshot', async () => {
+      const { service, prisma, invoices, maxHeld } = makeService();
+      const now = new Date();
+      const sub = {
+        id: 'sub-1',
+        tenantId: 'tenant-1',
+        status: 'ACTIVE',
+        currentPeriodStart: new Date(now.getTime() - 30 * DAY_MS),
+        currentPeriodEnd: now,
+        trialEndsAt: null,
+        freePeriodsRemaining: 0,
+        planVersionId: 'pv-1',
+        pendingPlanVersionId: null,
+        pendingPlanVersion: null,
+        pendingPlanEffectiveAt: null,
+        tenant: { id: 'tenant-1', name: 'Acme', slug: 'acme', ownerEmail: 'owner@acme.test', status: 'ACTIVE' },
+        planVersion: {
+          ...planVersion({
+            pricing: {
+              baseFee: { amount: 1000, currency: 'BDT' },
+              metering: { metric: 'orders_per_month', included: 0, ratePerUnit: 5, minimumMonthly: null },
+              pricedLimits: [{ limitKey: 'staff_users', included: 10, unitPrice: 50 }],
+            },
+            plan: { name: 'Growth' },
+          }),
+        },
+      };
+      prisma.subscription.findMany.mockResolvedValueOnce([sub]);
+      prisma.invoice.findMany.mockResolvedValueOnce([]);
+      maxHeld.maxHeldForBilling.mockResolvedValueOnce(null);
+      const result = await service.runJob('renewal-invoices');
+      expect(invoices.createInvoice).not.toHaveBeenCalled();
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toContain('No held reading for priced limit');
     });
   });
 });

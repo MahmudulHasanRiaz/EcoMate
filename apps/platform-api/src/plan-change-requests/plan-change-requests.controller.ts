@@ -66,6 +66,21 @@ export class PlanChangeRequestsController {
     return this.requests.apply(id, dto, user?.id);
   }
 
+  /**
+   * C3: approve the PAYMENT for a pending request — the plan change
+   * applies immediately upon approval. Verifies an APPROVED payment
+   * proof or a PAID invoice covering the amount due; refuses without
+   * either.
+   */
+  @Post(':id/approve-payment')
+  @Roles('SUPERADMIN', 'BILLING')
+  approvePayment(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string },
+  ): Promise<ConsolePlanChangeRequestView> {
+    return this.requests.approvePayment(id, user?.id);
+  }
+
   @Post(':id/reject')
   @Roles('SUPERADMIN', 'BILLING')
   reject(

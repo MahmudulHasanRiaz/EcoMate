@@ -191,6 +191,9 @@ export const sidebarData: SidebarData = {
       panel: 'monitoring',
       items: [
         { title: 'Dashboard', url: '/mon/overview', icon: LayoutDashboard },
+        // C6: Subscription & Billing is a top-level section now, not a
+        // Settings page — it sits right under the dashboard.
+        { title: 'Subscription & Billing', url: '/mon/subscription', icon: CreditCard },
         // ── Overview ──
         inSection({
           title: 'Analytics', icon: BarChart3, feature: 'admin_analytics',

@@ -58,6 +58,14 @@ function makeController() {
       github: { enabled: false, clientId: null, clientSecret: null },
       facebook: { enabled: false, clientId: null, clientSecret: null },
     }),
+    getBillingSettings: jest.fn().mockReturnValue({
+      minDepositBdt: 2000,
+      refundPolicy: { enabled: false, periodDays: null },
+      posGraceOrders: 10,
+    }),
+  };
+  const billingMode = {
+    isPostpaid: jest.fn().mockResolvedValue(false),
   };
   return {
     prisma,
@@ -68,6 +76,7 @@ function makeController() {
     emailBalance,
     smsBalance,
     settings,
+    billingMode,
     // Registry + entitlements only use prisma; the other services are
     // stubs (billing/invoices predate this spec; emailBalance is the
     // SMTP worker's param). Phase 4 removed the ImpersonationService
@@ -76,6 +85,7 @@ function makeController() {
     controller: new InternalController(
       prisma,
       {} as any,
+      billingMode as any,
       {} as any,
       emailBalance as any,
       smsBalance as any,
@@ -377,13 +387,13 @@ describe('InternalController — registry pricing + blocking', () => {
     });
     fixture.planVersion.pricing.blocking = {
       mode: 'grace_then_block',
-      blockedAreas: ['orders', 'pos'],
+      blockedAreas: ['products', 'pos'],
     };
     prisma.tenant.findMany.mockResolvedValue([fixture]);
 
     const result = await controller.registry();
 
-    expect(result.tenants[0].blockedAreas).toEqual(['orders', 'pos']);
+    expect(result.tenants[0].blockedAreas).toEqual(['products', 'pos']);
   });
 
   it('does not block a PAST_DUE tenant still inside grace (grace_then_block)', async () => {
@@ -399,7 +409,7 @@ describe('InternalController — registry pricing + blocking', () => {
     });
     fixture.planVersion.pricing.blocking = {
       mode: 'grace_then_block',
-      blockedAreas: ['orders', 'pos'],
+      blockedAreas: ['products', 'pos'],
     };
     prisma.tenant.findMany.mockResolvedValue([fixture]);
 
@@ -420,19 +430,19 @@ describe('InternalController — registry pricing + blocking', () => {
       },
       blockingOverride: {
         mode: 'block_immediately',
-        blockedAreas: ['storefront_checkout'],
+        blockedAreas: ['products'],
       },
     });
     fixture.planVersion.pricing.blocking = {
       mode: 'grace_then_block',
-      blockedAreas: ['orders', 'pos'],
+      blockedAreas: ['products', 'pos'],
     };
     prisma.tenant.findMany.mockResolvedValue([fixture]);
 
     const result = await controller.registry();
 
     // block_immediately applies even inside the grace window.
-    expect(result.tenants[0].blockedAreas).toEqual(['storefront_checkout']);
+    expect(result.tenants[0].blockedAreas).toEqual(['products']);
   });
 
   it('never blocks an ACTIVE tenant', async () => {
@@ -440,13 +450,68 @@ describe('InternalController — registry pricing + blocking', () => {
     const fixture = registryFixture();
     fixture.planVersion.pricing.blocking = {
       mode: 'block_immediately',
-      blockedAreas: ['orders', 'pos'],
+      blockedAreas: ['products', 'pos'],
     };
     prisma.tenant.findMany.mockResolvedValue([fixture]);
 
     const result = await controller.registry();
 
     expect(result.tenants[0].blockedAreas).toEqual([]);
+  });
+
+  it('carries the C2b quota state (included, period, grace, postpaid)', async () => {
+    const { controller, prisma } = makeController();
+    const periodStart = new Date('2026-12-01T00:00:00.000Z');
+    const periodEnd = new Date('2026-12-31T00:00:00.000Z');
+    const fixture = registryFixture({
+      subscription: {
+        status: 'ACTIVE',
+        trialEndsAt: null,
+        currentPeriodStart: periodStart,
+        currentPeriodEnd: periodEnd,
+      },
+    });
+    prisma.tenant.findMany.mockResolvedValue([fixture]);
+
+    const result = await controller.registry();
+
+    // metering included 0 (fixture) + settings default grace 10 + prepaid.
+    expect(result.tenants[0].quotaState).toEqual({
+      included: 0,
+      periodStart: periodStart.toISOString(),
+      periodEnd: periodEnd.toISOString(),
+      posGraceOrders: 10,
+      postpaid: false,
+    });
+  });
+
+  it('lets the plan posGraceOrders override the settings default', async () => {
+    const { controller, prisma } = makeController();
+    const fixture = registryFixture();
+    fixture.planVersion.pricing.blocking = {
+      mode: 'grace_then_block',
+      blockedAreas: ['products'],
+      posGraceOrders: 25,
+    };
+    prisma.tenant.findMany.mockResolvedValue([fixture]);
+
+    const result = await controller.registry();
+
+    expect(result.tenants[0].quotaState.posGraceOrders).toBe(25);
+  });
+
+  it('marks a postpaid orders grant in the quota state', async () => {
+    const { controller, prisma, billingMode } = makeController();
+    billingMode.isPostpaid.mockResolvedValue(true);
+    prisma.tenant.findMany.mockResolvedValue([registryFixture()]);
+
+    const result = await controller.registry();
+
+    expect(result.tenants[0].quotaState.postpaid).toBe(true);
+    expect(billingMode.isPostpaid).toHaveBeenCalledWith(
+      expect.any(String),
+      'orders_per_month',
+    );
   });
 
   it('resolves effective pricing: override beats purchase beats plan', async () => {

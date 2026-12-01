@@ -732,6 +732,57 @@ export class BillingService {
     return { ...invoice, ...balance };
   }
 
+  /**
+   * Full invoice breakdown (C5): every meter its own line (usage ×
+   * rate = amount), plan fee, top-ups, discount, tax and the pricing
+   * trace behind the lines. The admin invoices tab renders `lines`
+   * directly; `trace` carries the engine's per-meter usage/rate detail
+   * (and any E4 mid-cycle credit) for operators who need the maths.
+   */
+  async invoiceBreakdown(id: string) {
+    const detail = await this.invoiceDetail(id);
+    const metadata =
+      detail.metadata && typeof detail.metadata === 'object'
+        ? (detail.metadata as Record<string, unknown>)
+        : null;
+    return {
+      invoice: {
+        id: detail.id,
+        number: detail.number,
+        status: detail.status,
+        kind: detail.kind,
+        currency: detail.currency,
+        tenantId: detail.tenantId,
+        periodStart: detail.periodStart,
+        periodEnd: detail.periodEnd,
+        dueAt: detail.dueAt,
+        subtotal: Number(detail.subtotal),
+        discount: Number(detail.discount),
+        tax: Number(detail.tax),
+        total: Number(detail.total),
+        paidAmount: detail.paidAmount,
+        creditAmount: detail.creditAmount,
+        remaining: detail.remaining,
+        notes: detail.notes,
+      },
+      lines: detail.lines.map((line: any) => ({
+        id: line.id,
+        description: line.description,
+        quantity: Number(line.quantity),
+        unitPrice: Number(line.unitPrice),
+        amount: Number(line.amount),
+      })),
+      trace: metadata,
+      midCycleCredit:
+        typeof metadata?.midCycleCredit === 'number'
+          ? metadata.midCycleCredit
+          : null,
+      payments: detail.payments,
+      creditNotes: detail.creditNotes,
+      purchase: detail.purchase,
+    };
+  }
+
   async createInvoice(dto: CreateInvoiceDto, actorId?: string) {
     return this.invoiceService.createInvoice(
       {

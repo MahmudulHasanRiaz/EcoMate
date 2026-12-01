@@ -13,6 +13,14 @@ import {
   type PricingForm,
 } from './plans-pricing';
 import { FeaturePicker } from '../components/feature-picker';
+import { LimitsFields } from '../components/limits-fields';
+import {
+  emptyLimitValues,
+  exampleLimitsForSlug,
+  fillBlankStoreLimits,
+  limitsToBody,
+  splitLimits,
+} from '../lib/limits';
 import {
   ConfirmDialog,
   EmptyState,
@@ -29,7 +37,10 @@ interface VersionForm {
   trialDays: string;
   graceDays: string;
   features: string[];
-  limits: string;
+  /** Per-limit input strings; '' = unlimited. */
+  limits: Record<string, string>;
+  /** Stored keys outside the catalogue, preserved verbatim on save. */
+  limitsExtra: Record<string, number>;
 }
 
 const EMPTY_VERSION: VersionForm = {
@@ -38,10 +49,14 @@ const EMPTY_VERSION: VersionForm = {
   trialDays: '',
   graceDays: '',
   features: [],
-  limits: '',
+  limits: emptyLimitValues(),
+  limitsExtra: {},
 };
 
 function versionFormFrom(version: PlanVersion): VersionForm {
+  const { values, extra } = splitLimits(
+    (version.limits ?? {}) as Record<string, unknown>,
+  );
   return {
     price: String(version.price),
     currency: version.currency,
@@ -51,7 +66,8 @@ function versionFormFrom(version: PlanVersion): VersionForm {
         ? ''
         : String(version.graceDays),
     features: [...(version.features ?? [])],
-    limits: JSON.stringify(version.limits ?? {}, null, 2),
+    limits: values,
+    limitsExtra: extra,
   };
 }
 
@@ -90,28 +106,12 @@ function parseVersionForm(
     body.graceDays = days;
   }
   body.features = [...form.features];
-  const limitsRaw = form.limits.trim();
-  if (limitsRaw !== '') {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(limitsRaw);
-    } catch {
-      return { error: 'Limits must be valid JSON, e.g. {"products": 100}.' };
-    }
-    if (
-      typeof parsed !== 'object' ||
-      parsed === null ||
-      Array.isArray(parsed) ||
-      Object.values(parsed).some(
-        (value) => typeof value !== 'number' || !Number.isFinite(value),
-      )
-    ) {
-      return {
-        error: 'Limits must be a JSON object of numbers, e.g. {"products": 100}.',
-      };
-    }
-    body.limits = parsed;
-  }
+  // Structured limits (Boss D2): the form is fully explicit — the body
+  // always carries the limits object, even when empty, so a save means
+  // exactly what the form shows (blank = unlimited).
+  const parsedLimits = limitsToBody(form.limits, form.limitsExtra);
+  if ('error' in parsedLimits) return parsedLimits;
+  body.limits = parsedLimits.body;
   return { body };
 }
 
@@ -178,20 +178,17 @@ function VersionFields({
             onChange={(features) => set({ features })}
           />
         </div>
-        <label>
-          Limits (JSON object of numbers)
-          <textarea
-            value={form.limits}
-            onChange={(event) => set({ limits: event.target.value })}
-            placeholder={'{"products": 100}'}
-            rows={3}
-          />
-        </label>
+        <LimitsFields
+          values={form.limits}
+          extra={form.limitsExtra}
+          onChange={(limits) => set({ limits })}
+        />
       </div>
       <PricingFields
         form={pricing}
         onChange={onPricingChange}
         currency={form.currency.trim() || 'BDT'}
+        baseFee={Number.isFinite(Number(form.price)) ? Number(form.price) : undefined}
       />
     </>
   );
@@ -343,6 +340,23 @@ export function PlansPage() {
     setCreatePricing(EMPTY_PRICING_FORM);
     setError(null);
     setCreating(true);
+  }
+
+  function handleCreateSlugChange(value: string) {
+    const slug = value.toLowerCase();
+    setCreateSlug(slug);
+    // Boss D2: a known package slug prefills the per-provider store
+    // limits with the EXAMPLE defaults (Starter 1 / Growth 2 / Scale 3
+    // per integration, PAYG + trial 0) — blank fields only, never
+    // overwriting a value the operator already typed. Every value
+    // stays editable; these are starting points, not fixed rules.
+    const example = exampleLimitsForSlug(slug);
+    if (example) {
+      setCreateVersion((current) => ({
+        ...current,
+        limits: fillBlankStoreLimits(current.limits, example),
+      }));
+    }
   }
 
   async function submitCreate(event: React.FormEvent) {
@@ -734,7 +748,7 @@ export function PlansPage() {
               <input
                 value={createSlug}
                 onChange={(event) =>
-                  setCreateSlug(event.target.value.toLowerCase())
+                  handleCreateSlugChange(event.target.value)
                 }
                 placeholder="growth"
                 required

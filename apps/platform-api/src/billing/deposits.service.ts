@@ -1,0 +1,163 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { AuditService } from '../common/audit.service';
+import { PlatformPrismaService } from '../prisma/prisma.service';
+import { SettingsService } from '../settings/settings.service';
+
+/**
+ * Flexible deposits (G12): NO fixed mandatory ৳2,000 PAYG deposit —
+ * the tenant deposits ANY amount they want (flexible wallet top-up);
+ * the MINIMUM deposit is CONFIGURABLE (the ৳2,000 seed is the
+ * suggested default-minimum, changeable in console settings).
+ *
+ * A deposit is a manual payment: the tenant submits the amount +
+ * payment proof, the operator reviews, and approval turns the amount
+ * into OPEN CREDIT (a CreditNote with no invoice applied) that future
+ * invoices draw from automatically. Rejection records the reason.
+ */
+@Injectable()
+export class DepositService {
+  constructor(
+    private readonly prisma: PlatformPrismaService,
+    private readonly audit: AuditService,
+    private readonly settings: SettingsService,
+  ) {}
+
+  async requestDeposit(
+    tenantId: string,
+    input: { amount: number; methodId?: string; transactionId?: string },
+  ) {
+    const min = this.settings.getBillingSettings().minDepositBdt;
+    if (
+      typeof input.amount !== 'number' ||
+      !Number.isFinite(input.amount) ||
+      input.amount < min
+    ) {
+      throw new BadRequestException(
+        `Deposit amount must be at least ৳${min.toLocaleString('en-US')}`,
+      );
+    }
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true },
+    });
+    if (!tenant) throw new NotFoundException('Tenant not found');
+    if (input.methodId) {
+      const method = await this.prisma.paymentMethod.findUnique({
+        where: { id: input.methodId },
+        select: { id: true, isActive: true },
+      });
+      if (!method || !method.isActive) {
+        throw new BadRequestException('Payment method not found or inactive');
+      }
+    }
+    const deposit = await this.prisma.prepaidDeposit.create({
+      data: {
+        tenantId,
+        amount: input.amount,
+        currency: 'BDT',
+        methodId: input.methodId ?? null,
+        transactionId: input.transactionId ?? null,
+        status: 'PENDING',
+      },
+    });
+    await this.audit.record({
+      tenantId,
+      action: 'billing.deposit.requested',
+      entity: 'PrepaidDeposit',
+      entityId: deposit.id,
+      after: { amount: input.amount },
+    });
+    return deposit;
+  }
+
+  async listForConsole(status?: string) {
+    if (status && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+      throw new BadRequestException(`Unknown deposit status "${status}"`);
+    }
+    return this.prisma.prepaidDeposit.findMany({
+      where: status ? { status } : {},
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async listForTenant(tenantId: string) {
+    return this.prisma.prepaidDeposit.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  /**
+   * Operator review — approve: the amount becomes an open credit note
+   * (the deposit IS the wallet top-up). Reject: the reason is recorded.
+   */
+  async review(
+    id: string,
+    decision: 'APPROVED' | 'REJECTED',
+    reviewerId?: string,
+    rejectionReason?: string,
+  ) {
+    const deposit = await this.prisma.prepaidDeposit.findUnique({
+      where: { id },
+    });
+    if (!deposit) throw new NotFoundException('Deposit not found');
+    if (deposit.status !== 'PENDING') {
+      throw new ConflictException('This deposit has already been decided');
+    }
+    if (decision === 'REJECTED' && !rejectionReason?.trim()) {
+      throw new BadRequestException('A rejection reason is required');
+    }
+    if (decision === 'APPROVED') {
+      const note = await this.prisma.creditNote.create({
+        data: {
+          tenantId: deposit.tenantId,
+          amount: deposit.amount,
+          currency: deposit.currency,
+          reason: `Flexible deposit approved (${deposit.id})`,
+          appliedInvoiceId: null,
+        },
+      });
+      const decided = await this.prisma.prepaidDeposit.update({
+        where: { id },
+        data: {
+          status: 'APPROVED',
+          reviewedById: reviewerId ?? null,
+          decidedAt: new Date(),
+          creditNoteId: note.id,
+        },
+      });
+      await this.audit.record({
+        actorId: reviewerId,
+        tenantId: deposit.tenantId,
+        action: 'billing.deposit.approved',
+        entity: 'PrepaidDeposit',
+        entityId: id,
+        after: { amount: Number(deposit.amount), creditNoteId: note.id },
+      });
+      return { deposit: decided, creditNote: note };
+    }
+    const decided = await this.prisma.prepaidDeposit.update({
+      where: { id },
+      data: {
+        status: 'REJECTED',
+        reviewedById: reviewerId ?? null,
+        rejectionReason: rejectionReason!.trim(),
+        decidedAt: new Date(),
+      },
+    });
+    await this.audit.record({
+      actorId: reviewerId,
+      tenantId: deposit.tenantId,
+      action: 'billing.deposit.rejected',
+      entity: 'PrepaidDeposit',
+      entityId: id,
+      after: { rejectionReason: rejectionReason!.trim() },
+    });
+    return { deposit: decided, creditNote: null };
+  }
+}

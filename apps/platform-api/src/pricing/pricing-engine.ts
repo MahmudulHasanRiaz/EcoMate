@@ -10,7 +10,14 @@
  *   billableUnits = max(0, usage[metric] - included)
  *   meteredCharge = billableUnits × ratePerUnit
  *   meteredTotal  = max(minimumMonthly ?? 0, meteredCharge)
- * Total = baseFee + Σ add-on fees + meteredTotal.
+ * Total = baseFee + Σ add-on fees + meteredTotal + Σ priced-limit fees.
+ *
+ * Priced-limit fees (R-5): for each configured priced limit,
+ *   excess = max(0, held[limitKey] - included)
+ *   fee    = excess × unitPrice
+ * where held is the MAXIMUM held in the period (computed by billing,
+ * 2C). A missing held reading throws — a priced-limit fee is never
+ * billed from a guessed number (§4.4, same as metered usage).
  *
  * Rounding: each line round2 (the existing rule); the total is the sum of
  * the lines. Unused `included` units do NOT roll over.
@@ -42,6 +49,17 @@ export interface AddOnTrace {
   meteredCharge?: number;
 }
 
+/** One priced-limit fee (R-5), as traced. */
+export interface PricedLimitTrace {
+  limitKey: string;
+  included: number;
+  /** Maximum held in the period (billing input). */
+  held: number;
+  excess: number;
+  unitPrice: number;
+  fee: number;
+}
+
 export interface PricingTrace {
   planName: string;
   period: { start: string; end: string };
@@ -57,6 +75,10 @@ export interface PricingTrace {
   billableUnits?: number;
   meteredCharge?: number;
   addOns?: AddOnTrace[];
+  /** Priced-limit fees (R-5), one row per configured limit. */
+  pricedLimits?: PricedLimitTrace[];
+  /** Σ priced-limit fees (0 when none configured). */
+  pricedLimitTotal?: number;
   /** Included units are per-period and never roll over (§4.2). */
   includedUnitsRollover: false;
 }
@@ -97,6 +119,12 @@ export interface PricingEngineInput {
   addOns: ResolvedAddOn[];
   /** Meter readings for the period, keyed by meter key. */
   usage: Record<string, number>;
+  /**
+   * Maximum held per limit key for the period (billing input, 2C).
+   * Required for every configured priced limit — a missing reading
+   * throws, fail-closed, like a missing meter reading.
+   */
+  heldLimits?: Record<string, number>;
   period: { start: Date; end: Date };
   planName: string;
   /** 'monthly' | 'yearly' | '7-day' — the invoice line label. */
@@ -110,10 +138,34 @@ export interface PricingEngineInput {
   minimumProrationFactor?: number;
 }
 
+/**
+ * Meters whose readings are fractional by nature and must NEVER be
+ * floored at compute time: storage is billed in GB-months (the average
+ * of daily gauges), so `Math.floor(used)` would silently drop up to
+ * just under 1 GB-month of billable usage per period. Count meters
+ * (orders, events, SWU, …) are integers and keep the floor — a
+ * fractional order count cannot exist, and flooring there is the
+ * documented rounding rule, not a precision loss.
+ */
+const FLOAT_METERS: readonly string[] = ['storage_gb_months'];
+
+/** Display a meter reading: 2dp for float meters, floored for counts. */
+function formatUsed(used: number, metric: string): string {
+  if ((FLOAT_METERS as readonly string[]).includes(metric)) {
+    return String(Math.round(used * 100) / 100);
+  }
+  return String(Math.floor(used));
+}
+
 function formatRate(rate: number): string {
   // 10 -> "10", 1.5 -> "1.5", 0.5 -> "0.5" (no trailing zeros).
   return String(rate);
 }
+
+/** Human line labels for priced limits (R-5); unknown keys fall back to `Extra <key>`. */
+const PRICED_LIMIT_LABELS: Record<string, string> = {
+  staff_users: 'Extra staff seat',
+};
 
 /**
  * Metered lines for one metering config (plan or add-on). Returns the
@@ -147,7 +199,15 @@ function meteredComponent(input: {
       `No usage reading for meter "${metering.metric}" — refusing to bill from a guessed number`,
     );
   }
-  const billableUnits = Math.max(0, Math.floor(used) - metering.included);
+  const billableUnits = Math.max(
+    0,
+    // Float meters (storage GB-months) bill the fractional reading —
+    // flooring here would drop up to just under 1 GB-month per period.
+    // Count meters floor: a fractional order count cannot exist.
+    ((FLOAT_METERS as readonly string[]).includes(metering.metric)
+      ? used
+      : Math.floor(used)) - metering.included,
+  );
   const meteredCharge = round2(billableUnits * metering.ratePerUnit);
   const fullMinimum = metering.minimumMonthly ?? 0;
   const factor = input.minimumProrationFactor ?? 1;
@@ -157,7 +217,7 @@ function meteredComponent(input: {
   const lines: EngineLine[] = [];
   if (meteredCharge > 0) {
     lines.push({
-      description: `${input.label}: ${Math.floor(used)} × ৳${formatRate(metering.ratePerUnit)} (${metering.included} included)`,
+      description: `${input.label}: ${formatUsed(used, metering.metric)} × ৳${formatRate(metering.ratePerUnit)} (${metering.included} included)`,
       quantity: 1,
       unitPrice: meteredCharge,
     });
@@ -177,7 +237,11 @@ function meteredComponent(input: {
     billableUnits,
     meteredCharge,
     minimumApplied,
-    used: Math.floor(used),
+    // Trace keeps the fractional reading for float meters (storage
+    // GB-months) and the floored count for count meters.
+    used: (FLOAT_METERS as readonly string[]).includes(metering.metric)
+      ? used
+      : Math.floor(used),
   };
 }
 
@@ -273,6 +337,45 @@ export class PricingEngine {
       addOnTraces.push(addOnTrace);
     }
     if (addOnTraces.length > 0) trace.addOns = addOnTraces;
+
+    // Priced-limit fees (R-5): billed per excess unit held above the
+    // included amount. The total below is still the sum of the lines —
+    // the rounding/trace contract is unchanged.
+    if (pricing.pricedLimits && pricing.pricedLimits.length > 0) {
+      const pricedLimitTraces: PricedLimitTrace[] = [];
+      let pricedLimitTotal = 0;
+      for (const limit of pricing.pricedLimits) {
+        const heldRaw = input.heldLimits?.[limit.limitKey];
+        if (heldRaw === undefined || !Number.isFinite(heldRaw) || heldRaw < 0) {
+          throw new Error(
+            `No held reading for priced limit "${limit.limitKey}" — refusing to bill from a guessed number`,
+          );
+        }
+        const held = Math.floor(heldRaw);
+        const excess = Math.max(0, held - limit.included);
+        const fee = round2(excess * limit.unitPrice);
+        pricedLimitTotal = round2(pricedLimitTotal + fee);
+        if (fee > 0) {
+          const label =
+            PRICED_LIMIT_LABELS[limit.limitKey] ?? `Extra ${limit.limitKey}`;
+          lines.push({
+            description: `${label}: (${held}−${limit.included}) × ৳${formatRate(limit.unitPrice)}`,
+            quantity: 1,
+            unitPrice: fee,
+          });
+        }
+        pricedLimitTraces.push({
+          limitKey: limit.limitKey,
+          included: limit.included,
+          held,
+          excess,
+          unitPrice: limit.unitPrice,
+          fee,
+        });
+      }
+      trace.pricedLimits = pricedLimitTraces;
+      trace.pricedLimitTotal = pricedLimitTotal;
+    }
 
     const total = round2(
       lines.reduce((sum, line) => sum + line.unitPrice, 0),

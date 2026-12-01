@@ -21,6 +21,7 @@ import {
 import { TestSmsDto } from './dto/test-sms.dto';
 import { TestSmtpDto } from './dto/test-smtp.dto';
 import { UpdateAdTrackingSettingsDto } from './dto/update-ad-tracking-settings.dto';
+import { UpdateBillingSettingsDto } from './dto/update-billing-settings.dto';
 import { UpdateBrandingSettingsDto } from './dto/update-branding-settings.dto';
 import { UpdateLandingSettingsDto } from './dto/update-landing-settings.dto';
 import { UpdateMaintenanceSettingsDto } from './dto/update-maintenance-settings.dto';
@@ -125,6 +126,26 @@ export class SettingsController {
       action: 'settings.trial.update',
       entity: 'PlatformSetting',
       entityId: 'trial_defaults',
+      before,
+      after: next,
+    });
+    return next;
+  }
+
+  /** Billing enforcement settings (2C): deposit minimum, refund policy, POS grace default. */
+  @Patch('billing')
+  @Roles('SUPERADMIN')
+  async updateBilling(
+    @Body() dto: UpdateBillingSettingsDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    const before = this.settings.getBillingSettings();
+    const next = await this.settings.updateBillingSettings(dto);
+    await this.audit.record({
+      actorId: user?.id,
+      action: 'settings.billing.update',
+      entity: 'PlatformSetting',
+      entityId: 'billing_settings',
       before,
       after: next,
     });

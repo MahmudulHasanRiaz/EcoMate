@@ -219,6 +219,68 @@ export class InvoiceService {
     return `${prefix}${Date.now().toString().slice(-6)}`;
   }
 
+  /**
+   * Apply (or replace) a flat discount on an OPEN invoice (F3 offers).
+   * Recomputes tax + total with the same rule as createInvoice
+   * (tax on the taxable amount unless inclusive). Refuses when the
+   * invoice already has payments or applied credit — changing the
+   * total under a payment would silently rewrite what was paid.
+   * Accepts an optional transaction client so callers (offers) can
+   * apply the discount and record the redemption atomically.
+   */
+  async applyDiscount(
+    invoiceId: string,
+    discount: number,
+    actorId?: string,
+    tx?: Tx,
+  ) {
+    const client = tx ?? (this.prisma as unknown as Tx);
+    const invoice = await client.invoice.findUnique({
+      where: { id: invoiceId },
+      include: {
+        payments: { select: { amount: true } },
+        creditNotes: { select: { amount: true } },
+      },
+    });
+    if (!invoice) throw new NotFoundException('Invoice not found');
+    if (invoice.status !== 'OPEN') {
+      throw new BadRequestException('Discounts apply only to OPEN invoices');
+    }
+    if (
+      (invoice.payments ?? []).length > 0 ||
+      (invoice.creditNotes ?? []).length > 0
+    ) {
+      throw new BadRequestException(
+        'Invoice already has payments or applied credit — the discount cannot be changed',
+      );
+    }
+    const amount = round2(discount);
+    if (amount < 0 || amount > Number(invoice.subtotal)) {
+      throw new BadRequestException(
+        'Discount must be between 0 and the invoice subtotal',
+      );
+    }
+    const taxable = round2(Number(invoice.subtotal) - amount);
+    const taxSettings = this.settings.getTax();
+    const tax = taxSettings.inclusive
+      ? 0
+      : round2((taxable * taxSettings.ratePercent) / 100);
+    const updated = await client.invoice.update({
+      where: { id: invoiceId },
+      data: { discount: amount, tax, total: round2(taxable + tax) },
+    });
+    await this.audit.record({
+      actorId,
+      tenantId: invoice.tenantId,
+      action: 'billing.invoice.discount',
+      entity: 'Invoice',
+      entityId: invoiceId,
+      before: { discount: Number(invoice.discount), total: Number(invoice.total) },
+      after: { discount: amount, total: Number(updated.total) },
+    });
+    return updated;
+  }
+
   async createInvoice(input: CreateInvoiceInput, actorId?: string) {
     if (!input.lines?.length) {
       throw new BadRequestException('An invoice needs at least one line');

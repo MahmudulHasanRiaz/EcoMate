@@ -17,14 +17,20 @@ import { CreatePosTransferRequestDto } from './dto/create-transfer-request.dto';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { BillingArea } from '../tenancy/billing-area.decorator';
+import { RevenueWrite } from '../tenancy/revenue-write.decorator';
 
 @Controller('pos')
 export class PosOrdersController {
   constructor(private readonly svc: PosOrdersService) {}
 
+  // C2b carve-out: POS order creation is a revenue write AND a `pos`
+  // area write — the guard applies the grace check to it (grace
+  // remaining → allow; grace exhausted → 403), never the full bypass
+  // and never a quota hard-block.
   @Post('orders')
   @Roles('cashier', 'admin')
   @BillingArea('pos')
+  @RevenueWrite()
   create(
     @Body() dto: CreatePosOrderDto,
     @CurrentUser() user: { userId: string },

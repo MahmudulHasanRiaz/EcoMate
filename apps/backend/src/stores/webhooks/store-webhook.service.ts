@@ -35,7 +35,7 @@ import { SyncQueuesService } from '../sync/sync-queues.service';
 import { WEBHOOK_PRIORITY } from '../sync/webhook-priority';
 import { isTimestampFresh } from '../providers/webhook-crypto';
 import { buildStoreDeliveryKey, normalizeOrder } from '../orders/normalize-order';
-import { orderSyncSkipReason } from '../store-sync-scope';
+import { orderSyncSkipReason, productSyncSkipReason } from '../store-sync-scope';
 import { shouldImportWooEvent } from '../orders/webhook-status-gate';
 import { recordWebhookSkip } from './webhook-failure-recorder';
 import {
@@ -52,6 +52,25 @@ import { WebhookHealService } from './webhook-heal.service';
 export function isOrderTopic(topic: string): boolean {
   const t = topic.trim().toLowerCase();
   return t === 'orders' || t.startsWith('orders/') || t.startsWith('order.');
+}
+
+/**
+ * Product topics (Boss D8): WooCommerce `product.updated`, Shopify
+ * `products/update` — the only product topics any provider registers
+ * (see WOOCOMMERCE_WEBHOOK_TOPICS / SHOPIFY_WEBHOOK_TOPICS). Anything
+ * else product-ish is not a registered topic and stays audit-only.
+ */
+export function isProductTopic(topic: string): boolean {
+  const t = topic.trim().toLowerCase();
+  return t === 'products/update' || t === 'product.updated';
+}
+
+/** Remote product id from a product webhook payload (Woo + Shopify both carry a top-level `id`). */
+export function extractRemoteProductId(payload: unknown): string | null {
+  const raw = (payload as Record<string, unknown> | null)?.id;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw);
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  return null;
 }
 import type { ProviderSlug } from '../providers/provider.contract';
 
@@ -267,13 +286,16 @@ export class StoreWebhookService {
       },
     });
 
-    // Topic routing: ONLY order topics enter order ingestion. Product (and
-    // any other) topics are recorded above for audit and acknowledged —
-    // feeding a product payload to order ingest fabricated phantom orders
-    // (live find: products/update created orders with product ids as
-    // externalOrderId and zero totals). Product-side drift is picked up by
-    // the next product sync's ownership read (BR-02/BR-03), never here.
+    // Topic routing: product topics (D8) trigger a product sync for the
+    // linked EcoMate product (see handleProductWebhook); ONLY order topics
+    // enter order ingestion. Any other topic is recorded above for audit
+    // and acknowledged — feeding a product payload to order ingest
+    // fabricated phantom orders (live find: products/update created orders
+    // with product ids as externalOrderId and zero totals).
     const topic = verification.topic ?? '';
+    if (isProductTopic(topic)) {
+      return this.handleProductWebhook(slug, store, topic, payload, deliveryKey);
+    }
     if (!isOrderTopic(topic)) {
       this.logger.log(`webhook ${slug}: non-order topic ${topic || '(unknown)'} recorded, no order job`);
       return { received: true, duplicate: false };
@@ -394,6 +416,132 @@ export class StoreWebhookService {
       // Entitlement skip (second layer — the check above already gated,
       // so this is unreachable in practice): ack 200, but finish the
       // begun run as skipped so it never strands RUNNING.
+      await this.finishBestEffort(runId, { created: 0, updated: 0, skipped: 1, failed: 0 });
+      return { received: true, duplicate: false };
+    }
+    return { received: true, duplicate: false };
+  }
+
+  /**
+   * D8 — product-update webhook → product sync (Phase-9 follow-up, not
+   * a launch blocker; until this lands, remote edits are picked up only
+   * on the next sync's drift check — that remains the fallback for
+   * unlinked products and for any delivery this branch skips).
+   *
+   * SOURCE OF TRUTH (Boss, absolute): EcoMate is the source of truth.
+   * This path NEVER writes EcoMate data from the inbound payload — it
+   * only re-runs the existing outbound product sync for the EcoMate
+   * product linked to the remote id (StoreProductMapping). The sync's
+   * own ownership/drift read (BR-02/BR-03) decides what, if anything,
+   * is pushed: an EcoMate-changed field pushes, a remote-drifted field
+   * is reported and preserved, never adopted. The raw payload is used
+   * for exactly one thing — the remote id — and is never persisted as
+   * product data.
+   *
+   * Unlinked remote product (never pushed/imported) → visible skip
+   * (`PRODUCT_NOT_LINKED`), ack 200, no job: there is no EcoMate
+   * product to sync, and this path must never invent one (no import).
+   */
+  private async handleProductWebhook(
+    slug: ProviderSlug,
+    store: any,
+    topic: string,
+    payload: unknown,
+    deliveryKey: string,
+  ): Promise<{ received: boolean; duplicate: boolean; skipped?: boolean; skipReason?: string }> {
+    // Entitlement gate (mirror of the order path): a tenant whose plan
+    // no longer includes product sync, or a read-only/suspended
+    // workspace, gets a 200 with no sync — the delivery row above is
+    // the audit.
+    if (
+      this.entitlements &&
+      (!this.entitlements.canUse('store_product_sync') || this.entitlements.isReadOnly())
+    ) {
+      this.logger.warn(
+        `webhook ${slug}: product topic acknowledged without sync for store ${store.id} (plan lacks store_product_sync or workspace read-only/suspended)`,
+      );
+      return { received: true, duplicate: false };
+    }
+
+    // Store's own auto-sync switch + products scope (G-08/G-09 for the
+    // product side). A skip is VISIBLE: an IGNORED row + a log line.
+    const productSkip = productSyncSkipReason(store as any);
+    if (productSkip) {
+      this.logger.warn(
+        `webhook ${slug}: product topic acknowledged without sync for store ${store.id} (${productSkip})`,
+      );
+      await recordWebhookSkip(this.prisma, {
+        tenantId: (store as any).tenantId ?? null,
+        storeId: store.id,
+        deliveryKey,
+        topic: topic || null,
+        reason: productSkip,
+      });
+      return { received: true, duplicate: false, skipped: true, skipReason: productSkip };
+    }
+
+    const remoteId = extractRemoteProductId(payload);
+    if (!remoteId) {
+      this.logger.warn(
+        `webhook ${slug}: product topic ${topic} for store ${store.id} carries no product id — no sync job`,
+      );
+      return { received: true, duplicate: false, skipped: true, skipReason: 'PRODUCT_ID_MISSING' };
+    }
+
+    // Defensive delegate access (same pattern as the failure recorder):
+    // a generated client without the mapping delegate degrades to
+    // "unlinked" instead of throwing the intake.
+    const mapping = await (this.prisma as any).storeProductMapping
+      ?.findUnique({
+        where: { storeId_externalId: { storeId: store.id, externalId: remoteId } },
+        select: { productId: true },
+      })
+      .catch(() => null);
+    if (!mapping?.productId) {
+      this.logger.log(
+        `webhook ${slug}: product topic ${topic} for store ${store.id} — remote product ${remoteId} is not linked to EcoMate, no sync job (picked up by the next sync's drift check if linked later)`,
+      );
+      return { received: true, duplicate: false, skipped: true, skipReason: 'PRODUCT_NOT_LINKED' };
+    }
+    const productId = mapping.productId as string;
+
+    const run = await this.runs.begin({
+      scope: 'PRODUCT' as any,
+      triggerType: 'WEBHOOK',
+      storeId: store.id,
+    });
+    const runId = (run as any).id as string;
+    let enqueued: unknown;
+    try {
+      // Job name 'webhook-product' flows through the processor's
+      // per-product branch (syncProduct) exactly like the manual
+      // per-product trigger — the same ownership-checked sync path,
+      // no new sync engine. BullMQ jobId = delivery-scoped so a
+      // double-insert race still executes once. Priority 5, like live
+      // webhook order ingest.
+      enqueued = await this.queues.enqueueOrThrow(
+        'store-product-sync',
+        'webhook-product',
+        { runId, storeId: store.id, productId, deliveryKey, topic, provider: slug },
+        `webhook:${deliveryKey}`,
+        { priority: WEBHOOK_PRIORITY.webhook },
+      );
+    } catch (err) {
+      this.logger.error(`webhook ${slug}: product sync enqueue failed for store ${store.id}: ${err}`);
+      await this.failures?.recordFailureSafe({
+        storeId: store.id,
+        deliveryKey,
+        topic: topic || null,
+        reason: 'ENQUEUE_FAILED',
+        payload: sanitizeFailurePayload(payload),
+      });
+      await this.finishBestEffort(runId, { created: 0, updated: 0, failed: 1 });
+      throw new ServiceUnavailableException('Webhook ingest temporarily unavailable');
+    }
+    if (enqueued === null) {
+      // Entitlement skip at the queue layer (second layer — the check
+      // above already gated): ack 200, finish the begun run as skipped
+      // so it never strands RUNNING.
       await this.finishBestEffort(runId, { created: 0, updated: 0, skipped: 1, failed: 0 });
       return { received: true, duplicate: false };
     }

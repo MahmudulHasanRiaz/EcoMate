@@ -46,10 +46,12 @@ interface Props {
  *
  * The middle auth step is per-provider; the dialog, steps and flow are
  * identical — only the auth fields/labels switch by platform:
- * - WooCommerce: store URL + consumer key/secret (Basic auth).
- * - Shopify: shop domain + Client ID + Client Secret (Client Credentials
- *   Grant — the app and the store must share a Dev Dashboard org; webhook
- *   HMAC uses the client secret).
+ * - WooCommerce: one-click connect via wc-auth (D18) or store URL +
+ *   consumer key/secret (Basic auth, manual fallback).
+ * - Shopify: one-click connect via the standard OAuth authorization-code
+ *   flow (D5) or shop domain + Client ID + Client Secret (Client
+ *   Credentials Grant — the app and the store must share a Dev Dashboard
+ *   org; webhook HMAC uses the client secret; manual fallback).
  * - Custom: bridge endpoint URL + bridge key (bearer).
  * Connection, availability and sync states stay separate (no merging).
  */
@@ -73,6 +75,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
    */
   const [savedCredentials, setSavedCredentials] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [oauthLoading, setOauthLoading] = useState(false)
   const [scope, setScope] = useState<SyncScope>({ ...DEFAULT_SYNC_SCOPE })
   const [completing, setCompleting] = useState(false)
   const [completed, setCompleted] = useState(false)
@@ -81,6 +84,34 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
     setName(''); setDomain(''); setConsumerKey(''); setConsumerSecret('')
     setProbe(null); setCreatedId(null); setSavedCredentials(null)
     setScope({ ...DEFAULT_SYNC_SCOPE }); setCompleting(false); setCompleted(false)
+  }
+
+  /**
+   * One-click connect (Boss D5/D18): fetch the provider authorize URL
+   * from the backend (tenant-authenticated, per-provider gated) and
+   * navigate the browser there — the merchant approves on Shopify /
+   * WooCommerce and lands back on EcoMate. Manual connect below stays
+   * as the fallback.
+   */
+  async function handleOAuthConnect() {
+    if (!name.trim()) { toast.error('Store name is required'); return }
+    if (!domain.trim()) {
+      toast.error(provider === 'SHOPIFY' ? 'Shop domain is required' : 'Store URL is required')
+      return
+    }
+    setOauthLoading(true)
+    try {
+      const { authorizeUrl } = await storesApi.oauthAuthorize(
+        provider === 'SHOPIFY' ? 'shopify' : 'woocommerce',
+        { shop: domain.trim(), storeUrl: domain.trim(), name: name.trim() },
+      )
+      if (!authorizeUrl) { toast.error('Could not start one-click connect'); return }
+      window.open(authorizeUrl, '_self')
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message ?? 'One-click connect failed — use manual connect below')
+    } finally {
+      setOauthLoading(false)
+    }
   }
 
   /** Canonical step index: pre-create covers Select Platform + Provider Auth. */
@@ -113,7 +144,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           keyPlaceholder: 'Client ID from the Dev Dashboard app',
           secretLabel: 'Client Secret',
           secretPlaceholder: 'Client secret (also signs webhooks)',
-          note: 'Client Credentials Grant: the app and the store must share a Dev Dashboard org. Webhook HMAC uses the client secret. Stock on Shopify is monitor-only (BR-08) — EcoMate never writes stock there.',
+          note: 'Client Credentials Grant: the app and the store must share a Dev Dashboard org. Webhook HMAC uses the client secret. Stock on Shopify is pushed as capped quantities (P13 projection, threshold 5) with read-back verification — EcoMate writes inventory levels.',
         }
       : provider === 'CUSTOM'
         ? {
@@ -288,6 +319,18 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           <p className="text-xs text-muted-foreground">
             {authCopy.note}
           </p>
+
+          {(provider === 'SHOPIFY' || provider === 'WOOCOMMERCE') && (
+            <div className="space-y-2 rounded-md border p-3">
+              <Button onClick={handleOAuthConnect} disabled={oauthLoading || !name.trim() || !domain.trim()}>
+                {oauthLoading && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+                Connect with {provider === 'SHOPIFY' ? 'Shopify' : 'WooCommerce'}
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                One-click connect — approve on {provider === 'SHOPIFY' ? 'Shopify' : 'WooCommerce'}, no keys to copy. Manual connect below stays available.
+              </p>
+            </div>
+          )}
 
           {probe && (
             <div className="space-y-2 rounded-md border p-3">

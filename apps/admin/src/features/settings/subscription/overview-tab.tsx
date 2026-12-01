@@ -55,6 +55,14 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
   const features = snapshot?.features ?? []
   const hasWildcard = features.includes('*')
   const usageRows = usageQuery.data?.limits ?? []
+  // D3: the U1 order split — ALL orders count toward the one allowance,
+  // including orders imported from connected stores. The split is shown,
+  // never billed separately.
+  const ordersBreakdown = usageQuery.data?.ordersBreakdown ?? null
+  // D4: the sync meter is defined and counted, not yet priced.
+  const syncMeter = usageQuery.data?.meters?.find(
+    (meter) => meter.key === 'sync_operations',
+  )
   // Still on the trial plan but no longer in trial: the trial ended
   // (PAST_DUE = grace window, SUSPENDED = grace over or immediate
   // suspension). An active trial has status TRIAL, not these.
@@ -228,6 +236,25 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
               </div>
             ))
           )}
+          {ordersBreakdown ? (
+            <div className='space-y-1 rounded-lg border p-3'>
+              <p className='text-xs font-medium'>
+                Orders this month: Storefront {ordersBreakdown.storefront} ·
+                Imported {ordersBreakdown.imported} · POS &amp; manual{' '}
+                {ordersBreakdown.other}
+              </p>
+              <p className='text-xs text-muted-foreground'>
+                Orders imported from your connected WooCommerce/Shopify stores
+                count toward your order allowance — storefront and imported
+                orders share one allowance.
+              </p>
+            </div>
+          ) : null}
+          {syncMeter ? (
+            <p className='text-xs text-muted-foreground'>
+              {syncMeter.label} this month: {syncMeter.used}. {syncMeter.note}
+            </p>
+          ) : null}
         </CardContent>
       </Card>
 

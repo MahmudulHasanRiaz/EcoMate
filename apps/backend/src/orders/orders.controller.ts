@@ -38,8 +38,7 @@ import { Observable } from 'rxjs';
 import { Roles } from '../common/decorators/roles.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
-import { RequiresLimit } from '../entitlements/requires-limit.decorator';
-import { BillingArea } from '../tenancy/billing-area.decorator';
+import { RevenueWrite } from '../tenancy/revenue-write.decorator';
 
 @Controller('orders')
 export class OrdersController {
@@ -122,10 +121,15 @@ export class OrdersController {
     return this.svc.findMyOrderById(user.userId, id);
   }
 
+  // R-14 / C2c: storefront checkout is a revenue write — it is NEVER
+  // area-blocked (no @BillingArea('orders', 'storefront_checkout'))
+  // and NEVER hard-blocked by the orders quota (no
+  // @RequiresLimit('orders_per_month')). Orders past quota accrue as
+  // due balance, settled when the tenant pays to unblock the back
+  // office; the storefront is never taken down.
   @Public()
   @RateLimitPolicy('checkout')
-  @RequiresLimit('orders_per_month')
-  @BillingArea('orders', 'storefront_checkout')
+  @RevenueWrite()
   @Post()
   create(@Body() dto: CreateOrderDto, @Req() req: any, @CurrentUser() user?: any) {
     return this.svc.create(
@@ -207,6 +211,7 @@ export class OrdersController {
   /** Public, but requires valid viewToken (for guests) OR authenticated ownership (for logged-in customers). */
   @Public()
   @RateLimitPolicy('checkout')
+  @RevenueWrite()
   @Post(':id/submit-payment-proof')
   async submitPaymentProof(
     @Param('id') id: string,
@@ -251,6 +256,7 @@ export class OrdersController {
   @Roles('superadmin', 'admin', 'employee')
   @RequiresFeature('admin_orders')
   @Permissions('approve_payments')
+  @RevenueWrite()
   @Post(':id/verify-payment')
   async verifyPayment(
     @Param('id') id: string,
@@ -267,6 +273,7 @@ export class OrdersController {
   }
 
   @Public()
+  @RevenueWrite()
   @Post(':id/cancel')
   cancelByCustomer(@Param('id') id: string, @Body() dto: CancelOrderDto) {
     return this.svc.cancelByCustomer(id, dto.token);
@@ -309,6 +316,7 @@ export class OrdersController {
 
   @Roles('superadmin', 'admin', 'employee')
   @RequiresFeature('admin_orders')
+  @RevenueWrite()
   @Put(':id/status')
   updateStatus(
     @Param('id') id: string,
@@ -364,6 +372,7 @@ export class OrdersController {
   }
   @Roles('superadmin', 'admin', 'employee')
   @RequiresFeature('admin_orders')
+  @RevenueWrite()
   @Post('bulk/status')
   async bulkStatus(@Body() dto: BulkStatusDto, @CurrentUser() user: any) {
     return this.svc.bulkStatusChange(
@@ -427,6 +436,7 @@ export class OrdersController {
 
   @Roles('superadmin', 'admin', 'employee')
   @RequiresFeature('admin_orders')
+  @RevenueWrite()
   @Post('bulk/dispatch')
   async bulkDispatch(
     @Body() dto: BulkDispatchDto,

@@ -40,7 +40,9 @@ describe('validatePricingDocument', () => {
       overLimit: { orders_per_month: 'charge', staff_users: 'block' },
       blocking: {
         mode: 'grace_then_block',
-        blockedAreas: ['orders', 'pos', 'storefront_checkout'],
+        // R-4: orders / storefront_checkout can never be blocked areas —
+        // the §3.1 example lists only the blockable ones.
+        blockedAreas: ['pos', 'products'],
       },
     });
     expect(errors).toEqual([]);
@@ -60,8 +62,75 @@ describe('validatePricingDocument', () => {
       metering: { metric: 'sms_per_month', ratePerUnit: 1 },
     });
     expect(errors).toContain(
-      'pricing.metering.metric must be one of orders_per_month',
+      'pricing.metering.metric must be one of orders_per_month, sync_operations, swu, tracked_events, emails_sent, storage_gb_months',
     );
+  });
+
+  it('rejects pricing the sync meter: defined but not yet priced (D4, G5)', () => {
+    // sync_operations is a KNOWN registry key (isMeterKey passes), but no
+    // rate may be set on it until the phase-2 rate card lands — rates
+    // stay HELD. A config naming it with any rate is refused at write
+    // time, and the billing path never supplies its usage, so the engine
+    // would fail closed even if one slipped through.
+    const errors = validatePricingDocument({
+      metering: { metric: 'sync_operations', included: 0, ratePerUnit: 1 },
+    });
+    expect(errors).toContain(
+      'pricing.metering.metric "sync_operations" is defined but not yet priced — no rate may be set until the rate card lands',
+    );
+    // …including a zero rate: "free" is still a price decision, not a
+    // way around the hold.
+    expect(
+      validatePricingDocument({
+        metering: { metric: 'sync_operations', included: 0, ratePerUnit: 0 },
+      }),
+    ).toContain(
+      'pricing.metering.metric "sync_operations" is defined but not yet priced — no rate may be set until the rate card lands',
+    );
+  });
+
+  it('rejects pricing the phase-2 meters: defined but not yet priced (2A, G5)', () => {
+    for (const metric of ['swu', 'tracked_events', 'emails_sent', 'storage_gb_months']) {
+      const errors = validatePricingDocument({
+        metering: { metric, included: 0, ratePerUnit: 1 },
+      });
+      expect(errors).toContain(
+        `pricing.metering.metric "${metric}" is defined but not yet priced — no rate may be set until the rate card lands`,
+      );
+    }
+  });
+
+  it('accepts a priced limit and rejects bad ones', () => {
+    expect(
+      validatePricingDocument({
+        pricedLimits: [{ limitKey: 'staff_users', included: 5, unitPrice: 120 }],
+      }),
+    ).toEqual([]);
+    expect(
+      validatePricingDocument({
+        pricedLimits: [{ limitKey: 'staff_users', included: 5, unitPrice: -1 }],
+      }),
+    ).toContain('pricing.pricedLimits[0].unitPrice must be a non-negative number');
+    expect(
+      validatePricingDocument({
+        pricedLimits: [{ limitKey: 'orders_per_day', included: 5, unitPrice: 1 }],
+      }),
+    ).toContain(
+      'pricing.pricedLimits[0].limitKey must be one of products, staff_users, orders_per_month, storage_mb, woocommerce_stores, shopify_stores, custom_stores',
+    );
+    expect(
+      validatePricingDocument({
+        pricedLimits: [
+          { limitKey: 'staff_users', included: 5, unitPrice: 120 },
+          { limitKey: 'staff_users', included: 3, unitPrice: 100 },
+        ],
+      }),
+    ).toContain('pricing.pricedLimits[1].limitKey "staff_users" is duplicated');
+    expect(
+      validatePricingDocument({
+        pricedLimits: [{ limitKey: 'staff_users', included: 5, unitPrice: 120, typo: 1 }],
+      }),
+    ).toContain('pricing.pricedLimits[0]: unknown key "typo"');
   });
 
   it('rejects a negative rate and a negative minimum', () => {
@@ -101,6 +170,48 @@ describe('validatePricingDocument', () => {
     );
     expect(errors).toContain(
       'pricing.blocking.blockedAreas: unknown area "teleport"',
+    );
+  });
+
+  it('rejects orders / storefront_checkout as blocked areas (R-4)', () => {
+    const errors = validatePricingDocument({
+      blocking: {
+        mode: 'block_immediately',
+        blockedAreas: ['orders', 'storefront_checkout', 'pos'],
+      },
+    });
+    expect(errors).toContain(
+      'pricing.blocking.blockedAreas: "orders" can never be a blocked area (R-4 — order intake and storefront serving are never blocked)',
+    );
+    expect(errors).toContain(
+      'pricing.blocking.blockedAreas: "storefront_checkout" can never be a blocked area (R-4 — order intake and storefront serving are never blocked)',
+    );
+    expect(errors).toHaveLength(2);
+  });
+
+  it('accepts posGraceOrders and rejects out-of-range values (C2b)', () => {
+    expect(
+      validatePricingDocument({
+        blocking: {
+          mode: 'grace_then_block',
+          blockedAreas: ['pos'],
+          posGraceOrders: 10,
+        },
+      }),
+    ).toEqual([]);
+    expect(
+      validatePricingDocument({
+        blocking: { mode: 'grace_then_block', blockedAreas: [], posGraceOrders: -1 },
+      }),
+    ).toContain(
+      'pricing.blocking.posGraceOrders must be an integer between 0 and 10000',
+    );
+    expect(
+      validatePricingDocument({
+        blocking: { mode: 'grace_then_block', blockedAreas: [], posGraceOrders: 1.5 },
+      }),
+    ).toContain(
+      'pricing.blocking.posGraceOrders must be an integer between 0 and 10000',
     );
   });
 
@@ -262,6 +373,34 @@ describe('parsePricingDocument', () => {
       metering: { metric: 'sms_per_month', ratePerUnit: 1 },
     });
     expect(parsed.metering?.metric).toBe('sms_per_month');
+  });
+
+  it('passes priced limits through and drops invalid entries', () => {
+    const parsed = parsePricingDocument({
+      pricedLimits: [
+        { limitKey: 'staff_users', included: 5, unitPrice: 120 },
+        { limitKey: 'nope', included: 1, unitPrice: 1 },
+        { limitKey: 'staff_users', included: -1, unitPrice: 1 },
+      ],
+    });
+    expect(parsed.pricedLimits).toEqual([
+      { limitKey: 'staff_users', included: 5, unitPrice: 120 },
+    ]);
+  });
+
+  it('drops forbidden blocked areas even at read time (R-4) and keeps posGraceOrders', () => {
+    const parsed = parsePricingDocument({
+      blocking: {
+        mode: 'block_immediately',
+        blockedAreas: ['orders', 'storefront_checkout', 'pos'],
+        posGraceOrders: 10,
+      },
+    });
+    expect(parsed.blocking).toEqual({
+      mode: 'block_immediately',
+      blockedAreas: ['pos'],
+      posGraceOrders: 10,
+    });
   });
 });
 

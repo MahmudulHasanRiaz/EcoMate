@@ -198,6 +198,57 @@ describe('BillingService', () => {
     expect(result.meta.total).toBe(1);
   });
 
+  it('invoiceBreakdown (C5) returns lines, money and the pricing trace', async () => {
+    const { service, prisma } = makeService();
+    prisma.invoice.findUnique.mockResolvedValue({
+      id: INVOICE_ID,
+      number: 'INV-2611-0001',
+      status: 'OPEN',
+      kind: 'METERED',
+      currency: 'BDT',
+      tenantId: TENANT_ID,
+      subtotal: 1100,
+      discount: 500,
+      tax: 90,
+      total: 690,
+      periodStart: new Date('2026-11-01T00:00:00.000Z'),
+      periodEnd: new Date('2026-12-01T00:00:00.000Z'),
+      dueAt: new Date('2026-12-08T00:00:00.000Z'),
+      notes: null,
+      metadata: {
+        usage: { orders_per_month: 120 },
+        pricedLimits: [{ limitKey: 'staff_users', held: 12, fee: 100 }],
+        midCycleCredit: 500,
+      },
+      tenant: { id: TENANT_ID, name: 'Acme', slug: 'acme', ownerEmail: 'owner@acme.test' },
+      lines: [
+        { id: 'l1', description: 'Orders: 120 × ৳5 (0 included)', quantity: 1, unitPrice: 600, amount: 600 },
+        { id: 'l2', description: 'Extra staff_users: (12−10) × ৳50', quantity: 1, unitPrice: 100, amount: 100 },
+        { id: 'l3', description: 'Growth — monthly', quantity: 1, unitPrice: 400, amount: 400 },
+      ],
+      payments: [],
+      proofs: [],
+      creditNotes: [],
+      purchase: null,
+    });
+
+    const result = await service.invoiceBreakdown(INVOICE_ID);
+
+    expect(result.invoice.number).toBe('INV-2611-0001');
+    expect(result.invoice.subtotal).toBe(1100);
+    expect(result.invoice.discount).toBe(500);
+    expect(result.invoice.total).toBe(690);
+    expect(result.lines).toHaveLength(3);
+    expect(result.lines[0]).toMatchObject({
+      description: 'Orders: 120 × ৳5 (0 included)',
+      amount: 600,
+    });
+    expect(result.trace).toMatchObject({
+      usage: { orders_per_month: 120 },
+    });
+    expect(result.midCycleCredit).toBe(500);
+  });
+
   it('approves a proof, records a payment and marks the invoice paid', async () => {
     const { service, prisma, audit, invoices, mail, refresh } = makeService();
 

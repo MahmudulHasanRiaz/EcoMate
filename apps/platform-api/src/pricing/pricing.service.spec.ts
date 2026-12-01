@@ -287,6 +287,34 @@ describe('PricingService.fetchPeriodUsage', () => {
     expect(url).toContain('to=2026-12-01T00%3A00%3A00.000Z');
   });
 
+  it('carries period meters as floats — the engine floors only its own metric', async () => {
+    const { service } = makeService();
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        limits: [{ key: 'orders_per_month', used: 42 }],
+        meters: [
+          { key: 'swu', used: 123.5 },
+          { key: 'storage_gb_months', used: 2.75 },
+          { key: 'unknown_meter', used: 1 },
+        ],
+      }),
+    });
+
+    const usage = await service.fetchPeriodUsage(
+      'tenant-1',
+      'acme',
+      new Date('2026-11-01T00:00:00.000Z'),
+      new Date('2026-12-01T00:00:00.000Z'),
+    );
+
+    expect(usage).toEqual({
+      orders_per_month: 42,
+      swu: 123.5,
+      storage_gb_months: 2.75,
+    });
+  });
+
   it('throws BadGateway when the backend is unreachable', async () => {
     const { service } = makeService();
     (global.fetch as jest.Mock).mockRejectedValue(new Error('ECONNREFUSED'));
@@ -425,7 +453,7 @@ describe('PricingService blocking overrides', () => {
       graceEndsAt: new Date('2026-11-01T00:00:00.000Z'),
       blockingOverride: {
         mode: 'block_immediately',
-        blockedAreas: ['orders'],
+        blockedAreas: ['products'],
       },
       subscription: {
         status: 'PAST_DUE',
@@ -437,9 +465,34 @@ describe('PricingService blocking overrides', () => {
 
     expect(result.effective).toEqual({
       mode: 'block_immediately',
-      blockedAreas: ['orders'],
+      blockedAreas: ['products'],
     });
-    expect(result.blockedAreasNow).toEqual(['orders']);
+    expect(result.blockedAreasNow).toEqual(['products']);
+  });
+
+  it('rejects a forbidden blocking area (R-4)', async () => {
+    const { service, prisma } = makeService();
+    prisma.tenant.findUnique.mockResolvedValue({
+      id: 'tenant-1',
+      slug: 'acme',
+    });
+
+    await expect(
+      service.setBlockingOverride(
+        'tenant-1',
+        { mode: 'block_immediately', blockedAreas: ['orders'] },
+        'admin-1',
+      ),
+    ).rejects.toThrow(
+      '"orders" can never be a blocked area (R-4 — order intake and storefront serving are never blocked)',
+    );
+    await expect(
+      service.setBlockingOverride(
+        'tenant-1',
+        { mode: 'block_immediately', blockedAreas: ['storefront_checkout'] },
+        'admin-1',
+      ),
+    ).rejects.toThrow('can never be a blocked area (R-4');
   });
 
   it('rejects an unknown blocking area', async () => {

@@ -106,6 +106,145 @@ export interface PricingDocument {
   blocking?: { mode: BlockingMode; blockedAreas: BlockingArea[] };
 }
 
+/** Rate card (2B): versioned, append-only cost record. EXAMPLE figures (G5). */
+export interface RateCardEntry {
+  id?: string;
+  meterKey: string;
+  unitCost: number;
+  mcIdle?: number | null;
+  mcSat?: number | null;
+  variableSharePct?: number | null;
+  bindingPool?: string | null;
+  utilisationBand?: string | null;
+  confidence?: string;
+  derivationMethod?: string;
+}
+
+export interface RateCard {
+  id: string;
+  version: number;
+  status: 'DRAFT' | 'SCHEDULED' | 'ACTIVE' | 'SUPERSEDED';
+  effectiveFrom: string;
+  effectiveTo?: string | null;
+  source: string;
+  createdById?: string | null;
+  entries: RateCardEntry[];
+  createdAt?: string;
+}
+
+/** Provider basket overview: latest prices + median targeted rates + stale set. */
+export interface BasketOverview {
+  latest: {
+    provider: string;
+    specKey: string;
+    amountBdt: number;
+    currency: string;
+    source: string;
+    fetchedAt: string;
+  }[];
+  targetedBySpec: Record<string, number | null>;
+  stale: string[];
+  staleDays: number;
+}
+
+export interface MarginAlert {
+  severity: 'CRITICAL' | 'WARNING';
+  kind: string;
+  tenantId?: string | null;
+  tenantName?: string | null;
+  message: string;
+}
+
+export interface MarginTenantRow {
+  tenantId: string;
+  tenantSlug: string;
+  tenantName: string;
+  tenantStatus: string;
+  planName: string | null;
+  planVersionId: string | null;
+  revenueBdt: number | null;
+  costBdt: number | null;
+  marginPct: number | null;
+  lossMaking: boolean;
+  alerts: MarginAlert[];
+  meters: {
+    meterKey: string;
+    used: number | null;
+    unitCostBdt: number | null;
+    costBdt: number | null;
+    priced: boolean;
+  }[];
+}
+
+export interface MarginDashboard {
+  generatedAt: string;
+  summary: {
+    tenantCount: number;
+    tenantsWithData: number;
+    lossMakingCount: number;
+    marginBreachCount: number;
+    totalRevenueBdt: number;
+    totalCostBdt: number;
+    fleetMarginPct: number | null;
+    minimumMarginPct: number | null;
+    rateCardVersion: number | null;
+    commercialConfigVersion: number | null;
+    windowDays: number;
+  };
+  alerts: MarginAlert[];
+  tenants: MarginTenantRow[];
+  notes: string[];
+}
+
+export interface TenantCostView {
+  tenant: { id: string; slug: string; name: string; status: string };
+  planName: string | null;
+  planVersionId: string | null;
+  windowDays: number;
+  meters: MarginTenantRow['meters'];
+  trend: { date: string; orders: number | null; costBdt: number | null }[];
+  pricePaid: {
+    baseFeeBdt: number | null;
+    meteredBillBdt: number | null;
+    totalRevenueBdt: number | null;
+    totalCostBdt: number | null;
+    marginPct: number | null;
+  };
+  alerts: MarginAlert[];
+  notes: string[];
+}
+
+export interface WhatIfResult {
+  before: MarginDashboard['summary'];
+  after: MarginDashboard['summary'];
+  tenants: {
+    tenantId: string;
+    tenantName: string;
+    planName: string | null;
+    beforeRevenueBdt: number | null;
+    afterRevenueBdt: number | null;
+    beforeMarginPct: number | null;
+    afterMarginPct: number | null;
+    belowFloor: boolean;
+  }[];
+  belowFloorPlans: { planVersionId: string; planName: string | null; floorBdt: number; rateBdt: number }[];
+  notes: string[];
+}
+
+/** Effective commercial config (P1/P2 drive the floor checks). */
+export interface CommercialConfigView {
+  id: string;
+  version: number;
+  status: string;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  minimumMarginPct: number;
+  safetyBufferPct: number;
+  createdById: string | null;
+  approvedById: string | null;
+  changeReason?: string | null;
+}
+
 export type InvoiceKind =
   | 'SUBSCRIPTION'
   | 'ONE_TIME'

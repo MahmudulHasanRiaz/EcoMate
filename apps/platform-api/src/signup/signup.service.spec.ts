@@ -53,6 +53,16 @@ function makeService() {
       `https://${slug}.ecomate.bd${path}`,
     landingUrl: () => 'http://localhost:3002',
   };
+  const settings = {
+    getTrialDefaults: jest.fn().mockReturnValue({
+      trialDays: 14,
+      graceDays: 7,
+      trialAddOnSlugs: null,
+      trialEndPolicy: 'grace_then_suspend',
+      requireEmailVerification: true,
+      requirePhoneVerification: false,
+    }),
+  };
   return {
     prisma,
     captcha,
@@ -60,6 +70,7 @@ function makeService() {
     mail,
     provisioning,
     domainConfig,
+    settings,
     service: new SignupService(
       prisma,
       captcha as any,
@@ -67,6 +78,7 @@ function makeService() {
       mail as any,
       provisioning as any,
       domainConfig as any,
+      settings as any,
     ),
   };
 }
@@ -170,6 +182,49 @@ describe('SignupService — create', () => {
     expect(mailArg.to).toBe('owner@example.com');
     expect(mailArg.verificationUrl).toContain('/verify-email?token=');
     expect(JSON.stringify(result)).not.toContain('token=');
+  });
+
+  it('F4: with email verification switched off, the trial starts at once', async () => {
+    const { service, prisma, mail, provisioning, settings } = makeService();
+    settings.getTrialDefaults.mockReturnValue({
+      trialDays: 14,
+      graceDays: 7,
+      trialAddOnSlugs: null,
+      trialEndPolicy: 'grace_then_suspend',
+      requireEmailVerification: false,
+      requirePhoneVerification: false,
+    });
+
+    const result = await service.create(dto as any, {
+      ip: '1.2.3.4',
+      userAgent: 'test-agent',
+    });
+
+    const created = prisma.signupRequest.create.mock.calls[0][0].data;
+    expect(created.status).toBe('VERIFIED');
+    expect(created.verificationTokenHash).toBeNull();
+    expect(created.verifiedAt).toBeInstanceOf(Date);
+    expect(mail.sendVerification).not.toHaveBeenCalled();
+    expect(provisioning.startForSignup).toHaveBeenCalledWith('signup-1');
+    expect(result.status).toBe('VERIFIED');
+  });
+
+  it('F4: with phone verification required, signup fails closed (no SMS flow yet)', async () => {
+    const { service, prisma, mail, settings } = makeService();
+    settings.getTrialDefaults.mockReturnValue({
+      trialDays: 14,
+      graceDays: 7,
+      trialAddOnSlugs: null,
+      trialEndPolicy: 'grace_then_suspend',
+      requireEmailVerification: true,
+      requirePhoneVerification: true,
+    });
+
+    await expect(service.create(dto as any)).rejects.toThrow(
+      'Phone verification is required for signup but is not available yet',
+    );
+    expect(prisma.signupRequest.create).not.toHaveBeenCalled();
+    expect(mail.sendVerification).not.toHaveBeenCalled();
   });
 
   it('rejects a filled honeypot before doing any work', async () => {

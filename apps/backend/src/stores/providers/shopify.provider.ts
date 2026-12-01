@@ -211,7 +211,11 @@ function ctxOf(store: StoreWithSecrets): ShopifyContext {
   const shop = rawShop.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
   const clientId = String(secrets.clientId ?? '').trim();
   const clientSecret = String(secrets.clientSecret ?? '').trim();
-  if (!shop || !clientId || !clientSecret) {
+  // One-click OAuth stores (Boss D5) authenticate with the offline access
+  // token from the authorization-code exchange (`oauthAccessToken`) — no
+  // per-store client credentials exist for them, so they are not required.
+  const oauthAccessToken = String(secrets.oauthAccessToken ?? '').trim();
+  if (!shop || (!oauthAccessToken && (!clientId || !clientSecret))) {
     throw new ProviderError(
       '[shopify] missing connection settings (shop/clientId/clientSecret)',
       ProviderErrorCategory.INVALID_REQUEST,
@@ -555,6 +559,13 @@ export class ShopifyProvider extends BaseCommerceProvider {
         'shopify',
       );
     }
+    // One-click OAuth stores (Boss D5): the offline access token from
+    // the authorization-code exchange is the bearer — it is stored,
+    // long-lived, and never re-exchanged (there is no code to replay).
+    // A revoked token surfaces as a 401 from the API call, never as a
+    // silent client-credentials fallback.
+    const oauthAccessToken = String(secrets.oauthAccessToken ?? '').trim();
+    if (oauthAccessToken) return oauthAccessToken;
     const inflight = this.tokenInflight.get(store.id);
     if (inflight) return inflight;
     if (!opts?.forceRefresh) {
@@ -667,6 +678,119 @@ export class ShopifyProvider extends BaseCommerceProvider {
       ...(typeof parsed?.scope === 'string' ? { scope: parsed.scope } : {}),
     });
     return token;
+  }
+
+  /**
+   * Authorization-code exchange (Boss D5 one-click OAuth — NOT the
+   * manual flow's client_credentials grant).
+   *
+   * POST https://{shop}/admin/oauth/access_token (form-urlencoded
+   * `grant_type=authorization_code` + `code` + the exact
+   * `redirect_uri` from the authorize step) → `{access_token,
+   * scope}`. The offline token is long-lived and is stored on the
+   * store's credential row (`oauthAccessToken`); it is deliberately
+   * NOT put in the in-memory token cache, which belongs to the
+   * client-credentials grant. `invalid_grant` (stale/replayed code)
+   * is PERMANENT; transport/5xx failures are TEMPORARY.
+   */
+  async exchangeAuthorizationCode(
+    app: { shop: string; clientId: string; clientSecret: string },
+    code: string,
+    redirectUri: string,
+  ): Promise<{ accessToken: string; scope?: string }> {
+    const shop = String(app.shop ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    if (!shop || !app.clientId || !app.clientSecret || !code || !redirectUri) {
+      throw new ProviderError(
+        '[shopify] missing OAuth authorization-code exchange settings',
+        ProviderErrorCategory.INVALID_REQUEST,
+        'shopify',
+      );
+    }
+    const body = new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      client_id: app.clientId,
+      client_secret: app.clientSecret,
+      redirect_uri: redirectUri,
+    }).toString();
+    let res: { status: number; ok: boolean; text(): Promise<string> };
+    try {
+      res = await this.fetchFn(`https://${shop}${SHOPIFY_TOKEN_PATH}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      });
+    } catch (err) {
+      throw new ProviderError(
+        `[shopify] authorization-code exchange failed: ${err instanceof Error ? err.message : String(err)}`,
+        ProviderErrorCategory.TEMPORARY_FAILURE,
+        'shopify',
+        err,
+      );
+    }
+    let rawText = '';
+    try {
+      rawText = await res.text();
+    } catch {
+      rawText = '';
+    }
+    let parsed: any = null;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!res.ok) {
+      const detail = JSON.stringify(parsed ?? null).slice(0, 300);
+      if (/invalid_grant/i.test(detail)) {
+        throw new ProviderError(
+          `[shopify] authorization-code exchange refused (invalid_grant): the authorization code is expired or already used — restart the connect from EcoMate → Sales Channels. ${detail}`,
+          ProviderErrorCategory.INVALID_REQUEST,
+          'shopify',
+        );
+      }
+      throw new ProviderError(
+        `[shopify] authorization-code exchange → http-${res.status}: ${detail}`,
+        ProviderErrorCategory.TEMPORARY_FAILURE,
+        'shopify',
+      );
+    }
+    const token = typeof parsed?.access_token === 'string' ? parsed.access_token : '';
+    if (!token) {
+      throw new ProviderError(
+        '[shopify] authorization-code exchange returned no access_token',
+        ProviderErrorCategory.TEMPORARY_FAILURE,
+        'shopify',
+      );
+    }
+    return {
+      accessToken: token,
+      ...(typeof parsed?.scope === 'string' ? { scope: parsed.scope } : {}),
+    };
+  }
+
+  /**
+   * GraphQL shop identity check (Boss D5, GraphQL-first): proves the
+   * freshly exchanged OAuth token against the Admin GraphQL API and
+   * returns the shop's canonical identity for the store row. Runs
+   * before anything is stored — a token that cannot read the shop
+   * never becomes a credential row.
+   */
+  async fetchShopIdentity(
+    store: StoreWithSecrets,
+  ): Promise<{ name: string; myshopifyDomain: string }> {
+    const res = await this.graphql<{
+      data?: { shop?: { name?: string; myshopifyDomain?: string } };
+    }>(store, '{ shop { name myshopifyDomain } }');
+    const shop = res?.data?.shop;
+    if (!shop?.myshopifyDomain) {
+      throw new ProviderError(
+        '[shopify] shop identity query returned no shop',
+        ProviderErrorCategory.TEMPORARY_FAILURE,
+        'shopify',
+      );
+    }
+    return { name: shop.name ?? '', myshopifyDomain: shop.myshopifyDomain };
   }
 
   // ── HTTP seams (REST + GraphQL, Client Credentials bearer) ─────────────

@@ -245,16 +245,22 @@ export function PlansTab({ canManage }: PlansTabProps) {
                   ) : null}
                   {plan.perOrderRate !== null &&
                   plan.perOrderRate !== undefined ? (
-                    <p className='text-xs text-muted-foreground'>
-                      {money(plan.perOrderRate, plan.currency)} per order
-                      {plan.minimumMonthly !== null &&
-                      plan.minimumMonthly !== undefined
-                        ? ` · minimum ${money(plan.minimumMonthly, plan.currency)}/month`
-                        : ''}
-                      {plan.includedOrders
-                        ? ` · ${plan.includedOrders} orders included`
-                        : ''}
-                    </p>
+                    <>
+                      <p className='text-xs text-muted-foreground'>
+                        {money(plan.perOrderRate, plan.currency)} per order
+                        {plan.minimumMonthly !== null &&
+                        plan.minimumMonthly !== undefined
+                          ? ` · minimum ${money(plan.minimumMonthly, plan.currency)}/month`
+                          : ''}
+                        {plan.includedOrders
+                          ? ` · ${plan.includedOrders} orders included`
+                          : ''}
+                      </p>
+                      <p className='text-xs text-muted-foreground'>
+                        Orders from connected WooCommerce/Shopify stores count
+                        toward the order allowance.
+                      </p>
+                    </>
                   ) : null}
                   {plan.freeMonths ? (
                     <p className='text-xs text-muted-foreground'>

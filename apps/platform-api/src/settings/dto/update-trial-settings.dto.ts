@@ -1,5 +1,6 @@
 import {
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsOptional,
@@ -38,4 +39,18 @@ export class UpdateTrialSettingsDto {
   @IsOptional()
   @IsIn(TRIAL_END_POLICIES)
   trialEndPolicy?: (typeof TRIAL_END_POLICIES)[number];
+
+  /** F4: signup email must be verified to start a trial (default true). */
+  @IsOptional()
+  @IsBoolean()
+  requireEmailVerification?: boolean;
+
+  /**
+   * F4: future SMS/phone verification toggle. When true, provisioning
+   * requires a verified phone too (fails closed while SMS is
+   * unconfigured). Default false.
+   */
+  @IsOptional()
+  @IsBoolean()
+  requirePhoneVerification?: boolean;
 }

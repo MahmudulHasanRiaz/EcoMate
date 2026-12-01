@@ -14,6 +14,20 @@ export const BLOCKING_AREAS: BlockingArea[] = [
   'admin_writes',
 ];
 
+/**
+ * R-4: the areas the console may OFFER as blocked. `orders` and
+ * `storefront_checkout` are never selectable — order intake and
+ * storefront serving are never a payment lever. The server enforces
+ * this too (platform-api pricing/blocking.ts + setBlockingOverride);
+ * this list is the UI half. BLOCKING_AREAS (the full set) stays for
+ * reading/displaying stored values.
+ */
+export const SELECTABLE_BLOCKING_AREAS: BlockingArea[] = [
+  'pos',
+  'products',
+  'admin_writes',
+];
+
 export const BLOCKING_AREA_LABELS: Record<BlockingArea, string> = {
   orders: 'Order creation',
   pos: 'POS sales',

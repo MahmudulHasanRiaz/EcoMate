@@ -25,6 +25,21 @@ export interface TenantRegistryRecord {
    */
   blockedAreas?: string[];
   /**
+   * C2b prepaid quota state (2C), carried from the platform registry.
+   * The platform owns the numbers (included, period, POS grace,
+   * postpaid); the backend only counts live orders against them.
+   * `included: null` = no metering, no quota. `postpaid: true` = a
+   * postpaid exception for orders — use first, invoice later, never
+   * quota-paused.
+   */
+  quotaState?: {
+    included: number | null;
+    periodStart: string | null;
+    periodEnd: string | null;
+    posGraceOrders: number;
+    postpaid: boolean;
+  } | null;
+  /**
    * Effective pricing for display on the tenant plan page (base fee,
    * per-order rate, minimum). Display only — the backend never computes
    * money.

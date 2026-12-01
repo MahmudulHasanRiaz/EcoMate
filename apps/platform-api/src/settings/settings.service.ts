@@ -100,7 +100,50 @@ export interface TrialSettings {
    */
   trialAddOnSlugs: string[] | null;
   trialEndPolicy: TrialEndPolicy;
+  /**
+   * F4 verification requirements (2C): signup MUST start with no
+   * card, and the signup email MUST be verified when this is true
+   * (the default). The phone toggle is the future SMS-verification
+   * switch: it exists and is honoured — when true, provisioning
+   * requires a verified phone too, and fails closed while the SMS
+   * integration is not yet available (no silent unverified trial).
+   */
+  requireEmailVerification: boolean;
+  requirePhoneVerification: boolean;
 }
+
+/**
+ * Billing enforcement settings (2C), stored under `billing_settings`:
+ * - minDepositBdt: minimum flexible deposit (G12). The ৳2,000 seed is
+ *   the SUGGESTED default-minimum, changeable in console; the tenant
+ *   may deposit any amount at or above it.
+ * - refundPolicy: multi-year early-termination refunds (G7/G8). NO
+ *   refund by default (enabled: false); IF a policy + period is ever
+ *   configured, refund requests go through operator review.
+ * - posGraceOrders: default C2b POS grace (max extra POS orders after
+ *   prepaid quota end). A plan's blocking.posGraceOrders overrides
+ *   this per-plan; the storefront never blocks (C2c).
+ */
+export interface RefundPolicySettings {
+  enabled: boolean;
+  /** Refund window in days from the commitment start; null = unset. */
+  periodDays: number | null;
+}
+
+export interface BillingSettings {
+  minDepositBdt: number;
+  refundPolicy: RefundPolicySettings;
+  posGraceOrders: number;
+}
+
+export const DEFAULT_MIN_DEPOSIT_BDT = 2000;
+export const DEFAULT_POS_GRACE_ORDERS = 10;
+
+export const DEFAULT_BILLING: BillingSettings = {
+  minDepositBdt: DEFAULT_MIN_DEPOSIT_BDT,
+  refundPolicy: { enabled: false, periodDays: null },
+  posGraceOrders: DEFAULT_POS_GRACE_ORDERS,
+};
 
 export interface TaxSettings {
   ratePercent: number;
@@ -190,6 +233,8 @@ export interface AllSettings {
   oauth: OAuthSettingsPublic;
   /** Max organizations per user (D12) — the `organization_limit` row. */
   organizationLimit: { limit: number; source: 'setting' | 'default' };
+  /** Billing enforcement settings (2C) — the `billing_settings` row. */
+  billing: BillingSettings;
 }
 
 export const DEFAULT_TRIAL_DAYS = 14;
@@ -200,6 +245,8 @@ const DEFAULT_TRIAL: TrialSettings = {
   graceDays: DEFAULT_GRACE_DAYS,
   trialAddOnSlugs: null,
   trialEndPolicy: 'grace_then_suspend',
+  requireEmailVerification: true,
+  requirePhoneVerification: false,
 };
 
 const DEFAULT_TAX: TaxSettings = {
@@ -397,6 +444,11 @@ export class SettingsService implements OnModuleInit {
     limit: DEFAULT_ORGANIZATION_LIMIT,
     source: 'default',
   };
+  /** Billing enforcement settings (2C) — cached like every other setting. */
+  private billing: BillingSettings = {
+    ...DEFAULT_BILLING,
+    refundPolicy: { ...DEFAULT_BILLING.refundPolicy },
+  };
 
   constructor(
     private readonly prisma: PlatformPrismaService,
@@ -427,6 +479,7 @@ export class SettingsService implements OnModuleInit {
       oauth: this.getOAuthPublic(),
       adTracking: this.getAdTracking(),
       organizationLimit: this.getOrganizationLimit(),
+      billing: this.getBillingSettings(),
     };
   }
 
@@ -456,6 +509,65 @@ export class SettingsService implements OnModuleInit {
         ? [...this.trial.trialAddOnSlugs]
         : null,
     };
+  }
+
+  /** Billing enforcement settings (2C) — a deep copy. */
+  getBillingSettings(): BillingSettings {
+    return {
+      ...this.billing,
+      refundPolicy: { ...this.billing.refundPolicy },
+    };
+  }
+
+  /** Update billing enforcement settings (2C). Validated + persisted. */
+  async updateBillingSettings(input: {
+    minDepositBdt?: number;
+    refundPolicy?: { enabled?: boolean; periodDays?: number | null };
+    posGraceOrders?: number;
+  }): Promise<BillingSettings> {
+    const next: BillingSettings = {
+      minDepositBdt: input.minDepositBdt ?? this.billing.minDepositBdt,
+      refundPolicy: {
+        enabled:
+          input.refundPolicy?.enabled ?? this.billing.refundPolicy.enabled,
+        periodDays:
+          input.refundPolicy?.periodDays !== undefined
+            ? input.refundPolicy.periodDays
+            : this.billing.refundPolicy.periodDays,
+      },
+      posGraceOrders: input.posGraceOrders ?? this.billing.posGraceOrders,
+    };
+    if (
+      typeof next.minDepositBdt !== 'number' ||
+      !Number.isFinite(next.minDepositBdt) ||
+      next.minDepositBdt < 0
+    ) {
+      throw new BadRequestException(
+        'minDepositBdt must be a non-negative number',
+      );
+    }
+    if (
+      next.refundPolicy.periodDays !== null &&
+      (!Number.isInteger(next.refundPolicy.periodDays) ||
+        next.refundPolicy.periodDays < 0 ||
+        next.refundPolicy.periodDays > 3650)
+    ) {
+      throw new BadRequestException(
+        'refundPolicy.periodDays must be null or an integer between 0 and 3650',
+      );
+    }
+    if (
+      !Number.isInteger(next.posGraceOrders) ||
+      next.posGraceOrders < 0 ||
+      next.posGraceOrders > 10000
+    ) {
+      throw new BadRequestException(
+        'posGraceOrders must be an integer between 0 and 10000',
+      );
+    }
+    await this.store('billing_settings', next);
+    this.billing = next;
+    return this.getBillingSettings();
   }
 
   getTax(): TaxSettings {
@@ -726,6 +838,8 @@ export class SettingsService implements OnModuleInit {
     graceDays?: number;
     trialAddOnSlugs?: string[] | null;
     trialEndPolicy?: TrialEndPolicy;
+    requireEmailVerification?: boolean;
+    requirePhoneVerification?: boolean;
   }): Promise<TrialSettings> {
     const next: TrialSettings = {
       trialDays: input.trialDays ?? this.trial.trialDays,
@@ -735,6 +849,12 @@ export class SettingsService implements OnModuleInit {
           ? input.trialAddOnSlugs
           : this.trial.trialAddOnSlugs,
       trialEndPolicy: input.trialEndPolicy ?? this.trial.trialEndPolicy,
+      requireEmailVerification:
+        input.requireEmailVerification ??
+        this.trial.requireEmailVerification,
+      requirePhoneVerification:
+        input.requirePhoneVerification ??
+        this.trial.requirePhoneVerification,
     };
     if (
       !Number.isInteger(next.trialDays) ||
@@ -766,6 +886,14 @@ export class SettingsService implements OnModuleInit {
     if (!TRIAL_END_POLICIES.includes(next.trialEndPolicy)) {
       throw new BadRequestException(
         'trialEndPolicy must be grace_then_suspend or suspend_immediately',
+      );
+    }
+    if (
+      typeof next.requireEmailVerification !== 'boolean' ||
+      typeof next.requirePhoneVerification !== 'boolean'
+    ) {
+      throw new BadRequestException(
+        'requireEmailVerification and requirePhoneVerification must be booleans',
       );
     }
     // Normalise: trim slugs, drop empties and duplicates (stable order).
@@ -1288,6 +1416,39 @@ export class SettingsService implements OnModuleInit {
         graceDays: asNumber(trial.graceDays, DEFAULT_GRACE_DAYS),
         trialAddOnSlugs: storedSlugs,
         trialEndPolicy: storedPolicy,
+        requireEmailVerification: asBoolean(
+          trial.requireEmailVerification,
+          true,
+        ),
+        requirePhoneVerification: asBoolean(
+          trial.requirePhoneVerification,
+          false,
+        ),
+      };
+    }
+    const billing = await this.readStored('billing_settings');
+    if (isRecord(billing)) {
+      const refund = isRecord(billing.refundPolicy)
+        ? billing.refundPolicy
+        : null;
+      this.billing = {
+        minDepositBdt: asNumber(
+          billing.minDepositBdt,
+          DEFAULT_MIN_DEPOSIT_BDT,
+        ),
+        refundPolicy: {
+          enabled: asBoolean(refund?.enabled, false),
+          periodDays:
+            typeof refund?.periodDays === 'number' &&
+            Number.isInteger(refund.periodDays) &&
+            refund.periodDays >= 0
+              ? refund.periodDays
+              : null,
+        },
+        posGraceOrders: asNumber(
+          billing.posGraceOrders,
+          DEFAULT_POS_GRACE_ORDERS,
+        ),
       };
     }
     const tax = await this.readStored('tax');
