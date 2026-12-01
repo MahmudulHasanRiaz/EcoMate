@@ -190,13 +190,13 @@ describe('ExternalStoresService (Phase 9 §3.4)', () => {
       const p2002 = new Error('Unique constraint failed');
       (p2002 as any).code = 'P2002';
       prisma.tenantExternalStoreBinding.create.mockRejectedValue(p2002);
-      prisma.tenantExternalStoreBinding.findUnique.mockResolvedValue(
-        bindingFixture(),
-      );
+      // One fixture object for both the mock and the expectation:
+      // bindingFixture() stamps new Date() on every call, so building it
+      // twice can straddle a millisecond boundary and fail deep equality.
+      const existing = bindingFixture();
+      prisma.tenantExternalStoreBinding.findUnique.mockResolvedValue(existing);
 
-      await expect(service.claim(claimDto)).resolves.toEqual(
-        bindingFixture(),
-      );
+      await expect(service.claim(claimDto)).resolves.toEqual(existing);
     });
 
     it('does NOT treat a same-storeId ACTIVE retry as idempotent', async () => {
