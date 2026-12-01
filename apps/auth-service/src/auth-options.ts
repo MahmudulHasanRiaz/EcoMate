@@ -450,6 +450,23 @@ export function buildAuthOptions(deps: {
               ctx.context.secret,
               cookie.attributes,
             );
+            // Clear any pre-existing session cookie (2026-12-01:
+            // Boss's console Google login failed with 'TOTP not
+            // enabled' for EVERY code — his Android browser already
+            // held a live session for ANOTHER account, and BA's
+            // verifyTwoFactor prefers ctx.context.session over the
+            // two_factor challenge cookie, so verify looked up the
+            // wrong user's twoFactor row and threw TOTP_NOT_ENABLED
+            // before any code comparison. The email-OTP after-hook
+            // below already does this (deleteSessionCookie) when it
+            // mints a challenge; the social hook must too, or the
+            // stale cookie survives into the verify request. Only
+            // the cookie is expired — the stale DB session row is
+            // left alone; its cookie is gone, so it can no longer
+            // shadow a challenge. Same `as never` cast as below:
+            // the middleware ctx is wider than the
+            // GenericEndpointContext deleteSessionCookie expects.)
+            deleteSessionCookie(ctx as never, true);
             throw APIError.from('FORBIDDEN', {
               code: 'TWO_FACTOR_REQUIRED',
               message: 'Two-factor authentication is required',

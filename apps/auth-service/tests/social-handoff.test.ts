@@ -16,6 +16,9 @@ import {
   Jar,
   signUpAndIn,
   startTestServer,
+  TEST_PASSWORD,
+  totpCode,
+  totpSecretFromUri,
   type TestServer,
 } from './helpers.js';
 import { setFakeIdpEmail } from '../src/test-fake-idp.js';
@@ -1031,4 +1034,140 @@ test('app-exchange: malformed, unknown and expired codes are rejected', async ()
     body: { code },
   });
   assert.equal(expired.status, 400);
+});
+
+test('stale session cookie is cleared when the social 2FA challenge is minted', async () => {
+  // Regression test (2026-12-01): Boss's console Google login failed
+  // with 'TOTP not enabled' for EVERY code. His Android browser
+  // already held a live session for ANOTHER account, and BA's
+  // verifyTwoFactor prefers ctx.context.session over the two_factor
+  // challenge cookie — so verify looked up the wrong user's
+  // twoFactor row and threw TOTP_NOT_ENABLED before any code
+  // comparison. The fix expires the stale session cookie when the
+  // social session hook mints the challenge.
+  //
+  // User A: plain, keeps a live session (the "stale" session).
+  const userA = await signUpAndIn(srv.baseUrl, 'stale-session-a');
+  // User B: TOTP-enrolled (2FA on).
+  const userB = await signUpAndIn(srv.baseUrl, 'stale-session-b');
+  await srv.prisma.user.update({
+    where: { id: userB.userId },
+    data: { emailVerified: true },
+  });
+  const enable = await api(
+    srv.baseUrl,
+    '/api/better-auth/two-factor/enable',
+    { body: { password: TEST_PASSWORD }, jar: userB.jar },
+  );
+  assert.equal(enable.status, 200, enable.text);
+  const secret = totpSecretFromUri(String(enable.json?.totpURI ?? ''));
+  const enrolled = await api(
+    srv.baseUrl,
+    '/api/better-auth/two-factor/verify-totp',
+    { body: { code: totpCode(secret) }, jar: userB.jar },
+  );
+  assert.equal(enrolled.status, 200, enrolled.text);
+  userB.jar.addFrom(enrolled.setCookie);
+  await api(srv.baseUrl, '/api/better-auth/sign-out', {
+    method: 'POST',
+    jar: userB.jar,
+  });
+
+  // Run the fake-IdP social flow for user B, with user A's live
+  // session cookie on the callback request — the browser state Boss had.
+  async function callbackWithStaleSession(): Promise<{
+    location: string | null;
+    setCookie: string[];
+  }> {
+    setFakeIdpEmail(userB.email);
+    const rt = `https://${CANARY_HOST}/admin`;
+    const landingUrl = `${srv.baseUrl}/api/better-auth/social/landing?rt=${encodeURIComponent(rt)}`;
+    const errorUrl = `${srv.baseUrl}/api/better-auth/social/error?rt=${encodeURIComponent(rt)}`;
+    const start = await api(srv.baseUrl, '/api/better-auth/sign-in/social', {
+      body: {
+        provider: 'fakeidp',
+        callbackURL: landingUrl,
+        errorCallbackURL: errorUrl,
+      },
+    });
+    assert.equal(start.status, 200, start.text);
+    const authUrl = String(start.json?.url ?? '');
+    const step1 = await fetch(authUrl, { redirect: 'manual' });
+    assert.equal(step1.status, 302);
+    const callbackUrl = step1.headers.get('location') ?? '';
+    assert.ok(callbackUrl.includes('/callback/fakeidp'));
+    const flowJar = new Jar();
+    flowJar.addFrom(start.setCookie);
+    const step2 = await fetch(callbackUrl, {
+      headers: {
+        cookie: [flowJar.header(), userA.jar.header()]
+          .filter(Boolean)
+          .join('; '),
+      },
+      redirect: 'manual',
+    });
+    assert.equal(step2.status, 302);
+    return {
+      location: step2.headers.get('location'),
+      setCookie: step2.headers.getSetCookie?.() ?? [],
+    };
+  }
+
+  const cb = await callbackWithStaleSession();
+  // Challenge, not landing: the callback redirects to the error URL.
+  assert.ok(
+    cb.location?.includes('/social/error'),
+    `callback → error URL, got ${cb.location}`,
+  );
+  // (a) THE FIX: the stale session cookie is expired on the challenge
+  // response (Max-Age=0, empty value).
+  const sessionCookie = cb.setCookie.find((sc) =>
+    sc.startsWith('better-auth.session_token='),
+  );
+  assert.ok(
+    sessionCookie,
+    `challenge expires the session cookie, got ${JSON.stringify(cb.setCookie)}`,
+  );
+  assert.ok(
+    /Max-Age=0/i.test(sessionCookie),
+    `expired (Max-Age=0), got ${sessionCookie}`,
+  );
+  // The two_factor challenge cookie is set alongside it.
+  assert.ok(
+    cb.setCookie.some((sc) => sc.startsWith('two_factor=')),
+    'two_factor challenge cookie set',
+  );
+
+  // (b) End to end, like a browser: the expired session cookie is
+  // dropped, so verify-totp sees only the challenge cookie — and the
+  // correct code signs user B in.
+  const challengeJar = new Jar();
+  challengeJar.addFrom(cb.setCookie);
+  assert.ok(
+    !challengeJar.has('session_token'),
+    'stale session dropped from the jar',
+  );
+  const ok = await api(
+    srv.baseUrl,
+    '/api/better-auth/two-factor/verify-totp',
+    { body: { code: totpCode(secret) }, jar: challengeJar },
+  );
+  assert.equal(ok.status, 200, ok.text);
+
+  // (c) Mechanism control: with the stale session cookie present,
+  // verify-totp throws TOTP_NOT_ENABLED — the exact failure Boss hit.
+  // Mint a fresh challenge, then verify with BOTH cookies.
+  const cb2 = await callbackWithStaleSession();
+  const freshJar = new Jar();
+  freshJar.addFrom(cb2.setCookie);
+  const shadowed = await api(
+    srv.baseUrl,
+    '/api/better-auth/two-factor/verify-totp',
+    {
+      body: { code: totpCode(secret) },
+      headers: { cookie: `${freshJar.header()}; ${userA.jar.header()}` },
+    },
+  );
+  assert.equal(shadowed.status, 400, shadowed.text);
+  assert.equal(shadowed.json?.code, 'TOTP_NOT_ENABLED');
 });
