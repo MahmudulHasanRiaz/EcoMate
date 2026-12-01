@@ -42,8 +42,8 @@ class DesignTokens {
   /// Card / button corner radius (4px max).
   static const double radius = 4.0;
 
-  /// Primary button height.
-  static const double buttonHeight = 42.0;
+  /// Primary button height — compact 36–40px controls (v2).
+  static const double buttonHeight = 40.0;
 
   /// Large scan-action button height.
   static const double scanButtonHeight = 50.0;
@@ -54,8 +54,9 @@ class DesignTokens {
   /// Text field font size (16px avoids the iOS auto-zoom).
   static const double fieldFontSize = 16.0;
 
-  /// Bottom tab bar height.
-  static const double tabBarHeight = 43.0;
+  /// Bottom tab bar height — 56px fits icon + label for the 5-item
+  /// v2 nav (Home / Queue / My Hold / Done / More); 43px overflowed.
+  static const double tabBarHeight = 60.0;
 
   /// Compact page padding (minimalist, less than a generic app).
   static const double pagePadding = 16.0;

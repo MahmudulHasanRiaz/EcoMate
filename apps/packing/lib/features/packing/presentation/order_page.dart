@@ -6,10 +6,18 @@
 /// blocks tap-to-verify; Manual allows tap increment (toggle back to 0
 /// when full). Default mode is `strict_scan`.
 ///
-/// Back releases the lock (failure ignored). On a successful pack the
-/// sticker prints (best effort — packing never blocks on printing) and
-/// the page auto-advances to the next queue order; with no next order it
-/// returns to the queue.
+/// Entry decides the finish (v2 dual flow):
+/// - [PackEntry.list] — the order came from the queue list: the sticker
+///   prints at finish (best effort) and the page auto-advances to the
+///   next queue order, as before.
+/// - [PackEntry.sticker] — the order came from a scanned sticker: the
+///   sticker is already in hand, so nothing prints at finish; the page
+///   pops back to the scanner (camera stays open) and a Reprint button
+///   covers a damaged/lost sticker.
+///
+/// Back releases the lock (failure ignored) — but only after the packer
+/// confirms when items are already verified, so a half-packed order is
+/// never abandoned by an accidental swipe.
 library;
 
 import 'dart:async';
@@ -33,6 +41,12 @@ import 'scan_view.dart';
 /// `strict_scan` (default) or `manual_allowed` — sent to `markDone`.
 typedef VerificationMode = String;
 
+/// How the order was opened — decides the finish (v2 dual flow).
+/// `list`: picked from the queue → print the sticker at finish.
+/// `sticker`: opened by scanning its sticker → the sticker is already
+/// in hand, so nothing prints at finish (Reprint covers a lost one).
+enum PackEntry { list, sticker }
+
 const String strictScanMode = 'strict_scan';
 const String manualAllowedMode = 'manual_allowed';
 
@@ -51,6 +65,7 @@ class OrderState extends Equatable {
     this.feedbackSeq = 0,
     this.printNotice,
     this.shouldPop = false,
+    this.packed = false,
     this.errorMessage,
   });
 
@@ -74,6 +89,10 @@ class OrderState extends Equatable {
   /// Set when the pack succeeded but the sticker did not print.
   final String? printNotice;
   final bool shouldPop;
+
+  /// True once this order was packed (the pop result the scanner page
+  /// reads to know it may show "scan the next sticker").
+  final bool packed;
   final String? errorMessage;
 
   int verifiedQty(String itemId) => verified[itemId] ?? 0;
@@ -84,8 +103,7 @@ class OrderState extends Equatable {
   int get verifiedCount =>
       order.items.fold(0, (sum, item) => sum + verifiedQty(item.id));
 
-  int get totalCount =>
-      order.items.fold(0, (sum, item) => sum + item.quantity);
+  int get totalCount => order.items.fold(0, (sum, item) => sum + item.quantity);
 
   OrderState copyWith({
     QueueItem? order,
@@ -99,6 +117,7 @@ class OrderState extends Equatable {
     int? feedbackSeq,
     String? printNotice,
     bool? shouldPop,
+    bool? packed,
     String? errorMessage,
     bool clearFeedback = false,
     bool clearPrintNotice = false,
@@ -112,31 +131,31 @@ class OrderState extends Equatable {
       isPacking: isPacking ?? this.isPacking,
       isHolding: isHolding ?? this.isHolding,
       feedback: clearFeedback ? null : (feedback ?? this.feedback),
-      feedbackKind:
-          clearFeedback ? null : (feedbackKind ?? this.feedbackKind),
+      feedbackKind: clearFeedback ? null : (feedbackKind ?? this.feedbackKind),
       feedbackSeq: feedbackSeq ?? this.feedbackSeq,
-      printNotice:
-          clearPrintNotice ? null : (printNotice ?? this.printNotice),
+      printNotice: clearPrintNotice ? null : (printNotice ?? this.printNotice),
       shouldPop: shouldPop ?? this.shouldPop,
+      packed: packed ?? this.packed,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
   }
 
   @override
   List<Object?> get props => [
-        order,
-        verified,
-        verificationMode,
-        currentIndex,
-        isPacking,
-        isHolding,
-        feedback,
-        feedbackKind,
-        feedbackSeq,
-        printNotice,
-        shouldPop,
-        errorMessage,
-      ];
+    order,
+    verified,
+    verificationMode,
+    currentIndex,
+    isPacking,
+    isHolding,
+    feedback,
+    feedbackKind,
+    feedbackSeq,
+    printNotice,
+    shouldPop,
+    packed,
+    errorMessage,
+  ];
 }
 
 class OrderCubit extends Cubit<OrderState> {
@@ -144,14 +163,18 @@ class OrderCubit extends Cubit<OrderState> {
     required this.repository,
     required QueueItem order,
     this.printer,
-  })  : _checklist = VerifyChecklist(),
-        super(OrderState(order: order));
+    this.entry = PackEntry.list,
+  }) : _checklist = VerifyChecklist(),
+       super(OrderState(order: order));
 
   final PackingRepository repository;
 
   /// Injected sticker printer; null when no printer is paired — packing
   /// still succeeds, with a "print from Printer settings" notice.
   final StickerPrinter? printer;
+
+  /// How the order was opened — decides the finish (see [PackEntry]).
+  final PackEntry entry;
 
   final VerifyChecklist _checklist;
   Timer? _advanceTimer;
@@ -197,8 +220,8 @@ class OrderCubit extends Cubit<OrderState> {
       final item = itemId == null
           ? null
           : order.items
-              .where((candidate) => candidate.id == itemId)
-              .firstOrNull;
+                .where((candidate) => candidate.id == itemId)
+                .firstOrNull;
       if (item == null) {
         emit(
           state.copyWith(
@@ -253,8 +276,7 @@ class OrderCubit extends Cubit<OrderState> {
     if (state.verificationMode == strictScanMode) {
       emit(
         state.copyWith(
-          feedback:
-              'Strict Scan Mode is enabled. Scan the product barcode/SKU to verify.',
+          feedback: 'Strict Scan Mode is enabled. Scan the product barcode/SKU to verify.',
           feedbackKind: OrderFeedbackKind.warning,
           feedbackSeq: state.feedbackSeq + 1,
         ),
@@ -290,6 +312,10 @@ class OrderCubit extends Cubit<OrderState> {
   }
 
   /// Pack. Gated on `allVerified` in the UI AND enforced server-side.
+  /// The finish depends on [entry]: list entry prints the sticker
+  /// (best effort) and auto-advances to the next queue order; sticker
+  /// entry prints nothing — the sticker is already in hand — and pops
+  /// back to the scanner so the next sticker can be scanned at once.
   Future<void> pack() async {
     if (!state.isAllVerified || state.isPacking) return;
     emit(state.copyWith(isPacking: true, clearError: true));
@@ -298,6 +324,18 @@ class OrderCubit extends Cubit<OrderState> {
       await repository.markDone(order.id, state.verificationMode);
       _checklist.clear();
       _lockReleased = true;
+
+      if (entry == PackEntry.sticker) {
+        emit(
+          state.copyWith(
+            isPacking: false,
+            verified: const {},
+            packed: true,
+            shouldPop: true,
+          ),
+        );
+        return;
+      }
 
       // Print the sticker — best effort, never blocks the pack.
       String? printNotice;
@@ -319,6 +357,7 @@ class OrderCubit extends Cubit<OrderState> {
             isPacking: false,
             verified: const {},
             printNotice: printNotice,
+            packed: true,
             shouldPop: true,
           ),
         );
@@ -328,40 +367,34 @@ class OrderCubit extends Cubit<OrderState> {
         OrderState(
           order: next,
           printNotice: printNotice,
-          feedback: printNotice == null
-              ? 'Packed ${order.displayId}'
-              : null,
-          feedbackKind: printNotice == null
-              ? OrderFeedbackKind.info
-              : null,
+          feedback: printNotice == null ? 'Packed ${order.displayId}' : null,
+          feedbackKind: printNotice == null ? OrderFeedbackKind.info : null,
           feedbackSeq: state.feedbackSeq + 1,
         ),
       );
     } on ApiException catch (error) {
-      emit(
-        state.copyWith(
-          isPacking: false,
-          errorMessage: error.message,
-        ),
-      );
+      emit(state.copyWith(isPacking: false, errorMessage: error.message));
     }
   }
 
-  /// Reprint the sticker for the current order (from the print notice).
+  /// Reprint the sticker for the current order (from the print notice,
+  /// or the sticker-entry Reprint button when the in-hand sticker was
+  /// damaged or lost).
   Future<void> reprint() async {
     final printer = this.printer;
     if (printer == null) return;
     try {
-      await printer.printSticker(
-        orderStickerDataFromQueueItem(state.order),
-      );
-      emit(state.copyWith(clearPrintNotice: true));
-    } catch (_) {
+      await printer.printSticker(orderStickerDataFromQueueItem(state.order));
       emit(
         state.copyWith(
-          printNotice: 'Packed — print from Printer settings',
+          clearPrintNotice: true,
+          feedback: 'Sticker reprinted.',
+          feedbackKind: OrderFeedbackKind.info,
+          feedbackSeq: state.feedbackSeq + 1,
         ),
       );
+    } catch (_) {
+      emit(state.copyWith(printNotice: 'Packed — print from Printer settings'));
     }
   }
 
@@ -384,12 +417,7 @@ class OrderCubit extends Cubit<OrderState> {
         ),
       );
     } on ApiException catch (error) {
-      emit(
-        state.copyWith(
-          isHolding: false,
-          errorMessage: error.message,
-        ),
-      );
+      emit(state.copyWith(isHolding: false, errorMessage: error.message));
     }
   }
 
@@ -438,6 +466,7 @@ class OrderPage extends StatefulWidget {
     required this.repository,
     this.printer,
     this.enableCamera = true,
+    this.entry = PackEntry.list,
   });
 
   final QueueItem order;
@@ -447,6 +476,9 @@ class OrderPage extends StatefulWidget {
   /// False in widget tests — renders the manual input only, no camera.
   final bool enableCamera;
 
+  /// How the order was opened — decides the finish (see [PackEntry]).
+  final PackEntry entry;
+
   @override
   State<OrderPage> createState() => _OrderPageState();
 }
@@ -455,6 +487,10 @@ class _OrderPageState extends State<OrderPage> {
   late final OrderCubit _cubit;
   final MismatchToastGate _toastGate = MismatchToastGate();
 
+  /// Set once the packer confirms leaving a half-packed order — the
+  /// vetoed pop may then go through instead of looping the dialog.
+  bool _leaveConfirmed = false;
+
   @override
   void initState() {
     super.initState();
@@ -462,6 +498,7 @@ class _OrderPageState extends State<OrderPage> {
       repository: widget.repository,
       order: widget.order,
       printer: widget.printer,
+      entry: widget.entry,
     );
   }
 
@@ -491,13 +528,11 @@ class _OrderPageState extends State<OrderPage> {
         unawaited(successVibrate());
       case OrderFeedbackKind.alreadyComplete:
       case OrderFeedbackKind.warning:
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(message)),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
       case OrderFeedbackKind.info:
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(message)),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
     }
     _cubit.clearFeedback();
   }
@@ -523,251 +558,305 @@ class _OrderPageState extends State<OrderPage> {
           if (state.feedback != null) _showFeedback(context, state);
           if (state.shouldPop && mounted) {
             if (state.printNotice != null) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(state.printNotice!)),
-              );
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(state.printNotice!)));
             }
-            Navigator.of(context).pop();
+            // Pop result: the scanner page reads it to know the order
+            // was packed (camera stays open for the next sticker).
+            Navigator.of(context).pop<bool>(state.packed);
           }
         },
-        child: PopScope(
-          canPop: true,
-          onPopInvokedWithResult: (didPop, _) {
-            if (didPop) {
-              // Back releases the lock (failure ignored).
-              unawaited(_cubit.releaseLock());
-            }
-          },
-          child: Scaffold(
-            backgroundColor: PackingTokens.background(context),
-            appBar: AppBar(
-              title: BlocBuilder<OrderCubit, OrderState>(
-                builder: (context, state) => Text(state.order.displayId),
-              ),
-            ),
-            body: BlocBuilder<OrderCubit, OrderState>(
-              builder: (context, state) {
-                final order = state.order;
-                return Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.all(PackingTokens.padding),
-                      child: ScanView(
-                        orderOpen: true,
-                        onOrder: (_) async {},
-                        onProduct: (code) => _cubit.scanProduct(code),
-                        enableCamera: widget.enableCamera,
-                      ),
+        child: BlocBuilder<OrderCubit, OrderState>(
+          builder: (context, state) {
+            // Leaving with verified items is vetoed until the packer
+            // confirms — an accidental swipe must never abandon a
+            // half-packed order and its lock silently.
+            final canLeave =
+                _leaveConfirmed ||
+                state.verifiedCount == 0 ||
+                state.shouldPop ||
+                state.packed;
+            return PopScope(
+              canPop: canLeave,
+              onPopInvokedWithResult: (didPop, _) async {
+                if (didPop) {
+                  // Back releases the lock (failure ignored).
+                  unawaited(_cubit.releaseLock());
+                  return;
+                }
+                // Capture the navigator before the async gap — no
+                // BuildContext use after an await.
+                final navigator = Navigator.of(context);
+                final leave = await showDialog<bool>(
+                  context: context,
+                  builder: (dialogContext) => AlertDialog(
+                    title: const Text('Leave without packing?'),
+                    content: Text(
+                      'You have verified ${state.verifiedCount} of '
+                      '${state.totalCount} items. Leaving releases the '
+                      'lock and discards this progress.',
                     ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: PackingTokens.padding,
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.of(dialogContext).pop(false),
+                        child: const Text('Stay'),
                       ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '${order.customerName}'
-                              '${order.customerPhone == null ? '' : ' · ${order.customerPhone}'}',
-                              style: TextStyle(
-                                color: PackingTokens.text(context),
-                              ),
-                            ),
-                          ),
-                          Text(
-                            '${state.verifiedCount}/${state.totalCount} verified',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: state.isAllVerified
-                                  ? PackingTokens.success
-                                  : PackingTokens.text(context),
-                            ),
-                          ),
-                        ],
+                      TextButton(
+                        onPressed: () => Navigator.of(dialogContext).pop(true),
+                        child: const Text('Leave'),
                       ),
-                    ),
-                    const SizedBox(height: PackingTokens.gap),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: PackingTokens.padding,
+                    ],
+                  ),
+                );
+                if (leave != true) return;
+                if (!mounted) return;
+                setState(() => _leaveConfirmed = true);
+                await _cubit.releaseLock();
+                if (mounted) navigator.pop<bool>(false);
+              },
+              child: Scaffold(
+                backgroundColor: PackingTokens.background(context),
+                appBar: AppBar(
+                  title: Text(state.order.displayId),
+                  actions: [
+                    // Sticker entry: the in-hand sticker may be damaged
+                    // or lost — reprint it any time during packing.
+                    if (widget.entry == PackEntry.sticker &&
+                        widget.printer != null)
+                      IconButton(
+                        icon: const Icon(Icons.print_outlined, size: 20),
+                        tooltip: 'Reprint sticker',
+                        onPressed: () => _cubit.reprint(),
                       ),
-                      child: SegmentedButton<VerificationMode>(
-                        segments: const [
-                          ButtonSegment(
-                            value: strictScanMode,
-                            label: Text('Strict Scan'),
-                          ),
-                          ButtonSegment(
-                            value: manualAllowedMode,
-                            label: Text('Manual'),
-                          ),
-                        ],
-                        selected: {state.verificationMode},
-                        onSelectionChanged: (selection) {
-                          _cubit.setVerificationMode(selection.first);
-                        },
-                      ),
-                    ),
-                    if (state.errorMessage != null)
-                      Padding(
-                        padding: const EdgeInsets.all(PackingTokens.padding),
-                        child: Text(
-                          state.errorMessage!,
-                          style: const TextStyle(
-                            color: PackingTokens.danger,
+                  ],
+                ),
+                body: BlocBuilder<OrderCubit, OrderState>(
+                  builder: (context, state) {
+                    final order = state.order;
+                    return Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.all(PackingTokens.padding),
+                          child: ScanView(
+                            orderOpen: true,
+                            onOrder: (_) async {},
+                            onProduct: (code) => _cubit.scanProduct(code),
+                            enableCamera: widget.enableCamera,
                           ),
                         ),
-                      ),
-                    if (state.printNotice != null)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: PackingTokens.padding,
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                state.printNotice!,
-                                style: const TextStyle(
-                                  color: PackingTokens.warning,
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: PackingTokens.padding,
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${order.customerName}'
+                                  '${order.customerPhone == null ? '' : ' · ${order.customerPhone}'}',
+                                  style: TextStyle(
+                                    color: PackingTokens.text(context),
+                                  ),
                                 ),
                               ),
-                            ),
-                            TextButton(
-                              onPressed: _cubit.printer == null
-                                  ? null
-                                  : () => _cubit.reprint(),
-                              child: const Text('Reprint'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    Expanded(
-                      child: ListView.builder(
-                        itemCount: order.items.length,
-                        itemBuilder: (context, index) {
-                          final item = order.items[index];
-                          final verified = state.verifiedQty(item.id);
-                          final complete = verified >= item.quantity;
-                          final highlighted = index == state.currentIndex;
-                          return Card(
-                            color: highlighted
-                                ? PackingTokens.primary(context).withValues(
-                                    alpha: 0.08,
-                                  )
-                                : PackingTokens.card(context),
-                            margin: const EdgeInsets.symmetric(
-                              horizontal: PackingTokens.padding,
-                              vertical: PackingTokens.paddingSmall / 2,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(
-                                PackingTokens.radius,
-                              ),
-                            ),
-                            child: ListTile(
-                              leading: item.bestImage == null
-                                  ? const Icon(Icons.inventory_2_outlined)
-                                  : Image.network(
-                                      item.bestImage!,
-                                      width: 48,
-                                      height: 48,
-                                      fit: BoxFit.cover,
-                                      errorBuilder: (_, _, _) => const Icon(
-                                        Icons.inventory_2_outlined,
-                                      ),
-                                    ),
-                              title: Text(item.productName),
-                              subtitle: Text(
-                                [
-                                  if (item.variantName.isNotEmpty)
-                                    item.variantName,
-                                  if (item.sku != null) 'SKU: ${item.sku}',
-                                ].join(' · '),
-                              ),
-                              trailing: Text(
-                                '$verified/${item.quantity}',
+                              Text(
+                                '${state.verifiedCount}/${state.totalCount} verified',
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
-                                  color: complete
+                                  color: state.isAllVerified
                                       ? PackingTokens.success
                                       : PackingTokens.text(context),
                                 ),
                               ),
-                              // Tap-to-verify: blocked in Strict Scan,
-                              // allowed in Manual (toggle back to 0).
-                              onTap: () => _cubit.tapVerify(item),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: PackingTokens.gap),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: PackingTokens.padding,
+                          ),
+                          child: SegmentedButton<VerificationMode>(
+                            segments: const [
+                              ButtonSegment(
+                                value: strictScanMode,
+                                label: Text('Strict Scan'),
+                              ),
+                              ButtonSegment(
+                                value: manualAllowedMode,
+                                label: Text('Manual'),
+                              ),
+                            ],
+                            selected: {state.verificationMode},
+                            onSelectionChanged: (selection) {
+                              _cubit.setVerificationMode(selection.first);
+                            },
+                          ),
+                        ),
+                        if (state.errorMessage != null)
+                          Padding(
+                            padding: const EdgeInsets.all(
+                              PackingTokens.padding,
                             ),
-                          );
-                        },
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.all(PackingTokens.padding),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: SizedBox(
-                              height: PackingTokens.buttonHeight,
-                              child: OutlinedButton(
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: PackingTokens.warning,
-                                  side: const BorderSide(
-                                    color: PackingTokens.warning,
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(
-                                      PackingTokens.radius,
-                                    ),
-                                  ),
-                                ),
-                                onPressed: state.isHolding
-                                    ? null
-                                    : _onHoldPressed,
-                                child: const Text('Hold'),
+                            child: Text(
+                              state.errorMessage!,
+                              style: const TextStyle(
+                                color: PackingTokens.danger,
                               ),
                             ),
                           ),
-                          const SizedBox(width: PackingTokens.gap),
-                          Expanded(
-                            flex: 2,
-                            child: SizedBox(
-                              height: PackingTokens.buttonHeight,
-                              child: ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor:
-                                      PackingTokens.primary(context),
-                                  foregroundColor: Colors.white,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(
-                                      PackingTokens.radius,
+                        if (state.printNotice != null)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: PackingTokens.padding,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    state.printNotice!,
+                                    style: const TextStyle(
+                                      color: PackingTokens.warning,
                                     ),
                                   ),
                                 ),
-                                // CORE GATING RULE: disabled until all
-                                // items are verified (server enforces it
-                                // too when scan events exist).
-                                onPressed: state.isAllVerified &&
-                                        !state.isPacking
-                                    ? () => _cubit.pack()
-                                    : null,
-                                child: state.isPacking
-                                    ? const EcoMateLoader(
-                                        size: EcoMateLoader.small,
-                                        white: true,
-                                      )
-                                    : const Text('Pack'),
-                              ),
+                                TextButton(
+                                  onPressed: _cubit.printer == null
+                                      ? null
+                                      : () => _cubit.reprint(),
+                                  child: const Text('Reprint'),
+                                ),
+                              ],
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
+                        Expanded(
+                          child: ListView.builder(
+                            itemCount: order.items.length,
+                            itemBuilder: (context, index) {
+                              final item = order.items[index];
+                              final verified = state.verifiedQty(item.id);
+                              final complete = verified >= item.quantity;
+                              final highlighted = index == state.currentIndex;
+                              return Card(
+                                color: highlighted
+                                    ? PackingTokens.primary(context)
+                                          .withValues(alpha: 0.08)
+                                    : PackingTokens.card(context),
+                                margin: const EdgeInsets.symmetric(
+                                  horizontal: PackingTokens.padding,
+                                  vertical: PackingTokens.paddingSmall / 2,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                    PackingTokens.radius,
+                                  ),
+                                ),
+                                child: ListTile(
+                                  leading: item.bestImage == null
+                                      ? const Icon(Icons.inventory_2_outlined)
+                                      : Image.network(
+                                          item.bestImage!,
+                                          width: 48,
+                                          height: 48,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, _, _) => const Icon(
+                                            Icons.inventory_2_outlined,
+                                          ),
+                                        ),
+                                  title: Text(item.productName),
+                                  subtitle: Text(
+                                    [
+                                      if (item.variantName.isNotEmpty)
+                                        item.variantName,
+                                      if (item.sku != null) 'SKU: ${item.sku}',
+                                    ].join(' · '),
+                                  ),
+                                  trailing: Text(
+                                    '$verified/${item.quantity}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: complete
+                                          ? PackingTokens.success
+                                          : PackingTokens.text(context),
+                                    ),
+                                  ),
+                                  // Tap-to-verify: blocked in Strict Scan,
+                                  // allowed in Manual (toggle back to 0).
+                                  onTap: () => _cubit.tapVerify(item),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.all(PackingTokens.padding),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: SizedBox(
+                                  height: PackingTokens.buttonHeight,
+                                  child: OutlinedButton(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: PackingTokens.warning,
+                                      side: const BorderSide(
+                                        color: PackingTokens.warning,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(
+                                          PackingTokens.radius,
+                                        ),
+                                      ),
+                                    ),
+                                    onPressed: state.isHolding
+                                        ? null
+                                        : _onHoldPressed,
+                                    child: const Text('Hold'),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: PackingTokens.gap),
+                              Expanded(
+                                flex: 2,
+                                child: SizedBox(
+                                  height: PackingTokens.buttonHeight,
+                                  child: ElevatedButton(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: PackingTokens.primary(
+                                        context,
+                                      ),
+                                      foregroundColor: Colors.white,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(
+                                          PackingTokens.radius,
+                                        ),
+                                      ),
+                                    ),
+                                    // CORE GATING RULE: disabled until all
+                                    // items are verified (server enforces it
+                                    // too when scan events exist).
+                                    onPressed:
+                                        state.isAllVerified && !state.isPacking
+                                        ? () => _cubit.pack()
+                                        : null,
+                                    child: state.isPacking
+                                        ? const EcoMateLoader(
+                                            size: EcoMateLoader.small,
+                                            white: true,
+                                          )
+                                        : const Text('Pack'),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            );
+          },
         ),
       ),
     );

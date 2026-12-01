@@ -4,7 +4,7 @@ description: "EcoMate Packing — packing-assistant app (Android + iOS + desktop
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none'
 
-version: 1.0.1+6
+version: 1.0.1+7
 
 environment:
   sdk: ^3.14.0

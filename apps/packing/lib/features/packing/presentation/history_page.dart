@@ -84,6 +84,8 @@ class HistoryPage extends StatefulWidget {
     required this.repository,
     this.printer,
     this.enableCamera = true,
+    this.embedded = false,
+    this.initialTab = 0,
   });
 
   final PackingRepository repository;
@@ -91,6 +93,13 @@ class HistoryPage extends StatefulWidget {
 
   /// False in widget tests — the order page renders manual input only.
   final bool enableCamera;
+
+  /// True when hosted as a shell tab (My Hold / Done): no AppBar and
+  /// no tab bar — just the one list [initialTab] selects.
+  final bool embedded;
+
+  /// List to show first (0 Packed, 1 My Hold).
+  final int initialTab;
 
   @override
   State<HistoryPage> createState() => _HistoryPageState();
@@ -105,7 +114,11 @@ class _HistoryPageState extends State<HistoryPage>
   void initState() {
     super.initState();
     _cubit = HistoryCubit(widget.repository);
-    _tabs = TabController(length: 2, vsync: this);
+    _tabs = TabController(
+      length: widget.embedded ? 1 : 2,
+      vsync: this,
+      initialIndex: widget.embedded ? 0 : widget.initialTab.clamp(0, 1),
+    );
     _cubit.load();
   }
 
@@ -133,9 +146,8 @@ class _HistoryPageState extends State<HistoryPage>
       if (mounted) _cubit.load();
     } on ApiException catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.message)));
     }
   }
 
@@ -145,25 +157,41 @@ class _HistoryPageState extends State<HistoryPage>
       value: _cubit,
       child: Scaffold(
         backgroundColor: PackingTokens.background(context),
-        appBar: AppBar(
-          title: const Text('History'),
-          bottom: TabBar(
-            controller: _tabs,
-            labelColor: PackingTokens.primary(context),
-            tabs: const [
-              Tab(text: 'Packed'),
-              Tab(text: 'My Hold'),
-            ],
-          ),
-        ),
+        appBar: widget.embedded
+            ? null
+            : AppBar(
+                title: const Text('History'),
+                bottom: TabBar(
+                  controller: _tabs,
+                  labelColor: PackingTokens.primary(context),
+                  tabs: const [
+                    Tab(text: 'Packed'),
+                    Tab(text: 'My Hold'),
+                  ],
+                ),
+              ),
         body: BlocBuilder<HistoryCubit, HistoryState>(
           builder: (context, state) {
             if (state.status == HistoryStatus.loading &&
                 state.entries.isEmpty) {
-              return const Center(child: EcoMateLoader(size: EcoMateLoader.large));
+              return const Center(
+                child: EcoMateLoader(size: EcoMateLoader.large),
+              );
             }
             if (state.errorMessage != null) {
               return Center(child: Text(state.errorMessage!));
+            }
+            if (widget.embedded) {
+              final entries = widget.initialTab == 1
+                  ? state.held
+                  : state.packed;
+              return _EntriesList(
+                entries: entries,
+                emptyText: widget.initialTab == 1
+                    ? 'No held orders.'
+                    : 'No packed orders yet.',
+                onTap: widget.initialTab == 1 ? _reopen : null,
+              );
             }
             return TabBarView(
               controller: _tabs,

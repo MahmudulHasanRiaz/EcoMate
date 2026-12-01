@@ -1,0 +1,123 @@
+/// AppShell tests: the bottom nav comes from the registry's packing
+/// sections (Home / Queue / My Hold / Done / More) and each tab shows
+/// its page.
+library;
+
+import 'package:ecomate_packing/app/app_shell.dart';
+import 'package:ecomate_packing/app/module_registry.dart';
+import 'package:ecomate_packing/features/packing/data/packing_models.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'fake_packing.dart';
+
+void main() {
+  late FakePackingRepository repository;
+
+  setUp(() {
+    repository = FakePackingRepository();
+    final locked = sampleOrder(
+      id: 'order-2',
+      displayId: 'ORD-261129-0002',
+      packingLock: const PackingLockInfo(
+        packerId: 'packer-9',
+        packerName: 'Karim',
+        startedAt: '2026-11-29T09:00:00.000Z',
+      ),
+    );
+    repository.queueResult = QueueResult(
+      orders: [sampleOrder(), locked],
+      total: 2,
+    );
+    repository.statsResult = const PackingStats(packed: 3, held: 1, pending: 2);
+    repository.historyResult = const [
+      HistoryEntry(
+        id: 'order-9',
+        displayId: 'ORD-261128-0009',
+        statusName: 'Packed',
+        statusColor: '#059669',
+        packerName: 'Rahim',
+        updatedAt: '2026-11-28T18:00:00.000Z',
+      ),
+      HistoryEntry(
+        id: 'order-8',
+        displayId: 'ORD-261128-0008',
+        statusName: 'Packing Hold',
+        statusColor: '#D97706',
+        packerName: 'Rahim',
+        updatedAt: '2026-11-28T17:00:00.000Z',
+      ),
+    ];
+  });
+
+  Future<void> pumpShell(WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppShell(
+          modules: [allModules.first],
+          repository: repository,
+          printer: FakeStickerPrinter(),
+          enableCamera: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Finder navLabel(String label) => find.descendant(
+    of: find.byType(BottomNavigationBar),
+    matching: find.text(label),
+  );
+
+  testWidgets('shell nav is Home / Queue / My Hold / Done / More', (
+    tester,
+  ) async {
+    await pumpShell(tester);
+
+    expect(navLabel('Home'), findsOneWidget);
+    expect(navLabel('Queue'), findsOneWidget);
+    expect(navLabel('My Hold'), findsOneWidget);
+    expect(navLabel('Done'), findsOneWidget);
+    expect(navLabel('More'), findsOneWidget);
+    // Home is the first tab: scan entry + upcoming modules.
+    expect(find.text('Scan sticker'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Orders'), 200);
+    expect(find.text('Orders'), findsOneWidget);
+  });
+
+  testWidgets('Queue tab shows the queue list', (tester) async {
+    await pumpShell(tester);
+    await tester.tap(navLabel('Queue'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Showing 2 of 2'), findsOneWidget);
+    expect(find.text('ORD-261129-0001'), findsOneWidget);
+  });
+
+  testWidgets('My Hold tab shows held orders only', (tester) async {
+    await pumpShell(tester);
+    await tester.tap(navLabel('My Hold'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('ORD-261128-0008'), findsOneWidget);
+    expect(find.text('ORD-261128-0009'), findsNothing);
+  });
+
+  testWidgets('Done tab shows packed orders only', (tester) async {
+    await pumpShell(tester);
+    await tester.tap(navLabel('Done'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('ORD-261128-0009'), findsOneWidget);
+    expect(find.text('ORD-261128-0008'), findsNothing);
+  });
+
+  testWidgets('More tab shows help and the build label', (tester) async {
+    await pumpShell(tester);
+    await tester.tap(navLabel('More'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Help'), findsOneWidget);
+    expect(find.textContaining('Build 7'), findsOneWidget);
+  });
+}

@@ -23,8 +23,7 @@ void main() {
       orders: [sampleOrder(), locked],
       total: 2,
     );
-    repository.statsResult =
-        const PackingStats(packed: 3, held: 1, pending: 2);
+    repository.statsResult = const PackingStats(packed: 3, held: 1, pending: 2);
     repository.historyResult = const [
       HistoryEntry(
         id: 'order-9',
@@ -52,8 +51,9 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('Scan tab renders queue, stats and showing X of Y',
-      (tester) async {
+  testWidgets('Scan tab renders queue, stats and showing X of Y', (
+    tester,
+  ) async {
     await pumpPage(tester);
 
     // Tabs (the stats strip also labels a column 'Packed'/'Held').
@@ -105,16 +105,14 @@ void main() {
     expect(repository.openOrderCalls, 1);
   });
 
-  testWidgets('409 lock refusal is shown inline, no navigation',
-      (tester) async {
+  testWidgets('409 lock refusal is shown inline, no navigation', (
+    tester,
+  ) async {
     repository.openOrderThrowsConflict = true;
     await pumpPage(tester);
     await tester.tap(find.text('ORD-261129-0001'));
     await tester.pumpAndSettle();
-    expect(
-      find.text('Order is being packed by another user'),
-      findsOneWidget,
-    );
+    expect(find.text('Order is being packed by another user'), findsOneWidget);
     // Still on the queue page — no order page opened.
     expect(find.text('Pack'), findsNothing);
   });
@@ -131,13 +129,38 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byType(TextField),
-      'ORD-261129-0001',
-    );
+    await tester.enterText(find.byType(TextField), 'ORD-261129-0001');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
     expect(opened?.displayId, 'ORD-261129-0001');
     expect(repository.checkOrderCalls, 1);
+  });
+
+  testWidgets('batch Print stickers prints the selected orders', (
+    tester,
+  ) async {
+    final printer = FakeStickerPrinter();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QueuePage(
+          repository: repository,
+          printer: printer,
+          enableCamera: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Print stickers'));
+    await tester.pumpAndSettle();
+    // Select the first order, then print.
+    await tester.tap(find.text('ORD-261129-0001'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Print 1 sticker'));
+    await tester.pumpAndSettle();
+
+    expect(printer.printed.length, 1);
+    expect(printer.printed.first.displayId, 'ORD-261129-0001');
+    expect(find.text('Printed 1 sticker.'), findsOneWidget);
   });
 }

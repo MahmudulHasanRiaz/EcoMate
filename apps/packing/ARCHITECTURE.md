@@ -447,24 +447,68 @@ apps/packing/
 
 ```dart
 class AppModuleDescriptor {
-  final String id;            // 'packing', later 'orders', ...
-  final String title;         // bottom-nav label
+  final String id;            // 'packing', later 'orders', 'pos'
+  final String title;         // bottom-nav label / Home tile label
   final IconData icon;
   final String route;         // '/packing', '/orders'
   final List<String> roles;   // org roles allowed: ['packing_assistant', ...]
-  final bool Function(AppConfig config) enabled; // feature-flag hook
+  final bool Function() enabled; // feature-flag hook
+  final ModuleStatus status;  // live | upcoming
+  final List<ModuleSection> sections; // bottom-nav sections (live only)
+  final WidgetBuilder? pageBuilder;   // live module with no sections
 }
 ```
 
 - `module_registry.dart` holds `allModules`. `app_shell.dart` filters by
   (a) the user's org roles from the session and (b) `enabled()`, and builds
-  the bottom nav + routes from the survivors.
-- **v1 registers exactly one module: `packing`.** A future Order module
-  plugs in by adding one feature folder + one descriptor line — no shell
-  changes, no changes to existing features.
+  the bottom nav from the ACTIVE module's `sections` — never hard-coded
+  in the shell. Upcoming modules never reach the nav.
+- **v2 registers packing (live, sections Home / Queue / My Hold / Done /
+  More) + Orders and POS as `upcoming`** (Boss, 2026-12-01: both WILL
+  come into this app later). Home shows them as tiles with an "Upcoming"
+  chip; they are visible now, openable only when their feature lands.
+- **Plug-in contract:** a future module = one feature folder + one
+  descriptor line in `allModules` (status `live`, its `sections`, and
+  either a `pageBuilder` or a branch in the shell's module body — the
+  packing branch is the pattern). No changes to the shell's nav code,
+  no changes to existing features. A module with no sections renders
+  its `pageBuilder` (or the placeholder) as a single page.
 - Role gating is enforced twice: the shell hides what the role cannot see,
   **and** the backend enforces it (global guards). The shell is UX, never
   the security boundary.
+
+### 5.1a Packing UI v2 — dual entry, real scanner, full errors (2026-12-01)
+
+- **Home hub** (`home_page.dart`): today stats (Packed/Held/Queue),
+  big "Scan sticker" entry, printer status, queue summary (top 3 +
+  See all), module tiles from the registry (Packing live; Orders + POS
+  Upcoming). Bottom nav is the packing module's sections: Home / Queue
+  / My Hold / Done / More (`queue_page.dart` embedded, `history_page.dart`
+  embedded per tab, `more_page.dart`).
+- **Dual flow, one UI** (`PackEntry` in `order_page.dart`):
+  list-first — pick from the queue → scan products → Pack prints the
+  sticker (best effort) → auto-advance to the next queue order.
+  sticker-first — batch-print stickers from the queue ("Print stickers"
+  selection mode), carry them, packing starts by scanning a sticker
+  (`sticker_scanner_page.dart` → `checkOrder` → `openOrder`) → Pack
+  prints NOTHING (sticker already in hand) → back to the scanner, camera
+  still open, next sticker opens the next order. A Reprint button (order
+  page AppBar, sticker entry only) covers a damaged/lost sticker.
+- **Real scanner** (`scan_view.dart`): full camera preview, animated
+  viewfinder (corner frame + sweeping laser), torch toggle, manual code
+  fallback, 1200 ms repeat dedupe (a duplicate scan counts once),
+  camera paused while an order page sits on top and restarted on return,
+  controller stopped + disposed on dispose. Camera denied → a blocked
+  panel with how to enable it; manual entry stays available.
+- **Errors are never silent**: offline (`OfflineException`) and API
+  errors surface inline (scanner error banner, queue `ErrorView` +
+  retry, order-page error text); empty + search-empty states use
+  `EmptyState`; a 409 lock refusal shows inline ("being packed by X",
+  no navigation); a scanned sticker for an already-packed order errors
+  inline; wrong SKU = red toast (4 s gate) + vibrate `[150,100,150]`,
+  success vibrate 100 ms. Leaving a half-packed order asks first
+  (verified items > 0) — the lock is released only on confirm. Printing
+  is always best effort and never blocks packing.
 
 ### 5.2 Layer rules (non-negotiable)
 

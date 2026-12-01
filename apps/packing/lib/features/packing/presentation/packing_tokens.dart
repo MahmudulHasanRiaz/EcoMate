@@ -37,8 +37,11 @@ class PackingTokens {
   /// 4px max radius (cards/buttons).
   static const double radius = 4.0;
 
-  /// Primary button height.
-  static const double buttonHeight = 42.0;
+  /// Primary button height — compact 36–40px controls (v2).
+  static const double buttonHeight = 40.0;
+
+  /// Home "Scan sticker" entry height (same as the scan action).
+  static const double homeScanButtonHeight = 50.0;
 
   /// Scan button height.
   static const double scanButtonHeight = 50.0;
@@ -47,8 +50,9 @@ class PackingTokens {
   static const double fieldHeight = 38.0;
   static const double fieldFontSize = 16.0;
 
-  /// Bottom tab bar height.
-  static const double tabBarHeight = 43.0;
+  /// Bottom tab bar height — 56px fits icon + label for the 5-item
+  /// v2 nav (Home / Queue / My Hold / Done / More); 43px overflowed.
+  static const double tabBarHeight = 60.0;
 
   /// Compact spacing — minimalist, less padding than a generic app.
   static const double padding = 12.0;

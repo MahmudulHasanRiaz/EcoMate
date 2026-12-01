@@ -34,16 +34,14 @@ QueueItem sampleOrder({
   PackingLockInfo? packingLock,
   String statusName = 'Confirmed',
 }) {
-  final orderItems =
-      items ?? <QueueItemProduct>[sampleProduct()];
+  final orderItems = items ?? <QueueItemProduct>[sampleProduct()];
   return QueueItem(
     id: id,
     displayId: displayId,
     customerName: 'Test Customer',
     customerPhone: '01700000000',
     items: orderItems,
-    totalItems:
-        orderItems.fold(0, (sum, item) => sum + item.quantity),
+    totalItems: orderItems.fold(0, (sum, item) => sum + item.quantity),
     packingLock: packingLock,
     statusName: statusName,
     statusColor: '#3B82F6',
@@ -53,9 +51,8 @@ QueueItem sampleOrder({
 
 class _NeverApi implements PackingApi {
   @override
-  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError(
-        'FakePackingRepository overrides this method',
-      );
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('FakePackingRepository overrides this method');
 }
 
 /// Fake repository with canned data and call counters.
@@ -63,12 +60,13 @@ class FakePackingRepository extends PackingRepository {
   FakePackingRepository() : super(_NeverApi());
 
   QueueResult queueResult = const QueueResult(orders: [], total: 0);
-  PackingStats statsResult =
-      const PackingStats(packed: 0, held: 0, pending: 0);
+  PackingStats statsResult = const PackingStats(packed: 0, held: 0, pending: 0);
   List<HistoryEntry> historyResult = const [];
   QueueItem? orderToOpen;
   bool openOrderThrowsConflict = false;
   String conflictMessage = 'Order is being packed by another user';
+  ApiException? openOrderError;
+  ApiException? scanError;
 
   int getQueueCalls = 0;
   int openOrderCalls = 0;
@@ -93,6 +91,7 @@ class FakePackingRepository extends PackingRepository {
   @override
   Future<QueueItem> openOrder(String id) async {
     openOrderCalls++;
+    if (openOrderError != null) throw openOrderError!;
     if (openOrderThrowsConflict) {
       throw ApiException(conflictMessage, statusCode: 409);
     }
@@ -133,7 +132,9 @@ class FakePackingRepository extends PackingRepository {
   Future<ScanResult> scan(String orderId, String code) async {
     scanCalls++;
     scannedCodes.add(code);
-    final order = orderToOpen ??
+    if (scanError != null) throw scanError!;
+    final order =
+        orderToOpen ??
         queueResult.orders
             .where((candidate) => candidate.id == orderId)
             .firstOrNull;
