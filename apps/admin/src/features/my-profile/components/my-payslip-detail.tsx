@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
@@ -93,7 +93,7 @@ export function MyPayslipDialog({
         {isLoading ? (
           <Card>
             <CardContent className='py-16 flex justify-center'>
-              <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+              <EcoMateLoader size="md" />
             </CardContent>
           </Card>
         ) : isError ? (

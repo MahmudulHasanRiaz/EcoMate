@@ -9,7 +9,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { CheckCircle2, Loader2, Plus, Trash2, XCircle } from 'lucide-react'
+import { CheckCircle2, Plus, Trash2, XCircle } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { ProductSkuCombobox, type LookupRow } from './product-sku-combobox'
 
 interface BulkAdjustDialogProps {
@@ -264,7 +265,7 @@ export function BulkAdjustDialog({ open, onOpenChange, onSuccess }: BulkAdjustDi
                 onClick={handleConfirmDestructive}
                 disabled={mutation.isPending}
               >
-                {mutation.isPending && <Loader2 className="h-4 w-4 mr-1 animate-spin" />}
+                {mutation.isPending && <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" />}
                 Confirm &amp; apply destructive adjustments
               </Button>
             </div>
@@ -275,7 +276,7 @@ export function BulkAdjustDialog({ open, onOpenChange, onSuccess }: BulkAdjustDi
             {results ? 'Close' : 'Cancel'}
           </Button>
           <Button onClick={handleSubmit} disabled={mutation.isPending}>
-            {mutation.isPending && <Loader2 className="h-4 w-4 mr-1 animate-spin" />}
+            {mutation.isPending && <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" />}
             Apply Adjustments
           </Button>
         </DialogFooter>

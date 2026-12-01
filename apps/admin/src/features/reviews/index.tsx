@@ -12,7 +12,8 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { SafeImage } from '@/components/safe-image'
-import { Loader2, Star, Trash2, Check, MessageSquareText, EyeOff } from 'lucide-react'
+import { Star, Trash2, Check, MessageSquareText, EyeOff } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PageInfo } from '@/components/page-info'
 
 const reviewsApi = {
@@ -147,7 +148,7 @@ export function Reviews() {
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow><TableCell colSpan={8} className='text-center py-12'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+                <TableRow><TableCell colSpan={8} className='text-center py-12'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
               ) : list.length ? list.map((r: ReviewItem) => (
                 <TableRow key={r.id}>
                   <TableCell>
@@ -208,7 +209,7 @@ export function Reviews() {
           <DialogFooter>
             <Button variant='outline' onClick={() => setDeleteConfirm(null)}>Cancel</Button>
             <Button variant='destructive' onClick={() => deleteConfirm && deleteMut.mutate(deleteConfirm)}>
-              {deleteMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-1' /> : null}
+              {deleteMut.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : null}
               Delete
             </Button>
           </DialogFooter>

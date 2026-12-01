@@ -21,7 +21,8 @@ import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from 'sonner'
-import { Loader2, Search, ArrowLeft, ArrowRight, Check, Pencil, Clock, Building2, User, PhoneCall, ShieldAlert, Sparkles } from 'lucide-react'
+import { Search, ArrowLeft, ArrowRight, Check, Pencil, Clock, Building2, User, PhoneCall, ShieldAlert, Sparkles } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useDesignationsQuery } from '@/features/designations/hooks'
 import { useAccessPresetsQuery } from '@/features/access-presets/hooks'
 import { useDepartmentsQuery } from '@/features/departments/hooks'
@@ -346,7 +347,7 @@ export default function CreateEmployeePage() {
                   onChange={(e) => { setSearchQuery(e.target.value); searchUsers(e.target.value) }}
                 />
               </div>
-              {searching && <div className='flex justify-center'><Loader2 className='animate-spin h-5 w-5' /></div>}
+              {searching && <div className='flex justify-center'><EcoMateLoader size='md' /></div>}
               <div className='space-y-2'>
                 {searchResults.map((user) => (
                   <div
@@ -840,7 +841,7 @@ export default function CreateEmployeePage() {
               <div className='flex gap-2'>
                 <Button variant='outline' onClick={() => navigate({ to: '/hr/employees' })}>Cancel</Button>
                 <Button onClick={handleSubmit} disabled={submitting}>
-                  {submitting ? <Loader2 className='h-4 w-4 animate-spin mr-1' /> : <Check className='h-4 w-4 mr-1' />}
+                  {submitting ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : <Check className='h-4 w-4 mr-1' />}
                   Create Employee
                 </Button>
               </div>

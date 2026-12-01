@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Loader2, Search, Calendar } from 'lucide-react'
+import { Search, Calendar } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -126,7 +127,7 @@ export function TrackingMonitoring() {
   if (overview.isLoading) {
     return (
       <div className='flex items-center justify-center min-h-[400px]'>
-        <Loader2 className='animate-spin h-8 w-8 text-primary' />
+        <EcoMateLoader size="lg" />
       </div>
     )
   }
@@ -200,7 +201,7 @@ export function TrackingMonitoring() {
         </CardHeader>
         <CardContent>
           {reconciliation.isLoading ? (
-            <Loader2 className='animate-spin h-5 w-5 text-primary' />
+            <EcoMateLoader size="md" />
           ) : reconciliation.data ? (
             <div className='space-y-6'>
               {/* Business Orders */}
@@ -904,7 +905,7 @@ export function TrackingMonitoring() {
             </Button>
           </div>
 
-          {timeline.isPending && <Loader2 className='animate-spin h-5 w-5 text-primary' />}
+          {timeline.isPending && <EcoMateLoader size="md" />}
 
           {timeline.isError && (
             <p className='text-sm text-destructive'>Could not load the timeline for this event.</p>

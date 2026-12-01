@@ -4,7 +4,6 @@ import {
   ArrowRight,
   ChevronRight,
   Laptop,
-  Loader2,
   Moon,
   Sun,
   SearchX,
@@ -12,6 +11,7 @@ import {
   RotateCcw,
   Clock,
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useSearch } from '@/context/search-provider'
 import { useTheme } from '@/context/theme-provider'
 import {
@@ -106,7 +106,7 @@ export function CommandPalette() {
           {/* Loading state */}
           {isLoading && (
             <div className='flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground'>
-              <Loader2 className='h-4 w-4 animate-spin' />
+              <EcoMateLoader size='sm' />
               Searching...
             </div>
           )}

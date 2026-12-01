@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { storesApi, type StoreResponse } from './api'
 import { STORES_KEYS } from './hooks'
 import { Button } from '@/components/ui/button'
@@ -117,7 +117,7 @@ export function StoreReconnectDialog({
             onClick={() => reconnectMut.mutate()}
             disabled={reconnectMut.isPending || !key.trim() || !secret}
           >
-            {reconnectMut.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            {reconnectMut.isPending && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
             Reconnect
           </Button>
         </DialogFooter>

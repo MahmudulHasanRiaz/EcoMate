@@ -4,7 +4,6 @@ import { toast } from 'sonner'
 import {
   Upload,
   FileText,
-  Loader2,
   CheckCircle,
   XCircle,
   AlertTriangle,
@@ -13,6 +12,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { importOrdersApi, type OrderImportResult, type OrderImportJobStatus } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -249,7 +249,7 @@ export function ImportOrders() {
                 size='lg'
               >
                 {isImportRunning ? (
-                  <Loader2 className='h-4 w-4 mr-2 animate-spin' />
+                  <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />
                 ) : (
                   <Upload className='h-4 w-4 mr-2' />
                 )}
@@ -262,7 +262,7 @@ export function ImportOrders() {
         {isImportRunning && (
           <Card className="border-blue-200 bg-blue-50/20">
             <CardContent className='p-8 flex flex-col items-center gap-4'>
-              <Loader2 className='h-8 w-8 animate-spin text-primary' />
+              <EcoMateLoader size="lg" />
               <div className="w-full text-center">
                 <p className='font-semibold text-blue-900'>
                   {uploadMut.isPending

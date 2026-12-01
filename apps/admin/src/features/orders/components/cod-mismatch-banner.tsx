@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { AlertTriangle, ExternalLink, Loader2 } from 'lucide-react'
+import { AlertTriangle, ExternalLink } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { codAlertsApi, type CodMismatchAlert } from '../api'
@@ -111,7 +113,7 @@ export function CodMismatchBanner({
                 disabled={resolveMut.isPending}
                 onClick={() => resolveMut.mutate(alert.id)}
               >
-                {resolveMut.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />}
+                {resolveMut.isPending && <EcoMateLoader size="sm" className="mr-1.5" />}
                 Mark resolved
               </Button>
             </div>

@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 import { apiClient } from '@/lib/api-client'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 interface SourcePolicySetting {
   category: string
@@ -43,7 +43,7 @@ export function OrderSourcePolicy() {
     return (
       <Card>
         <CardContent className='flex items-center justify-center py-8'>
-          <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+          <EcoMateLoader size='md' />
         </CardContent>
       </Card>
     )

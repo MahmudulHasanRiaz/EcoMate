@@ -7,7 +7,7 @@ import {
   useReactTable,
 } from '@tanstack/react-table'
 import { toast } from 'sonner'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -204,7 +204,7 @@ export function AvailabilityRules() {
         <CardContent>
           {isLoading ? (
             <div className='flex items-center gap-2 text-sm text-muted-foreground'>
-              <Loader2 className='h-4 w-4 animate-spin' /> Loading rules…
+              <EcoMateLoader size='sm' /> Loading rules…
             </div>
           ) : (
             <Table>

@@ -1,5 +1,7 @@
 import { useState, useEffect, useMemo } from 'react'
-import { Save, Loader2 } from 'lucide-react'
+import { Save } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -236,7 +238,7 @@ export function CustomerEditSheet({
         <SheetFooter className='px-6 py-4 border-t'>
           <Button variant='outline' onClick={() => onOpenChange(false)} disabled={isSaving}>Cancel</Button>
           <Button onClick={handleSave} disabled={isSaving} className='gap-2'>
-            {isSaving ? <Loader2 className='h-4 w-4 animate-spin' /> : <Save className='h-4 w-4' />}
+            {isSaving ? <EcoMateLoader size="sm" className="text-white dark:text-white" /> : <Save className='h-4 w-4' />}
             Save Changes
           </Button>
         </SheetFooter>

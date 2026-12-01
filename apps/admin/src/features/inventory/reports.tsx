@@ -13,7 +13,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { AlertCircle, TrendingDown, TrendingUp, ArchiveX, Package, Loader2, Download } from 'lucide-react'
+import { AlertCircle, TrendingDown, TrendingUp, ArchiveX, Package, Download } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { PageInfo } from '@/components/page-info'
@@ -382,7 +384,7 @@ export function Reports() {
               <CardContent>
                 {stockLoading ? (
                   <div className="flex items-center justify-center py-8">
-                    <Loader2 className="animate-spin h-6 w-6" />
+                    <EcoMateLoader size="md" />
                   </div>
                 ) : stockError ? (
                   <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
@@ -450,7 +452,7 @@ export function Reports() {
               <CardContent>
                 {agingLoading ? (
                   <div className="flex items-center justify-center py-8">
-                    <Loader2 className="animate-spin h-6 w-6" />
+                    <EcoMateLoader size="md" />
                   </div>
                 ) : agingError ? (
                   <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
@@ -516,7 +518,7 @@ export function Reports() {
               <CardContent>
                 {fastLoading ? (
                   <div className="flex items-center justify-center py-8">
-                    <Loader2 className="animate-spin h-6 w-6" />
+                    <EcoMateLoader size="md" />
                   </div>
                 ) : fastError ? (
                   <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
@@ -595,7 +597,7 @@ export function Reports() {
               <CardContent>
                 {deadLoading ? (
                   <div className="flex items-center justify-center py-8">
-                    <Loader2 className="animate-spin h-6 w-6" />
+                    <EcoMateLoader size="md" />
                   </div>
                 ) : deadError ? (
                   <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">

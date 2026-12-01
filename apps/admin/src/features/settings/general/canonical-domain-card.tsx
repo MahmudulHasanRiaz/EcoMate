@@ -7,7 +7,8 @@ import { Badge } from '@/components/ui/badge'
 import { systemSettingsApi } from '@/features/settings/storage-api'
 import { useAuthStore } from '@/stores/auth-store'
 import { toast } from 'sonner'
-import { Globe, Loader2 } from 'lucide-react'
+import { Globe } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 /**
  * Canonical domain — THE centralized source for the storefront's public
@@ -98,7 +99,7 @@ export function CanonicalDomainCard() {
             </div>
           </div>
           {settingsLoading ? (
-            <Loader2 className='animate-spin h-5 w-5 text-muted-foreground' />
+            <EcoMateLoader size='md' />
           ) : (
             <Badge variant={saved ? 'default' : 'secondary'}>
               {saved ? 'Saved' : 'Not set'}

@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, Loader2 } from 'lucide-react'
+import { Plus, Pencil, Trash2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { expenseCategoriesApi, type ExpenseCategoryResponse } from './api'
 import { accountingApi } from '@/features/accounting/api'
 import { Header } from '@/components/layout/header'
@@ -137,7 +138,7 @@ export function ExpenseCategories() {
         <Card>
           <CardContent className='p-0'>
             {isLoading ? (
-              <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div>
+              <div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div>
             ) : categories.length === 0 ? (
               <div className='text-center py-12 text-muted-foreground'>No expense categories yet.</div>
             ) : (
@@ -318,7 +319,7 @@ export function ExpenseCategories() {
             <Button variant='outline' onClick={() => setDeleteTarget(null)}>Cancel</Button>
             {(!deleteTarget?._count?.expenses) && (
               <Button variant='destructive' onClick={() => deleteTarget && deleteMut.mutate(deleteTarget.id)} disabled={deleteMut.isPending}>
-                {deleteMut.isPending && <Loader2 className='animate-spin h-4 w-4 mr-1' />}
+                {deleteMut.isPending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
                 Delete
               </Button>
             )}

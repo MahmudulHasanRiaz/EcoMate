@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Wallet, Plus, Loader2, ChevronDown } from 'lucide-react'
+import { Wallet, Plus, ChevronDown } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { marketingApi, money, fmtDate } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -276,7 +278,7 @@ export function MarketingFunding() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
             <Button disabled={!form.adAccountId || !form.currencyAmount || !form.baseAmount || createMut.isPending} onClick={() => createMut.mutate()}>
-              {createMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Create draft'}
+              {createMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white" /> : 'Create draft'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -302,7 +304,7 @@ export function MarketingFunding() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setPostTarget(null)}>Cancel</Button>
             <Button disabled={!fundingAccountId || postMut.isPending} onClick={() => postTarget && postMut.mutate(postTarget.id)}>
-              {postMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Post entry'}
+              {postMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white" /> : 'Post entry'}
             </Button>
           </DialogFooter>
         </DialogContent>

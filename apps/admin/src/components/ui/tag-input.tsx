@@ -1,7 +1,8 @@
 'use client'
 
 import * as React from 'react'
-import { Check, Plus, Search, X, Loader2 } from 'lucide-react'
+import { Check, Plus, Search, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -155,7 +156,7 @@ export function TagInput({
           <div className='max-h-[220px] overflow-y-auto p-1'>
             {loading ? (
               <div className='py-4 flex items-center justify-center gap-2 text-xs text-muted-foreground'>
-                <Loader2 className='h-3 w-3 animate-spin' />
+                <EcoMateLoader size='sm' />
                 Searching...
               </div>
             ) : noResults ? (

@@ -8,11 +8,11 @@ import {
   Clock,
   Building,
   Shield,
-  Loader2,
   Calendar,
   AlertCircle,
   Save,
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import {
   Dialog,
   DialogContent,
@@ -823,7 +823,7 @@ export function EditEmployeeDialog({
               Cancel
             </Button>
             <Button size='sm' disabled={saving} onClick={handleSave} className='gap-1.5'>
-              {saving ? <Loader2 className='size-3.5 animate-spin' /> : <Save className='size-3.5' />}
+              {saving ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : <Save className='size-3.5' />}
               <span>Save Changes</span>
             </Button>
           </div>

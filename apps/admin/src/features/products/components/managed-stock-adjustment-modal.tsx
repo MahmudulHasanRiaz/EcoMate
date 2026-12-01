@@ -11,7 +11,9 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DESTRUCTIVE_CONFIRM_MESSAGE, isDestructiveAdjustmentError } from '@/lib/destructive-adjustment'
-import { Loader2, X, Package, Check, ChevronRight, Search as SearchIcon } from 'lucide-react'
+import { X, Package, Check, ChevronRight, Search as SearchIcon } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
 import { canApplyManagedAdjustment, filterManagedStockProducts } from '../lib/managed-stock'
 import { MANAGED_ADJUST_TITLE } from '@/features/inventory/utils/adjust-dialog-routing'
@@ -252,7 +254,7 @@ export function ManagedStockAdjustmentModal({ open, onOpenChange, initialProduct
                 </div>
                 <div className='flex-1 min-w-0'>
                   <div className='flex items-center gap-2'>
-                    <span className='font-medium truncate'>{productName || <Loader2 className='h-3 w-3 animate-spin inline' />}</span>
+                    <span className='font-medium truncate'>{productName || <EcoMateLoader size="sm" className="inline" />}</span>
                     {isVar && <Badge variant='secondary' className='text-[10px]'>Variable</Badge>}
                   </div>
                 </div>
@@ -290,7 +292,7 @@ export function ManagedStockAdjustmentModal({ open, onOpenChange, initialProduct
                     ))}
                   </div>
                 )}
-                {searching && <Loader2 className='absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-muted-foreground' />}
+                {searching && <EcoMateLoader size="sm" className="absolute right-3 top-1/2 -translate-y-1/2" />}
               </div>
             )}
           </div>
@@ -300,7 +302,7 @@ export function ManagedStockAdjustmentModal({ open, onOpenChange, initialProduct
             <div className='space-y-2'>
               <Label className='text-sm font-semibold'>Variant {variantId && <span className='text-muted-foreground font-normal'>— selected</span>}</Label>
               {loadingVariants ? (
-                <div className='flex items-center gap-2 text-sm text-muted-foreground py-4'><Loader2 className='h-4 w-4 animate-spin' /> Loading variants...</div>
+                <div className='flex items-center gap-2 text-sm text-muted-foreground py-4'><EcoMateLoader size="sm" /> Loading variants...</div>
               ) : variants.length > 0 ? (
                 <div className='max-h-48 overflow-y-auto space-y-1.5'>
                   {variants.map((v: any) => {
@@ -408,7 +410,7 @@ export function ManagedStockAdjustmentModal({ open, onOpenChange, initialProduct
           </div>
 
           <Button className='w-full' disabled={!showAdjustBtn || insufficientManaged || adjustMut.isPending} onClick={handleAdjust}>
-            {adjustMut.isPending && <Loader2 className='h-4 w-4 mr-1 animate-spin' />}
+            {adjustMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" />}
             Apply Adjustment
           </Button>
         </div>

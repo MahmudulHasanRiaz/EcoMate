@@ -1,7 +1,8 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Upload, Check, Loader2, ImageIcon, Film, Search, Link2, X } from 'lucide-react'
+import { Upload, Check, ImageIcon, Film, Search, Link2, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { SafeImage } from '@/components/safe-image'
 import {
   mediaApi,
@@ -296,7 +297,7 @@ export function MediaPicker({
               onClick={handleUrlImport}
               disabled={!urlInput.trim() || urlBusy}
             >
-              {urlBusy ? <Loader2 className='h-4 w-4 animate-spin' /> : 'Fetch'}
+              {urlBusy ? <EcoMateLoader size='sm' /> : 'Fetch'}
             </Button>
           </div>
           <label htmlFor={fileInputId.current} className='cursor-pointer'>
@@ -335,7 +336,7 @@ export function MediaPicker({
 
           {isLoading ? (
             <div className='flex justify-center py-10'>
-              <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+              <EcoMateLoader size='md' />
             </div>
           ) : allMedia.length === 0 && !pending.length ? (
             <div className='flex flex-col items-center py-12 text-muted-foreground'>
@@ -350,7 +351,7 @@ export function MediaPicker({
                   className='relative aspect-square rounded-lg border bg-muted/30 flex flex-col items-center justify-center text-xs gap-1 p-2 text-center'
                 >
                   {p.status === 'uploading' ? (
-                    <Loader2 className='animate-spin h-5 w-5 text-primary' />
+                    <EcoMateLoader size='sm' />
                   ) : p.status === 'error' ? (
                     <X className='h-5 w-5 text-destructive' />
                   ) : (
@@ -408,7 +409,7 @@ export function MediaPicker({
                 disabled={isFetchingNextPage}
               >
                 {isFetchingNextPage ? (
-                  <Loader2 className='h-4 w-4 animate-spin mr-1' />
+                  <EcoMateLoader size='sm' className='mr-1' />
                 ) : (
                   <ImageIcon className='h-4 w-4 mr-1' />
                 )}

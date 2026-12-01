@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import {
   SOCIAL_PROVIDERS,
   socialStartUrl,
@@ -166,7 +166,7 @@ export function SocialSignIn({
               onClick={() => handleSocial(p.id)}
             >
               {pending ? (
-                <Loader2 className='size-4 shrink-0 animate-spin' aria-hidden />
+                <EcoMateLoader size='sm' className='shrink-0' aria-hidden />
               ) : (
                 <Mark />
               )}

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { storesApi, DEFAULT_SYNC_SCOPE, INITIAL_SYNC_POLICY, type SyncScope, type TestConnectionResponse } from './api'
 import { STORES_KEYS } from './hooks'
 import { CapabilityNotice } from './components/capability-notice'
@@ -346,7 +346,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
                 pre-existing store values stay the baseline on first contact.
               </div>
               <Button onClick={handleSaveAndComplete} disabled={completing}>
-                {completing && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {completing && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
                 Save &amp; Complete
               </Button>
             </div>
@@ -355,12 +355,12 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
         <DialogFooter>
           {!createdId ? (
             <Button onClick={handleCreate} disabled={saving}>
-              {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {saving && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
               Create store
             </Button>
           ) : (
             <Button onClick={handleProbe} disabled={probing}>
-              {probing && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {probing && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
               Test connection
             </Button>
           )}

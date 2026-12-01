@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Loader2, Save, Moon } from 'lucide-react'
+import { Save, Moon } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -274,7 +275,7 @@ export function ShiftPresetDialog({
             Cancel
           </Button>
           <Button onClick={submit} disabled={!valid || busy}>
-            {busy && <Loader2 className='mr-1 h-4 w-4 animate-spin' />}
+            {busy && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
             <Save className='mr-1 h-4 w-4' />
             {preset ? 'Save changes' : 'Create preset'}
           </Button>

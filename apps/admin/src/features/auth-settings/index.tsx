@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Copy, Check, Eye, EyeOff, Loader2 } from 'lucide-react'
+import { Copy, Check, Eye, EyeOff } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -152,7 +153,7 @@ export default function AuthSettingsPage() {
 
         {isLoading ? (
           <div className='flex justify-center py-16'>
-            <Loader2 className='animate-spin h-8 w-8 text-muted-foreground' />
+            <EcoMateLoader size='lg' />
           </div>
         ) : (
           <div className='grid gap-6'>

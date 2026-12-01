@@ -10,7 +10,8 @@ import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
-import { Loader2, Save, Plus, Trash2, ArrowUp, ArrowDown, LayoutGrid } from 'lucide-react'
+import { Save, Plus, Trash2, ArrowUp, ArrowDown, LayoutGrid } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 interface HomepageSection {
   id: string
@@ -131,7 +132,7 @@ export function HomepageSettings() {
   if (settingsLoading || !ready) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
-        <Loader2 className="animate-spin h-8 w-8 text-primary" />
+        <EcoMateLoader size="lg" />
       </div>
     )
   }
@@ -302,7 +303,7 @@ export function HomepageSettings() {
           {isDirty ? 'You have unsaved changes.' : 'All changes are saved.'}
         </div>
         <Button onClick={handleSave} size="lg" className="px-8" disabled={saveMut.isPending || !isDirty}>
-          {saveMut.isPending ? <Loader2 className="animate-spin h-4 w-4 mr-2" /> : <Save className="h-4 w-4 mr-2" />}
+          {saveMut.isPending ? <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" /> : <Save className="h-4 w-4 mr-2" />}
           Save Changes
         </Button>
       </div>

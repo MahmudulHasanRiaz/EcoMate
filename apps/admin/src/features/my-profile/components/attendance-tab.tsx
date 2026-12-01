@@ -12,13 +12,14 @@ import {
   CheckCircle2,
   AlertTriangle,
   Calendar,
-  Loader2,
   Timer,
   Coffee,
   LogIn,
   LogOut,
   Sparkles,
 } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { cn } from '@/lib/utils'
 import { formatDhakaDate } from '@/lib/dhaka-time'
 import {
@@ -263,7 +264,7 @@ export function AttendanceTab() {
                   disabled={isClockMutating}
                   className="bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-medium gap-2 shadow-xs h-10 px-5 transition-all"
                 >
-                  {checkInMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                  {checkInMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white" /> : <Play className="h-4 w-4" />}
                   Check In Now
                 </Button>
               )}
@@ -277,7 +278,7 @@ export function AttendanceTab() {
                     className="gap-2 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 font-medium h-10 px-4 transition-all"
                   >
                     {breakStartMut.isPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <EcoMateLoader size="sm" className="text-white dark:text-white" />
                     ) : (
                       <Pause className="h-4 w-4" />
                     )}
@@ -290,7 +291,7 @@ export function AttendanceTab() {
                     className="gap-2 shadow-xs font-medium h-10 px-4 transition-all"
                   >
                     {checkOutMut.isPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <EcoMateLoader size="sm" className="text-white dark:text-white" />
                     ) : (
                       <Square className="h-4 w-4" />
                     )}
@@ -306,7 +307,7 @@ export function AttendanceTab() {
                   className="bg-amber-600 hover:bg-amber-700 active:scale-[0.98] text-white font-medium gap-2 shadow-xs h-10 px-5 transition-all"
                 >
                   {breakEndMut.isPending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <EcoMateLoader size="sm" className="text-white dark:text-white" />
                   ) : (
                     <Play className="h-4 w-4" />
                   )}
@@ -379,7 +380,7 @@ export function AttendanceTab() {
         <CardContent>
           {historyLoading ? (
             <div className="py-12 flex justify-center">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+              <EcoMateLoader size="md" />
             </div>
           ) : history.length === 0 ? (
             <div className="py-12 text-center text-sm text-muted-foreground">

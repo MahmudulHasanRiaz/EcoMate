@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Loader2, CircleAlert } from 'lucide-react'
+import { CircleAlert } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { authClient } from '@/lib/better-auth-client'
@@ -677,7 +678,7 @@ export function UserAuthForm({
                 className='auth-btn auth-btn-primary mt-2'
                 disabled={challengeCode.length < 6 || isLoading}
               >
-                {isLoading ? <Loader2 className='animate-spin' /> : null}
+                {isLoading ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : null}
                 Verify and sign in
               </Button>
             </form>
@@ -707,7 +708,7 @@ export function UserAuthForm({
                 )}
               />
               <Button className='auth-btn auth-btn-primary mt-2' disabled={isLoading}>
-                {isLoading ? <Loader2 className='animate-spin' /> : null}
+                {isLoading ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : null}
                 Verify and sign in
               </Button>
             </form>
@@ -808,7 +809,7 @@ export function UserAuthForm({
                 className='auth-btn auth-btn-primary mt-2'
                 disabled={isLoading}
               >
-                {isLoading ? <Loader2 className='animate-spin' /> : null}
+                {isLoading ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : null}
                 Continue
               </Button>
               {methods.password || methods.emailOtp ? (
@@ -861,7 +862,7 @@ export function UserAuthForm({
                 className='auth-btn auth-btn-primary mt-2'
                 disabled={isLoading}
               >
-                {isLoading ? <Loader2 className='animate-spin' /> : null}
+                {isLoading ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : null}
                 Continue
               </Button>
             </form>
@@ -915,7 +916,7 @@ export function UserAuthForm({
                 className='auth-btn auth-btn-primary mt-2'
                 disabled={isLoading}
               >
-                {isLoading ? <Loader2 className='animate-spin' /> : null}
+                {isLoading ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : null}
                 Sign in
               </Button>
               {methods.emailOtp ? (
@@ -986,7 +987,7 @@ export function UserAuthForm({
                   className='auth-btn auth-btn-primary mt-2'
                   disabled={otpCode.length < 6 || isLoading}
                 >
-                  {isLoading ? <Loader2 className='animate-spin' /> : null}
+                  {isLoading ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : null}
                   Verify and sign in
                 </Button>
               </form>
@@ -1079,7 +1080,7 @@ export function UserAuthForm({
                   className='auth-btn auth-btn-primary mt-2'
                   disabled={phoneCode.length < 6 || isLoading}
                 >
-                  {isLoading ? <Loader2 className='animate-spin' /> : null}
+                  {isLoading ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : null}
                   Verify and sign in
                 </Button>
               </form>

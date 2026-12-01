@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from 'react';
-import { Loader2 } from 'lucide-react';
+import { EcoMateLoader } from '@/components/EcoMateLoader';
 import { getSettings, updateSettings } from '@/lib/api/settings';
 import { toast } from 'sonner';
 
@@ -31,7 +31,7 @@ export function SettingsSection() {
     }
   };
 
-  if (loading) return <div className="flex justify-center py-12"><Loader2 className="animate-spin text-brand-blue" size={28} /></div>;
+  if (loading) return <div className="flex justify-center py-12"><EcoMateLoader size="lg" /></div>;
 
   return (
     <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 md:p-8">

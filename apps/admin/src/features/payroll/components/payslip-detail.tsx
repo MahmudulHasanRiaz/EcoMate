@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
@@ -57,7 +57,7 @@ export function PayslipDetail({ payslipId }: { payslipId: string }) {
     return (
       <Card>
         <CardContent className='py-16 flex justify-center'>
-          <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+          <EcoMateLoader size="md" />
         </CardContent>
       </Card>
     )
@@ -144,7 +144,7 @@ export function PayslipDetail({ payslipId }: { payslipId: string }) {
                 onClick={handleReview}
               >
                 {statusMut.isPending && statusMut.variables?.status === 'reviewed' && (
-                  <Loader2 className='h-3.5 w-3.5 animate-spin mr-1' />
+                  <EcoMateLoader size="sm" className="mr-1" />
                 )}
                 Mark Reviewed
               </Button>
@@ -156,7 +156,7 @@ export function PayslipDetail({ payslipId }: { payslipId: string }) {
                 onClick={() => setApproveOpen(true)}
               >
                 {statusMut.isPending && statusMut.variables?.status === 'approved' && (
-                  <Loader2 className='h-3.5 w-3.5 animate-spin mr-1' />
+                  <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" />
                 )}
                 Approve
               </Button>

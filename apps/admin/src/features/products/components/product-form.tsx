@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { X, Plus, Loader2, Package, Image as ImageIcon, Pencil, Check, GripVertical, Star, Trash2 } from 'lucide-react'
+import { X, Plus, Package, Image as ImageIcon, Pencil, Check, GripVertical, Star, Trash2 } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { appUrl } from '@/lib/utils'
 import { appHref } from '@/lib/app-href'
 import { SafeImage } from '@/components/safe-image'
@@ -1321,7 +1323,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
         <>
         {isEdit && !fullProductReady && (
           <div className='px-6 py-2 text-xs text-muted-foreground flex items-center gap-2 border-b bg-muted/30' data-testid='product-loading-banner'>
-            <Loader2 className='h-3.5 w-3.5 animate-spin' />
+            <EcoMateLoader size="sm" />
             Loading full product data — the form fills in as soon as it arrives…
           </div>
         )}
@@ -1409,7 +1411,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                     <div className='relative'>
                       <Input value={slug} onChange={e => { slugTouchedRef.current = true; setSlug(e.target.value); setSlugError(''); setSlugAvailable(null) }} placeholder='product-slug' className={slugError ? 'border-destructive' : ''} />
                       <div className='absolute right-2 top-1/2 -translate-y-1/2'>
-                        {slugChecking && <Loader2 className='h-3.5 w-3.5 animate-spin text-muted-foreground' />}
+                        {slugChecking && <EcoMateLoader size="sm" />}
                         {!slugChecking && slugAvailable === false && !slugError && <X className='h-3.5 w-3.5 text-destructive' />}
                         {!slugChecking && slugAvailable === true && <Check className='h-3.5 w-3.5 text-green-500' />}
                       </div>
@@ -1445,7 +1447,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                     <div className='relative'>
                       <Input value={sku} onChange={e => setSku(e.target.value)} placeholder='PRD-001' />
                       <div className='absolute right-2 top-1/2 -translate-y-1/2'>
-                        {skuChecking && <Loader2 className='h-3.5 w-3.5 animate-spin text-muted-foreground' />}
+                        {skuChecking && <EcoMateLoader size="sm" />}
                         {!skuChecking && skuAvailable === false && <X className='h-3.5 w-3.5 text-destructive' />}
                         {!skuChecking && skuAvailable === true && <Check className='h-3.5 w-3.5 text-green-500' />}
                       </div>
@@ -1816,7 +1818,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                                       if (val) addAttrValueMut.mutate({ attributeId: attr.id, value: val })
                                     }}
                                   >
-                                    {addAttrValueMut.isPending ? <Loader2 className='h-3 w-3 animate-spin' /> : <Plus className='h-3 w-3' />}
+                                    {addAttrValueMut.isPending ? <EcoMateLoader size="sm" /> : <Plus className='h-3 w-3' />}
                                     Add
                                   </Button>
                                 </div>
@@ -1869,7 +1871,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                       })()}
                       <div className='flex items-center gap-4 mt-3'>
                         <Button onClick={handleGenerateVariants} disabled={selectedAttrs.length === 0 || genVariantMut.isPending} size='default'>
-                          {genVariantMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-2' /> : <Plus className='h-4 w-4 mr-2' />}
+                          {genVariantMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" /> : <Plus className='h-4 w-4 mr-2' />}
                           Generate Variants
                         </Button>
                         <span className='text-xs text-muted-foreground'>
@@ -1883,7 +1885,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
 
                   {isEdit && !fullProductReady && (
                     <div className='border-2 border-dashed rounded-lg p-6 text-center text-sm text-muted-foreground flex items-center justify-center gap-2'>
-                      <Loader2 className='h-4 w-4 animate-spin' /> Loading variants…
+                      <EcoMateLoader size="sm" /> Loading variants…
                     </div>
                   )}
                   {fullProductReady && variantList.length === 0 && (
@@ -2106,7 +2108,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
               disabled={saveDraftMut.isPending}
               onClick={() => saveDraftMut.mutate({ id: currentRow.id, data: buildPayload() })}
             >
-              {saveDraftMut.isPending && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+              {saveDraftMut.isPending && <EcoMateLoader size="sm" className="mr-2" />}
               Save Draft
             </Button>
           )}
@@ -2119,12 +2121,12 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                 try { manualDraftMut.mutate() } catch (err: any) { toast.error(`Could not prepare the product data: ${err?.message || err}`) }
               }}
             >
-              {manualDraftMut.isPending && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+              {manualDraftMut.isPending && <EcoMateLoader size="sm" className="mr-2" />}
               Save Draft
             </Button>
           )}
           <Button onClick={() => handleSaveClick()} disabled={createMut.isPending || updateMut.isPending || publishDraftMut.isPending || !fullProductReady}>
-            {(createMut.isPending || updateMut.isPending || publishDraftMut.isPending) && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+            {(createMut.isPending || updateMut.isPending || publishDraftMut.isPending) && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
             {isDraftEdit ? 'Publish' : isEdit ? 'Update Product' : createdProductId ? 'Update Product' : 'Create Product'}
           </Button>
         </div>
@@ -2156,7 +2158,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
         <div className='flex justify-end gap-3 pt-2'>
           <Button variant='outline' onClick={() => setTimeout(() => setShowReviewGuard(false), 0)}>Continue Editing</Button>
           <Button onClick={() => { handleSaveClick(true); setTimeout(() => setShowReviewGuard(false), 0); }} disabled={createMut.isPending || updateMut.isPending}>
-            {(createMut.isPending || updateMut.isPending) && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+            {(createMut.isPending || updateMut.isPending) && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
             Create Anyway
           </Button>
         </div>
@@ -2219,7 +2221,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
         <div className='flex justify-end gap-3 pt-2 border-t'>
           <Button variant='outline' onClick={() => setTimeout(() => setVariantImgMgr(null), 0)} disabled={updateVariantMut.isPending}>Cancel</Button>
           <Button onClick={saveVariantImgMgr} disabled={updateVariantMut.isPending}>
-            {updateVariantMut.isPending && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+            {updateVariantMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
             Save Images
           </Button>
         </div>
@@ -2308,7 +2310,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
           <div className='flex justify-end gap-3 pt-2'>
             <Button variant='outline' onClick={() => setTimeout(() => setBulkUpdateOpen(false), 0)} disabled={isBulkUpdating}>Cancel</Button>
             <Button onClick={handleBulkUpdate} disabled={isBulkUpdating}>
-              {isBulkUpdating && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+              {isBulkUpdating && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
               Apply to All
             </Button>
           </div>

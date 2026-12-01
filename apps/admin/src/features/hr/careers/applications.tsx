@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Eye, Loader2, RotateCcw } from 'lucide-react'
+import { Eye, RotateCcw } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -97,7 +98,7 @@ export function CareersApplicationsPage() {
           <CardContent>
             {isLoading ? (
               <div className="flex items-center justify-center py-16">
-                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                <EcoMateLoader size="md" />
               </div>
             ) : isError ? (
               <div className="py-16 text-center">

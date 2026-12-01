@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Trash2, Loader2, Pipette, Pencil, Check } from 'lucide-react'
+import { Plus, Trash2, Pipette, Pencil, Check } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { attributesApi, type AttributeResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -177,14 +178,14 @@ export function Attributes() {
               disabled={createAttr.isPending}
             />
             <Button type='submit' size='sm' disabled={!newName.trim() || createAttr.isPending}>
-              {createAttr.isPending ? <Loader2 className='h-4 w-4 animate-spin' /> : <Plus className='h-4 w-4' />}
+              {createAttr.isPending ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : <Plus className='h-4 w-4' />}
               Add
             </Button>
           </form>
         </div>
 
         {isLoading ? (
-          <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div>
+          <div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div>
         ) : attributes && attributes.length > 0 ? (
           <div className='grid gap-4 md:grid-cols-2 lg:grid-cols-3'>
             {attributes.map(attr => (
@@ -321,7 +322,7 @@ export function Attributes() {
                             image: editImage.trim() || undefined,
                           })}
                         >
-                          {updateVal.isPending ? <Loader2 className='h-3 w-3 animate-spin' /> : <Check className='h-3 w-3' />}
+                          {updateVal.isPending ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : <Check className='h-3 w-3' />}
                         </Button>
                       </div>
                     )}
@@ -386,7 +387,7 @@ export function Attributes() {
                   className='w-full'
                   disabled={!valueInput.trim() || addVal.isPending}
                 >
-                  {addVal.isPending ? <Loader2 className='h-4 w-4 animate-spin' /> : <Plus className='h-4 w-4' />}
+                  {addVal.isPending ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : <Plus className='h-4 w-4' />}
                   Add Value
                 </Button>
               </form>

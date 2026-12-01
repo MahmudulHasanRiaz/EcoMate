@@ -9,8 +9,10 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Loader2, Plus, Pencil, Trash2, Zap, Building2, ListTree } from 'lucide-react'
+import { Plus, Pencil, Trash2, Zap, Building2, ListTree } from 'lucide-react'
 
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 interface Zone {
   id: string
   name: string
@@ -173,7 +175,7 @@ export function WarehouseHierarchy() {
             </CardHeader>
             <CardContent className="p-0">
               {zonesLoading ? (
-                <div className="py-8 text-center"><Loader2 className="animate-spin h-5 w-5 mx-auto" /></div>
+                <div className="py-8 text-center"><EcoMateLoader size="md" className="mx-auto" /></div>
               ) : !zones?.length ? (
                 <div className="py-8 text-center text-sm text-muted-foreground">No zones. Click Add to create one.</div>
               ) : (
@@ -341,7 +343,7 @@ export function WarehouseHierarchy() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialog(emptyDialog())}>Cancel</Button>
             <Button onClick={handleDialogSubmit} disabled={createMut.isPending || updateMut.isPending}>
-              {(createMut.isPending || updateMut.isPending) && <Loader2 className="animate-spin h-4 w-4 mr-2" />}
+              {(createMut.isPending || updateMut.isPending) && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
               {dialog.mode === 'create' ? 'Create' : 'Update'}
             </Button>
           </DialogFooter>
@@ -364,7 +366,7 @@ export function WarehouseHierarchy() {
               onClick={() => deleteTarget && deleteMut.mutate({ type: deleteTarget.type, id: deleteTarget.id })}
               disabled={deleteMut.isPending}
             >
-              {deleteMut.isPending && <Loader2 className="animate-spin h-4 w-4 mr-2" />}
+              {deleteMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
               Delete
             </Button>
           </DialogFooter>

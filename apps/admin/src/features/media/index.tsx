@@ -2,7 +2,9 @@ import { useState, useCallback, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { toast } from 'sonner'
-import { Upload, Trash2, Copy, Check, Loader2, ImageIcon, Film, X, Search, Link2, ExternalLink, RefreshCw } from 'lucide-react'
+import { Upload, Trash2, Copy, Check, ImageIcon, Film, X, Search, Link2, ExternalLink, RefreshCw } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { SafeImage } from '@/components/safe-image'
 import { mediaApi, uploadApi, mediaUrl, type MediaResponse } from './api'
 import { Header } from '@/components/layout/header'
@@ -340,7 +342,7 @@ export function Media() {
                 />
               </div>
               <Button variant='outline' size='sm' onClick={handleUrlImport} disabled={!urlInput.trim() || urlBusy}>
-                {urlBusy ? <Loader2 className='h-3.5 w-3.5 animate-spin' /> : 'Fetch'}
+                {urlBusy ? <EcoMateLoader size="sm" /> : 'Fetch'}
               </Button>
             </div>
             <Button
@@ -350,7 +352,7 @@ export function Media() {
               onClick={() => migrateMut.mutate()}
               disabled={migrateMut.isPending}
             >
-              {migrateMut.isPending ? <Loader2 className='h-3.5 w-3.5 mr-1 animate-spin' /> : <RefreshCw className='h-3.5 w-3.5 mr-1' />}
+              {migrateMut.isPending ? <EcoMateLoader size="sm" className="mr-1" /> : <RefreshCw className='h-3.5 w-3.5 mr-1' />}
               <span className='hidden sm:inline'>Migrate Orphans</span>
               <span className='sm:hidden'>Migrate</span>
             </Button>
@@ -405,7 +407,7 @@ export function Media() {
           )}
 
           {isLoading ? (
-            <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div>
+            <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
           ) : data?.data?.length || pending.length ? (
             <div className='flex flex-col h-full'>
               {(data?.data?.length ?? 0) > 0 && (
@@ -451,7 +453,7 @@ export function Media() {
                       className='relative aspect-square rounded-lg border bg-muted/30 flex flex-col items-center justify-center text-xs gap-1 p-2 text-center'
                     >
                       {p.status === 'uploading' ? (
-                        <Loader2 className='animate-spin h-5 w-5 text-primary' />
+                        <EcoMateLoader size="md" />
                       ) : p.status === 'error' ? (
                         <X className='h-5 w-5 text-destructive' />
                       ) : (

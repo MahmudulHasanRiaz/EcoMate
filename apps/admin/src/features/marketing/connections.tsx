@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plug, Plus, Eye, EyeOff, Loader2, Trash2 } from 'lucide-react'
+import { Plug, Plus, Eye, EyeOff, Trash2 } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { marketingApi, fmtDate } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -151,7 +153,7 @@ export function MarketingConnections() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
             <Button disabled={!form.name || !form.metaAccessToken || createMut.isPending} onClick={() => createMut.mutate()}>
-              {createMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Connect'}
+              {createMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white" /> : 'Connect'}
             </Button>
           </DialogFooter>
         </DialogContent>

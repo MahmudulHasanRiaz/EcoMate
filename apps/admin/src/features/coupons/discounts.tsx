@@ -14,7 +14,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Switch } from '@/components/ui/switch'
 import { SafeImage } from '@/components/safe-image'
-import { Loader2, Plus, Pencil, Trash2, Percent, DollarSign, Package, X } from 'lucide-react'
+import { Plus, Pencil, Trash2, Percent, DollarSign, Package, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 const errMsg = (e: unknown): string =>
   (e as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -367,7 +368,7 @@ export function Discounts() {
             <TableHead>Status</TableHead><TableHead>Orders</TableHead><TableHead></TableHead>
           </TableRow></TableHeader>
           <TableBody>
-            {isLoading ? <TableRow><TableCell colSpan={9} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow> :
+            {isLoading ? <TableRow><TableCell colSpan={9} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow> :
              list.length ? list.map((d) => (
               <TableRow key={d.id}>
                 <TableCell className='font-medium'>{d.title}</TableCell>

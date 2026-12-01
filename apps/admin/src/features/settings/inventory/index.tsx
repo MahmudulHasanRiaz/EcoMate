@@ -5,7 +5,8 @@ import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Loader2, AlertTriangle, Info } from 'lucide-react'
+import { AlertTriangle, Info } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
 
 export function InventorySettings() {
@@ -86,7 +87,7 @@ export function InventorySettings() {
               disabled={pending || !hasInventory}
             />
           </div>
-          {pending && <Loader2 className='animate-spin h-4 w-4 mt-2' />}
+          {pending && <EcoMateLoader size='sm' className='mt-2' />}
         </CardContent>
       </Card>
 

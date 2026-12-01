@@ -17,7 +17,8 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Loader2, Plus, Pencil, Trash2, Percent, DollarSign, Eye } from 'lucide-react'
+import { Plus, Pencil, Trash2, Percent, DollarSign, Eye } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 const couponsApi = {
   list: () => apiClient.get('/coupons'),
@@ -99,7 +100,7 @@ export function Coupons() {
           <Table>
             <TableHeader><TableRow><TableHead>Code</TableHead><TableHead>Type</TableHead><TableHead>Value</TableHead><TableHead>Min Order</TableHead><TableHead>Usage</TableHead><TableHead>Per Customer</TableHead><TableHead>Active</TableHead><TableHead></TableHead></TableRow></TableHeader>
             <TableBody>
-              {isLoading ? <TableRow><TableCell colSpan={8} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow> :
+              {isLoading ? <TableRow><TableCell colSpan={8} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow> :
                list.length ? list.map((c: Record<string, unknown>) => (
                 <TableRow key={c['id'] as string}>
                   <TableCell className='font-mono font-medium'>{c['code'] as string}</TableCell>
@@ -200,7 +201,7 @@ export function Coupons() {
                 </div>
               )}
             </div>
-          ) : <div className='py-8 text-center'><Loader2 className='animate-spin h-5 w-5 mx-auto' /></div>}
+          ) : <div className='py-8 text-center'><EcoMateLoader size='md' className='mx-auto' /></div>}
           <DialogFooter>
             <Button variant='outline' onClick={() => setUsageOpen(false)}>Close</Button>
           </DialogFooter>

@@ -6,7 +6,8 @@ import { useFeatures } from '@/context/features-provider'
 import { SectionShell } from '@/features/settings/storefront/components/section-shell'
 import { Field } from '@/features/settings/storefront/components/field'
 import { toast } from 'sonner'
-import { AlertTriangle, Loader2, Mail } from 'lucide-react'
+import { AlertTriangle, Mail } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -205,7 +206,7 @@ export function SmtpSettings() {
   if (featuresLoading || isLoading) {
     return (
       <div className='flex items-center justify-center min-h-[200px]'>
-        <Loader2 className='animate-spin h-6 w-6 text-primary' />
+        <EcoMateLoader size='md' />
       </div>
     )
   }
@@ -464,7 +465,7 @@ export function SmtpSettings() {
               >
                 {isTesting ? (
                   <>
-                    <Loader2 className='mr-2 h-4 w-4 animate-spin' />
+                    <EcoMateLoader size='sm' className='mr-2' />
                     Sending…
                   </>
                 ) : (

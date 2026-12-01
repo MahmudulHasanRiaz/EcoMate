@@ -21,7 +21,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Search, Loader2, CalendarDays, XCircle } from 'lucide-react'
+import { Search, CalendarDays, XCircle } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PageInfo } from '@/components/page-info'
 
 interface Reservation {
@@ -143,7 +145,7 @@ export function ReservationDashboard() {
               {isLoading ? (
                 <TableRow>
                   <TableCell colSpan={8} className='text-center py-8'>
-                    <Loader2 className='animate-spin h-6 w-6 mx-auto' />
+                    <EcoMateLoader size="md" className="mx-auto" />
                   </TableCell>
                 </TableRow>
               ) : isError ? (
@@ -206,7 +208,7 @@ export function ReservationDashboard() {
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction onClick={() => releaseId && releaseMut.mutate(releaseId)} disabled={releaseMut.isPending}>
-              {releaseMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-1' /> : null}
+              {releaseMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" /> : null}
               Release
             </AlertDialogAction>
           </AlertDialogFooter>

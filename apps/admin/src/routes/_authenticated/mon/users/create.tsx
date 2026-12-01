@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { UserPlus, Loader2 } from 'lucide-react'
+import { UserPlus } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { createFileRoute, redirect } from '@tanstack/react-router'
@@ -213,7 +214,7 @@ function UserCreationPage() {
               <div className='flex justify-end sm:col-span-2'>
                 <Button type='submit' disabled={!valid || create.isPending}>
                   {create.isPending ? (
-                    <Loader2 className='mr-1 h-4 w-4 animate-spin' />
+                    <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />
                   ) : (
                     <UserPlus className='mr-1 h-4 w-4' />
                   )}

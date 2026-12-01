@@ -23,8 +23,9 @@ import {
 } from '@/components/ui/command';
 import { toast } from 'sonner';
 import {
-  Copy, RefreshCw, Clock, Activity, Loader2, Plus, Eye, EyeOff, ExternalLink, FileText, Check, ChevronsUpDown,
+  Copy, RefreshCw, Clock, Activity, Plus, Eye, EyeOff, ExternalLink, FileText, Check, ChevronsUpDown,
 } from 'lucide-react';
+import { EcoMateLoader } from '@/assets/ecomate-loader';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/utils';
 import { feedsApi } from './api';
@@ -163,7 +164,7 @@ export function FeedsPage() {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        <EcoMateLoader size="lg" />
       </div>
     );
   }
@@ -200,7 +201,7 @@ export function FeedsPage() {
                     disabled={creating === platform}
                   >
                     {creating === platform ? (
-                      <Loader2 className="h-4 w-4 animate-spin mr-1" />
+                      <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" />
                     ) : (
                       <Plus className="h-4 w-4 mr-1" />
                     )}
@@ -397,7 +398,7 @@ export function FeedsPage() {
                     </h4>
                     {logsLoading ? (
                       <div className="flex items-center gap-2 text-xs text-muted-foreground py-2">
-                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <EcoMateLoader size="sm" />
                         Loading logs...
                       </div>
                     ) : logs && logs.length > 0 ? (
@@ -460,7 +461,7 @@ export function FeedsPage() {
               disabled={regenerateMut.isPending}
             >
               {regenerateMut.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin mr-1" />
+                <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" />
               ) : null}
               Regenerate
             </Button>
@@ -475,7 +476,7 @@ export function FeedsPage() {
           </DialogHeader>
           {previewLoading ? (
             <div className="flex items-center justify-center h-32">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+              <EcoMateLoader size="md" />
             </div>
           ) : previewXml ? (
             <div className="space-y-3">

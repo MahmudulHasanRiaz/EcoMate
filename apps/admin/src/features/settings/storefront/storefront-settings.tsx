@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useBlocker } from '@tanstack/react-router'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Separator } from '@/components/ui/separator'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { useStorefrontSettings } from '@/features/settings/storefront/hooks/use-storefront-settings'
@@ -81,7 +81,7 @@ export function StorefrontSettings() {
   if (hook.isLoading) {
     return (
       <div className='flex items-center justify-center min-h-[400px]'>
-        <Loader2 className='animate-spin h-8 w-8 text-primary' />
+        <EcoMateLoader size='lg' />
       </div>
     )
   }

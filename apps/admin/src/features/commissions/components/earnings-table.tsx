@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Loader2, RotateCcw } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -164,7 +165,7 @@ function ReverseDialog({
             disabled={reverseMut.isPending || !reason.trim()}
           >
             {reverseMut.isPending && (
-              <Loader2 className='h-4 w-4 animate-spin mr-1' />
+              <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />
             )}
             Reverse
           </Button>
@@ -266,7 +267,7 @@ export function EarningsTable({
       <CardContent>
         {isLoading ? (
           <div className='flex justify-center py-8'>
-            <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+            <EcoMateLoader size='md' />
           </div>
         ) : isError ? (
           <div className='flex flex-col items-center gap-3 py-10 text-center'>

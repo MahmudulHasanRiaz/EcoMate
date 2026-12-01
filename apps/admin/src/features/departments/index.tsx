@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Plus, Pencil, Trash2, Loader2, RotateCcw } from 'lucide-react'
+import { Plus, Pencil, Trash2, RotateCcw } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useDepartmentsQuery, useDepartmentMutations } from './hooks'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -96,7 +97,7 @@ export default function DepartmentsPage() {
                 {isLoading ? (
                   <TableRow>
                     <TableCell colSpan={6} className='text-center py-8'>
-                      <Loader2 className='animate-spin h-6 w-6 mx-auto text-muted-foreground' />
+                      <EcoMateLoader size='md' className='mx-auto' />
                     </TableCell>
                   </TableRow>
                 ) : isError ? (

@@ -32,7 +32,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from '@/components/ui/label'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { Loader2, ExternalLink, Printer, X, ChevronLeft, ChevronRight, ArrowUpDown, Truck, ChevronRight as ChevronRightIcon, Package, MapPin, Mail, Tag, Phone, Receipt, CreditCard, MessageCircle, FileText, ClipboardCopy, MoreHorizontal, Inbox, Eye, UserCheck, Calendar, Search as SearchIcon, Send, Plus, Upload, Trash2, Ban, RotateCcw, ArrowRightLeft } from 'lucide-react'
+import { ExternalLink, Printer, X, ChevronLeft, ChevronRight, ArrowUpDown, Truck, ChevronRight as ChevronRightIcon, Package, MapPin, Mail, Tag, Phone, Receipt, CreditCard, MessageCircle, FileText, ClipboardCopy, MoreHorizontal, Inbox, Eye, UserCheck, Calendar, Search as SearchIcon, Send, Plus, Upload, Trash2, Ban, RotateCcw, ArrowRightLeft } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { OrderSourceBadges } from '@/features/orders/order-source-badge'
 import { CanonicalAttributionBadges } from '@/features/orders/canonical-attribution-badge'
@@ -260,7 +262,7 @@ function CourierQuickView({ phone }: { phone: string }) {
   })
 
   if (!phone) return null;
-  if (isLoading) return <div className='text-xs text-muted-foreground flex items-center gap-1.5 py-1'><Loader2 className='h-3 w-3 animate-spin' /> Loading courier history...</div>
+  if (isLoading) return <div className='text-xs text-muted-foreground flex items-center gap-1.5 py-1'><EcoMateLoader size="sm" /> Loading courier history...</div>
   
   const isDummy = !!courierData?.error;
   const summariesToUse = isDummy ? {
@@ -879,7 +881,7 @@ export function Orders() {
               <h2 className='text-2xl font-bold tracking-tight'>Orders</h2>
               {isFetching ? (
                 <div className='inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary'>
-                  <Loader2 className='h-3 w-3 animate-spin' />
+                  <EcoMateLoader size="sm" />
                   <span>Refreshing</span>
                 </div>
               ) : (
@@ -1621,7 +1623,7 @@ export function Orders() {
                 </SelectContent>
               </Select>
               <Button size='sm' className='h-8 text-xs rounded-lg gap-1' disabled={!dispatchCourier || dispatchMut.isPending} onClick={() => dispatchMut.mutate({ courier: dispatchCourier, ids: selected })}>
-                {dispatchMut.isPending ? <Loader2 className='h-3 w-3 animate-spin' /> : <Send className='h-3 w-3' />}
+                {dispatchMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white" /> : <Send className='h-3 w-3' />}
                 Send
               </Button>
             </div>
@@ -1677,7 +1679,7 @@ export function Orders() {
                   { onSuccess: () => { setStatusDialog(null); setStatusNote('') } },
                 )
               }} disabled={statusMut.isPending}>
-                {statusMut.isPending && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
+                {statusMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" />}
                 Confirm Change
               </Button>
             </DialogFooter>

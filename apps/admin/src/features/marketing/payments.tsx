@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { CreditCard, Plus, Loader2, ArrowRightLeft, CheckCircle2, FileText, AlertTriangle } from 'lucide-react'
+import { CreditCard, Plus, ArrowRightLeft, CheckCircle2, FileText, AlertTriangle } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { marketingApi, money, fmtDate, type MarketingPaymentResponse, type CreditDueResponse, type AdAccountResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -319,7 +321,7 @@ function AddPaymentDialog({
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button disabled={!form.adAccountId || !form.platformAmount || createMut.isPending} onClick={() => createMut.mutate()}>
-            {createMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Record payment'}
+            {createMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white" /> : 'Record payment'}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -453,7 +455,7 @@ function ReconcileDialog({
             disabled={!actualCost || !sourceAccountId || reconcileMut.isPending}
             onClick={() => reconcileMut.mutate()}
           >
-            {reconcileMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Reconcile'}
+            {reconcileMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white" /> : 'Reconcile'}
           </Button>
           {payment.status === 'reconciled' && !payment.journalEntryId && (
             <Button
@@ -461,7 +463,7 @@ function ReconcileDialog({
               disabled={postMut.isPending}
               onClick={() => postMut.mutate()}
             >
-              {postMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Post to accounting'}
+              {postMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white" /> : 'Post to accounting'}
             </Button>
           )}
         </DialogFooter>

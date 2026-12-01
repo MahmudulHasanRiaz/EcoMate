@@ -20,7 +20,8 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { SafeImage } from '@/components/safe-image'
 import { MediaPicker } from '@/components/media-picker'
-import { Loader2, Plus, Pencil, Trash2, MapPin, X, ImagePlus } from 'lucide-react'
+import { Plus, Pencil, Trash2, MapPin, X, ImagePlus } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import {
   storeLocationsApi,
   type StoreLocation,
@@ -211,7 +212,7 @@ export function StoreLocationsSettings() {
         <CardContent>
           {isLoading ? (
             <div className="flex justify-center py-10">
-              <Loader2 className="animate-spin h-6 w-6 text-muted-foreground" />
+              <EcoMateLoader size="md" />
             </div>
           ) : locations.length === 0 ? (
             <p className="text-sm text-muted-foreground py-8 text-center">
@@ -531,7 +532,7 @@ export function StoreLocationsSettings() {
               onClick={() => saveMut.mutate()}
               disabled={!canSave || saveMut.isPending}
             >
-              {saveMut.isPending && <Loader2 className="animate-spin h-4 w-4 mr-2" />}
+              {saveMut.isPending && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
               {editing ? 'Save changes' : 'Create location'}
             </Button>
           </DialogFooter>
@@ -566,7 +567,7 @@ export function StoreLocationsSettings() {
               onClick={() => deleteTarget && deleteMut.mutate(deleteTarget.id)}
               disabled={deleteMut.isPending}
             >
-              {deleteMut.isPending && <Loader2 className="animate-spin h-4 w-4 mr-2" />}
+              {deleteMut.isPending && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
               Delete
             </Button>
           </DialogFooter>

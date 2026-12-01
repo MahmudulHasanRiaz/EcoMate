@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
-import { Loader2, Save } from 'lucide-react'
+import { Save } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useBlockSettings, useUpdateBlockSettings } from './hooks'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -28,7 +29,7 @@ export function BlockSettingsPage() {
           <div className='me-auto' />
           <ThemeSwitch /><ProfileDropdown />
         </Header>
-        <Main><div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8' /></div></Main>
+        <Main><div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div></Main>
       </>
     )
   }
@@ -56,7 +57,7 @@ export function BlockSettingsPage() {
       <Header fixed>
         <div className='me-auto'><h1 className='text-lg font-semibold'>Blocking Settings</h1></div>
         <Button size='sm' onClick={handleSave} disabled={updateMut.isPending}>
-          {updateMut.isPending ? <Loader2 className='h-4 w-4 animate-spin mr-1' /> : <Save className='h-4 w-4 mr-1' />}
+          {updateMut.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-1' />}
           Save
         </Button>
         <ThemeSwitch /><ProfileDropdown />

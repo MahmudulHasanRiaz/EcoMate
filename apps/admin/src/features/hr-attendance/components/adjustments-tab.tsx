@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
-import { Loader2, RotateCcw, Plus, AlertCircle } from 'lucide-react'
+import { RotateCcw, Plus, AlertCircle } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -218,7 +219,7 @@ function AdjustmentsDialog({ open, onOpenChange }: { open: boolean; onOpenChange
         <DialogFooter>
           <Button variant='outline' onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={handleSubmit} disabled={pending}>
-            {pending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+            {pending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
             Save Adjustment
           </Button>
         </DialogFooter>
@@ -275,7 +276,7 @@ export function AdjustmentsTab() {
 
         {isLoading ? (
           <div className='flex justify-center py-8'>
-            <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+            <EcoMateLoader size='md' />
           </div>
         ) : isError ? (
           <div className='flex flex-col items-center gap-3 py-10 text-center'>

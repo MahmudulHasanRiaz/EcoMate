@@ -10,7 +10,8 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { Loader2, Plus, Save, Trash2, Search, AlertTriangle } from 'lucide-react'
+import { Plus, Save, Trash2, Search, AlertTriangle } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 interface ShippingOption {
   id: string; name: string; amount: number; isActive: boolean; sortOrder: number;
@@ -212,7 +213,7 @@ export function ShippingSettings() {
             <Button size="sm" onClick={openNewOption}><Plus className="h-4 w-4 mr-1" /> Add Option</Button>
           </CardHeader>
           <CardContent>
-            {optsLoading ? <Loader2 className="animate-spin" /> : (
+            {optsLoading ? <EcoMateLoader size="md" /> : (
               <Table>
                 <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Amount</TableHead><TableHead>Active</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader>
                 <TableBody>
@@ -245,7 +246,7 @@ export function ShippingSettings() {
           </CardHeader>
           <CardContent>
             <p className="text-sm text-muted-foreground mb-4">সকল জেলার জন্য ডিফল্ট চার্জ প্রযোজ্য। নিচের গ্রুপগুলোর জন্য ভিন্ন নিয়ম প্রযোজ্য হবে।</p>
-            {zonesLoading ? <Loader2 className="animate-spin" /> : (
+            {zonesLoading ? <EcoMateLoader size="md" /> : (
               <Table>
                 <TableHeader><TableRow><TableHead>Label</TableHead><TableHead>Type</TableHead><TableHead>Amount</TableHead><TableHead>Districts</TableHead><TableHead>Active</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader>
                 <TableBody>

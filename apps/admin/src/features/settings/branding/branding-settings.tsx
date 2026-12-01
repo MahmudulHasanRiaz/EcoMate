@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Loader2, Save, ImageIcon, Globe, Shield, X, Palette } from 'lucide-react'
+import { Save, ImageIcon, Globe, Shield, X, Palette } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Separator } from '@/components/ui/separator'
 import { MediaPicker } from '@/components/media-picker'
 import { mediaUrl } from '@/lib/utils'
@@ -73,7 +74,7 @@ export function BrandingSettings() {
       .catch(() => toast.error('Failed to save branding settings'))
   }
 
-  if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><Loader2 className='animate-spin h-8 w-8 text-primary' /></div>
+  if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><EcoMateLoader size='lg' /></div>
 
   return (
     <div className='space-y-6 w-full pb-8'>
@@ -299,7 +300,7 @@ export function BrandingSettings() {
           Branding changes take effect after refreshing the affected pages.
         </div>
         <Button onClick={handleSave} size='lg' className='px-8 shadow-lg shadow-primary/20 transition-all hover:scale-[1.02]' disabled={setMut.isPending}>
-          {setMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-2' /> : <Save className='h-4 w-4 mr-2' />}
+          {setMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-2' />}
           Save Branding
         </Button>
       </div>

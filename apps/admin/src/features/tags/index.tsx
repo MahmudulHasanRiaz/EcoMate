@@ -14,7 +14,8 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { Loader2, Plus, Pencil, Trash2, Tags as TagsIcon, Merge, Copy, Check } from 'lucide-react'
+import { Plus, Pencil, Trash2, Tags as TagsIcon, Merge, Copy, Check } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Checkbox } from '@/components/ui/checkbox'
 
 const tagsApi = {
@@ -220,7 +221,7 @@ export function Tags() {
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow><TableCell colSpan={6} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+                <TableRow><TableCell colSpan={6} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
               ) : filtered.length ? filtered.map((t: TagItem) => (
                 <TableRow key={t.id}>
                   <TableCell>
@@ -297,7 +298,7 @@ export function Tags() {
           <DialogFooter>
             <Button variant='outline' onClick={() => setDeleteConfirm(null)}>Cancel</Button>
             <Button variant='destructive' onClick={() => deleteConfirm && deleteMut.mutate(deleteConfirm)} disabled={deleteMut.isPending}>
-              {deleteMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-1' /> : null}
+              {deleteMut.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : null}
               Delete
             </Button>
           </DialogFooter>

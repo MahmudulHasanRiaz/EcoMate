@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 interface SaveBarProps {
   isDirty: boolean
@@ -48,7 +48,7 @@ export function SaveBar({ isDirty, isSaving, dirtyCount, lastSavedAt, onSave, on
           onClick={onSave}
           disabled={isSaving}
         >
-          {isSaving && <Loader2 className='animate-spin h-3.5 w-3.5 mr-1.5' />}
+          {isSaving && <EcoMateLoader size='sm' className='mr-1.5 text-white dark:text-white' />}
           Save Section
         </Button>
       </div>

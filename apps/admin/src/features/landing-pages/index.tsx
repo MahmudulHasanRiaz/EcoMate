@@ -1,7 +1,9 @@
 import { useState, useRef, useEffect } from 'react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Globe, GlobeOff, Trash2, Pencil, ExternalLink, Code, Layout, Loader2, Search, X, Copy, Eye, EyeOff, ChevronUp, ChevronDown, ImagePlus } from 'lucide-react'
+import { Plus, Globe, GlobeOff, Trash2, Pencil, ExternalLink, Code, Layout, Search, X, Copy, Eye, EyeOff, ChevronUp, ChevronDown, ImagePlus } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -575,7 +577,7 @@ export function LandingPages() {
         <div className='border rounded-lg overflow-hidden'>
           {isLoading ? (
             <div className='flex items-center justify-center py-16 text-muted-foreground'>
-              <Loader2 className='h-5 w-5 animate-spin mr-2' /> Loading...
+              <EcoMateLoader size="md" className="mr-2" /> Loading...
             </div>
           ) : pages.length === 0 ? (
             <div className='text-center py-16 text-muted-foreground'>
@@ -870,7 +872,7 @@ export function LandingPages() {
                         placeholder='Search products by name...'
                         className='flex-1 text-sm bg-transparent outline-none border-0 p-0'
                       />
-                      {searching && <Loader2 className='h-4 w-4 animate-spin text-muted-foreground' />}
+                      {searching && <EcoMateLoader size="sm" />}
                     </div>
                     {showProductDropdown && (
                       <div className='absolute z-50 top-full mt-1 left-0 right-0 bg-background border rounded-md shadow-lg max-h-60 overflow-y-auto'>
@@ -947,7 +949,7 @@ export function LandingPages() {
             <div className='flex gap-2 ms-auto'>
               <Button variant='outline' onClick={() => { setFormOpen(false); reset(); }}>Cancel</Button>
               <Button onClick={handleSave} disabled={!title || !slug || isPending}>
-                {isPending ? <Loader2 className='h-4 w-4 animate-spin mr-1' /> : null}
+                {isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" /> : null}
                 {editRow ? 'Save' : 'Create'}
               </Button>
             </div>

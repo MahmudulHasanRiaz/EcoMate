@@ -84,7 +84,9 @@ function VerifiedByChip({ row }: { row: PaymentRow }) {
   }
   return <span className="text-muted-foreground">—</span>;
 }
-import { Check, X, Loader2, Bot } from 'lucide-react';
+import { Check, X,Bot } from 'lucide-react';
+import { EcoMateLoader } from '@/assets/ecomate-loader'
+;
 import { PaymentLogo } from '@/components/payment-logo';
 import { UserBadge } from '@/components/user-badge';
 
@@ -132,7 +134,7 @@ export function PaymentVerificationPage() {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        <EcoMateLoader size="lg" />
       </div>
     );
   }
@@ -421,7 +423,7 @@ function AllPaymentsLedger() {
 
       {isLoading ? (
         <div className="flex items-center justify-center h-40">
-          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+          <EcoMateLoader size="md" />
         </div>
       ) : rows.length === 0 ? (
         <Card>

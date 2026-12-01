@@ -4,7 +4,8 @@ import { StickerTemplate } from '@/features/print/sticker-template'
 import { InvoiceTemplate } from '@/features/print/invoice-template'
 import { apiClient } from '@/lib/api-client'
 import { Button } from '@/components/ui/button'
-import { Printer, Loader2 } from 'lucide-react'
+import { Printer } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
 
 export const Route = createFileRoute('/_authenticated/op/print/bulk/')({
@@ -46,14 +47,14 @@ function BulkPrint() {
           <p className="text-sm text-muted-foreground">{orders.length} of {idList.length} orders loaded</p>
         </div>
         <Button onClick={() => window.print()} disabled={loading}>
-          {loading ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Printer className="h-4 w-4 mr-1" />}
+          {loading ? <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" /> : <Printer className="h-4 w-4 mr-1" />}
           Print All ({idList.length})
         </Button>
       </div>
 
       <div className="p-4 print:p-0">
         {loading && orders.length === 0 ? (
-          <div className="flex items-center justify-center h-40"><Loader2 className="animate-spin h-8 w-8" /></div>
+          <div className="flex items-center justify-center h-40"><EcoMateLoader size="lg" /></div>
         ) : type === 'sticker' ? (
           orders.map((o: any) => <StickerTemplate key={o.id} order={o} />)
         ) : (

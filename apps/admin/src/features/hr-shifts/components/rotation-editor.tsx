@@ -1,4 +1,4 @@
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import {
   Select,
   SelectContent,
@@ -30,7 +30,7 @@ export function RotationEditor({ employeeId }: { employeeId: string }) {
   if (isLoading) {
     return (
       <div className='flex justify-center py-8'>
-        <Loader2 className='h-5 w-5 animate-spin text-muted-foreground' />
+        <EcoMateLoader size='md' />
       </div>
     )
   }

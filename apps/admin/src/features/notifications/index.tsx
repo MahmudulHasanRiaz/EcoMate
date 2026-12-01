@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { format } from 'date-fns'
-import { Plus, Pencil, Trash2, Loader2, Send, Bell } from 'lucide-react'
+import { Plus, Pencil, Trash2, Send, Bell } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { notifApi, type NotificationSettingResponse, type NotificationLogResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -179,7 +181,7 @@ export function Notifications() {
               </CardHeader>
               <CardContent>
                 {settingsLoading ? (
-                  <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div>
+                  <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
                 ) : (
                   <Table>
                     <TableHeader>
@@ -296,7 +298,7 @@ export function Notifications() {
                 </div>
 
                 {logsLoading ? (
-                  <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div>
+                  <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
                 ) : (
                   <div className='space-y-4'>
                     <Table>

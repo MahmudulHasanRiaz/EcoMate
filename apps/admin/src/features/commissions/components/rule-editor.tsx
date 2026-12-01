@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
-import { AlertTriangle, Loader2, Trash2, Zap } from 'lucide-react'
+import { AlertTriangle, Trash2, Zap } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -485,7 +486,7 @@ export function RuleEditor({
           onClick={onSave}
           data-save-rule={draft.localId}
         >
-          {isSaving && <Loader2 className='me-1 h-3 w-3 animate-spin' />}
+          {isSaving && <EcoMateLoader size='sm' className='me-1 text-white dark:text-white' />}
           {isNew ? 'Add this rule' : 'Save this rule'}
         </Button>
       </div>

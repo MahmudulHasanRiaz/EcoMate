@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { CheckCircle2, Copy, Loader2, Wrench, XCircle } from 'lucide-react'
+import { CheckCircle2, Copy, Wrench, XCircle } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import type { ReconPreview } from './recon-helpers'
@@ -61,7 +62,7 @@ export function ReconPreviewCard({
           onClick={onConfirm}
         >
           {isPending ? (
-            <Loader2 className='mr-2 h-4 w-4 animate-spin' />
+            <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' />
           ) : (
             <Wrench className='mr-2 h-4 w-4' />
           )}

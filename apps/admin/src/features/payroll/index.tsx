@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Loader2, Plus, CheckCircle, FileText, X } from 'lucide-react'
+import { Plus, CheckCircle, FileText, X } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -70,7 +72,7 @@ export function Payroll() {
         </div>
 
         {isLoading ? (
-          <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div>
+          <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
         ) : (
           <>
             <PayrollSummaryBar summary={data?.meta?.summary} />

@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, Loader2, Image as ImageIcon } from 'lucide-react'
+import { Plus, Pencil, Trash2, Image as ImageIcon } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { brandsApi, type BrandResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -90,7 +91,7 @@ export function Brands() {
           <Button size='sm' onClick={() => setShowCreate(true)}><Plus className='h-4 w-4' /> Add Brand</Button>
         </div>
 
-        {isLoading ? <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div> : (
+        {isLoading ? <div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div> : (
           <Card>
             <CardContent className='pt-4'>
               <div className='flex flex-col gap-1'>

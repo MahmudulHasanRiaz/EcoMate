@@ -8,7 +8,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Loader2, Radio, Save, ExternalLink, ChevronsUpDown } from 'lucide-react'
+import { Radio, Save, ExternalLink, ChevronsUpDown } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Separator } from '@/components/ui/separator'
 import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -116,7 +117,7 @@ export function TrackingSettings() {
       .catch(() => toast.error('Failed to save some settings'))
   }
 
-  if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><Loader2 className='animate-spin h-8 w-8 text-primary' /></div>
+  if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><EcoMateLoader size='lg' /></div>
 
   return (
     <div className='space-y-6 w-full pb-8'>
@@ -422,7 +423,7 @@ export function TrackingSettings() {
           Changes will take effect immediately. Tracked events include PageView, AddToCart, Purchase, and more.
         </div>
         <Button onClick={handleSave} size='lg' className='px-8 shadow-lg shadow-primary/20 transition-all hover:scale-[1.02]' disabled={setMut.isPending}>
-          {setMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-2' /> : <Save className='h-4 w-4 mr-2' />}
+          {setMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-2' />}
           Save Changes
         </Button>
       </div>

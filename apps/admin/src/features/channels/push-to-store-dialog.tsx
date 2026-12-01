@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { Check, ExternalLink, Loader2, Send } from 'lucide-react'
+import { Check, ExternalLink, Send } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useStores } from './hooks'
 import { runStatusTone, syncApi } from './sync-api'
 import { SYNC_KEYS } from './sync-hooks'
@@ -307,7 +308,7 @@ export function PushToStoreDialog({
 
             {phase === 'pushing' && (
               <div className="flex items-center gap-2 rounded border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300">
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <EcoMateLoader size="sm" />
                 Pushing to {selectedStore?.name ?? 'store'}… this usually takes a few seconds.
               </div>
             )}

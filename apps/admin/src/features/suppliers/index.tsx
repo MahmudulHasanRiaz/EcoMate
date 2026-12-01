@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, Loader2, Banknote, Receipt } from 'lucide-react'
+import { Plus, Pencil, Trash2, Banknote, Receipt } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { suppliersApi, type SupplierResponse, type SupplierPaymentResponse } from './api'
 import { dhakaTodayString } from '@/lib/dhaka-time'
 import { Header } from '@/components/layout/header'
@@ -102,7 +103,7 @@ export function Suppliers() {
           <Button size='sm' onClick={() => setShowCreate(true)}><Plus className='h-4 w-4' /> Add Supplier</Button>
         </div>
 
-        {isLoading ? <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div> : (
+        {isLoading ? <div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div> : (
           <Card>
             <CardContent className='pt-0'>
               <Table>
@@ -342,7 +343,7 @@ export function Suppliers() {
               }}
               disabled={paymentMut.isPending}
             >
-              {paymentMut.isPending && <Loader2 className='animate-spin h-4 w-4 mr-1' />}
+              {paymentMut.isPending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
               Record Payment
             </Button>
           </DialogFooter>

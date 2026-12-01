@@ -1,7 +1,9 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
 import type { PaginationState } from '@tanstack/react-table'
 import { Link, useSearch } from '@tanstack/react-router'
-import { Plus, Upload, Trash2, CheckCircle, XCircle, Loader2, Package, Printer, Rocket, FileEdit, Search as SearchIcon, X } from 'lucide-react'
+import { Plus, Upload, Trash2, CheckCircle, XCircle, Package, Printer, Rocket, FileEdit, Search as SearchIcon, X } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -270,7 +272,7 @@ export function Products() {
               <h2 className='text-2xl font-bold tracking-tight'>Products</h2>
               {isFetching ? (
                 <div className='inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary'>
-                  <Loader2 className='h-3 w-3 animate-spin' />
+                  <EcoMateLoader size="sm" />
                   <span>Refreshing</span>
                 </div>
               ) : (

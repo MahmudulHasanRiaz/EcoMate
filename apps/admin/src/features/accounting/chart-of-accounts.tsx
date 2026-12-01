@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, Loader2, ChevronRight, ChevronDown, BookOpen, Lock, Unlock, Circle } from 'lucide-react'
+import { Plus, Pencil, Trash2, ChevronRight, ChevronDown, BookOpen, Lock, Unlock, Circle } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { accountingApi, type AccountResponse, type FinancialPeriodResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -287,7 +288,7 @@ export function ChartOfAccounts() {
           <CardContent>
             {periodsLoading ? (
               <div className='flex justify-center py-6'>
-                <Loader2 className='animate-spin h-5 w-5 text-muted-foreground' />
+                <EcoMateLoader size='md' />
               </div>
             ) : periods.length === 0 ? (
               <div className='flex flex-col items-center justify-center py-6 text-muted-foreground'>
@@ -335,7 +336,7 @@ export function ChartOfAccounts() {
           <CardContent className='p-0'>
             {accountsLoading ? (
               <div className='flex justify-center py-8'>
-                <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+                <EcoMateLoader size='md' />
               </div>
             ) : accountTree.length === 0 ? (
               <div className='flex flex-col items-center justify-center py-8 text-muted-foreground'>

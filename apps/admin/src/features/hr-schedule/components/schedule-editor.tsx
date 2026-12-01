@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Loader2, Save } from 'lucide-react'
+import { Save } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -80,7 +81,7 @@ export function ScheduleEditor({ employeeId, initialDays, initialNote }: Schedul
       <div className='flex justify-end'>
         <Button size='sm' onClick={handleSave} disabled={setScheduleMut.isPending}>
           {setScheduleMut.isPending ? (
-            <Loader2 className='h-4 w-4 animate-spin mr-1' />
+            <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />
           ) : (
             <Save className='h-4 w-4 mr-1' />
           )}

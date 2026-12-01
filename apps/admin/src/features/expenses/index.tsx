@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, Loader2, ChevronLeft, ChevronRight, Receipt, BookOpen } from 'lucide-react'
+import { Plus, Pencil, Trash2, ChevronLeft, ChevronRight, Receipt, BookOpen } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { expensesApi, type ExpenseResponse } from './api'
 import { expenseCategoriesApi } from '@/features/expense-categories/api'
 import { accountingApi } from '@/features/accounting/api'
@@ -185,7 +186,7 @@ export function Expenses() {
         {summaryLoading ? (
           <Card>
             <CardContent className='flex justify-center py-8'>
-              <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+              <EcoMateLoader size='md' />
             </CardContent>
           </Card>
         ) : summaryData.length === 0 ? (
@@ -248,7 +249,7 @@ export function Expenses() {
                 {isLoading ? (
                   <TableRow>
                     <TableCell colSpan={7} className='text-center py-8'>
-                      <Loader2 className='animate-spin h-6 w-6 mx-auto text-muted-foreground' />
+                      <EcoMateLoader size='md' className='mx-auto' />
                     </TableCell>
                   </TableRow>
                 ) : listData.length === 0 ? (
@@ -433,7 +434,7 @@ export function Expenses() {
                 <p className='text-xs text-muted-foreground'>No asset accounts found. Create one in Chart of Accounts.</p>
               ) : (
                 <div className='flex items-center gap-2 text-sm text-muted-foreground'>
-                  <Loader2 className='animate-spin h-3.5 w-3.5' />
+                  <EcoMateLoader size='sm' />
                   Loading accounts...
                 </div>
               )}

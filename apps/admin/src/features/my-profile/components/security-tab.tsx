@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { Check, Copy, Loader2, ShieldCheck, ShieldOff } from 'lucide-react'
+import { Check, Copy, ShieldCheck, ShieldOff } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
 import { authClient } from '@/lib/better-auth-client'
 import {
@@ -204,7 +205,7 @@ export function SecurityTab() {
                   disabled={busy || !password}
                   onClick={handleEnable}
                 >
-                  {busy ? <Loader2 className='animate-spin' /> : null}
+                  {busy ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : null}
                   Set up two-factor authentication
                 </Button>
               </div>
@@ -279,7 +280,7 @@ export function SecurityTab() {
                   disabled={busy || verifyCode.length < 6 || verified}
                   onClick={handleVerify}
                 >
-                  {busy ? <Loader2 className='animate-spin' /> : null}
+                  {busy ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : null}
                   {verified ? 'Verified' : 'Verify and finish setup'}
                 </Button>
                 {verified && (
@@ -330,7 +331,7 @@ export function SecurityTab() {
                       disabled={busy || !password}
                       onClick={handleRegenerate}
                     >
-                      {busy ? <Loader2 className='animate-spin' /> : null}
+                      {busy ? <EcoMateLoader size='sm' /> : null}
                       Generate recovery codes
                     </Button>
                   </div>
@@ -376,7 +377,7 @@ export function SecurityTab() {
                         disabled={busy || !disablePassword}
                         onClick={handleDisable}
                       >
-                        {busy ? <Loader2 className='animate-spin' /> : null}
+                        {busy ? <EcoMateLoader size='sm' /> : null}
                         Turn off
                       </Button>
                       <Button

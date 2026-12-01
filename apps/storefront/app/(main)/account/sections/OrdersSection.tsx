@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect } from 'react';
-import { Package, Loader2, ChevronRight } from 'lucide-react';
+import { EcoMateLoader } from '@/components/EcoMateLoader';
+import { Package, ChevronRight } from 'lucide-react';
 import { getMyOrders } from '@/lib/api/orders';
 import { OrderDetailSection } from './OrderDetailSection';
 import type { Order } from '@/lib/types';
@@ -63,7 +64,7 @@ export function OrdersSection() {
       </div>
 
       {loading ? (
-        <div className="flex justify-center py-12"><Loader2 className="animate-spin text-brand-blue" size={28} /></div>
+        <div className="flex justify-center py-12"><EcoMateLoader size="lg" /></div>
       ) : orders.length === 0 ? (
         <div className="text-center py-12 text-gray-400">
           <Package size={48} strokeWidth={1} className="mx-auto mb-4 opacity-50" />

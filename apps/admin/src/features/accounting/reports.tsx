@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Loader2, FileSpreadsheet, FileText } from 'lucide-react'
+import { FileSpreadsheet, FileText } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { accountingApi, type AccountResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -50,7 +51,7 @@ function TrialBalanceTab({ periodId }: { periodId: string }) {
   }
 
   if (isLoading) {
-    return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-6 w-6 text-muted-foreground' /></div>
+    return <div className='flex justify-center py-12'><EcoMateLoader size='md' /></div>
   }
 
   if (error) {
@@ -128,7 +129,7 @@ function ProfitLossTab({ periodId }: { periodId: string }) {
   }
 
   if (isLoading) {
-    return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-6 w-6 text-muted-foreground' /></div>
+    return <div className='flex justify-center py-12'><EcoMateLoader size='md' /></div>
   }
 
   const income = data?.incomeAccounts || []
@@ -230,7 +231,7 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
   }
 
   if (isLoading) {
-    return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-6 w-6 text-muted-foreground' /></div>
+    return <div className='flex justify-center py-12'><EcoMateLoader size='md' /></div>
   }
 
   const assets = data?.assetAccounts || []
@@ -367,7 +368,7 @@ function AccountLedgerTab({ periodId, accountId: selectedAccountId }: { periodId
   }
 
   if (isLoading) {
-    return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-6 w-6 text-muted-foreground' /></div>
+    return <div className='flex justify-center py-12'><EcoMateLoader size='md' /></div>
   }
 
   const entries = data?.entries || []

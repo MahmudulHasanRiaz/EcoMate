@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { ChevronsUpDown, Loader2, X } from 'lucide-react'
+import { ChevronsUpDown, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import {
@@ -191,7 +192,7 @@ export function CreateDispatchDialog({
                             <div className='absolute z-10 mt-1 max-h-56 w-full overflow-auto rounded-md border border-border bg-popover shadow-md'>
                               {searchingOrders ? (
                                 <div className='flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground'>
-                                  <Loader2 className='h-3.5 w-3.5 animate-spin' />
+                                  <EcoMateLoader size='sm' />
                                   Searching…
                                 </div>
                               ) : orderOptions.length === 0 ? (
@@ -325,7 +326,7 @@ export function CreateDispatchDialog({
             disabled={create.isPending}
           >
             {create.isPending && (
-              <Loader2 className='mr-2 size-4 animate-spin' />
+              <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' />
             )}
             Create
           </Button>

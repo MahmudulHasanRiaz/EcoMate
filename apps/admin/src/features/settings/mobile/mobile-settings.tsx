@@ -12,7 +12,6 @@ import { Label } from '@/components/ui/label';
 import { useEntitlementsStore } from '@/stores/entitlements-store';
 import {
   Smartphone,
-  Loader2,
   CheckCircle2,
   XCircle,
   AlertTriangle,
@@ -23,6 +22,7 @@ import {
   Store,
   Save,
 } from 'lucide-react';
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PageInfo } from '@/components/page-info'
 
 interface ReadyStatus {
@@ -213,7 +213,7 @@ export function MobileSettings() {
         <CardContent>
           {readyLoading ? (
             <div className='flex items-center gap-2 text-sm text-muted-foreground'>
-              <Loader2 className='animate-spin h-4 w-4' /> Checking...
+              <EcoMateLoader size="sm" /> Checking...
             </div>
           ) : (
             <div className='grid gap-3 sm:grid-cols-2'>
@@ -301,7 +301,7 @@ export function MobileSettings() {
               className='px-8'
             >
               {publishMutation.isPending ? (
-                <Loader2 className='animate-spin h-4 w-4 mr-2' />
+                <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />
               ) : (
                 <Smartphone className='h-4 w-4 mr-2' />
               )}
@@ -388,7 +388,7 @@ export function MobileSettings() {
               disabled={pullPendingMutation.isPending}
             >
               {pullPendingMutation.isPending ? (
-                <Loader2 className='animate-spin h-4 w-4 mr-1' />
+                <EcoMateLoader size="sm" className="mr-1" />
               ) : (
                 <Download className='h-4 w-4 mr-1' />
               )}

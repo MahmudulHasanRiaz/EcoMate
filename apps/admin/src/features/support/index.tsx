@@ -8,7 +8,8 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
-import { Loader2, MailOpen } from 'lucide-react'
+import { MailOpen } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { supportEnquiriesApi, type SupportEnquiry } from './api'
 
 function statusBadge(status: SupportEnquiry['status']) {
@@ -81,7 +82,7 @@ export function SupportEnquiries() {
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow><TableCell colSpan={7} className='text-center py-12'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+                <TableRow><TableCell colSpan={7} className='text-center py-12'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
               ) : list.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={7} className='text-center py-12'>

@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Link } from '@tanstack/react-router'
-import { Plus, Plug, Loader2 } from 'lucide-react'
+import { Plus, Plug } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { healthTone } from './api'
 import type { StoreResponse } from './api'
 import { STORES_KEYS, useStores } from './hooks'
@@ -76,7 +77,7 @@ export function ChannelsStores() {
               </TableHeader>
               <TableBody>
                 {isLoading && (
-                  <TableRow><TableCell colSpan={7}><Loader2 className="h-4 w-4 animate-spin" /></TableCell></TableRow>
+                  <TableRow><TableCell colSpan={7}><EcoMateLoader size="sm" /></TableCell></TableRow>
                 )}
                 {(stores ?? []).filter(s => s.kind !== 'NATIVE').map((store) => (
                   <TableRow key={store.id}>

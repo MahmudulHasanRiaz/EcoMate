@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Trash2, Loader2, Eye, FileText, X } from 'lucide-react'
+import { Plus, Trash2, Eye, FileText, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { accountingApi, type JournalEntryResponse, type JournalEntryLineResponse, type AccountResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -190,7 +191,7 @@ export function JournalEntries() {
                 {isLoading ? (
                   <TableRow>
                     <TableCell colSpan={8} className='text-center py-8'>
-                      <Loader2 className='animate-spin h-6 w-6 mx-auto text-muted-foreground' />
+                      <EcoMateLoader size='md' className='mx-auto' />
                     </TableCell>
                   </TableRow>
                 ) : (entriesError as any)?.response?.status === 403 ? (

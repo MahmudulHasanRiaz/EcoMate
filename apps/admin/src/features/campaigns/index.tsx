@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, Send, Loader2, ChevronLeft, ChevronRight, Mail, FileText } from 'lucide-react'
+import { Plus, Pencil, Trash2, Send, ChevronLeft, ChevronRight, Mail, FileText } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { campaignsApi, type EmailTemplate, type EmailCampaign } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -132,7 +133,7 @@ function TemplatesTab() {
           <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Subject</TableHead><TableHead>Status</TableHead><TableHead className='w-[80px]'></TableHead></TableRow></TableHeader>
           <TableBody>
             {isLoading ? (
-              <TableRow><TableCell colSpan={4} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+              <TableRow><TableCell colSpan={4} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
             ) : list.length === 0 ? (
               <TableRow><TableCell colSpan={4} className='text-center py-8 text-muted-foreground'>No templates yet</TableCell></TableRow>
             ) : list.map(t => (
@@ -382,7 +383,7 @@ function CampaignsTab() {
           <TableHeader><TableRow><TableHead></TableHead><TableHead>Name</TableHead><TableHead>Status</TableHead><TableHead>Scheduled</TableHead><TableHead>Sent</TableHead><TableHead>Failed</TableHead><TableHead className='w-[140px]'></TableHead></TableRow></TableHeader>
           <TableBody>
             {isLoading ? (
-              <TableRow><TableCell colSpan={7} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+              <TableRow><TableCell colSpan={7} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
             ) : listData.length === 0 ? (
               <TableRow><TableCell colSpan={7} className='text-center py-8 text-muted-foreground'>No campaigns found</TableCell></TableRow>
             ) : listData.map(c => (

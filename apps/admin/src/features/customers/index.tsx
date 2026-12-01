@@ -7,7 +7,8 @@ import {
   type ColumnDef,
   type SortingState,
 } from '@tanstack/react-table'
-import { ChevronDown, ChevronUp, Package, Loader2, ExternalLink } from 'lucide-react'
+import { ChevronDown, ChevronUp, Package, ExternalLink } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { format } from 'date-fns'
 import { useNavigate } from '@tanstack/react-router'
 import { cn } from '@/lib/utils'
@@ -132,7 +133,7 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
   if (isLoading) {
     return (
       <div className='flex items-center gap-2 px-4 py-8'>
-        <Loader2 className='h-4 w-4 animate-spin' />
+        <EcoMateLoader size='sm' />
         <span className='text-sm text-muted-foreground'>
           Loading order summary...
         </span>

@@ -14,7 +14,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Card, CardContent } from '@/components/ui/card'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from '@/components/ui/command'
-import { Loader2, Calendar, User, Search, RefreshCw, FileText, Check, ChevronsUpDown, X, Package, Download } from 'lucide-react'
+import { Calendar, User, Search, RefreshCw, FileText, Check, ChevronsUpDown, X, Package, Download } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { UserBadge } from '@/components/user-badge'
@@ -410,7 +411,7 @@ export function MovementHistory() {
             className="h-9 sm:mt-5 bg-background shrink-0"
             title="Export the full filtered set as CSV"
           >
-            {exporting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
+            {exporting ? <EcoMateLoader size="sm" className="mr-2" /> : <Download className="h-4 w-4 mr-2" />}
             Export CSV
           </Button>
         </div>
@@ -440,7 +441,7 @@ export function MovementHistory() {
                   <TableRow>
                     <TableCell colSpan={ledgerMode === 'PHYSICAL' ? 12 : 10} className="text-center py-12">
                       <div className="flex items-center justify-center gap-2 text-muted-foreground">
-                        <Loader2 className="h-5 w-5 animate-spin" />
+                        <EcoMateLoader size="md" />
                         <span>Loading movement history...</span>
                       </div>
                     </TableCell>

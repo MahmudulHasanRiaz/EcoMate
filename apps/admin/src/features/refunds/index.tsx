@@ -12,7 +12,8 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Loader2, Undo2 } from 'lucide-react'
+import { Undo2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 interface RefundRow {
   id: string
@@ -77,7 +78,7 @@ export function Refunds() {
           <Table>
             <TableHeader><TableRow><TableHead>Amount</TableHead><TableHead>Order</TableHead><TableHead>Reason</TableHead><TableHead>Status</TableHead><TableHead>Date</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader>
             <TableBody>
-              {isLoading ? <TableRow><TableCell colSpan={6} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow> :
+              {isLoading ? <TableRow><TableCell colSpan={6} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow> :
                refunds.length ? refunds.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className='font-medium'>৳{Number(r.amount).toFixed(2)}</TableCell>

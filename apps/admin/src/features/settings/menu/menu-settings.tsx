@@ -12,9 +12,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import {
-  Loader2, Save, Plus, Trash2, GripVertical, Link, FolderTree,
+  Save, Plus, Trash2, GripVertical, Link, FolderTree,
   ChevronRight, ChevronDown, Edit2, X, Check, Smartphone, Layout, Columns3, List, CornerUpLeft
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 interface MenuItem {
   id: string
@@ -222,7 +223,7 @@ export function MenuSettings() {
   if (settingsLoading || !ready) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
-        <Loader2 className="animate-spin h-8 w-8 text-primary" />
+        <EcoMateLoader size="lg" />
       </div>
     )
   }
@@ -263,7 +264,7 @@ export function MenuSettings() {
           Changes affect the storefront immediately after saving.
         </div>
         <Button onClick={handleSave} size="lg" className="px-8" disabled={saveMut.isPending}>
-          {saveMut.isPending ? <Loader2 className="animate-spin h-4 w-4 mr-2" /> : <Save className="h-4 w-4 mr-2" />}
+          {saveMut.isPending ? <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" /> : <Save className="h-4 w-4 mr-2" />}
           Save Changes
         </Button>
       </div>
@@ -827,7 +828,7 @@ function MenuCategoriesPanel() {
       <CardContent>
         {isLoading ? (
           <div className='flex justify-center py-8'>
-            <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+            <EcoMateLoader size="md" />
           </div>
         ) : (
           <div className='space-y-3'>

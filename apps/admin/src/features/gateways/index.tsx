@@ -12,7 +12,8 @@ import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardDescription, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
-import { Loader2, Save, ChevronDown, ChevronUp, Phone, Settings2, Info, CheckCircle2, Truck, ShieldCheck, Zap, ImagePlus, X } from 'lucide-react'
+import { Save, ChevronDown, ChevronUp, Phone, Settings2, Info, CheckCircle2, Truck, ShieldCheck, Zap, ImagePlus, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { MediaPicker } from '@/components/media-picker'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -342,7 +343,7 @@ export function GatewaySettings() {
 
   if (isLoading) return (
     <div className='flex items-center justify-center min-h-[400px]'>
-      <Loader2 className='animate-spin h-8 w-8 text-primary' />
+      <EcoMateLoader size='lg' />
     </div>
   )
 
@@ -470,7 +471,7 @@ export function GatewaySettings() {
                             onClick={() => updateGatewayMut.mutate({ code: g.code, data: d })}
                             disabled={updateGatewayMut.isPending}
                           >
-                            {updateGatewayMut.isPending ? <Loader2 className='animate-spin h-3.5 w-3.5 mr-2' /> : <Save className='h-3.5 w-3.5 mr-2' />}
+                            {updateGatewayMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-3.5 w-3.5 mr-2' />}
                             Save
                           </Button>
                         </div>
@@ -619,7 +620,7 @@ export function GatewaySettings() {
                                 </ul>
                                 <Separator className='my-2' />
                                 <Button size='sm' className='w-full' onClick={() => handleGatewaySave(g.code)} disabled={updateGatewayMut.isPending}>
-                                  {updateGatewayMut.isPending ? <Loader2 className='animate-spin h-3.5 w-3.5 mr-2' /> : <Save className='h-3.5 w-3.5 mr-2' />}
+                                  {updateGatewayMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-3.5 w-3.5 mr-2' />}
                                   Save API Settings
                                 </Button>
                               </div>
@@ -678,7 +679,7 @@ export function GatewaySettings() {
                             )}
                             <div className='sm:col-span-2 flex justify-end'>
                               <Button size='sm' onClick={() => handleGatewaySave(g.code)} disabled={updateGatewayMut.isPending}>
-                                {updateGatewayMut.isPending ? <Loader2 className='animate-spin h-3.5 w-3.5 mr-2' /> : <Save className='h-3.5 w-3.5 mr-2' />}
+                                {updateGatewayMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-3.5 w-3.5 mr-2' />}
                                 Save Configuration
                               </Button>
                             </div>

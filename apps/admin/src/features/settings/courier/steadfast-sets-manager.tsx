@@ -8,7 +8,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Loader2, Plus, Pencil, Trash2, Star, Eye, EyeOff } from 'lucide-react'
+import { Plus, Pencil, Trash2, Star, Eye, EyeOff } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 const setsApi = {
   create: (d: Record<string, unknown>) => apiClient.post('/couriers/credential-sets', d),
@@ -121,7 +122,7 @@ export function SteadfastSetsManager() {
         open an account and tap the eye on a key field to view it.
       </p>
       {isLoading ? (
-        <div className='flex justify-center py-2'><Loader2 className='h-4 w-4 animate-spin' /></div>
+        <div className='flex justify-center py-2'><EcoMateLoader size='sm' /></div>
       ) : sets.length === 0 ? (
         <p className='text-[11px] text-muted-foreground'>Single account (above). Add a second profile to enable the dispatch picker.</p>
       ) : (
@@ -200,7 +201,7 @@ export function SteadfastSetsManager() {
           <DialogFooter>
             <Button variant='outline' onClick={() => setDialog({ open: false, label: '' })}>Cancel</Button>
             <Button onClick={save} disabled={createMut.isPending || updateMut.isPending}>
-              {(createMut.isPending || updateMut.isPending) && <Loader2 className='h-3.5 w-3.5 animate-spin mr-1' />}
+              {(createMut.isPending || updateMut.isPending) && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
               Save
             </Button>
           </DialogFooter>

@@ -13,7 +13,8 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Loader2, RotateCcw } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 // DELIVERED = courier delivered the return to us; NOT received — stock stays
 // untouched until a staff member marks the Return received (sheet Rule 2).
@@ -182,7 +183,7 @@ export function ReturnsList() {
                 </TableHeader>
                 <TableBody>
                   {isLoading ? (
-                    <TableRow><TableCell colSpan={9} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+                    <TableRow><TableCell colSpan={9} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
                   ) : rows.length ? rows.map((r) => (
                     <TableRow key={r.id}>
                       <TableCell>

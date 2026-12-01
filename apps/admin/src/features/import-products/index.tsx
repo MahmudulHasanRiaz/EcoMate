@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Upload, FileText, Loader2, CheckCircle, XCircle, AlertTriangle, Download, ChevronDown, ChevronUp } from 'lucide-react'
+import { Upload, FileText, CheckCircle, XCircle, AlertTriangle, Download, ChevronDown, ChevronUp } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { importApi, type ImportResult, type ImportError, type ImportJobStatus } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -240,7 +241,7 @@ export function ImportProducts() {
                 size='lg'
               >
                 {isImportRunning ? (
-                  <Loader2 className='h-4 w-4 mr-2 animate-spin' />
+                  <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />
                 ) : (
                   <Upload className='h-4 w-4 mr-2' />
                 )}
@@ -253,7 +254,7 @@ export function ImportProducts() {
         {isImportRunning && (
           <Card className="border-blue-200 bg-blue-50/20">
             <CardContent className='p-8 flex flex-col items-center gap-4'>
-              <Loader2 className='h-8 w-8 animate-spin text-primary' />
+              <EcoMateLoader size="lg" />
               <div className="w-full text-center">
                 <p className='font-semibold text-blue-900'>
                   {uploadMut.isPending

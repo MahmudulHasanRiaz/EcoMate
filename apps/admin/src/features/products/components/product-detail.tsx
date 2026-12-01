@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { ArrowLeft, Package, Pencil, Send, Trash2, Loader2 } from 'lucide-react'
+import { ArrowLeft, Package, Pencil, Send, Trash2 } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { productsApi, type ProductResponse } from '../api'
 import { mediaUrl } from '@/lib/utils'
 import { SafeImage } from '@/components/safe-image'
@@ -77,7 +79,7 @@ export function ProductDetail() {
         </Header>
         <Main>
           <div className='flex justify-center py-20'>
-            <Loader2 className='animate-spin h-8 w-8 text-muted-foreground' />
+            <EcoMateLoader size="lg" />
           </div>
         </Main>
       </>

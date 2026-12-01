@@ -11,7 +11,8 @@ import {
   getSortedRowModel,
   useReactTable,
 } from '@tanstack/react-table'
-import { Trash2, Eye, ExternalLink, RefreshCw, ChevronDown, Loader2, CheckCircle2, Link2 } from 'lucide-react'
+import { Trash2, Eye, ExternalLink, RefreshCw, ChevronDown, CheckCircle2, Link2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { cn } from '@/lib/utils'
 import { extractOrderScanCode } from '@/lib/order-display'
 import { useAuthStore } from '@/stores/auth-store'
@@ -342,7 +343,7 @@ export function DispatchTable({
                   onClick={() => onConfirmPanelCancel(dispatch.id)}
                 >
                   {confirmingId === dispatch.id ? (
-                    <Loader2 className='mr-1 h-3 w-3 animate-spin' />
+                    <EcoMateLoader size='sm' className='mr-1' />
                   ) : (
                     <CheckCircle2 className='mr-1 h-3 w-3' />
                   )}

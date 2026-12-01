@@ -6,7 +6,8 @@ import {
   useReactTable,
 } from '@tanstack/react-table'
 import { toast } from 'sonner'
-import { Loader2, Package, Pencil } from 'lucide-react'
+import { Package, Pencil } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -273,7 +274,7 @@ export function ProductAvailability() {
             <CardContent>
               {isLoading ? (
                 <div className='flex items-center gap-2 text-sm text-muted-foreground'>
-                  <Loader2 className='h-4 w-4 animate-spin' /> Loading availability…
+                  <EcoMateLoader size='sm' /> Loading availability…
                 </div>
               ) : (
                 <Table>
@@ -307,7 +308,7 @@ export function ProductAvailability() {
               )}
               {job?.status === 'RUNNING' && (
                 <div className='mt-2 flex items-center gap-2 text-sm text-muted-foreground'>
-                  <Loader2 className='h-4 w-4 animate-spin' />
+                  <EcoMateLoader size='sm' />
                   Background job: {job.done}/{job.total} stores…
                 </div>
               )}

@@ -10,8 +10,10 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Button } from '@/components/ui/button'
-import { ChevronDown, ChevronRight, Loader2, Gift } from 'lucide-react'
+import { ChevronDown, ChevronRight, Gift } from 'lucide-react'
 
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 const referralsApi = {
   list: (params?: { page?: number; perPage?: number }) =>
     apiClient.get('/referrals', { params }),
@@ -47,7 +49,7 @@ export function Referrals() {
           <Table>
             <TableHeader><TableRow><TableHead></TableHead><TableHead>Referrer</TableHead><TableHead>Email</TableHead><TableHead>Code</TableHead><TableHead>Referrals</TableHead><TableHead>Reward</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
             <TableBody>
-              {isLoading ? <TableRow><TableCell colSpan={7} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow> :
+              {isLoading ? <TableRow><TableCell colSpan={7} className='text-center py-8'><EcoMateLoader size="md" className="mx-auto" /></TableCell></TableRow> :
                list.length ? list.map((r: Record<string, unknown>) => (
                 <ExpandedRow
                   key={r['id'] as string}
@@ -101,7 +103,7 @@ function ExpandedRow({ referral, expanded, onToggle }: { referral: Record<string
             <div className='bg-muted/30 px-6 py-3'>
               <p className='text-sm font-medium mb-2'>Referral Leads</p>
               {leadsLoading ? (
-                <Loader2 className='animate-spin h-4 w-4' />
+                <EcoMateLoader size="sm" />
               ) : leadsList.length ? (
                 <div className='space-y-1'>
                   {leadsList.map((l: Record<string, unknown>) => (

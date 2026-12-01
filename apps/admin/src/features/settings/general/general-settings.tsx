@@ -6,7 +6,7 @@ import { systemSettingsApi } from '@/features/settings/storage-api'
 import { SearchIndexingCard } from './search-indexing-card'
 import { CanonicalDomainCard } from './canonical-domain-card'
 import { toast } from 'sonner'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 interface GeneralValues {
   app_name: string
@@ -90,7 +90,7 @@ export function GeneralSettings() {
   if (isLoading) {
     return (
       <div className='flex items-center justify-center min-h-[200px]'>
-        <Loader2 className='animate-spin h-6 w-6 text-primary' />
+        <EcoMateLoader size='md' />
       </div>
     )
   }

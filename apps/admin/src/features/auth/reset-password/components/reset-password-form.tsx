@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowRight, Loader2 } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
 import { authClient } from '@/lib/better-auth-client'
 import { baErrorMessage } from '@/lib/ba-auth-errors'
@@ -152,7 +153,7 @@ export function ResetPasswordForm({
         )}
         <Button className='auth-btn auth-btn-primary mt-2' disabled={isLoading}>
           Reset Password
-          {isLoading ? <Loader2 className='animate-spin' /> : <ArrowRight />}
+          {isLoading ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : <ArrowRight />}
         </Button>
       </form>
     </Form>

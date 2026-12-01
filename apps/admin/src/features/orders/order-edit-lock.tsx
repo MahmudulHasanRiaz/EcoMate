@@ -5,8 +5,10 @@ import { apiClient } from '@/lib/api-client'
 import { useAuthStore } from '@/stores/auth-store'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { Loader2, Unlock, AlertTriangle, ShieldAlert } from 'lucide-react'
+import { Unlock, AlertTriangle, ShieldAlert } from 'lucide-react'
 
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 const HEARTBEAT_MS = 25_000
 
 const LOCKABLE_ROLES = new Set(['superadmin', 'admin', 'employee'])
@@ -116,7 +118,7 @@ export function OrderEditLockGuard({ orderId, disabled }: { orderId: string | un
         <div className={`flex items-center gap-3 rounded-lg px-4 py-2 text-sm ${state.status === 'acquiring' ? 'bg-muted/50 text-muted-foreground' : 'border border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400'}`}>
           {state.status === 'acquiring' ? (
             <>
-              <Loader2 className='h-4 w-4 animate-spin' /> Taking edit lock...
+              <EcoMateLoader size="sm" /> Taking edit lock...
             </>
           ) : other ? (
             <>

@@ -8,12 +8,12 @@ import {
   Check,
   Copy,
   Globe,
-  Loader2,
   Lock,
   Plus,
   RefreshCw,
   Trash2,
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -334,7 +334,7 @@ export function DomainsSettings() {
               >
                 {isAdding ? (
                   <>
-                    <Loader2 className='mr-2 h-4 w-4 animate-spin' />
+                    <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' />
                     Adding…
                   </>
                 ) : (
@@ -474,7 +474,7 @@ export function DomainsSettings() {
                         >
                           {recheckingId === domain.id ? (
                             <>
-                              <Loader2 className='mr-2 h-4 w-4 animate-spin' />
+                              <EcoMateLoader size='sm' className='mr-2' />
                               Checking…
                             </>
                           ) : (
@@ -525,7 +525,7 @@ export function DomainsSettings() {
             >
               {isDeleting ? (
                 <>
-                  <Loader2 className='mr-2 h-4 w-4 animate-spin' />
+                  <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' />
                   Removing…
                 </>
               ) : (

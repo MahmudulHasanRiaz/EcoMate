@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Search, Megaphone, Pause, Play, Loader2 } from 'lucide-react'
+import { Search, Megaphone, Pause, Play } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { marketingApi, fmtDate } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -141,13 +143,13 @@ export function MarketingCampaigns() {
                       <div className="flex items-center gap-1">
                         {c.status === 'ACTIVE' && !c.isArchived && (
                           <Button variant="outline" size="sm" onClick={() => pauseMut.mutate(c.id)} disabled={pauseMut.isPending}>
-                            {pauseMut.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Pause className="h-3.5 w-3.5" />}
+                            {pauseMut.isPending ? <EcoMateLoader size="sm" /> : <Pause className="h-3.5 w-3.5" />}
                             Pause
                           </Button>
                         )}
                         {c.status === 'PAUSED' && !c.isArchived && (
                           <Button variant="outline" size="sm" onClick={() => resumeMut.mutate(c.id)} disabled={resumeMut.isPending}>
-                            {resumeMut.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                            {resumeMut.isPending ? <EcoMateLoader size="sm" /> : <Play className="h-3.5 w-3.5" />}
                             Resume
                           </Button>
                         )}

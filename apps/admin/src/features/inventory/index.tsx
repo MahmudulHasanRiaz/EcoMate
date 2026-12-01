@@ -13,7 +13,8 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Package, MoreHorizontal, ArrowLeftRight, Edit3, Filter, HelpCircle, AlertTriangle, Loader2, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Layers } from 'lucide-react'
+import { Package, MoreHorizontal, ArrowLeftRight, Edit3, Filter, HelpCircle, AlertTriangle, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Layers } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { InventoryDetailDrawer } from './components/inventory-detail-drawer'
@@ -574,7 +575,7 @@ export function Inventory() {
                 {isLoading ? (
                   <TableRow>
                     <TableCell colSpan={viewMode === 'PHYSICAL' ? 8 : 7} className="text-center py-12">
-                      <Loader2 className="animate-spin h-6 w-6 mx-auto text-muted-foreground" />
+                      <EcoMateLoader size="md" className="mx-auto" />
                     </TableCell>
                   </TableRow>
                 ) : isError ? (

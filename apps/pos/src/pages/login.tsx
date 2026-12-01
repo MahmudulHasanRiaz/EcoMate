@@ -12,8 +12,9 @@ import {
   type SocialProviderId,
 } from '../lib/ba-auth-errors'
 import { sessionRedirect } from '../lib/session-redirect'
-import { Store, KeyRound, Mail, Loader2, ShieldCheck } from 'lucide-react'
+import { Store, KeyRound, Mail, ShieldCheck } from 'lucide-react'
 import { SafeImage } from '../components/safe-image'
+import { EcoMateLoader } from '../components/ecomate-loader'
 import { apiUrl } from '../lib/api-base'
 
 interface Props { onSuccess: () => void }
@@ -328,7 +329,7 @@ export function LoginPage({ onSuccess }: Props) {
             >
               {loading ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <EcoMateLoader size="sm" tone="current" />
                   <span>Sending...</span>
                 </>
               ) : (
@@ -375,7 +376,7 @@ export function LoginPage({ onSuccess }: Props) {
             >
               {loading ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <EcoMateLoader size="sm" tone="current" />
                   <span>Verifying...</span>
                 </>
               ) : (
@@ -452,7 +453,7 @@ export function LoginPage({ onSuccess }: Props) {
             >
               {loading ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <EcoMateLoader size="sm" tone="current" />
                   <span>Verifying...</span>
                 </>
               ) : (
@@ -527,7 +528,7 @@ export function LoginPage({ onSuccess }: Props) {
             >
               {loading ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <EcoMateLoader size="sm" tone="current" />
                   <span>Signing you in...</span>
                 </>
               ) : (

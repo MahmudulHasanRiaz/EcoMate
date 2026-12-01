@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { format } from 'date-fns'
-import { Search, Shield, ShieldOff, Ban, Plus, Loader2, X } from 'lucide-react'
+import { Search, Shield, ShieldOff, Ban, Plus, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useBlockedEntries, useBlockEntryMutations } from './hooks'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -106,7 +107,7 @@ export function BlockedListPage() {
                   <Input placeholder='Suspicious activity' value={newReason} onChange={(e) => setNewReason(e.target.value)} />
                 </div>
                 <Button onClick={handleBlock} disabled={!newValue.trim() || mut.create.isPending}>
-                  {mut.create.isPending ? <Loader2 className='h-4 w-4 animate-spin mr-1' /> : <Ban className='h-4 w-4 mr-1' />}
+                  {mut.create.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : <Ban className='h-4 w-4 mr-1' />}
                   Block IP
                 </Button>
               </div>
@@ -130,7 +131,7 @@ export function BlockedListPage() {
                   <Input placeholder='Order abuse' value={newReason} onChange={(e) => setNewReason(e.target.value)} />
                 </div>
                 <Button onClick={handleBlock} disabled={!newValue.trim() || mut.create.isPending}>
-                  {mut.create.isPending ? <Loader2 className='h-4 w-4 animate-spin mr-1' /> : <Ban className='h-4 w-4 mr-1' />}
+                  {mut.create.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : <Ban className='h-4 w-4 mr-1' />}
                   Block Phone
                 </Button>
               </div>
@@ -161,7 +162,7 @@ export function BlockedListPage() {
 
         {isLoading ? (
           <div className='flex justify-center py-12'>
-            <Loader2 className='animate-spin h-8 w-8' />
+            <EcoMateLoader size='lg' />
           </div>
         ) : (
           <div className='overflow-hidden rounded-md border'>

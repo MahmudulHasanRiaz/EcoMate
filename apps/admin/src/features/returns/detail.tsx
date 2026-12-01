@@ -17,7 +17,8 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Loader2, ArrowLeft } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { stockLabel } from './index'
 import { CustomerContactActions } from '@/components/customer-contact-actions'
 import { SafeImage } from '@/components/safe-image'
@@ -287,7 +288,7 @@ export function ReturnDetail() {
       <>
         <Header fixed><GlobalSearchBar className='me-auto' /><ThemeSwitch /><ProfileDropdown /></Header>
         <Main className='flex flex-1 flex-col gap-4'>
-          <Loader2 className='animate-spin h-6 w-6 mx-auto mt-16' />
+          <EcoMateLoader size='md' className='mx-auto mt-16' />
         </Main>
       </>
     )
@@ -651,11 +652,11 @@ export function ReturnDetail() {
 
         <div className='flex flex-wrap gap-2'>
           <Button size='sm' variant='outline' onClick={checkStatus} disabled={checking || !order?.courierConsignmentId}>
-            {checking ? <Loader2 className='h-3.5 w-3.5 animate-spin mr-1' /> : null}
+            {checking ? <EcoMateLoader size='sm' className='mr-1' /> : null}
             Check return status
           </Button>
           <Button size='sm' onClick={() => markMut.mutate()} disabled={markMut.isPending || restocked || ret.status === 'CLOSED'}>
-            {markMut.isPending ? <Loader2 className='h-3.5 w-3.5 animate-spin mr-1' /> : null}
+            {markMut.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : null}
             Mark received
           </Button>
         </div>

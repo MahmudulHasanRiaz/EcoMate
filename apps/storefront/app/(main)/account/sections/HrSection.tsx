@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { EcoMateLoader } from '@/components/EcoMateLoader';
 import {
-  Loader2,
   RefreshCcw,
   User,
   Wallet,
@@ -121,7 +121,7 @@ function StatusBadge({ value }: { value?: string }) {
 function Spinner() {
   return (
     <div className="flex justify-center py-12">
-      <Loader2 className="animate-spin text-brand-blue" size={28} />
+      <EcoMateLoader size="lg" />
     </div>
   );
 }
@@ -992,7 +992,7 @@ function LeaveTab() {
           className="bg-brand-blue hover:bg-brand-blue/90 text-white px-6 h-10 rounded-xl text-sm font-bold transition-all shadow-sm active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
         >
           {submitting ? (
-            <Loader2 className="animate-spin" size={16} />
+            <EcoMateLoader size="sm" tone="current" />
           ) : (
             <Send size={16} />
           )}
@@ -1245,7 +1245,7 @@ function AttendanceTab() {
                     disabled={actionLoading}
                     className="inline-flex items-center gap-1.5 bg-brand-blue hover:bg-brand-blue/90 text-white px-5 h-10 rounded-xl text-sm font-bold transition-all shadow-sm active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    {actionLoading && <Loader2 className="animate-spin" size={15} />}
+                    {actionLoading && <EcoMateLoader size="sm" tone="current" />}
                     Start Break
                   </button>
                   <button
@@ -1253,7 +1253,7 @@ function AttendanceTab() {
                     disabled={actionLoading}
                     className="inline-flex items-center gap-1.5 border border-brand-blue/40 text-brand-blue px-5 h-10 rounded-xl text-sm font-bold transition-all active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    {actionLoading && <Loader2 className="animate-spin" size={15} />}
+                    {actionLoading && <EcoMateLoader size="sm" tone="current" />}
                     Check Out
                   </button>
                 </div>
@@ -1273,7 +1273,7 @@ function AttendanceTab() {
                     disabled={actionLoading}
                     className="inline-flex items-center gap-1.5 bg-brand-blue hover:bg-brand-blue/90 text-white px-5 h-10 rounded-xl text-sm font-bold transition-all shadow-sm active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    {actionLoading && <Loader2 className="animate-spin" size={15} />}
+                    {actionLoading && <EcoMateLoader size="sm" tone="current" />}
                     End Break
                   </button>
                 </div>
@@ -1305,7 +1305,7 @@ function AttendanceTab() {
                     disabled={actionLoading}
                     className="inline-flex items-center gap-1.5 bg-brand-blue hover:bg-brand-blue/90 text-white px-6 h-10 rounded-xl text-sm font-bold transition-all shadow-sm active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    {actionLoading && <Loader2 className="animate-spin" size={15} />}
+                    {actionLoading && <EcoMateLoader size="sm" tone="current" />}
                     Check In
                   </button>
                 </div>

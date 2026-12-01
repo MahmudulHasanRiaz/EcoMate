@@ -17,7 +17,9 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { Plus, ArrowRight, Truck, Search, Eye, AlertCircle, Loader2, Check, X, Send, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Plus, ArrowRight, Truck, Search, Eye, AlertCircle, Check, X, Send, ChevronLeft, ChevronRight } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { UserBadge } from '@/components/user-badge'
 import { ProductSkuCombobox, type LookupRow } from './components/product-sku-combobox'
 import { PageInfo } from '@/components/page-info'
@@ -351,7 +353,7 @@ export function Transfers() {
                   {requestsLoading ? (
                     <TableRow>
                       <TableCell colSpan={5} className='text-center py-8'>
-                        <Loader2 className='animate-spin h-6 w-6 mx-auto' />
+                        <EcoMateLoader size="md" className="mx-auto" />
                       </TableCell>
                     </TableRow>
                   ) : requestsError ? (
@@ -505,7 +507,7 @@ export function Transfers() {
                   {historyLoading ? (
                     <TableRow>
                       <TableCell colSpan={7} className="text-center py-8">
-                        <Loader2 className="animate-spin h-6 w-6 mx-auto" />
+                        <EcoMateLoader size="md" className="mx-auto" />
                       </TableCell>
                     </TableRow>
                   ) : historyError ? (
@@ -874,7 +876,7 @@ export function Transfers() {
           <DialogFooter className="flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <Button variant="outline" className="w-full sm:w-auto cursor-pointer" onClick={() => { setNewTransferOpen(false); resetForm() }}>Cancel</Button>
             <Button className="w-full sm:w-auto cursor-pointer" onClick={handleCreateTransfer} disabled={createTransferMut.isPending}>
-              {createTransferMut.isPending && <Loader2 className="animate-spin h-4 w-4 mr-2" />}
+              {createTransferMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
               Confirm & Dispatch Transfer
             </Button>
           </DialogFooter>
@@ -948,7 +950,7 @@ export function Transfers() {
                 }
               }}
             >
-              {decideMut.isPending && <Loader2 className='animate-spin h-4 w-4 mr-2' />}
+              {decideMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
               {decision?.mode === 'approve' ? 'Approve & move stock' : 'Reject request'}
             </Button>
           </DialogFooter>

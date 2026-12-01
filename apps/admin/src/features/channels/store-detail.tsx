@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { History, Loader2, Play, RefreshCw, Send } from 'lucide-react'
+import { History, Play, RefreshCw, Send } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   type ColumnDef,
@@ -130,7 +131,7 @@ export function ChannelStoreDetail() {
         </div>
       </Header>
       <Main>
-        {isLoading && <Loader2 className="h-5 w-5 animate-spin" />}
+        {isLoading && <EcoMateLoader size="md" />}
         {store && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -383,7 +384,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         <CardContent>
           {isLoading ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" /> Loading products…
+              <EcoMateLoader size="sm" /> Loading products…
             </div>
           ) : (
             <Table>
@@ -649,7 +650,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             <Button size="sm" variant="ghost">Sync Center</Button>
           </Link>
           <Button size="sm" variant="outline" disabled={syncing} onClick={handleSyncOrders}>
-            {syncing ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Play className="mr-1 h-3 w-3" />}
+            {syncing ? <EcoMateLoader size="sm" className="mr-1" /> : <Play className="mr-1 h-3 w-3" />}
             Sync orders now
           </Button>
         </div>
@@ -672,7 +673,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
         </div>
         {isLoading ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" /> Loading orders…
+            <EcoMateLoader size="sm" /> Loading orders…
           </div>
         ) : (
           <Table>
@@ -853,7 +854,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
               disabled={productRunning || pending === 'PRODUCT'}
               onClick={handleSyncProducts}
             >
-              {(pending === 'PRODUCT' || productRunning) && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+              {(pending === 'PRODUCT' || productRunning) && <EcoMateLoader size="sm" className="mr-1" />}
               Sync products
             </Button>
             <Button
@@ -862,7 +863,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
               disabled={ordersRunning || pending === 'ORDERS'}
               onClick={handleSyncOrders}
             >
-              {(pending === 'ORDERS' || ordersRunning) && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+              {(pending === 'ORDERS' || ordersRunning) && <EcoMateLoader size="sm" className="mr-1" />}
               Sync orders
             </Button>
             <Button
@@ -871,7 +872,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
               disabled={stockRunning || pending === 'STOCK'}
               onClick={handleSyncStock}
             >
-              {(pending === 'STOCK' || stockRunning) && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+              {(pending === 'STOCK' || stockRunning) && <EcoMateLoader size="sm" className="mr-1" />}
               Sync stock only
             </Button>
             <ImportProductsButton storeId={storeId} store={store} />
@@ -881,7 +882,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
           </div>
           {isLoading ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" /> Loading runs…
+              <EcoMateLoader size="sm" /> Loading runs…
             </div>
           ) : (
             <Table>

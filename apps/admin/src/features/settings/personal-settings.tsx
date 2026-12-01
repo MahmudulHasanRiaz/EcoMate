@@ -10,7 +10,8 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
-import { Loader2, Save, User, Settings, Palette, Bell, Monitor, KeyRound, AlertTriangle } from 'lucide-react'
+import { Save, User, Settings, Palette, Bell, Monitor, KeyRound, AlertTriangle } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PasswordInput } from '@/components/password-input'
 
 export function PersonalSettings() {
@@ -23,7 +24,7 @@ export function PersonalSettings() {
   const notifMut = useMutation({ mutationFn: settingsApi.updateNotifications, onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['settings'] }); toast.success('Notifications updated') } })
   const displayMut = useMutation({ mutationFn: settingsApi.updateDisplay, onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['settings'] }); toast.success('Display updated') } })
 
-  if (isLoading) return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8' /></div>
+  if (isLoading) return <div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div>
 
   const s = data || {} as any
 
@@ -150,7 +151,7 @@ function AccountForm({ data, onSave, saving }: { data: any; onSave: (d: any) => 
               onClick={() => pwMut.mutate({ currentPassword: cpw.current, newPassword: cpw.newPass })}
               disabled={!canSubmitPw || pwMut.isPending}
             >
-              {pwMut.isPending ? <Loader2 className='h-4 w-4 mr-1 animate-spin' /> : <Save className='h-4 w-4 mr-1' />}
+              {pwMut.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-1' />}
               Update Password
             </Button>
           </CardContent>

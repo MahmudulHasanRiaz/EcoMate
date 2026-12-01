@@ -2,7 +2,8 @@ import { useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Check, Loader2, Send } from 'lucide-react'
+import { Check, Send } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useStores } from './hooks'
 import { runStatusTone, syncApi } from './sync-api'
 import { SYNC_KEYS } from './sync-hooks'
@@ -180,7 +181,7 @@ export function PublishToStoresStep({
               />
             </div>
             <Button size="sm" className="rounded" disabled={!skuInput.trim() || skuSaving} onClick={handleSaveSku}>
-              {skuSaving && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+              {skuSaving && <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" />}
               Save SKU
             </Button>
           </div>
@@ -239,7 +240,7 @@ export function PublishToStoresStep({
                         <span className="text-muted-foreground">Still running — check the Sync Center.</span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-muted-foreground">
-                          <Loader2 className="h-3 w-3 animate-spin" /> Pushing…
+                          <EcoMateLoader size="sm" /> Pushing…
                         </span>
                       )}
                       {result.runId && (

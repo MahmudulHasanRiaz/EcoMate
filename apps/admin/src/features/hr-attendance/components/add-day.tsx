@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { ChevronsUpDown, Loader2, Plus, Search } from 'lucide-react'
+import { ChevronsUpDown, Plus, Search } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -230,7 +231,7 @@ export function AddDayDialog({
         <DialogFooter>
           <Button variant='outline' onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={handleSubmit} disabled={createMut.isPending}>
-            {createMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+            {createMut.isPending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
             Save Day
           </Button>
         </DialogFooter>

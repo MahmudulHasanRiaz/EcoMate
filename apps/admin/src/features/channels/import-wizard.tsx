@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import {
   type ColumnDef,
   flexRender,
@@ -409,7 +409,7 @@ export function ChannelStoreImport() {
           {fetching && step === 'review' && (
             <Card>
               <CardContent className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <EcoMateLoader size="sm" />
                 Fetching products from {store?.name ?? 'the store'}{store?.domainNormalised ? ` (${store.domainNormalised})` : ''}…
                 Large catalogs can take a minute — this only reads your store, nothing is created yet.
               </CardContent>
@@ -1098,7 +1098,7 @@ function ReviewStep(props: ReviewStepProps) {
             {props.summary.selected} selected
           </span>
           <Button size="sm" variant="outline" disabled={props.bulkFetching} onClick={() => props.onBulkSelectAll('unmatched')}>
-            {props.bulkFetching && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+            {props.bulkFetching && <EcoMateLoader size="sm" className="mr-1" />}
             Select all unmatched
           </Button>
           <Button size="sm" variant="outline" disabled={props.bulkFetching} onClick={() => props.onBulkSelectAll('matched')}>
@@ -1576,7 +1576,7 @@ function ConfirmStep(props: ConfirmStepProps) {
         <div className="flex justify-between">
           <Button variant="outline" onClick={props.onBack} disabled={props.submitting}>Back</Button>
           <Button onClick={props.onConfirm} disabled={confirmDisabled}>
-            {props.submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            {props.submitting && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
             {n > 0
               ? `Import ${n} product${n === 1 ? '' : 's'}`
               : `Save ${props.summary.willSkip} skipped product${props.summary.willSkip === 1 ? '' : 's'}`}
@@ -1608,7 +1608,7 @@ function ImportingStep({
   return (
     <Card>
       <CardContent className="flex flex-col items-center gap-4 p-8">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+        <EcoMateLoader size="lg" />
         <div className="w-full max-w-md text-center">
           <p className="font-semibold">
             Importing products… ({progress.processed}{progress.total > 0 ? ` / ${progress.total}` : ''})

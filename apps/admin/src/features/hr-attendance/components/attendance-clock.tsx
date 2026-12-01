@@ -5,12 +5,12 @@ import {
   CheckCircle2,
   Clock,
   Coffee,
-  Loader2,
   LogIn,
   LogOut,
   Sparkles,
   Timer,
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { createPortal } from 'react-dom'
 import { useAuthStore } from '@/stores/auth-store'
 import { Button } from '@/components/ui/button'
@@ -341,7 +341,7 @@ function ClockBody() {
                     )}
                   >
                     {busy && mutate.variables === action ? (
-                      <Loader2 className='h-4 w-4 animate-spin mr-1.5' />
+                      <EcoMateLoader size='sm' className='mr-1.5' />
                     ) : (
                       <Icon className='h-4 w-4 mr-1.5' />
                     )}

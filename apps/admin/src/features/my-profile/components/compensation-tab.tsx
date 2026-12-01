@@ -4,7 +4,9 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Wallet, Receipt, Award, CircleDollarSign, Loader2, ArrowUpRight } from 'lucide-react'
+import { Wallet, Receipt, Award, CircleDollarSign, ArrowUpRight } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import {
   useMySalaryQuery,
   useMyPayslipsQuery,
@@ -143,7 +145,7 @@ export function CompensationTab({ profile }: { profile?: MyProfileResponse }) {
         <CardContent>
           {payslipsLoading ? (
             <div className="py-12 flex justify-center">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+              <EcoMateLoader size="md" />
             </div>
           ) : payslips.length === 0 ? (
             <div className="py-12 text-center text-sm text-muted-foreground">
@@ -223,7 +225,7 @@ export function CompensationTab({ profile }: { profile?: MyProfileResponse }) {
           <CardContent>
             {commissionsLoading ? (
               <div className="py-8 flex justify-center">
-                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                <EcoMateLoader size="md" />
               </div>
             ) : commissions.length === 0 ? (
               <div className="py-8 text-center text-sm text-muted-foreground">
@@ -267,7 +269,7 @@ export function CompensationTab({ profile }: { profile?: MyProfileResponse }) {
           <CardContent>
             {earningsLoading ? (
               <div className="py-8 flex justify-center">
-                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                <EcoMateLoader size="md" />
               </div>
             ) : earnings.length === 0 ? (
               <div className="py-8 text-center text-sm text-muted-foreground">
