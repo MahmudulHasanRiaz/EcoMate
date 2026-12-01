@@ -137,7 +137,7 @@ export function RecordPaymentModal({
             Cancel
           </Button>
           <Button onClick={handleSubmit} disabled={recordMut.isPending}>
-            {recordMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-1.5" />}
+            {recordMut.isPending && <span aria-hidden="true"><EcoMateLoader size="sm" className="text-white dark:text-white mr-1.5" /></span>}
             Record payment
           </Button>
         </DialogFooter>

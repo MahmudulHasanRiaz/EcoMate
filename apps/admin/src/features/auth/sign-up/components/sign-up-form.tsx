@@ -246,7 +246,7 @@ export function SignUpForm({
           className='auth-btn auth-btn-primary mt-2'
           disabled={isLoading}
         >
-          {isLoading ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : <UserPlus />}
+          {isLoading ? <span aria-hidden='true'><EcoMateLoader size='sm' className='text-white dark:text-white' /></span> : <UserPlus />}
           Create Account
         </Button>
       </form>
