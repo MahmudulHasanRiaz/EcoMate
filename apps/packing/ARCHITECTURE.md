@@ -1,6 +1,6 @@
 # EcoMate Packing — Architecture (v1, packing assistants only)
 
-**Status:** BUILD STARTED 2026-11-29 · **Branch:** `feat/saas-multitenant` · **App:** `apps/packing` (Flutter 3.50.0, Dart 3.14) · **Backend:** `apps/backend` (tenant backend — see §1.1, this corrects the plan)
+**Status:** BUILD STARTED 2026-11-29 · **Branch:** `staging` · **App:** `apps/packing` (Flutter 3.50.0, Dart 3.14) · **Backend:** `apps/backend` (tenant backend — see §1.1, this corrects the plan)
 
 **Sources:** plan `~/workspace/goals/ecomate-multi-tenant-saas-conversion/files/ecomate-packing-app-plan.md` · survey `~/workspace/ecomate-review/packing-survey.md` (branch commit `d11a632c`) · framework research `~/workspace/research_notes/kmp-flutter-react-native-2026-20261129-0506/report.md` · UI preview artifact `ecomate-packing-ui` (v3 tokens).
 
@@ -707,7 +707,7 @@ brand/05_Tokens, not the earlier preview green.
 - Migrations: additive-only; new model + RLS; `rollback.sql` alongside;
   the guards job greps migrations for `DROP TABLE|COLUMN`, `TRUNCATE`,
   `DELETE FROM`.
-- Push flow: direct commits + push to `feat/saas-multitenant` via the
+- Push flow: direct commits + push to `staging` via the
   established `github push-files` snapshot flow with manifest + sync
   record. CI (`ci.yml`) is `workflow_dispatch`-only — nothing runs on
   push; run the CI commands locally and report the numbers. Do NOT
