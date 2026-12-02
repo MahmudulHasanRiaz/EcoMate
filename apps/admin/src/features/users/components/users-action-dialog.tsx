@@ -42,7 +42,7 @@ const formSchema = z
     }),
     password: z.string().transform((pwd) => pwd.trim()),
     role: z.string().min(1, 'Role is required.'),
-    moduleAccess: z.array(z.string()).default([]),
+    moduleAccess: z.array(z.string()),
     confirmPassword: z.string().transform((pwd) => pwd.trim()),
     isEdit: z.boolean(),
   })
