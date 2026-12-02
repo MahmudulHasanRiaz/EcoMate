@@ -26,7 +26,9 @@ import { Input } from '@/components/ui/input'
 import { PasswordInput } from '@/components/password-input'
 import { SelectDropdown } from '@/components/select-dropdown'
 import { Label } from '@/components/ui/label'
-import { STAFF_ROLE_OPTIONS } from '../constants'
+import { MODULE_ACCESS_OPTIONS, STAFF_ROLE_OPTIONS, USER_ROLE_LABELS } from '../constants'
+import { Switch } from '@/components/ui/switch'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { type UserResponse } from '../api'
 
 const formSchema = z
@@ -40,6 +42,7 @@ const formSchema = z
     }),
     password: z.string().transform((pwd) => pwd.trim()),
     role: z.string().min(1, 'Role is required.'),
+    moduleAccess: z.array(z.string()).default([]),
     confirmPassword: z.string().transform((pwd) => pwd.trim()),
     isEdit: z.boolean(),
   })
@@ -115,6 +118,7 @@ export function UsersActionDialog({
     defaultValues: isEdit
       ? {
           ...currentRow,
+          moduleAccess: currentRow.moduleAccess ?? [],
           password: '',
           confirmPassword: '',
           isEdit,
@@ -125,6 +129,7 @@ export function UsersActionDialog({
           username: '',
           email: '',
           role: '',
+          moduleAccess: [],
           phoneNumber: '',
           password: '',
           confirmPassword: '',
@@ -132,7 +137,35 @@ export function UsersActionDialog({
         },
   })
 
+  // HR/employee-management tenants grant access through presets and
+  // never see module toggles (multi-app plan §4).
+  const hasEmployeeManagement = useEntitlementsStore((s) =>
+    s.hasFeature('admin_employees')
+  )
+  const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
+  const showModuleToggles = entitlementsLoaded && !hasEmployeeManagement
+  const selectedRole = form.watch('role')
+  // Legacy cashier/packing_assistant accounts keep their role selectable
+  // on edit so saving the dialog never silently changes it.
+  const roleOptions =
+    currentRow &&
+    !STAFF_ROLE_OPTIONS.some((r) => r.value === currentRow.role)
+      ? [
+          ...STAFF_ROLE_OPTIONS,
+          {
+            value: currentRow.role,
+            label: USER_ROLE_LABELS[currentRow.role] ?? currentRow.role,
+          },
+        ]
+      : STAFF_ROLE_OPTIONS
+
   const onSubmit = (values: UserForm) => {
+    const moduleAccess =
+      showModuleToggles && values.role === 'employee'
+        ? values.moduleAccess
+        : showModuleToggles
+          ? []
+          : undefined
     if (isEdit && currentRow) {
       const updateData: any = {
         firstName: values.firstName,
@@ -141,6 +174,7 @@ export function UsersActionDialog({
         email: values.email,
         phoneNumber: values.phoneNumber,
         role: values.role,
+        ...(moduleAccess !== undefined ? { moduleAccess } : {}),
       }
       if (values.password) {
         updateData.password = values.password
@@ -155,6 +189,7 @@ export function UsersActionDialog({
         phoneNumber: values.phoneNumber,
         password: values.password,
         role: values.role,
+        ...(moduleAccess !== undefined ? { moduleAccess } : {}),
       })
     }
     onOpenChange(false)
@@ -291,7 +326,7 @@ export function UsersActionDialog({
                       onValueChange={field.onChange}
                       placeholder='Select a role'
                       className='col-span-4'
-                      items={STAFF_ROLE_OPTIONS.map(({ label, value }) => ({
+                      items={roleOptions.map(({ label, value }) => ({
                         label,
                         value,
                       }))}
@@ -300,6 +335,45 @@ export function UsersActionDialog({
                   </FormItem>
                 )}
               />
+              {showModuleToggles && selectedRole === 'employee' && (
+                <FormField
+                  control={form.control}
+                  name='moduleAccess'
+                  render={({ field }) => (
+                    <FormItem className='grid grid-cols-6 items-start space-y-0 gap-x-4 gap-y-1'>
+                      <FormLabel className='col-span-2 pt-1 text-end'>
+                        Module Access
+                      </FormLabel>
+                      <div className='col-span-4 space-y-2'>
+                        {MODULE_ACCESS_OPTIONS.map((option) => (
+                          <label
+                            key={option.value}
+                            className='flex items-center justify-between gap-3 text-sm'
+                          >
+                            <span>{option.label}</span>
+                            <Switch
+                              checked={field.value.includes(option.value)}
+                              onCheckedChange={(checked) =>
+                                field.onChange(
+                                  checked
+                                    ? [...field.value, option.value]
+                                    : field.value.filter(
+                                        (v) => v !== option.value
+                                      )
+                                )
+                              }
+                            />
+                          </label>
+                        ))}
+                        <p className='text-xs text-muted-foreground'>
+                          Marked modules are the only access this user gets.
+                          Leave all off for normal employee access.
+                        </p>
+                      </div>
+                    </FormItem>
+                  )}
+                />
+              )}
               <FormField
                 control={form.control}
                 name='password'

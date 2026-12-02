@@ -5,8 +5,10 @@ import {
   IsOptional,
   IsEnum,
   IsArray,
+  IsIn,
 } from 'class-validator';
 import { UserRole, UserStatus } from '@prisma/client';
+import { MODULE_ACCESS_VALUES } from '../../common/permissions/module-access';
 
 export class UpdateUserDto {
   @IsOptional()
@@ -46,4 +48,9 @@ export class UpdateUserDto {
   @MinLength(6)
   password?: string;
 
+  /** Module-access marks; see CreateUserDto. */
+  @IsOptional()
+  @IsArray()
+  @IsIn(MODULE_ACCESS_VALUES as unknown as string[], { each: true })
+  moduleAccess?: string[];
 }

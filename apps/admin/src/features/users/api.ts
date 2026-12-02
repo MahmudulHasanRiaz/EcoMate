@@ -9,6 +9,7 @@ export interface UserResponse {
   phoneNumber: string
   status: string
   role: string
+  moduleAccess?: string[]
   createdAt: string
   updatedAt: string
 }
@@ -48,6 +49,7 @@ export const usersApi = {
     phoneNumber: string
     password: string
     role: string
+    moduleAccess?: string[]
     }) => apiClient.post<UserResponse>('/users', data),
 
   update: (id: string, data: Partial<{
@@ -58,6 +60,7 @@ export const usersApi = {
     phoneNumber: string
     status: string
     role: string
+    moduleAccess?: string[]
     password: string
     }>) => apiClient.put<UserResponse>(`/users/${id}`, data),
 

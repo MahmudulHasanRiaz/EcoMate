@@ -60,6 +60,16 @@ export interface PermissionsLoaderClient {
       accessPreset?: { permissions: unknown } | null;
     } | null>;
   };
+  /**
+   * Staff row carrying module-access marks (normal User Management
+   * toggles). Optional in the interface so hand-built test doubles
+   * without it keep working; the real Prisma client always has it.
+   */
+  userProfile?: {
+    findFirst(args: unknown): Promise<{
+      moduleAccess?: unknown;
+    } | null>;
+  };
 }
 
 export async function loadEffectivePermissions(
@@ -82,7 +92,7 @@ export async function loadEffectivePermissions(
   if (!user.betterAuthUserId) {
     return getRoleDefaultPermissions(role);
   }
-  const [baUser, employee] = await Promise.all([
+  const [baUser, employee, profile] = await Promise.all([
     prisma.betterAuthUser.findFirst({
       where: { id: user.betterAuthUserId },
       select: {
@@ -94,11 +104,21 @@ export async function loadEffectivePermissions(
       where: { betterAuthUserId: user.betterAuthUserId },
       include: { accessPreset: true },
     }),
+    // Module-access marks live on the staff row. Read by BA id like the
+    // Employee row, for the same reason: post-cutover users may have no
+    // tenant betterAuthUser row but always have a UserProfile.
+    prisma.userProfile
+      ? prisma.userProfile.findFirst({
+          where: { betterAuthUserId: user.betterAuthUserId },
+          select: { moduleAccess: true },
+        })
+      : Promise.resolve(null),
   ]);
   return computeEffectivePermissions({
     role,
     employeeLink: employee ?? null,
     overridePermissions: baUser?.override_permissions,
     deniedPermissions: baUser?.denied_permissions,
+    moduleAccess: profile?.moduleAccess,
   });
 }

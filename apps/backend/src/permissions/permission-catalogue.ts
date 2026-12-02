@@ -81,6 +81,9 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
       { verb: 'apply_discount', label: 'Apply Discounts' },
       { verb: 'refund', label: 'Refund Orders' },
       { verb: 'trash', label: 'Trash Orders' },
+      // Courier booking by the Order Management team (multi-app plan §2).
+      // Generated key: book_courier_orders.
+      { verb: 'book_courier', label: 'Book Courier' },
     ] },
   { key: 'pos', label: 'POS', group: 'SALES', feature: 'admin_pos', crud: false,
     extras: [
@@ -271,6 +274,15 @@ export const LEGACY_PERMISSION_KEYS: readonly string[] = [
   // admin Inventory → Reconciliation page. Must stay grantable through
   // getAllPermissions() + the preset editor (the maintain_media miss).
   'run_stock_reconciliation',
+  // Module-access keys (multi-app plan §4): the verb alone is the key.
+  // The packing/pos module extras generate the doubled keys
+  // manage_packing_packing / manage_pos_sessions_pos /
+  // view_pos_analytics_pos, which stay grantable untouched; these
+  // verbatim keys are the ones module controllers and the
+  // module-toggle resolution actually check.
+  'manage_packing',
+  'manage_pos_sessions',
+  'view_pos_analytics',
 ] as const;
 
 const LEGACY_DETAILS: Record<string, { label: string; module: string; group: string }> = {
@@ -296,6 +308,9 @@ const LEGACY_DETAILS: Record<string, { label: string; module: string; group: str
   run_import: { label: 'Run Imports', module: 'import', group: 'SETTINGS' },
   run_stock_reconciliation: { label: 'Run Stock Reconciliation', module: 'inventory', group: 'INVENTORY' },
   view_security_dashboard: { label: 'View Security Dashboard', module: 'security', group: 'SETTINGS' },
+  manage_packing: { label: 'Manage Packing', module: 'packing', group: 'SALES' },
+  manage_pos_sessions: { label: 'Manage POS Sessions', module: 'pos', group: 'SALES' },
+  view_pos_analytics: { label: 'View POS Analytics', module: 'pos', group: 'SALES' },
 };
 
 /** Catalogue entries for the legacy keys, folded into their module. */

@@ -173,6 +173,10 @@ model UserProfile {
   betterAuthUserId String?    @unique
   status    UserStatus @default(active)
   role      UserRole   @default(admin)
+  /// Module-access marks from normal User Management toggles (tenants
+  /// without HR/employee management): 'packing' | 'pos' | 'orders'.
+  /// Any mark restricts an employee to only the marked module(s).
+  moduleAccess String[] @default([])
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
 

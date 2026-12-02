@@ -526,3 +526,79 @@ describe('UsersService', () => {
     });
   });
 });
+
+describe('UsersService module-access marks (multi-app plan §4)', () => {
+  const baseDto = {
+    firstName: 'Pack',
+    lastName: 'Er',
+    username: 'packer1',
+    email: 'packer@example.com',
+    phoneNumber: '+8801712345678',
+    password: 'secret123',
+    role: 'employee' as UserRole,
+    moduleAccess: ['packing'],
+  };
+
+  function makeService(hasEmployeeManagement: boolean) {
+    const prisma: any = {
+      $transaction: jest.fn(async (cb: any) => cb(prisma)),
+      userProfile: {
+        findFirst: jest.fn(async () => null),
+        create: jest.fn(async ({ data }: any) => ({ id: 'u1', ...data })),
+        update: jest.fn(async ({ data }: any) => ({ id: 'u1', ...data })),
+      },
+      userSettings: { create: jest.fn(async () => ({})) },
+    };
+    const featureFlags: any = {
+      canUse: jest.fn(
+        (key: string) => key === 'admin_employees' && hasEmployeeManagement,
+      ),
+    };
+    return {
+      prisma,
+      service: new UsersService(prisma, undefined, featureFlags),
+    };
+  }
+
+  it('create: employee with packing mark persists moduleAccess (no HR)', async () => {
+    const { prisma, service } = makeService(false);
+    await service.create(baseDto as any);
+    expect(prisma.userProfile.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ moduleAccess: ['packing'] }),
+      }),
+    );
+  });
+
+  it('create: marks rejected when tenant has employee management', async () => {
+    const { service } = makeService(true);
+    await expect(service.create(baseDto as any)).rejects.toThrow(
+      /employee management is enabled/,
+    );
+  });
+
+  it('create: marks rejected for non-employee role', async () => {
+    const { service } = makeService(false);
+    await expect(
+      service.create({ ...baseDto, role: 'admin' } as any),
+    ).rejects.toThrow(/only be assigned to the employee role/);
+  });
+
+  it('update: role change away from employee clears marks', async () => {
+    const { prisma, service } = makeService(false);
+    prisma.userProfile.findFirst = jest.fn(async () => ({
+      id: 'u1',
+      email: baseDto.email,
+      username: baseDto.username,
+      role: 'employee',
+      moduleAccess: ['packing'],
+      betterAuthUserId: null,
+    }));
+    await service.update('u1', { role: 'admin' } as any);
+    expect(prisma.userProfile.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ moduleAccess: [] }),
+      }),
+    );
+  });
+});

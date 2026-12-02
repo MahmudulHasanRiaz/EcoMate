@@ -15,6 +15,7 @@ import { HoldCartDto } from './dto/hold-cart.dto';
 import { ValidateStockDto } from './dto/validate-stock.dto';
 import { CreatePosTransferRequestDto } from './dto/create-transfer-request.dto';
 import { Roles } from '../common/decorators/roles.decorator';
+import { Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { BillingArea } from '../tenancy/billing-area.decorator';
 
@@ -23,7 +24,8 @@ export class PosOrdersController {
   constructor(private readonly svc: PosOrdersService) {}
 
   @Post('orders')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_pos_sessions')
   @BillingArea('pos')
   create(
     @Body() dto: CreatePosOrderDto,
@@ -39,7 +41,8 @@ export class PosOrdersController {
   }
 
   @Get('orders/:id')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_pos_sessions')
   async getOrder(
     @Param('id') id: string,
     @Headers('x-pos-session-id') sessionId?: string,
@@ -56,14 +59,16 @@ export class PosOrdersController {
   }
 
   @Get('customers')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_pos_sessions')
   async findCustomer(@Query('phone') phone: string) {
     if (!phone) throw new BadRequestException('Phone required');
     return this.svc.findCustomerByPhone(phone);
   }
 
   @Post('customers/quick')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_pos_sessions')
   async quickCreateCustomer(
     @Body() dto: { phoneNumber: string; firstName?: string },
   ) {
@@ -72,7 +77,8 @@ export class PosOrdersController {
   }
 
   @Get('products')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_pos_sessions')
   findProducts(
     @Query('search') search?: string,
     @Query('categoryId') categoryId?: string,
@@ -92,7 +98,8 @@ export class PosOrdersController {
   }
 
   @Post('orders/validate-stock')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_pos_sessions')
   async validateStock(
     @Body() dto: ValidateStockDto,
     @Headers('x-pos-session-id') sessionId?: string,
@@ -105,7 +112,8 @@ export class PosOrdersController {
   }
 
   @Get('products/:id/availability')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_pos_sessions')
   async productAvailability(
     @Param('id') id: string,
     @Query('variantId') variantId?: string,
@@ -116,7 +124,8 @@ export class PosOrdersController {
   }
 
   @Post('transfer-requests')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_pos_sessions')
   async createTransferRequest(
     @Body() dto: CreatePosTransferRequestDto,
     @CurrentUser() user: { userId: string },

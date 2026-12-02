@@ -10,6 +10,7 @@ function makePrisma(overrides: {
   employee?: { accessPresetId?: string | null; accessPreset?: { permissions: unknown } | null } | null;
   baError?: Error;
   employeeError?: Error;
+  profile?: { moduleAccess?: unknown } | null;
 } = {}) {
   return {
     betterAuthUser: {
@@ -23,6 +24,9 @@ function makePrisma(overrides: {
         if (overrides.employeeError) throw overrides.employeeError;
         return overrides.employee ?? null;
       }),
+    },
+    userProfile: {
+      findFirst: jest.fn(async () => overrides.profile ?? null),
     },
   };
 }
@@ -166,5 +170,33 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
         betterAuthUserId: 'ba-1',
       }),
     ).rejects.toThrow('db down');
+  });
+});
+
+
+describe('loadEffectivePermissions module-access marks (Boss rule 2026-12-02)', () => {
+  it('non-listed employee with a packing mark gets only packing keys', async () => {
+    const prisma = makePrisma({ profile: { moduleAccess: ['packing'] } });
+    const perms = await loadEffectivePermissions(prisma, {
+      role: 'employee',
+      betterAuthUserId: 'ba-1',
+    });
+    expect(prisma.userProfile.findFirst).toHaveBeenCalledWith({
+      where: { betterAuthUserId: 'ba-1' },
+      select: { moduleAccess: true },
+    });
+    expect(perms).toEqual(['manage_packing']);
+  });
+
+  it('listed employee with no preset gets [] even with module marks', async () => {
+    const prisma = makePrisma({
+      employee: { accessPresetId: null, accessPreset: null },
+      profile: { moduleAccess: ['packing'] },
+    });
+    const perms = await loadEffectivePermissions(prisma, {
+      role: 'employee',
+      betterAuthUserId: 'ba-1',
+    });
+    expect(perms).toEqual([]);
   });
 });

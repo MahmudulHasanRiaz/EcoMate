@@ -22,6 +22,8 @@ import {
   mapUserRoleToOrgRole,
 } from '../auth/central-auth.client';
 import { isCentralAuthMode } from '../common/tenant-auth-mode';
+import { FeatureFlagsService } from '@ecomate/feature-flags';
+import { sanitizeModuleAccess } from '../common/permissions/module-access';
 
 @Injectable()
 export class UsersService {
@@ -32,7 +34,37 @@ export class UsersService {
     // MUST be present (Nest injects it from CentralAuthModule).
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
+    // Global feature-flags token (tenant entitlement snapshot).
+    // @Optional for hand-built unit tests; when absent, module marks
+    // are accepted (the admin UI still hides toggles for HR tenants).
+    @Optional()
+    private readonly featureFlags?: FeatureFlagsService,
   ) {}
+
+  /**
+   * Validate module-access marks (multi-app plan §4): marks exist only
+   * for the employee role, and only in tenants WITHOUT HR/employee
+   * management — HR tenants grant access through presets, so the
+   * toggles must not even be settable there.
+   */
+  private resolveModuleAccess(
+    role: string,
+    moduleAccess: string[] | undefined,
+  ): string[] {
+    const marks = sanitizeModuleAccess(moduleAccess ?? []);
+    if (marks.length === 0) return [];
+    if (role !== 'employee') {
+      throw new BadRequestException(
+        'Module access can only be assigned to the employee role',
+      );
+    }
+    if (this.featureFlags?.canUse('admin_employees')) {
+      throw new BadRequestException(
+        'Module access toggles are not available when employee management is enabled; use access presets',
+      );
+    }
+    return marks;
+  }
 
   /** Central client or a fail-closed 503 (central mode without the client). */
   private requireCentralAuth(): CentralAuthClient {
@@ -111,6 +143,7 @@ export class UsersService {
           phoneNumber: true,
           status: true,
           role: true,
+          moduleAccess: true,
           createdAt: true,
           updatedAt: true,
         },
@@ -141,6 +174,7 @@ export class UsersService {
         phoneNumber: true,
         status: true,
         role: true,
+        moduleAccess: true,
         createdAt: true,
         updatedAt: true,
       },
@@ -165,6 +199,7 @@ export class UsersService {
         phoneNumber: true,
         status: true,
         role: true,
+        moduleAccess: true,
         createdAt: true,
         updatedAt: true,
       },
@@ -192,6 +227,8 @@ export class UsersService {
 
     const normalizedPhone = normalizePhone(dto.phoneNumber);
     if (!normalizedPhone) throw new BadRequestException('Invalid phone number');
+
+    const moduleAccess = this.resolveModuleAccess(dto.role, dto.moduleAccess);
 
     const hashedPassword = await bcrypt.hash(dto.password, 12);
 
@@ -243,6 +280,7 @@ export class UsersService {
             phoneNumber: normalizedPhone,
             password: hashedPassword,
             role: dto.role,
+            moduleAccess,
           },
           select: {
             id: true,
@@ -253,6 +291,7 @@ export class UsersService {
             phoneNumber: true,
             status: true,
             role: true,
+            moduleAccess: true,
             createdAt: true,
             updatedAt: true,
           },
@@ -357,6 +396,15 @@ export class UsersService {
     }
     if (dto.status !== undefined) data.status = dto.status;
     if (dto.role !== undefined) data.role = dto.role;
+    if (dto.moduleAccess !== undefined) {
+      data.moduleAccess = this.resolveModuleAccess(
+        dto.role ?? existingUser.role,
+        dto.moduleAccess,
+      );
+    } else if (dto.role !== undefined && dto.role !== 'employee') {
+      // Role change away from employee clears any existing marks.
+      data.moduleAccess = [];
+    }
     if (dto.password) {
       data.password = await bcrypt.hash(dto.password, 12);
     }
@@ -373,6 +421,7 @@ export class UsersService {
         phoneNumber: true,
         status: true,
         role: true,
+        moduleAccess: true,
         createdAt: true,
         updatedAt: true,
       },

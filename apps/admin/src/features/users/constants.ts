@@ -21,14 +21,29 @@ export const STAFF_ROLES = USER_ROLES.filter(
 ).map((r) => r.value) as readonly string[]
 
 /**
- * The fixed role list for NORMAL User Management (owner 2026-10-24, Q5):
- * superadmin, admin, employee, cashier, packing_assistant — and nothing
- * else. `customer` is display/filter-only: it can never be assigned here,
- * and no scope/permission editing lives here either (that is HR's job).
+ * Role options for NORMAL User Management (multi-app plan §4, Boss
+ * 2026-12-02): only Owner / Admin / Employee. `superadmin` is the
+ * backend value for the org Owner, shown as "Owner" here. Legacy
+ * cashier/packing_assistant accounts keep working through module
+ * access compatibility, but those roles are no longer assignable;
+ * `customer` is display/filter-only, never assignable.
  */
-export const STAFF_ROLE_OPTIONS = USER_ROLES.filter(
-  (r) => r.value !== 'customer',
-)
+export const STAFF_ROLE_OPTIONS = [
+  { value: 'superadmin', label: 'Owner' },
+  { value: 'admin', label: 'Admin' },
+  { value: 'employee', label: 'Employee' },
+] as const
+
+/**
+ * Module-access toggles shown in normal User Management ONLY for
+ * tenants without HR/employee management (HR tenants grant access
+ * through presets and never see these).
+ */
+export const MODULE_ACCESS_OPTIONS = [
+  { value: 'packing', label: 'Packing Assistant' },
+  { value: 'pos', label: 'POS Manager' },
+  { value: 'orders', label: 'Order Manager' },
+] as const
 
 export const USER_ROLE_LABELS: Record<string, string> = Object.fromEntries(
   USER_ROLES.map((r) => [r.value, r.label])

@@ -1,4 +1,9 @@
 import { getAllPermissions } from './registry';
+import {
+  MODULE_PERMISSION_KEYS,
+  permissionsForModuleAccess,
+  sanitizeModuleAccess,
+} from './module-access';
 
 export interface ComputeEffectivePermissionsParams {
   role: string;
@@ -27,6 +32,15 @@ export interface ComputeEffectivePermissionsParams {
    * preset edit still propagates to everyone on it).
    */
   deniedPermissions?: unknown;
+  /**
+   * Module-access marks from normal User Management (tenants without
+   * HR): values 'packing' | 'pos' | 'orders' stored on
+   * `UserProfile.moduleAccess`. Boss rule 2026-12-02: any mark means
+   * ONLY the marked module(s) — normal employee access does not apply.
+   * Ignored when the user is listed in employee management (preset
+   * wins) and for admin/superadmin (they see everything).
+   */
+  moduleAccess?: unknown;
 }
 
 /**
@@ -51,9 +65,9 @@ const knownKeys = new Set<string>(getAllPermissions());
  * employees, who previously held them through employee-inclusive gates
  * (media view, reviews view+approve, COD-mismatch view). Restoring exactly
  * those four — no more — keeps a previously-working flow working without
- * inventing new access. Cashier and packing_assistant keep []: they lost
- * nothing in the conversion, so minimal change is the correct change.
- * A linked preset (even an empty one) still wins over these defaults.
+ * inventing new access. Cashier and packing_assistant now default to
+ * their module keys (compatibility mapping, multi-app plan §4). A
+ * linked preset (even an empty one) still wins over these defaults.
  */
 export const EMPLOYEE_DEFAULT_PERMISSIONS: readonly string[] = [
   'view_media',
@@ -74,6 +88,15 @@ export function getRoleDefaultPermissions(role: string): string[] {
   }
   if (role === 'employee') {
     return [...EMPLOYEE_DEFAULT_PERMISSIONS];
+  }
+  // Compatibility mapping (multi-app plan §4): the legacy cashier /
+  // packing_assistant roles keep working as POS / Packing module
+  // access now that module controllers also check permissions.
+  if (role === 'cashier') {
+    return [...MODULE_PERMISSION_KEYS.pos];
+  }
+  if (role === 'packing_assistant') {
+    return [...MODULE_PERMISSION_KEYS.packing];
   }
   return [];
 }
@@ -124,7 +147,16 @@ export function computeEffectivePermissions(
   const preset = asKeyArray(params.employeeLink?.accessPreset?.permissions);
   const adds = asKeyArray(overridePermissions);
   const denies = asKeyArray(deniedPermissions);
+  // Boss rule 2026-12-02 (multi-app plan §4): a user LISTED in employee
+  // management gets access ONLY through their permission preset (plus
+  // HR custom adds/removes) — the employee role itself grants no
+  // default access, so a listed user with no preset gets nothing.
+  // Admin keeps the legacy judgement call below: only a LINKED preset
+  // restricts an admin, never listing or stray overrides alone.
+  const listedInEmployeeManagement =
+    params.employeeLink != null && role !== 'admin';
   const presetInUse =
+    listedInEmployeeManagement ||
     params.employeeLink?.accessPresetId != null ||
     (role !== 'admin' && (adds.length > 0 || denies.length > 0));
   if (presetInUse) {
@@ -132,7 +164,12 @@ export function computeEffectivePermissions(
     const deniedSet = new Set(sanitizePermissions(denies));
     return granted.filter((key) => !deniedSet.has(key));
   }
-  // No preset in use: role defaults (shared helper — keep the three
-  // call sites in sync through it, never another inline copy).
+  // Not listed in employee management: module marks from normal User
+  // Management restrict an employee to ONLY the marked module(s).
+  if (role === 'employee' && sanitizeModuleAccess(params.moduleAccess).length > 0) {
+    return sanitizePermissions(permissionsForModuleAccess(params.moduleAccess));
+  }
+  // No preset, no marks: role defaults (shared helper — keep the call
+  // sites in sync through it, never another inline copy).
   return getRoleDefaultPermissions(role);
 }

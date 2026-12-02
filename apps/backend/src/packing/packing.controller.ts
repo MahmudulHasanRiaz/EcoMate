@@ -10,6 +10,7 @@ import {
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { PackingService } from './packing.service';
 import { Roles } from '../common/decorators/roles.decorator';
+import { Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import {
   HoldOrderDto,
@@ -25,13 +26,15 @@ import {
 export class PackingController {
   constructor(private readonly svc: PackingService) {}
 
-  @Roles('packing_assistant', 'admin', 'superadmin')
+  @Roles('packing_assistant', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_packing')
   @Get('queue')
   async getQueue(@Query() query: PackingQueueQueryDto) {
     return this.svc.getQueue(query.search);
   }
 
-  @Roles('packing_assistant', 'admin', 'superadmin')
+  @Roles('packing_assistant', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_packing')
   @Get('queue/:id')
   async openOrder(@Param('id') id: string, @CurrentUser() user: any) {
     return this.svc.openOrder(id, user.userId);
@@ -42,13 +45,15 @@ export class PackingController {
    * open an order that falls beyond the capped queue page without it being
    * reported as "not ready for packing".
    */
-  @Roles('packing_assistant', 'admin', 'superadmin')
+  @Roles('packing_assistant', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_packing')
   @Get('queue/:id/detail')
   async getOrderDetail(@Param('id') id: string) {
     return this.svc.getOrderDetail(id);
   }
 
-  @Roles('packing_assistant', 'admin', 'superadmin')
+  @Roles('packing_assistant', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_packing')
   @Post('queue/:id/scan')
   async scanOrder(
     @Param('id') id: string,
@@ -58,7 +63,8 @@ export class PackingController {
     return this.svc.scanOrder(id, user.userId, dto.code);
   }
 
-  @Roles('packing_assistant', 'admin', 'superadmin')
+  @Roles('packing_assistant', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_packing')
   @Post('queue/:id/done')
   async markDone(
     @Param('id') id: string,
@@ -68,7 +74,8 @@ export class PackingController {
     return this.svc.markDone(id, user.userId, dto.verificationMode);
   }
 
-  @Roles('packing_assistant', 'admin', 'superadmin')
+  @Roles('packing_assistant', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_packing')
   @Post('queue/:id/hold')
   async markHold(
     @Param('id') id: string,
@@ -77,7 +84,8 @@ export class PackingController {
   ) {
     return this.svc.markHold(id, user.userId, dto.reason, dto.notes);
   }
-  @Roles('packing_assistant', 'admin', 'superadmin')
+  @Roles('packing_assistant', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_packing')
   @Delete('queue/:id/lock')
   async releaseLock(@Param('id') id: string, @CurrentUser() user: any) {
     return this.svc.releaseLock(id, user.userId);
@@ -88,7 +96,8 @@ export class PackingController {
     return this.svc.getActiveLocks();
   }
 
-  @Roles('packing_assistant', 'admin', 'superadmin')
+  @Roles('packing_assistant', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_packing')
   @Get('stats')
   async getStats(@CurrentUser() user: any, @Query('all') all?: string) {
     if (all && (user.role === 'admin' || user.role === 'superadmin')) {
@@ -97,7 +106,8 @@ export class PackingController {
     return this.svc.getStats(user.userId);
   }
 
-  @Roles('packing_assistant', 'admin', 'superadmin')
+  @Roles('packing_assistant', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_packing')
   @Get('check/:code')
   async checkOrderStatus(@Param('code') code: string) {
     return this.svc.checkOrderStatus(code);
@@ -108,13 +118,16 @@ export class PackingController {
    * query value is ignored and packerId is forced to the caller.
    * `packerId=me` is accepted as an alias for self (any role).
    */
-  @Roles('packing_assistant', 'admin', 'superadmin')
+  @Roles('packing_assistant', 'employee', 'admin', 'superadmin')
+  @Permissions('manage_packing')
   @Get('history')
   async getHistory(
     @Query('packerId') packerId: string | undefined,
     @CurrentUser() user: any,
   ) {
-    if (user.role === 'packing_assistant') {
+    // Packing-only users (legacy role or module-marked employee) read
+    // only their own history; admin/superadmin may query anyone.
+    if (user.role === 'packing_assistant' || user.role === 'employee') {
       return this.svc.getHistory(user.userId);
     }
     return this.svc.getHistory(

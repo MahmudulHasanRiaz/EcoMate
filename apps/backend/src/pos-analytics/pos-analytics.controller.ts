@@ -9,6 +9,7 @@ import {
 import { PosAnalyticsService } from './pos-analytics.service';
 import { PosAnalyticsQueryDto } from './dto/pos-analytics-query.dto';
 import { Roles } from '../common/decorators/roles.decorator';
+import { Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { assertNotImpersonated } from '../common/utils/impersonation';
 
@@ -35,7 +36,8 @@ export class PosAnalyticsController {
   }
 
   @Get('overview')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('view_pos_analytics')
   overview(
     @Headers('x-pos-session-id') sessionId: string | undefined,
     @CurrentUser() user: { userId: string },
@@ -48,7 +50,8 @@ export class PosAnalyticsController {
   }
 
   @Get('transactions')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('view_pos_analytics')
   transactions(
     @Headers('x-pos-session-id') sessionId: string | undefined,
     @CurrentUser() user: { userId: string },
@@ -61,7 +64,8 @@ export class PosAnalyticsController {
   }
 
   @Get('export.xlsx')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('view_pos_analytics')
   async export(
     @Headers('x-pos-session-id') sessionId: string | undefined,
     @CurrentUser() user: { userId: string },

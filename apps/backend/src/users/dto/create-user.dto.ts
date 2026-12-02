@@ -5,8 +5,10 @@ import {
   IsEnum,
   IsOptional,
   IsArray,
+  IsIn,
 } from 'class-validator';
 import { UserRole } from '@prisma/client';
+import { MODULE_ACCESS_VALUES } from '../../common/permissions/module-access';
 
 export class CreateUserDto {
   @IsString()
@@ -35,4 +37,13 @@ export class CreateUserDto {
   @IsEnum(UserRole)
   role: UserRole;
 
+  /**
+   * Module-access marks (Packing Assistant / POS Manager / Order
+   * Manager toggles). Only meaningful for employee role in tenants
+   * without HR/employee management — enforced in UsersService.
+   */
+  @IsOptional()
+  @IsArray()
+  @IsIn(MODULE_ACCESS_VALUES as unknown as string[], { each: true })
+  moduleAccess?: string[];
 }
