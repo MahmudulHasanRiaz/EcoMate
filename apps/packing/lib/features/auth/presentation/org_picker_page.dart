@@ -8,7 +8,7 @@ import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/error_view.dart';
 
 /// Lists the user's orgs (tenants). Tap one to set it active, resolve
-/// its tenant host, persist both, and go to `/packing`.
+/// its tenant host, persist both, and go to `/app`.
 ///
 /// The same page is reused for switching stores: when [isSwitching] is
 /// true the header reads "Switch store" and the back button is shown.
@@ -50,10 +50,11 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
       final host = await widget.tenantApi.resolveTenantHost(org.id);
       await widget.authRepository.setActiveOrganization(org, host: host.host);
       if (!mounted) return;
-      Navigator.of(context).pushReplacementNamed('/packing');
+      Navigator.of(context).pushReplacementNamed('/app');
     } on ApiException catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message)));
     } finally {
       if (mounted) setState(() => _activatingId = null);
     }
@@ -71,7 +72,9 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
           future: _orgsFuture,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Center(child: EcoMateLoader(size: EcoMateLoader.large));
+              return const Center(
+                child: EcoMateLoader(size: EcoMateLoader.large),
+              );
             }
             if (snapshot.hasError) {
               final error = snapshot.error;
@@ -84,7 +87,9 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
             }
             final orgs = snapshot.data ?? const <OrgItem>[];
             if (orgs.isEmpty) {
-              return const EmptyState(message: 'No store is assigned to this account yet.');
+              return const EmptyState(
+                message: 'No store is assigned to this account yet.',
+              );
             }
             return ListView.separated(
               padding: const EdgeInsets.all(16),

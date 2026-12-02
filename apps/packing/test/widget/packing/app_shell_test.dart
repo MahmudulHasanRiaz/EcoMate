@@ -79,10 +79,13 @@ void main() {
     expect(navLabel('My Hold'), findsOneWidget);
     expect(navLabel('Done'), findsOneWidget);
     expect(navLabel('More'), findsOneWidget);
-    // Home is the first tab: scan entry + upcoming modules.
+    // Home is the first tab: scan entry + only the packing module
+    // tile (single-module app registers no Orders/POS).
     expect(find.text('Scan sticker'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Orders'), 200);
-    expect(find.text('Orders'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Packing'), 200);
+    expect(find.text('Packing'), findsOneWidget);
+    expect(find.text('Orders'), findsNothing);
+    expect(find.text('POS'), findsNothing);
   });
 
   testWidgets('Queue tab shows the queue list', (tester) async {
@@ -119,5 +122,20 @@ void main() {
 
     expect(find.text('Help'), findsOneWidget);
     expect(find.textContaining('Build 7'), findsOneWidget);
+  });
+  testWidgets('empty module list shows no-access, no module content', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: AppShell(modules: [], appName: 'EcoMate POS'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('No access'), findsOneWidget);
+    expect(find.text('Switch store'), findsOneWidget);
+    expect(find.text('Scan sticker'), findsNothing);
+    expect(find.byType(BottomNavigationBar), findsNothing);
   });
 }

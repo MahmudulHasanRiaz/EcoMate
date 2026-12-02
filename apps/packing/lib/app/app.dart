@@ -6,6 +6,7 @@ import '../core/auth/auth_repository.dart';
 import '../core/theme/app_theme.dart';
 import '../core/utils/logger.dart';
 import '../shared/widgets/brand_mark.dart';
+import 'app_flavor.dart';
 import 'router.dart';
 
 /// [MaterialApp] wiring: token-driven light/dark themes + router.
@@ -30,9 +31,11 @@ class App extends StatefulWidget {
     super.key,
     required this.router,
     required this.authRepository,
+    this.flavor = AppFlavor.packing,
     this.restoreTimeout = const Duration(seconds: 10),
   });
 
+  final AppFlavor flavor;
   final AppRouter router;
   final AuthRepository authRepository;
 
@@ -56,9 +59,9 @@ class _AppState extends State<App> {
 
   Future<void> _restore() async {
     try {
-      await widget.authRepository
-          .restoreSession()
-          .timeout(widget.restoreTimeout);
+      await widget.authRepository.restoreSession().timeout(
+        widget.restoreTimeout,
+      );
     } on TimeoutException {
       Logger.error(
         'App',
@@ -78,7 +81,7 @@ class _AppState extends State<App> {
 
   String get _initialRoute {
     return switch (widget.authRepository.currentState) {
-      AuthState.authenticated => '/packing',
+      AuthState.authenticated => '/app',
       AuthState.needsOrg => '/orgs',
       AuthState.unauthenticated => '/login',
     };
@@ -87,7 +90,7 @@ class _AppState extends State<App> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'EcoMate',
+      title: widget.flavor.displayName,
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
       themeMode: ThemeMode.system,
@@ -99,7 +102,7 @@ class _AppState extends State<App> {
 
 /// Shows the loading spinner until the session is restored, then
 /// replaces itself with the real initial route (`/login`, `/orgs` or
-/// `/packing`). Lives inside the single [MaterialApp] so the Navigator
+/// `/app`). Lives inside the single [MaterialApp] so the Navigator
 /// is created exactly once.
 class _StartupGate extends StatefulWidget {
   const _StartupGate({required this.restored, required this.initialRoute});
@@ -138,6 +141,8 @@ class _StartupGateState extends State<_StartupGate> {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(body: Center(child: EcoMateLoader(size: EcoMateLoader.large)));
+    return const Scaffold(
+      body: Center(child: EcoMateLoader(size: EcoMateLoader.large)),
+    );
   }
 }

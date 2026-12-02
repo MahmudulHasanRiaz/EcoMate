@@ -7,7 +7,7 @@ import '../../../core/auth/auth_repository.dart';
 /// Shared tail of every successful sign-in (password or email OTP):
 /// load the session, list orgs, then route.
 ///
-/// - 1 org → set it active, resolve its tenant host, persist, `/packing`.
+/// - 1 org → set it active, resolve its tenant host, persist, `/app`.
 /// - >1 org → `/orgs`.
 /// - 0 orgs → throws [ApiException] (shown by the calling page).
 ///
@@ -19,7 +19,9 @@ Future<void> handlePostLogin(
 ) async {
   final user = await repository.fetchSession();
   if (user == null) {
-    throw const ApiException('Could not load your session. Please sign in again.');
+    throw const ApiException(
+      'Could not load your session. Please sign in again.',
+    );
   }
   final orgs = await repository.listOrganizations();
   if (orgs.isEmpty) {
@@ -30,7 +32,7 @@ Future<void> handlePostLogin(
     final host = await tenantApi.resolveTenantHost(org.id);
     await repository.setActiveOrganization(org, host: host.host);
     if (context.mounted) {
-      Navigator.of(context).pushReplacementNamed('/packing');
+      Navigator.of(context).pushReplacementNamed('/app');
     }
     return;
   }

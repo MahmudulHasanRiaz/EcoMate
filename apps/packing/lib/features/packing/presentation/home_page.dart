@@ -1,10 +1,9 @@
 /// Home hub (v2): today's stats, the big "Scan sticker" entry, the
 /// printer status, a queue summary, and the module tiles.
 ///
-/// The module tiles are built from the registry ([allModules]): packing
-/// is live, Orders and POS are upcoming slots — visible, clearly
-/// marked, not openable until their features land. Adding a module is
-/// one registry line; this page never hard-codes a module list.
+/// The module tiles are the modules this app flavour registers AND
+/// the user may enter (permission + package checked in the shell).
+/// A single-module app shows only its own tile.
 library;
 
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -32,6 +31,7 @@ class HomePage extends StatefulWidget {
     this.settingsStore,
     this.onGoToQueue,
     this.onSelectModule,
+    this.modules = const <AppModuleDescriptor>[],
     this.enableCamera = true,
   });
 
@@ -48,8 +48,11 @@ class HomePage extends StatefulWidget {
   /// Shell callback: switch to the Queue tab.
   final VoidCallback? onGoToQueue;
 
-  /// Shell callback: switch to a live module other than packing.
+  /// Shell callback: switch to another allowed module.
   final void Function(String moduleId)? onSelectModule;
+
+  /// Allowed modules for this flavour/user (shell-filtered).
+  final List<AppModuleDescriptor> modules;
 
   /// False in widget tests — scanner/order pages render manual input.
   final bool enableCamera;
@@ -123,7 +126,7 @@ class _HomePageState extends State<HomePage> {
             final service = widget.printerService;
             final printerName = service?.currentPrinter?.name;
             final connected = service?.isConnected ?? false;
-            final upcoming = upcomingModulesForRoles(const []);
+            final modules = widget.modules;
             return RefreshIndicator(
               onRefresh: () => _cubit.refresh(),
               child: ListView(
@@ -190,16 +193,16 @@ class _HomePageState extends State<HomePage> {
                   const SizedBox(height: PackingTokens.padding),
                   const _SectionTitle(title: 'Modules'),
                   const SizedBox(height: PackingTokens.gap),
-                  _ModuleTile(
-                    module: allModules.firstWhere((m) => m.id == 'packing'),
-                    live: true,
-                    onTap: widget.onGoToQueue,
-                  ),
-                  const SizedBox(height: PackingTokens.gap),
-                  ...upcoming.map(
+                  ...modules.map(
                     (module) => Padding(
                       padding: const EdgeInsets.only(bottom: PackingTokens.gap),
-                      child: _ModuleTile(module: module, live: false),
+                      child: _ModuleTile(
+                        module: module,
+                        live: true,
+                        onTap: module.id == 'packing'
+                            ? widget.onGoToQueue
+                            : () => widget.onSelectModule?.call(module.id),
+                      ),
                     ),
                   ),
                 ],
@@ -361,9 +364,7 @@ class _QueueSummaryRow extends StatelessWidget {
   }
 }
 
-/// One module tile: live modules open, upcoming modules are disabled
-/// with an "Upcoming" chip — visible now, openable when the feature
-/// lands.
+/// One allowed-module tile.
 class _ModuleTile extends StatelessWidget {
   const _ModuleTile({required this.module, required this.live, this.onTap});
 
@@ -373,21 +374,6 @@ class _ModuleTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final chip = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: (live ? PackingTokens.success : PackingTokens.warning)
-            .withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(PackingTokens.radius),
-      ),
-      child: Text(
-        live ? 'Live' : 'Upcoming',
-        style: TextStyle(
-          fontSize: 12,
-          color: live ? PackingTokens.success : PackingTokens.warning,
-        ),
-      ),
-    );
     return Card(
       color: PackingTokens.card(context),
       shape: RoundedRectangleBorder(
@@ -396,10 +382,7 @@ class _ModuleTile extends StatelessWidget {
       child: ListTile(
         leading: Icon(module.icon, color: PackingTokens.primary(context)),
         title: Text(module.title),
-        subtitle: live
-            ? const Text('Packing workspace')
-            : Text('${module.title} comes to this app later.'),
-        trailing: chip,
+        trailing: const Icon(Icons.chevron_right, size: 20),
         onTap: live ? onTap : null,
       ),
     );

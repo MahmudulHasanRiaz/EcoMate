@@ -37,7 +37,12 @@ class SessionUser {
 
 /// One tenant the user belongs to, from `/organization/list`.
 class OrgItem {
-  const OrgItem({required this.id, required this.name, required this.slug, this.role});
+  const OrgItem({
+    required this.id,
+    required this.name,
+    required this.slug,
+    this.role,
+  });
 
   factory OrgItem.fromJson(Map<String, dynamic> json) {
     return OrgItem(
@@ -81,8 +86,8 @@ class AuthRepository {
   SessionUser? get currentUser => _currentUser;
 
   /// Org roles seen on the last `/organization/list` (in-memory only).
-  /// The shell filters modules by these; the backend remains the
-  /// security boundary, so an empty list shows all modules.
+  /// Display/diagnostic only — module access is permission + package
+  /// based (see ModuleAccessApi), never role based.
   List<String> get currentRoles => List.unmodifiable(_roles);
   final List<String> _roles = [];
 
@@ -173,7 +178,11 @@ class AuthRepository {
   }
 
   /// Completes the OTP password-reset flow.
-  Future<void> resetPassword(String email, String otp, String newPassword) async {
+  Future<void> resetPassword(
+    String email,
+    String otp,
+    String newPassword,
+  ) async {
     await authApi.resetPassword(email, otp, newPassword);
   }
 

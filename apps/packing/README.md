@@ -1,17 +1,30 @@
-# ecomate_packing
+# EcoMate apps (Flutter)
 
-A new Flutter project.
+One codebase builds four apps for Android, iOS, Windows, macOS and Web:
 
-## Getting Started
+| App | Entry point | Flavour/scheme | Modules |
+| --- | --- | --- | --- |
+| EcoMate | `lib/main_ecomate.dart` | `ecomate` | Packing, Orders, POS |
+| EcoMate Packing | `lib/main_packing.dart` | `packing` | Packing |
+| EcoMate Order Management | `lib/main_orders.dart` | `orders` | Orders |
+| EcoMate POS | `lib/main_pos.dart` | `pos` | POS |
 
-This project is a starting point for a Flutter application.
+`lib/main.dart` defaults to EcoMate Packing (the existing installed
+app; Android `com.ecomate.ecomate_packing`, iOS/macOS
+`com.ecomate.ecomatePacking` — unchanged).
 
-A few resources to get you started if this is your first Flutter project:
+Examples:
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```sh
+flutter run --flavor packing -t lib/main_packing.dart
+flutter build apk --release --flavor pos -t lib/main_pos.dart
+flutter build ios --release --no-codesign --flavor orders -t lib/main_orders.dart
+flutter build macos --release --flavor ecomate -t lib/main_ecomate.dart
+ECOMATE_BINARY_NAME=EcoMate-POS ECOMATE_PRODUCT_NAME="EcoMate POS" \
+  flutter build windows --release -t lib/main_pos.dart
+flutter build web --release -t lib/main_ecomate.dart --base-href /ecomate/
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+After login + store selection, module access is checked against the
+backend (effective permissions + tenant package features).
+Unauthorised users see a no-access screen, never module content.

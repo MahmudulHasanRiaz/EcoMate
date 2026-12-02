@@ -2,9 +2,20 @@
 cmake_minimum_required(VERSION 3.14)
 project(ecomate_packing LANGUAGES CXX)
 
-# The name of the executable created for the application. Change this to change
-# the on-disk name of your application.
-set(BINARY_NAME "ecomate_packing")
+# The name of the executable created for the application. CI sets
+# ECOMATE_BINARY_NAME / ECOMATE_PRODUCT_NAME per app flavour
+# (EcoMate, EcoMate-Packing, EcoMate-Order-Management, EcoMate-POS);
+# the default is the existing packing app.
+if(DEFINED ENV{ECOMATE_BINARY_NAME})
+  set(BINARY_NAME "$ENV{ECOMATE_BINARY_NAME}")
+else()
+  set(BINARY_NAME "EcoMate-Packing")
+endif()
+if(DEFINED ENV{ECOMATE_PRODUCT_NAME})
+  set(ECOMATE_PRODUCT_NAME "$ENV{ECOMATE_PRODUCT_NAME}")
+else()
+  set(ECOMATE_PRODUCT_NAME "EcoMate Packing")
+endif()
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.

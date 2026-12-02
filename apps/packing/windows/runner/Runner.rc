@@ -66,6 +66,13 @@ IDI_APP_ICON            ICON                    "resources\\app_icon.ico"
 #define VERSION_AS_NUMBER 1,0,0,0
 #endif
 
+#ifndef ECOMATE_PRODUCT_NAME
+#define ECOMATE_PRODUCT_NAME "EcoMate Packing"
+#endif
+#ifndef ECOMATE_BINARY_NAME
+#define ECOMATE_BINARY_NAME "EcoMate-Packing"
+#endif
+
 #if defined(FLUTTER_VERSION)
 #define VERSION_AS_STRING FLUTTER_VERSION
 #else
@@ -90,12 +97,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.ecomate" "\0"
-            VALUE "FileDescription", "ecomate_packing" "\0"
+            VALUE "FileDescription", ECOMATE_PRODUCT_NAME "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "ecomate_packing" "\0"
+            VALUE "InternalName", ECOMATE_BINARY_NAME "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.ecomate. All rights reserved." "\0"
-            VALUE "OriginalFilename", "ecomate_packing.exe" "\0"
-            VALUE "ProductName", "ecomate_packing" "\0"
+            VALUE "OriginalFilename", ECOMATE_BINARY_NAME ".exe" "\0"
+            VALUE "ProductName", ECOMATE_PRODUCT_NAME "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

@@ -55,7 +55,87 @@ class ModulePlaceholderPage extends StatelessWidget {
   }
 }
 
-/// Role/module-aware shell: the bottom nav is built from the ACTIVE
+/// Shown when the signed-in user may enter no module in this app for
+/// the active store (missing permission and/or package feature), or
+/// when access could not be verified. No module content is rendered.
+class NoAccessPage extends StatelessWidget {
+  const NoAccessPage({
+    super.key,
+    required this.appName,
+    this.message,
+    this.onRetry,
+    this.authRepository,
+  });
+
+  final String appName;
+  final String? message;
+  final VoidCallback? onRetry;
+  final AuthRepository? authRepository;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: Text(appName)),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(DesignTokens.pagePadding),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.lock_outline,
+                size: 40,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(height: 12),
+              Text('No access', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 6),
+              Text(
+                message ??
+                    'Your account cannot use this app for this store. '
+                        'Ask the store owner for access, or switch store.',
+                style: theme.textTheme.bodySmall,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  if (onRetry != null)
+                    OutlinedButton(
+                      onPressed: onRetry,
+                      child: const Text('Retry'),
+                    ),
+                  OutlinedButton(
+                    onPressed: () => Navigator.of(context).pushNamed(
+                      '/orgs',
+                      arguments: const <String, dynamic>{'switching': true},
+                    ),
+                    child: const Text('Switch store'),
+                  ),
+                  if (authRepository != null)
+                    TextButton(
+                      onPressed: () async {
+                        await authRepository!.signOut();
+                        if (context.mounted) {
+                          Navigator.of(context).pushReplacementNamed('/login');
+                        }
+                      },
+                      child: const Text('Sign out'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Permission/module-aware shell: the bottom nav is built from the ACTIVE
 /// module's sections in the registry — never hard-coded here. Today the
 /// only live module is packing, so the nav is Home / Queue / My Hold /
 /// Done / More. When another module goes live, its descriptor's
@@ -69,6 +149,7 @@ class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
     required this.modules,
+    this.appName = 'EcoMate',
     this.initialIndex = 0,
     this.repository,
     this.printer,
@@ -78,8 +159,11 @@ class AppShell extends StatefulWidget {
     this.enableCamera = true,
   });
 
-  /// Already role-filtered LIVE modules (see [modulesForRoles]).
+  /// Already flavour + permission + package filtered modules
+  /// (see [allowedModules]). Empty renders [NoAccessPage].
   final List<AppModuleDescriptor> modules;
+
+  final String appName;
 
   final int initialIndex;
 
@@ -123,7 +207,9 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
-    _moduleIndex = widget.initialIndex.clamp(0, widget.modules.length - 1);
+    _moduleIndex = widget.modules.isEmpty
+        ? 0
+        : widget.initialIndex.clamp(0, widget.modules.length - 1);
   }
 
   AppModuleDescriptor get _module => widget.modules[_moduleIndex];
@@ -149,9 +235,9 @@ class _AppShellState extends State<AppShell> {
   Widget build(BuildContext context) {
     final modules = widget.modules;
     if (modules.isEmpty) {
-      return const ModulePlaceholderPage(
-        title: 'EcoMate',
-        message: 'No modules are available for your role.',
+      return NoAccessPage(
+        appName: widget.appName,
+        authRepository: _authRepository,
       );
     }
     final module = _module;
@@ -173,17 +259,45 @@ class _AppShellState extends State<AppShell> {
         ? 0
         : _sectionIndex.clamp(0, sections.length - 1);
     return Scaffold(
-      body: _ModuleBody(
-        module: module,
-        sectionId: sections.isEmpty ? null : sections[currentNavIndex].id,
-        repository: _repository,
-        printer: _printer,
-        printerService: _printerService,
-        settingsStore: _settingsStore,
-        authRepository: _authRepository,
-        enableCamera: widget.enableCamera,
-        onGoToQueue: () => _goToSection('queue'),
-        onSelectModule: _selectModule,
+      body: Column(
+        children: [
+          if (modules.length > 1)
+            SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                child: Row(
+                  children: [
+                    for (final item in modules)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          avatar: Icon(item.icon, size: 16),
+                          label: Text(item.title),
+                          selected: item.id == module.id,
+                          onSelected: (_) => _selectModule(item.id),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          Expanded(
+            child: _ModuleBody(
+              module: module,
+              sectionId: sections.isEmpty ? null : sections[currentNavIndex].id,
+              repository: _repository,
+              printer: _printer,
+              printerService: _printerService,
+              settingsStore: _settingsStore,
+              authRepository: _authRepository,
+              enableCamera: widget.enableCamera,
+              onGoToQueue: () => _goToSection('queue'),
+              onSelectModule: _selectModule,
+              modules: modules,
+            ),
+          ),
+        ],
       ),
       bottomNavigationBar: SafeArea(
         top: false,
@@ -213,6 +327,7 @@ class _ModuleBody extends StatelessWidget {
     required this.enableCamera,
     required this.onGoToQueue,
     required this.onSelectModule,
+    required this.modules,
   });
 
   final AppModuleDescriptor module;
@@ -227,6 +342,7 @@ class _ModuleBody extends StatelessWidget {
   final bool enableCamera;
   final VoidCallback onGoToQueue;
   final void Function(String moduleId) onSelectModule;
+  final List<AppModuleDescriptor> modules;
 
   @override
   Widget build(BuildContext context) {
@@ -264,6 +380,7 @@ class _ModuleBody extends StatelessWidget {
           settingsStore: settingsStore,
           onGoToQueue: onGoToQueue,
           onSelectModule: onSelectModule,
+          modules: modules,
           enableCamera: enableCamera,
         ),
       };
@@ -271,9 +388,6 @@ class _ModuleBody extends StatelessWidget {
     if (module.pageBuilder != null) {
       return Builder(builder: module.pageBuilder!);
     }
-    return ModulePlaceholderPage(
-      title: module.title,
-      message: 'The ${module.title} screen lands with its feature slice.',
-    );
+    return ModulePlaceholderPage(title: module.title, message: 'Coming soon.');
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/api/module_access_api.dart';
 import '../core/api/tenant_api.dart';
 import '../core/auth/auth_repository.dart';
 import '../core/auth/social_auth_service.dart';
@@ -9,23 +10,33 @@ import '../features/auth/presentation/login_page.dart';
 import '../features/auth/presentation/org_picker_page.dart';
 import '../features/auth/presentation/otp_page.dart';
 import '../shared/widgets/brand_mark.dart';
+import 'app_flavor.dart';
 import 'app_shell.dart';
 import 'module_registry.dart';
 
 /// Named routes + guards.
 ///
-/// Guards: `/packing/*` requires an authenticated session AND an
-/// active org — otherwise redirect to `/login`, or to `/orgs` when
-/// signed in but no org is active yet.
+/// Guards: `/app` requires an authenticated session AND an active org
+/// — otherwise redirect to `/login`, or to `/orgs` when signed in but
+/// no org is active yet. Module access (flavour + permission +
+/// package) is then loaded from the backend; unauthorised users get
+/// the no-access screen, never module content.
 class AppRouter {
   AppRouter({
     required this.authRepository,
     required this.tenantApi,
+    this.flavor = AppFlavor.packing,
+    this.moduleAccessApi,
     this.socialAuthService,
   });
 
+  final AppFlavor flavor;
   final AuthRepository authRepository;
   final TenantApi tenantApi;
+
+  /// Loads effective permissions + package features for the active
+  /// store. Null (tests without wiring) fails closed to no-access.
+  final ModuleAccessApi? moduleAccessApi;
 
   /// Social sign-in (optional: null keeps the login email-only).
   final SocialAuthService? socialAuthService;
@@ -69,9 +80,14 @@ class AppRouter {
           ),
           settings: settings,
         );
+      case '/app':
       case '/packing':
         return _guarded(
-          AppShell(modules: modulesForRoles(authRepository.currentRoles)),
+          _ModuleAccessGate(
+            flavor: flavor,
+            moduleAccessApi: moduleAccessApi,
+            authRepository: authRepository,
+          ),
           settings,
         );
       default:
@@ -174,8 +190,83 @@ class _RouteGuardState extends State<_RouteGuard> {
   @override
   Widget build(BuildContext context) {
     if (!_checked || !_allowed) {
-      return const Scaffold(body: Center(child: EcoMateLoader(size: EcoMateLoader.large)));
+      return const Scaffold(
+        body: Center(child: EcoMateLoader(size: EcoMateLoader.large)),
+      );
     }
     return widget.child;
+  }
+}
+
+/// Loads server-truth module access for the active store, then shows
+/// only the modules this flavour registers that the package includes
+/// and the user is permitted to use. Any failure fails closed to the
+/// no-access screen (with retry / switch store / sign out).
+class _ModuleAccessGate extends StatefulWidget {
+  const _ModuleAccessGate({
+    required this.flavor,
+    required this.moduleAccessApi,
+    required this.authRepository,
+  });
+
+  final AppFlavor flavor;
+  final ModuleAccessApi? moduleAccessApi;
+  final AuthRepository authRepository;
+
+  @override
+  State<_ModuleAccessGate> createState() => _ModuleAccessGateState();
+}
+
+class _ModuleAccessGateState extends State<_ModuleAccessGate> {
+  late Future<ModuleAccess> _accessFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _accessFuture = _load();
+  }
+
+  Future<ModuleAccess> _load() {
+    final api = widget.moduleAccessApi;
+    if (api == null) {
+      return Future<ModuleAccess>.value(
+        const ModuleAccess(permissions: <String>{}, features: <String>{}),
+      );
+    }
+    return api.loadAccess();
+  }
+
+  void _retry() {
+    setState(() => _accessFuture = _load());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<ModuleAccess>(
+      future: _accessFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: EcoMateLoader(size: EcoMateLoader.large)),
+          );
+        }
+        if (snapshot.hasError || !snapshot.hasData) {
+          return NoAccessPage(
+            appName: widget.flavor.displayName,
+            message: 'Could not verify your access. Please try again.',
+            onRetry: _retry,
+            authRepository: widget.authRepository,
+          );
+        }
+        return AppShell(
+          appName: widget.flavor.displayName,
+          modules: allowedModules(
+            flavor: widget.flavor,
+            access: snapshot.data!,
+          ),
+          authRepository: widget.authRepository,
+        );
+      },
+    );
   }
 }

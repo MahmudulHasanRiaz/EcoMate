@@ -29,6 +29,8 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
+target_compile_definitions(${BINARY_NAME} PRIVATE "ECOMATE_PRODUCT_NAME=\"${ECOMATE_PRODUCT_NAME}\"")
+target_compile_definitions(${BINARY_NAME} PRIVATE "ECOMATE_BINARY_NAME=\"${BINARY_NAME}\"")
 
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.

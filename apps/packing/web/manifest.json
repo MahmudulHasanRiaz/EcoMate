@@ -1,11 +1,11 @@
 {
-    "name": "EcoMate",
-    "short_name": "EcoMate",
+    "name": "EcoMate Packing",
+    "short_name": "EcoMate Packing",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#1446CB",
     "theme_color": "#1446CB",
-    "description": "EcoMate Packing — packing-assistant app for EcoMate tenants.",
+    "description": "EcoMate Packing",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

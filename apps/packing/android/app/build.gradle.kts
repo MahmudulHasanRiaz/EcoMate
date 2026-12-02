@@ -14,8 +14,34 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // One codebase, four apps. Build with e.g.
+    // `flutter build apk --flavor packing -t lib/main_packing.dart`.
+    // Packing keeps its existing installed applicationId.
+    flavorDimensions += "app"
+    productFlavors {
+        create("ecomate") {
+            dimension = "app"
+            applicationId = "com.ecomate.app"
+            resValue("string", "app_name", "EcoMate")
+        }
+        create("packing") {
+            dimension = "app"
+            applicationId = "com.ecomate.ecomate_packing"
+            resValue("string", "app_name", "EcoMate Packing")
+        }
+        create("orders") {
+            dimension = "app"
+            applicationId = "com.ecomate.ecomate_orders"
+            resValue("string", "app_name", "EcoMate Order Management")
+        }
+        create("pos") {
+            dimension = "app"
+            applicationId = "com.ecomate.ecomate_pos"
+            resValue("string", "app_name", "EcoMate POS")
+        }
+    }
+
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.ecomate.ecomate_packing"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
