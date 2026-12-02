@@ -1,5 +1,4 @@
 import { randomUUID } from 'crypto';
-import { createReadStream } from 'fs';
 import {
   copyFile,
   lstat,
@@ -15,7 +14,7 @@ import {
 } from 'fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { posix } from 'path';
-import { extract, list, Parser } from 'tar';
+import { extract, list } from 'tar';
 
 export const BACKUP_MANIFEST_FILENAME = 'backup-manifest.json';
 export const BACKUP_SQL_FILENAME = 'dump.sql';
@@ -270,16 +269,14 @@ export async function validateTarBackup(
   let hasLegacyContent = false;
   const seen = new Set<string>();
 
-  let parser: Parser;
-  parser = list({
-    gzip: true,
+  await list({
+    file: archivePath,
     strict: true,
     maxDecompressionRatio: options.maxDecompressionRatio,
     onReadEntry: (entry) => {
-      try {
         // PAX/GNU metadata records are interpreted by tar and are not extracted
         // as filesystem entries. The resulting real entry is validated below.
-        if (entry.meta) return;
+        if (entry.ignore) return;
 
         if (
           entry.invalid ||
@@ -365,30 +362,7 @@ export async function validateTarBackup(
           hasLegacyContent = true;
         }
         contentBytes += entrySize;
-      } catch (error) {
-        parser.abort(error instanceof Error ? error : new Error(String(error)));
-      }
     },
-  });
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    const source = createReadStream(archivePath);
-    let settled = false;
-    const settle = (error?: Error) => {
-      if (settled) return;
-      settled = true;
-      if (error) {
-        source.destroy();
-        rejectPromise(error);
-      } else {
-        resolvePromise();
-      }
-    };
-    source.on('error', (error) => settle(error));
-    parser.on('error', (error) =>
-      settle(error instanceof Error ? error : new Error(String(error))),
-    );
-    parser.on('end', () => settle());
-    source.pipe(parser);
   });
 
   if (!hasDump) {
@@ -417,7 +391,6 @@ export async function extractValidatedTarBackup(
   await extract({
     file: archivePath,
     cwd: destination,
-    gzip: true,
     strict: true,
     preservePaths: false,
     preserveOwner: false,
