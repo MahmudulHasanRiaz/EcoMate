@@ -306,7 +306,7 @@ async function fillRequiredProfileFields(
   const roleSelect = screen.getByRole('combobox')
   await user.click(roleSelect)
   await user.click(
-    screen.getByRole('option', { name: overrides?.roleOption ?? 'Super Admin' })
+    screen.getByRole('option', { name: overrides?.roleOption ?? 'Owner' })
   )
 }
 
