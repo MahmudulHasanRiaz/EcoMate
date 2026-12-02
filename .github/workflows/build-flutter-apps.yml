@@ -34,7 +34,7 @@ on:
         type: choice
         options: [all, android, ios, windows, macos, web]
   push:
-    branches: [feat/saas-multitenant]
+    branches: [staging]
     paths:
       - 'apps/packing/**'
       - '.github/workflows/build-flutter-apps.yml'
