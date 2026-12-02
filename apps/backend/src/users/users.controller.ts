@@ -81,6 +81,21 @@ export class UsersController {
     return this.usersService.update(id, dto);
   }
 
+  @Permissions('edit_users')
+  @Post(':id/deactivate')
+  async deactivate(@Param('id') id: string, @CurrentUser() user?: any) {
+    return this.usersService.deactivate(id, {
+      userId: user?.userId,
+      role: user?.role,
+    });
+  }
+
+  @Permissions('edit_users')
+  @Post(':id/reactivate')
+  async reactivate(@Param('id') id: string) {
+    return this.usersService.reactivate(id);
+  }
+
   @Permissions('delete_users')
   @Delete(':id')
   async remove(@Param('id') id: string) {
@@ -95,8 +110,11 @@ export class UsersController {
 
   @Permissions('edit_users')
   @Post('bulk-update')
-  async bulkUpdate(@Body() dto: BulkUpdateUsersDto) {
-    return this.usersService.bulkUpdateStatus(dto.ids, dto.status);
+  async bulkUpdate(@Body() dto: BulkUpdateUsersDto, @CurrentUser() user?: any) {
+    return this.usersService.bulkUpdateStatus(dto.ids, dto.status, {
+      userId: user?.userId,
+      role: user?.role,
+    });
   }
 
   @Permissions('create_users')

@@ -21,6 +21,9 @@ jest.mock('../better-auth/prisma', () => ({
       updateMany: jest.fn(),
       delete: jest.fn(),
     },
+    betterAuthSession: {
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
   },
 }));
 
@@ -83,6 +86,16 @@ describe('UsersService', () => {
               create: jest.fn(),
               upsert: jest.fn(),
               findFirst: jest.fn(),
+            },
+            posSession: { count: jest.fn().mockResolvedValue(0) },
+            packingLock: {
+              deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+            },
+            orderEditLock: {
+              deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+            },
+            order: {
+              updateMany: jest.fn().mockResolvedValue({ count: 0 }),
             },
           },
         },
@@ -481,9 +494,9 @@ describe('UsersService', () => {
     it('should delete multiple users', async () => {
       const ids = ['user-id-1', 'user-id-2', 'user-id-3'];
       (prisma.userProfile.findMany as jest.Mock).mockResolvedValue([
-        { id: 'user-id-1', betterAuthUserId: 'ba-1' },
-        { id: 'user-id-2', betterAuthUserId: 'ba-2' },
-        { id: 'user-id-3', betterAuthUserId: null },
+        { id: 'user-id-1', betterAuthUserId: 'ba-1', role: 'customer' },
+        { id: 'user-id-2', betterAuthUserId: 'ba-2', role: 'customer' },
+        { id: 'user-id-3', betterAuthUserId: null, role: 'customer' },
       ]);
       (prisma.userProfile.deleteMany as jest.Mock).mockResolvedValue({
         count: 3,
@@ -510,19 +523,173 @@ describe('UsersService', () => {
   });
 
   describe('bulkUpdateStatus', () => {
-    it('should update status for multiple users', async () => {
+    it('deactivates each user through the deactivate flow', async () => {
       const ids = ['user-id-1', 'user-id-2'];
-      (prisma.userProfile.updateMany as jest.Mock).mockResolvedValue({
-        count: 2,
+      (prisma.userProfile.findFirst as jest.Mock).mockImplementation(
+        async ({ where }: any) => ({
+          ...mockUserResponse,
+          id: where.id,
+          role: 'employee',
+          status: 'active',
+          betterAuthUserId: null,
+        }),
+      );
+      (prisma.userProfile.update as jest.Mock).mockImplementation(
+        async ({ where, data }: any) => ({
+          ...mockUserResponse,
+          id: where.id,
+          role: 'employee',
+          status: data.status,
+        }),
+      );
+
+      const result = await service.bulkUpdateStatus(ids, 'inactive', {
+        userId: 'admin-1',
+        role: 'admin',
       });
 
-      const result = await service.bulkUpdateStatus(ids, 'inactive');
-
-      expect(prisma.userProfile.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ids } },
+      expect(result.updated).toBe(2);
+      expect(result.failures).toEqual([]);
+      expect(prisma.userProfile.update).toHaveBeenCalledWith({
+        where: { id: 'user-id-1' },
         data: { status: 'inactive' },
       });
-      expect(result).toEqual({ message: '2 users updated successfully' });
+    });
+
+    it('reports per-user failures without stopping the rest', async () => {
+      (prisma.userProfile.findFirst as jest.Mock).mockImplementation(
+        async ({ where }: any) => ({
+          ...mockUserResponse,
+          id: where.id,
+          role: where.id === 'owner-1' ? 'superadmin' : 'employee',
+          status: 'active',
+          betterAuthUserId: null,
+        }),
+      );
+      (prisma.userProfile.update as jest.Mock).mockResolvedValue(
+        mockUserResponse,
+      );
+
+      const result = await service.bulkUpdateStatus(
+        ['owner-1', 'user-id-2'],
+        'inactive',
+        { userId: 'admin-1', role: 'admin' },
+      );
+
+      expect(result.updated).toBe(1);
+      expect(result.failures).toHaveLength(1);
+      expect(result.failures[0].id).toBe('owner-1');
+    });
+  });
+
+  describe('deactivate/reactivate', () => {
+    const staff = {
+      ...mockUserResponse,
+      id: 'staff-1',
+      role: 'employee',
+      status: 'active',
+      moduleAccess: ['packing'],
+      betterAuthUserId: 'ba-1',
+    };
+
+    it('deactivate: inactive + handover + legacy sessions revoked, role/marks kept', async () => {
+      (prisma.userProfile.findFirst as jest.Mock)
+        .mockResolvedValueOnce(staff)
+        .mockResolvedValueOnce({ ...staff, status: 'inactive' });
+      (prisma.packingLock.deleteMany as jest.Mock).mockResolvedValue({
+        count: 2,
+      });
+      (prisma.order.updateMany as jest.Mock).mockResolvedValue({ count: 3 });
+
+      const result = await service.deactivate('staff-1', {
+        userId: 'admin-1',
+        role: 'admin',
+      });
+
+      expect(result.status).toBe('inactive');
+      expect(result.role).toBe('employee');
+      expect(result.moduleAccess).toEqual(['packing']);
+      expect(result.handover).toEqual({
+        packingLocksReleased: 2,
+        editLocksReleased: 0,
+        ordersUnassigned: 3,
+      });
+      expect(prisma.order.updateMany).toHaveBeenCalledWith({
+        where: { assignedToId: 'staff-1', status: { isFinal: false } },
+        data: { assignedToId: null, assignedAt: null },
+      });
+      expect(baPrisma.betterAuthSession.deleteMany).toHaveBeenCalledWith({
+        where: { userId: 'ba-1' },
+      });
+      expect(prisma.userProfile.delete).not.toHaveBeenCalled();
+    });
+
+    it('deactivate: open POS session blocks', async () => {
+      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue(staff);
+      (prisma.posSession.count as jest.Mock).mockResolvedValue(1);
+
+      await expect(
+        service.deactivate('staff-1', { userId: 'admin-1', role: 'admin' }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.userProfile.update).not.toHaveBeenCalled();
+    });
+
+    it('deactivate: admin cannot deactivate owner; last owner protected', async () => {
+      const owner = { ...staff, id: 'owner-1', role: 'superadmin' };
+      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue(owner);
+
+      await expect(
+        service.deactivate('owner-1', { userId: 'admin-1', role: 'admin' }),
+      ).rejects.toThrow('Only an owner can deactivate another owner');
+
+      (prisma.userProfile.count as jest.Mock).mockResolvedValue(1);
+      await expect(
+        service.deactivate('owner-1', {
+          userId: 'owner-2',
+          role: 'superadmin',
+        }),
+      ).rejects.toThrow('The last active owner cannot be deactivated');
+    });
+
+    it('deactivate: self and customer rejected', async () => {
+      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue(staff);
+      await expect(
+        service.deactivate('staff-1', { userId: 'staff-1', role: 'admin' }),
+      ).rejects.toThrow('You cannot deactivate yourself');
+
+      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue({
+        ...staff,
+        role: 'customer',
+      });
+      await expect(
+        service.deactivate('staff-1', { userId: 'admin-1', role: 'admin' }),
+      ).rejects.toThrow('Customers are not staff');
+    });
+
+    it('reactivate: restores active with role/marks intact', async () => {
+      const inactive = { ...staff, status: 'inactive' };
+      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue(inactive);
+      (prisma.userProfile.update as jest.Mock).mockResolvedValue({
+        ...inactive,
+        status: 'active',
+      });
+
+      const result = await service.reactivate('staff-1');
+
+      expect(result.status).toBe('active');
+      expect(result.moduleAccess).toEqual(['packing']);
+      expect(prisma.userProfile.update).toHaveBeenCalledWith({
+        where: { id: 'staff-1' },
+        data: { status: 'active' },
+      });
+    });
+
+    it('remove: staff hard-delete blocked', async () => {
+      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue(staff);
+      await expect(service.remove('staff-1')).rejects.toThrow(
+        'Staff users cannot be deleted',
+      );
+      expect(prisma.userProfile.delete).not.toHaveBeenCalled();
     });
   });
 });

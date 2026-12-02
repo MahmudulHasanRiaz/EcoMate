@@ -1,6 +1,7 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { CmsPagesService } from '../cms-pages/cms-pages.service';
 import { EMPLOYEE_DEFAULT_PERMISSIONS } from '../common/permissions/effective-permissions';
+import { MODULE_PERMISSION_KEYS } from '../common/permissions/module-access';
 import { getAllPermissions } from '../common/permissions/registry';
 import { PrismaService } from '../prisma/prisma.service';
 import { tenantCompound } from '../tenancy/tenant-context';
@@ -91,6 +92,27 @@ export class TenantBootstrapService {
         description: 'Everyday staff access (built-in)',
         permissions: [...EMPLOYEE_DEFAULT_PERMISSIONS],
       },
+      // Ready-made module presets for HR tenants (multi-app plan §4).
+      // Seeded editable (not system) so the tenant can adjust them;
+      // permissions mirror the module-toggle grants exactly.
+      {
+        name: 'Packer',
+        description: 'Packing module access',
+        permissions: [...MODULE_PERMISSION_KEYS.packing],
+        isSystem: false,
+      },
+      {
+        name: 'Cashier',
+        description: 'POS module access',
+        permissions: [...MODULE_PERMISSION_KEYS.pos],
+        isSystem: false,
+      },
+      {
+        name: 'Order Manager',
+        description: 'Order management and courier booking access',
+        permissions: [...MODULE_PERMISSION_KEYS.orders],
+        isSystem: false,
+      },
     ];
 
     let created = 0;
@@ -101,7 +123,12 @@ export class TenantBootstrapService {
       });
       if (existing) continue;
       await this.prisma.accessPreset.create({
-        data: { ...preset, isSystem: true },
+        data: {
+          name: preset.name,
+          description: preset.description,
+          permissions: preset.permissions,
+          isSystem: 'isSystem' in preset ? preset.isSystem : true,
+        },
       });
       created++;
     }

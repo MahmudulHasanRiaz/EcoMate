@@ -4,6 +4,7 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { Optional } from '@nestjs/common';
@@ -14,7 +15,6 @@ import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { normalizePhone } from '../common/utils/phone-utils';
 import * as bcrypt from 'bcryptjs';
 import { randomUUID } from 'crypto';
-import { UserRole, UserStatus } from '@prisma/client';
 import { baPrisma } from '../better-auth/prisma';
 import { hashPassword } from 'better-auth/crypto';
 import {
@@ -24,6 +24,14 @@ import {
 import { isCentralAuthMode } from '../common/tenant-auth-mode';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { sanitizeModuleAccess } from '../common/permissions/module-access';
+
+function emptyHandover() {
+  return {
+    packingLocksReleased: 0,
+    editLocksReleased: 0,
+    ordersUnassigned: 0,
+  };
+}
 
 @Injectable()
 export class UsersService {
@@ -394,6 +402,18 @@ export class UsersService {
         throw new BadRequestException('Invalid phone number');
       data.phoneNumber = normalizedPhone;
     }
+    if (
+      dto.status !== undefined &&
+      dto.status !== existingUser.status &&
+      existingUser.role !== 'customer' &&
+      (dto.status === 'inactive' || dto.status === 'active')
+    ) {
+      // Staff access changes must go through deactivate/reactivate so
+      // owner protection, handover and membership revocation always run.
+      throw new BadRequestException(
+        'Use the deactivate/reactivate actions to change staff access',
+      );
+    }
     if (dto.status !== undefined) data.status = dto.status;
     if (dto.role !== undefined) data.role = dto.role;
     if (dto.moduleAccess !== undefined) {
@@ -493,10 +513,226 @@ export class UsersService {
     return updated;
   }
 
+  /**
+   * Deactivate a staff member for THIS store (multi-app plan §4, Boss
+   * decision 2026-12-02). The profile row, role and moduleAccess are
+   * kept untouched so past work history still shows the person and
+   * reactivate restores exactly the previous access.
+   *
+   * Access is revoked at every layer that is store-scoped: profile
+   * status `inactive` (both auth guards reject non-active profiles on
+   * every request), central org membership for this tenant removed,
+   * and legacy BA sessions deleted. The central login session itself
+   * is global across stores, so it is deliberately NOT killed — the
+   * person may still work in another store; this store's guard +
+   * membership gate block them here immediately.
+   *
+   * Handover: packing locks and order edit locks are released and
+   * non-final assigned orders are unassigned. An open POS session
+   * (cash drawer) BLOCKS deactivation — cash must be closed and
+   * counted by its cashier first, never silently orphaned.
+   */
+  async deactivate(
+    id: string,
+    actor?: { userId?: string; role?: string },
+  ) {
+    const user = await this.prisma.userProfile.findFirst({ where: { id } });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    if (user.role === 'customer') {
+      throw new BadRequestException(
+        'Customers are not staff and cannot be deactivated here',
+      );
+    }
+    if (actor?.userId && actor.userId === id) {
+      throw new BadRequestException('You cannot deactivate yourself');
+    }
+    if (user.role === 'superadmin') {
+      // Owner protection: only another owner may deactivate an owner,
+      // and the last active owner can never be deactivated.
+      if (actor?.role !== 'superadmin') {
+        throw new ForbiddenException(
+          'Only an owner can deactivate another owner',
+        );
+      }
+      const activeOwners = await this.prisma.userProfile.count({
+        where: { role: 'superadmin', status: 'active' },
+      });
+      if (user.status === 'active' && activeOwners <= 1) {
+        throw new BadRequestException(
+          'The last active owner cannot be deactivated',
+        );
+      }
+    }
+    if (user.status === 'inactive') {
+      return { ...this.publicUser(user), handover: emptyHandover() };
+    }
+
+    const openPosSessions = await this.prisma.posSession.count({
+      where: { cashierId: id, status: 'open' },
+    });
+    if (openPosSessions > 0) {
+      throw new ConflictException(
+        'This user has an open POS session. Close the POS session and count the cash before deactivating.',
+      );
+    }
+
+    const handover = await this.prisma.$transaction(async (tx) => {
+      const packingLocks = await tx.packingLock.deleteMany({
+        where: { packerId: id },
+      });
+      const editLocks = await tx.orderEditLock.deleteMany({
+        where: { userId: id },
+      });
+      const orders = await tx.order.updateMany({
+        where: { assignedToId: id, status: { isFinal: false } },
+        data: { assignedToId: null, assignedAt: null },
+      });
+      await tx.userProfile.update({
+        where: { id },
+        data: { status: 'inactive' },
+      });
+      return {
+        packingLocksReleased: packingLocks.count,
+        editLocksReleased: editLocks.count,
+        ordersUnassigned: orders.count,
+      };
+    });
+
+    await this.revokeStoreAccess(user);
+    const updated = await this.prisma.userProfile.findFirst({
+      where: { id },
+    });
+    return { ...this.publicUser(updated ?? user), handover };
+  }
+
+  /**
+   * Reactivate a deactivated staff member: previous role and
+   * moduleAccess were never touched, so access returns exactly as it
+   * was. Central membership is restored first — if that fails the
+   * profile stays inactive rather than active-but-locked-out.
+   * A fresh login is required (old sessions were revoked / the
+   * membership gate re-checks on every request).
+   */
+  async reactivate(id: string) {
+    const user = await this.prisma.userProfile.findFirst({ where: { id } });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    if (user.role === 'customer') {
+      throw new BadRequestException(
+        'Customers are not staff and cannot be reactivated here',
+      );
+    }
+    if (user.status === 'active') {
+      return this.publicUser(user);
+    }
+    if (user.status !== 'inactive') {
+      throw new BadRequestException(
+        `Only deactivated users can be reactivated (current status: ${user.status})`,
+      );
+    }
+
+    if (user.betterAuthUserId && isCentralAuthMode()) {
+      const orgRole = mapUserRoleToOrgRole(user.role);
+      if (orgRole) {
+        await this.requireCentralAuth().updateCentralUser(
+          user.betterAuthUserId,
+          {
+            organizationId:
+              this.requireCentralAuth().resolveTenantIdForOrg(),
+            orgRole,
+          },
+        );
+      }
+    }
+
+    const updated = await this.prisma.userProfile.update({
+      where: { id },
+      data: { status: 'active' },
+    });
+    return this.publicUser(updated);
+  }
+
+  /** Store-scoped session/membership revocation for deactivate(). */
+  private async revokeStoreAccess(user: {
+    id: string;
+    betterAuthUserId: string | null;
+  }) {
+    if (!user.betterAuthUserId) return;
+    if (isCentralAuthMode()) {
+      try {
+        await this.requireCentralAuth().updateCentralUser(
+          user.betterAuthUserId,
+          {
+            organizationId:
+              this.requireCentralAuth().resolveTenantIdForOrg(),
+            orgRole: null,
+          },
+        );
+      } catch (err) {
+        // The inactive status already blocks every request at the
+        // guard; membership removal is the second layer. Warn, do not
+        // roll back the deactivation.
+        console.warn(
+          `Failed to remove central membership for ${user.id}`,
+          err,
+        );
+      }
+    } else {
+      try {
+        await baPrisma.betterAuthSession.deleteMany({
+          where: { userId: user.betterAuthUserId },
+        });
+      } catch (err) {
+        console.warn(
+          `Failed to revoke BA sessions for ${user.id}`,
+          err,
+        );
+      }
+    }
+  }
+
+  private publicUser(user: any) {
+    const {
+      id,
+      firstName,
+      lastName,
+      username,
+      email,
+      phoneNumber,
+      status,
+      role,
+      moduleAccess,
+      createdAt,
+      updatedAt,
+    } = user;
+    return {
+      id,
+      firstName,
+      lastName,
+      username,
+      email,
+      phoneNumber,
+      status,
+      role,
+      moduleAccess,
+      createdAt,
+      updatedAt,
+    };
+  }
+
   async remove(id: string) {
     const user = await this.prisma.userProfile.findFirst({ where: { id } });
     if (!user) {
       throw new NotFoundException('User not found');
+    }
+    if (user.role !== 'customer') {
+      // Staff rows back work history/audit — never hard-delete them.
+      throw new BadRequestException(
+        'Staff users cannot be deleted. Deactivate them instead so their work history is preserved.',
+      );
     }
 
     if (user.betterAuthUserId) {
@@ -529,8 +765,13 @@ export class UsersService {
   async bulkDelete(ids: string[]) {
     const users = await this.prisma.userProfile.findMany({
       where: { id: { in: ids } },
-      select: { id: true, betterAuthUserId: true },
+      select: { id: true, betterAuthUserId: true, role: true },
     });
+    if (users.some((u) => u.role !== 'customer')) {
+      throw new BadRequestException(
+        'Staff users cannot be deleted. Deactivate them instead so their work history is preserved.',
+      );
+    }
 
     for (const user of users) {
       if (user.betterAuthUserId) {
@@ -566,12 +807,42 @@ export class UsersService {
     return { message: `${result.count} users deleted successfully` };
   }
 
-  async bulkUpdateStatus(ids: string[], status: string) {
-    const result = await this.prisma.userProfile.updateMany({
-      where: { id: { in: ids } },
-      data: { status: status as UserStatus },
-    });
-    return { message: `${result.count} users updated successfully` };
+  async bulkUpdateStatus(
+    ids: string[],
+    status: string,
+    actor?: { userId?: string; role?: string },
+  ) {
+    // Bulk activate/deactivate runs the same per-user flow as the
+    // single actions (owner protection, handover, membership
+    // revocation) instead of a raw status flip. Failures are reported
+    // per user; the rest still apply.
+    if (status !== 'active' && status !== 'inactive') {
+      throw new BadRequestException(
+        'Bulk status update only supports active/inactive',
+      );
+    }
+    let updated = 0;
+    const failures: { id: string; message: string }[] = [];
+    for (const id of ids) {
+      try {
+        if (status === 'inactive') {
+          await this.deactivate(id, actor);
+        } else {
+          await this.reactivate(id);
+        }
+        updated++;
+      } catch (err) {
+        failures.push({
+          id,
+          message: err instanceof Error ? err.message : 'Update failed',
+        });
+      }
+    }
+    return {
+      message: `${updated} users updated successfully`,
+      updated,
+      failures,
+    };
   }
 
   async getSettings(userId: string) {

@@ -64,6 +64,12 @@ export const usersApi = {
     password: string
     }>) => apiClient.put<UserResponse>(`/users/${id}`, data),
 
+  deactivate: (id: string) =>
+    apiClient.post<UserResponse>(`/users/${id}/deactivate`),
+
+  reactivate: (id: string) =>
+    apiClient.post<UserResponse>(`/users/${id}/reactivate`),
+
   delete: (id: string) =>
     apiClient.delete(`/users/${id}`),
 

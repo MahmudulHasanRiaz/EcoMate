@@ -70,5 +70,35 @@ export function useUserMutations() {
     },
   })
 
-  return { createUser, updateUser, deleteUser, bulkDeleteUsers, bulkUpdateUsers }
+  const deactivateUser = useMutation({
+    mutationFn: (id: string) => usersApi.deactivate(id),
+    onSuccess: () => {
+      toast.success('User deactivated')
+      queryClient.invalidateQueries({ queryKey: ['users'] })
+    },
+    onError: (error: any) => {
+      toast.error(error.response?.data?.message || 'Failed to deactivate user')
+    },
+  })
+
+  const reactivateUser = useMutation({
+    mutationFn: (id: string) => usersApi.reactivate(id),
+    onSuccess: () => {
+      toast.success('User reactivated')
+      queryClient.invalidateQueries({ queryKey: ['users'] })
+    },
+    onError: (error: any) => {
+      toast.error(error.response?.data?.message || 'Failed to reactivate user')
+    },
+  })
+
+  return {
+    createUser,
+    updateUser,
+    deleteUser,
+    bulkDeleteUsers,
+    bulkUpdateUsers,
+    deactivateUser,
+    reactivateUser,
+  }
 }

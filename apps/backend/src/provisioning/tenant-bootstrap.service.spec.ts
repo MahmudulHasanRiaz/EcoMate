@@ -117,7 +117,22 @@ describe('TenantBootstrapService', () => {
       select: { id: true },
     });
 
-    expect(prisma.accessPreset.create).toHaveBeenCalledTimes(2);
+    expect(prisma.accessPreset.create).toHaveBeenCalledTimes(5);
+    // Module presets are seeded editable (not system) for HR tenants.
+    expect(prisma.accessPreset.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        name: 'Packer',
+        isSystem: false,
+        permissions: ['manage_packing'],
+      }),
+    });
+    expect(prisma.accessPreset.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        name: 'Order Manager',
+        isSystem: false,
+        permissions: expect.arrayContaining(['book_courier_orders']),
+      }),
+    });
     expect(prisma.accessPreset.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         name: 'Manager',
@@ -164,7 +179,7 @@ describe('TenantBootstrapService', () => {
       tenantId: dto.tenantId,
       slug: 'acme',
       ownerUserId: 'owner-1',
-      presetsCreated: 2,
+      presetsCreated: 5,
       orderStatusesCreated: 16,
       warehousesCreated: 1,
       storeLocationsCreated: 1,
