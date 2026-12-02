@@ -891,6 +891,54 @@ export class PlatformMailService {
     );
   }
 
+  /**
+   * Renewal reminder (E2/E3): sent 30 days before a subscription
+   * period ends — the tenant's renewal notice. Points at the
+   * subscription page; the renewal invoice itself is created by the
+   * renewal job inside the lead window. Sent once per period
+   * (InvoiceReminder kind RENEWAL_REMINDER, reference
+   * `<subscriptionId>:<periodEnd date>`).
+   */
+  async sendRenewalReminder(input: {
+    to: string;
+    tenantName: string;
+    planName: string;
+    periodEndsAt: Date | string;
+  }): Promise<{ delivered: boolean }> {
+    const platformName = this.settings.getBranding().platformName;
+    const ends = formatDhakaDate(input.periodEndsAt);
+    const plan = escapeHtml(input.planName);
+    return this.deliver(
+      input.to,
+      `Your ${input.planName} subscription renews on ${ends} — ${platformName}`,
+      `Hi,\n\nYour ${input.planName} subscription for ${input.tenantName} ` +
+        `renews on ${ends}. Your renewal invoice will be raised before ` +
+        `then — please make sure your payment is up to date so your ` +
+        `workspace stays fully available.\n\n` +
+        `If you want to change your plan, you can do so from your admin ` +
+        `subscription page before the renewal date.`,
+      renderEmailLayout({
+        brand: this.brand(),
+        heading: 'Your subscription renews soon',
+        preheader: `Your ${input.planName} subscription renews on ${ends}.`,
+        bodyHtml:
+          para('Hi,') +
+          para(
+            `Your <strong>${plan}</strong> subscription for ` +
+              `<strong>${escapeHtml(input.tenantName)}</strong> renews on ` +
+              `<strong>${escapeHtml(ends)}</strong>. Your renewal invoice will be ` +
+              `raised before then — please make sure your payment is up to ` +
+              `date so your workspace stays fully available.`,
+          ) +
+          para(
+            'If you want to change your plan, you can do so from your admin ' +
+              'subscription page before the renewal date.',
+          ),
+      }),
+      `renewal reminder for ${input.tenantName} (${ends})`,
+    );
+  }
+
   async sendSuspension(input: {
     to: string;
     tenantName: string;

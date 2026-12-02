@@ -122,6 +122,33 @@ describe('PricingEngine.compute — base fee, included units, minimums', () => {
     expect(result.lines).toEqual([]);
   });
 
+  it('float meter (storage GB-months) bills the fractional reading — no floor', () => {
+    const result = compute(
+      meteredDoc({
+        metric: 'storage_gb_months',
+        included: 10,
+        ratePerUnit: 100,
+        minimumMonthly: null,
+      }),
+      { storage_gb_months: 10.75 },
+    );
+    expect(result.total).toBe(75);
+    expect(result.lines[0].description).toBe(
+      'Orders: 10.75 × ৳100 (10 included)',
+    );
+    expect(result.trace.billableUnits).toBe(0.75);
+    expect(result.trace.usage).toEqual({ storage_gb_months: 10.75 });
+  });
+
+  it('count meters still floor a fractional reading (orders cannot be fractional)', () => {
+    const result = compute(meteredDoc({ included: 0, minimumMonthly: null }), {
+      orders_per_month: 120.9,
+    });
+    expect(result.total).toBe(1200);
+    expect(result.trace.billableUnits).toBe(120);
+    expect(result.trace.usage).toEqual({ orders_per_month: 120 });
+  });
+
   it('minimum 0 = no floor', () => {
     const result = compute(meteredDoc({ minimumMonthly: 0 }), {
       orders_per_month: 30,
@@ -269,6 +296,89 @@ describe('PricingEngine.compute — fail-closed', () => {
     expect(() => compute(meteredDoc(), {})).toThrow(
       'No usage reading for meter "orders_per_month"',
     );
+  });
+});
+
+describe('PricingEngine.compute — priced-limit fees (R-5)', () => {
+  const pricedDoc = (): PricingDocument => ({
+    pricingVersion: 1,
+    baseFee: { amount: 1000, currency: 'BDT' },
+    billingCycle: 'MONTHLY',
+    pricedLimits: [{ limitKey: 'staff_users', included: 5, unitPrice: 120 }],
+  });
+
+  it('bills one excess seat: Extra staff seat: (6−5) × ৳120', () => {
+    const out = compute(pricedDoc(), {}, { heldLimits: { staff_users: 6 } });
+    expect(out.lines).toContainEqual({
+      description: 'Extra staff seat: (6−5) × ৳120',
+      quantity: 1,
+      unitPrice: 120,
+    });
+    expect(out.total).toBe(1120);
+    expect(out.trace.pricedLimitTotal).toBe(120);
+    expect(out.trace.pricedLimits).toEqual([
+      {
+        limitKey: 'staff_users',
+        included: 5,
+        held: 6,
+        excess: 1,
+        unitPrice: 120,
+        fee: 120,
+      },
+    ]);
+  });
+
+  it('bills nothing when held is within the included amount', () => {
+    const out = compute(pricedDoc(), {}, { heldLimits: { staff_users: 5 } });
+    expect(out.lines).toHaveLength(1); // base fee only
+    expect(out.total).toBe(1000);
+    expect(out.trace.pricedLimitTotal).toBe(0);
+    expect(out.trace.pricedLimits).toEqual([
+      {
+        limitKey: 'staff_users',
+        included: 5,
+        held: 5,
+        excess: 0,
+        unitPrice: 120,
+        fee: 0,
+      },
+    ]);
+  });
+
+  it('combines with metering: total is still the sum of the lines', () => {
+    const doc = meteredDoc({ included: 0, ratePerUnit: 10, minimumMonthly: 0 });
+    doc.pricedLimits = [{ limitKey: 'staff_users', included: 5, unitPrice: 120 }];
+    const out = compute(doc, { orders_per_month: 10 }, { heldLimits: { staff_users: 7 } });
+    // 10 orders × ৳10 = ৳100 + 2 seats × ৳120 = ৳240 → ৳340.
+    expect(out.total).toBe(340);
+    expect(out.lines.reduce((sum, line) => sum + line.unitPrice, 0)).toBe(out.total);
+    expect(out.trace.pricedLimitTotal).toBe(240);
+  });
+
+  it('rounds the fee per line (round2, same contract as metered lines)', () => {
+    const doc = pricedDoc();
+    doc.pricedLimits = [{ limitKey: 'staff_users', included: 0, unitPrice: 33.335 }];
+    const out = compute(doc, {}, { heldLimits: { staff_users: 3 } });
+    // 3 × 33.335 = 100.005 → round2 100.01 (single rounding, on the line).
+    expect(out.trace.pricedLimitTotal).toBe(100.01);
+    expect(out.total).toBe(1100.01);
+  });
+
+  it('throws fail-closed when the held reading is missing', () => {
+    expect(() => compute(pricedDoc(), {})).toThrow(
+      'No held reading for priced limit "staff_users"',
+    );
+    expect(() => compute(pricedDoc(), {}, { heldLimits: {} })).toThrow(
+      'No held reading for priced limit "staff_users"',
+    );
+  });
+
+  it('charges on MAX held, not current held — the input is max-held by definition', () => {
+    // Billing (2C) supplies max-held; the engine trusts the input the
+    // way it trusts a meter reading. 6 held all period = 1 excess seat.
+    const out = compute(pricedDoc(), {}, { heldLimits: { staff_users: 6 } });
+    expect(out.trace.pricedLimits?.[0].held).toBe(6);
+    expect(out.trace.pricedLimits?.[0].fee).toBe(120);
   });
 });
 

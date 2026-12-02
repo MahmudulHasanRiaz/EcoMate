@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
+  IsDateString,
   IsIn,
   IsInt,
   IsNumber,
@@ -14,6 +15,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { PricingDocumentDto } from '../../pricing/dto/pricing-document.dto';
+import type { PlanLimits } from '@ecomate/shared-types';
 
 export class CreatePlanDto {
   @IsString()
@@ -77,12 +79,21 @@ export class CreatePlanDto {
 
   @IsOptional()
   @IsObject()
-  limits?: Record<string, number>;
+  /** Plan-limit grants — see PlanLimits in @ecomate/shared-types/limits. */
+  limits?: PlanLimits;
 
   @IsOptional()
   @IsInt()
   @Min(0)
   graceDays?: number;
+
+  /**
+   * When version 1 takes effect. A new plan has no previous rates, so
+   * no E2 notice applies — the date is stored as declared.
+   */
+  @IsOptional()
+  @IsDateString()
+  effectiveFrom?: string;
 
   /**
    * Structured pricing document (§3). When supplied, price is derived

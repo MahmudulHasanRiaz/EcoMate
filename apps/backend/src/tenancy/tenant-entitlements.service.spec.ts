@@ -5,13 +5,17 @@ import { TenantEntitlementsService } from './tenant-entitlements.service';
 describe('TenantEntitlementsService', () => {
   const originalEnv = { ...process.env };
   const registry = new TenantRegistryService();
-  const service = new TenantEntitlementsService(registry);
+  const prisma = {
+    order: { count: jest.fn().mockResolvedValue(0) },
+  };
+  const service = new TenantEntitlementsService(registry, prisma as any);
   const context = { tenantId: 'tenant-1', slug: 'acme' };
 
   beforeEach(() => {
     process.env = { ...originalEnv };
     delete process.env.NODE_ENV;
     registry.replace([]);
+    prisma.order.count.mockReset().mockResolvedValue(0);
   });
 
   afterAll(() => {
@@ -226,5 +230,154 @@ describe('TenantEntitlementsService', () => {
         'suspended',
       );
     }
+  });
+
+  describe('getQuotaState (C2b)', () => {
+    const periodStart = '2026-12-01T00:00:00.000Z';
+    const periodEnd = '2026-12-31T00:00:00.000Z';
+
+    // Fresh service per test: the quota count is cached 30s per tenant.
+    const freshService = () =>
+      new TenantEntitlementsService(registry, prisma as any);
+
+    function seedQuota(overrides: Record<string, unknown> = {}) {
+      registry.replace([
+        {
+          id: context.tenantId,
+          slug: context.slug,
+          status: 'ACTIVE',
+          hosts: [],
+          features: [],
+          limits: {},
+          planName: 'Growth',
+          subscriptionStatus: 'ACTIVE',
+          quotaState: {
+            included: 100,
+            periodStart,
+            periodEnd,
+            posGraceOrders: 10,
+            postpaid: false,
+            ...overrides,
+          },
+        },
+      ]);
+    }
+
+    it('returns null with no registry record or no quota state', async () => {
+      const svc = freshService();
+      expect(await runWithTenant(context, () => svc.getQuotaState())).toBe(
+        null,
+      );
+      registry.replace([
+        {
+          id: context.tenantId,
+          slug: context.slug,
+          status: 'ACTIVE',
+          hosts: [],
+          features: [],
+        },
+      ]);
+      expect(await runWithTenant(context, () => svc.getQuotaState())).toBe(
+        null,
+      );
+    });
+
+    it('counts non-trashed orders in the billing period', async () => {
+      seedQuota();
+      prisma.order.count.mockResolvedValue(42);
+      const state = await runWithTenant(context, () =>
+        freshService().getQuotaState(),
+      );
+      expect(state).toEqual({
+        included: 100,
+        used: 42,
+        graceOrders: 10,
+        graceRemaining: 10,
+        exhausted: false,
+        postpaid: false,
+        periodStart,
+        periodEnd,
+      });
+      expect(prisma.order.count).toHaveBeenCalledWith({
+        where: {
+          trashedAt: null,
+          createdAt: {
+            gte: new Date(periodStart),
+            lt: new Date(periodEnd),
+          },
+        },
+      });
+    });
+
+    it('computes grace remaining once the quota is exceeded', async () => {
+      seedQuota();
+      prisma.order.count.mockResolvedValue(107);
+      const state = await runWithTenant(context, () =>
+        freshService().getQuotaState(),
+      );
+      expect(state?.exhausted).toBe(true);
+      expect(state?.graceRemaining).toBe(3);
+    });
+
+    it('never pauses a postpaid tenant and never counts orders for one', async () => {
+      seedQuota({ postpaid: true });
+      const state = await runWithTenant(context, () =>
+        freshService().getQuotaState(),
+      );
+      expect(state?.exhausted).toBe(false);
+      expect(state?.postpaid).toBe(true);
+      expect(prisma.order.count).not.toHaveBeenCalled();
+    });
+
+    it('never pauses when the plan has no metering', async () => {
+      seedQuota({ included: null });
+      const state = await runWithTenant(context, () =>
+        freshService().getQuotaState(),
+      );
+      expect(state?.exhausted).toBe(false);
+      expect(state?.included).toBe(null);
+      expect(prisma.order.count).not.toHaveBeenCalled();
+    });
+
+    it('caches the count briefly and clears on demand', async () => {
+      seedQuota();
+      prisma.order.count.mockResolvedValue(5);
+      const svc = freshService();
+      await runWithTenant(context, () => svc.getQuotaState());
+      await runWithTenant(context, () => svc.getQuotaState());
+      expect(prisma.order.count).toHaveBeenCalledTimes(1);
+      svc.clearQuotaCache();
+      await runWithTenant(context, () => svc.getQuotaState());
+      expect(prisma.order.count).toHaveBeenCalledTimes(2);
+    });
+
+    it('marks CANCELLED / DELETED tenants as terminally closed', async () => {
+      for (const status of ['CANCELLED', 'DELETED']) {
+        registry.replace([
+          {
+            id: context.tenantId,
+            slug: context.slug,
+            status,
+            hosts: [],
+            features: [],
+          },
+        ]);
+        expect(runWithTenant(context, () => service.isTerminallyClosed())).toBe(
+          true,
+        );
+      }
+      registry.replace([
+        {
+          id: context.tenantId,
+          slug: context.slug,
+          status: 'SUSPENDED',
+          hosts: [],
+          features: [],
+        },
+      ]);
+      expect(runWithTenant(context, () => service.isTerminallyClosed())).toBe(
+        false,
+      );
+    });
   });
 });

@@ -240,6 +240,7 @@ interface MockData {
   requests?: unknown[]
   snapshotOverrides?: Record<string, unknown>
   trialReview?: unknown
+  usageOverrides?: Record<string, unknown>
 }
 
 let mockData: MockData = {}
@@ -250,7 +251,7 @@ function mockApi() {
       case '/entitlements/me':
         return { data: snapshot(mockData.snapshotOverrides ?? {}) }
       case '/entitlements/usage':
-        return { data: usage() }
+        return { data: { ...usage(), ...(mockData.usageOverrides ?? {}) } }
       case '/billing/invoices':
         return { data: mockData.invoices ?? [invoice()] }
       case '/billing/methods':
@@ -314,6 +315,75 @@ describe('SubscriptionSettings', () => {
     expect(screen.getByText('Active')).toBeTruthy()
     expect(screen.getByText('85 / 100 · 85%')).toBeTruthy()
     expect(screen.getByText('All features')).toBeTruthy()
+  })
+
+  it('overview discloses the storefront/imported order split and the sync meter (D3/D4)', async () => {
+    mockData.usageOverrides = {
+      limits: [
+        ...usage().limits,
+        {
+          key: 'orders_per_month',
+          label: 'Orders per month',
+          limit: 100,
+          used: 12,
+          percent: 12,
+          warning: false,
+        },
+      ],
+      ordersBreakdown: { total: 12, storefront: 7, imported: 3, other: 2 },
+      meters: [
+        {
+          key: 'sync_operations',
+          label: 'Sync operations',
+          used: 9,
+          note: 'Defined and counted — not yet priced. No rate or allowance applies.',
+        },
+      ],
+    }
+    renderHub()
+
+    await waitFor(() => expect(screen.getByText('Growth')).toBeTruthy())
+    expect(screen.getByText('12 / 100 · 12%')).toBeTruthy()
+    // D3: the split is shown and imported orders are stated to count —
+    // never silently billed.
+    expect(
+      screen.getByText(/Orders this month: Storefront 7 · Imported 3 · POS & manual 2/),
+    ).toBeTruthy()
+    expect(
+      screen.getByText(
+        /Orders imported from your connected WooCommerce\/Shopify stores count toward your order allowance/,
+      ),
+    ).toBeTruthy()
+    // D4: defined and counted, explicitly not priced.
+    expect(
+      screen.getByText(
+        /Sync operations this month: 9\. Defined and counted — not yet priced/,
+      ),
+    ).toBeTruthy()
+  })
+
+  it('overview hides the split and the sync meter when the backend sends neither', async () => {
+    renderHub()
+
+    await waitFor(() => expect(screen.getByText('Growth')).toBeTruthy())
+    expect(screen.queryByText(/Orders this month:/)).toBeNull()
+    expect(screen.queryByText(/Sync operations this month:/)).toBeNull()
+  })
+
+  it('plans cards disclose that imported orders count toward the allowance (D3)', async () => {
+    mockData.plans = [
+      plan({ perOrderRate: 10, minimumMonthly: 500, includedOrders: 100 }),
+      scalePlan(),
+    ]
+    renderHub({ initialTab: 'plans' })
+
+    await waitFor(() => expect(screen.getByText('Scale')).toBeTruthy())
+    expect(screen.getByText(/100 orders included/)).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Orders from connected WooCommerce/Shopify stores count toward the order allowance.',
+      ),
+    ).toBeTruthy()
   })
 
   it('switches tabs and syncs the tab to the URL search param', async () => {

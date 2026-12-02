@@ -76,6 +76,8 @@ import { StoreOrderPushService } from './orders/store-order-push.service';
 import { StoreOrderScheduler } from './orders/store-order-scheduler';
 import { StoreOrdersController } from './orders/store-orders.controller';
 import { StoreWebhookService } from './webhooks/store-webhook.service';
+import { StoreOAuthService } from './oauth/store-oauth.service';
+import { StoreOAuthController } from './oauth/store-oauth.controller';
 import { StoreWebhooksController } from './webhooks/store-webhooks.controller';
 import { WebhookFailuresService } from './webhooks/webhook-failures.service';
 import { WebhookFailuresController } from './webhooks/webhook-failures.controller';
@@ -130,7 +132,7 @@ export const RECONCILE_QUEUE_DEFAULTS = {
   imports: [
     PrismaModule,
     // SaaS: CacheModule (Redis locks + circuit breaker), EntitlementsModule
-    // (TenantLimitsService for the external_stores cap), ExternalStoresModule
+    // (TenantLimitsService for the per-provider store caps), ExternalStoresModule
     // (platform binding client + tenant resolver).
     CacheModule,
     EntitlementsModule,
@@ -161,6 +163,7 @@ export const RECONCILE_QUEUE_DEFAULTS = {
     WebhookFailuresController,
     StoreWebhookHealthController,
     StoreInstallController,
+    StoreOAuthController,
     StoreBridgeController,
   ],
   providers: [
@@ -193,6 +196,7 @@ export const RECONCILE_QUEUE_DEFAULTS = {
     StoreOrderPushService,
     StoreOrderScheduler,
     StoreWebhookService,
+    StoreOAuthService,
     WebhookFailuresService,
     StoreWebhookHealthService,
     WebhookHealService,

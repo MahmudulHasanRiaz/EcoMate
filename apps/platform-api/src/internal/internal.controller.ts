@@ -15,6 +15,7 @@ import {
   StreamableFile,
   UseGuards,
 } from '@nestjs/common';
+import { BillingModeService } from '../billing/billing-mode.service';
 import { BillingService } from '../billing/billing.service';
 import { SubmitProofDto } from '../billing/dto/submit-proof.dto';
 import { InvoiceService } from '../billing/invoice.service';
@@ -77,6 +78,7 @@ export class InternalController {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly billing: BillingService,
+    private readonly billingMode: BillingModeService,
     private readonly invoices: InvoiceService,
     private readonly emailBalance: EmailBalanceService,
     private readonly smsBalance: SmsBalanceService,
@@ -110,6 +112,7 @@ export class InternalController {
           select: {
             status: true,
             trialEndsAt: true,
+            currentPeriodStart: true,
             currentPeriodEnd: true,
             addOns: {
               where: {
@@ -159,7 +162,8 @@ export class InternalController {
       // so a console domain change reaches backend resolution without a
       // backend restart. The backend falls back to env when absent.
       domains: this.domainConfig.getConfig() satisfies DomainConfig,
-      tenants: tenants.map((tenant) => {
+      tenants: await Promise.all(
+        tenants.map(async (tenant) => {
         const planPricing = parsePricingDocument(
           tenant.planVersion?.pricing,
         );
@@ -257,6 +261,28 @@ export class InternalController {
           rateTierPurchases,
         });
 
+        // C2b quota state (2C): the backend enforces the prepaid pause
+        // from this — the platform owns the numbers (included, period,
+        // grace, postpaid); the backend only counts live orders against
+        // them. `included: null` = no metering, no quota. `postpaid:
+        // true` = a postpaid exception for orders — use first, invoice
+        // later, never quota-paused.
+        const metering = planPricing.metering ?? null;
+        const quotaState = {
+          included: metering ? metering.included : null,
+          periodStart:
+            tenant.subscription?.currentPeriodStart?.toISOString() ?? null,
+          periodEnd:
+            tenant.subscription?.currentPeriodEnd?.toISOString() ?? null,
+          posGraceOrders:
+            planPricing.blocking?.posGraceOrders ??
+            this.settings.getBillingSettings().posGraceOrders,
+          postpaid: await this.billingMode.isPostpaid(
+            tenant.id,
+            'orders_per_month',
+          ),
+        };
+
         return {
           id: tenant.id,
           slug: tenant.slug,
@@ -286,6 +312,7 @@ export class InternalController {
               }
             : null,
           blockedAreas,
+          quotaState,
           effectivePricing: {
             baseFee: effectivePricing.baseFee?.amount ?? null,
             ratePerUnit: effectivePricing.metering?.ratePerUnit ?? null,
@@ -293,7 +320,8 @@ export class InternalController {
             currency: effectivePricing.baseFee?.currency ?? 'BDT',
           },
         };
-      }),
+        }),
+      ),
     };
   }
 

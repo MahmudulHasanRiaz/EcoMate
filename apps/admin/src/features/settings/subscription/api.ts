@@ -11,6 +11,20 @@ export interface EntitlementSnapshot {
   validUntil: string | null
   /** End of the grace window; null when the tenant is not in grace. */
   graceEndsAt?: string | null
+  /** C2b prepaid quota state (absent on older backends). */
+  quotaState?: QuotaState | null
+}
+
+/** C2b prepaid quota state, from GET /entitlements/me. */
+export interface QuotaState {
+  included: number | null
+  used: number
+  graceOrders: number
+  graceRemaining: number
+  exhausted: boolean
+  postpaid: boolean
+  periodStart: string | null
+  periodEnd: string | null
 }
 
 export interface LimitUsageRow {
@@ -22,10 +36,28 @@ export interface LimitUsageRow {
   warning: boolean
 }
 
+export interface OrdersBreakdown {
+  total: number
+  storefront: number
+  imported: number
+  other: number
+}
+
+export interface MeterUsageRow {
+  key: string
+  label: string
+  used: number
+  note: string
+}
+
 export interface UsageResponse {
   planName: string | null
   accessState: AccessState
   limits: LimitUsageRow[]
+  /** D3: the U1 order count split by origin (absent on older backends). */
+  ordersBreakdown?: OrdersBreakdown | null
+  /** D4: defined-but-not-yet-priced meters (absent on older backends). */
+  meters?: MeterUsageRow[]
 }
 
 export interface BillingInvoiceLine {

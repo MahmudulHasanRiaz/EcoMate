@@ -5,7 +5,7 @@
 ## Scope
 
 - **Initial conversion:** the current `main` codebase only. It becomes the multi-tenant SaaS product.
-- **Central commerce / multi-store:** deferred. The upstream `feat/central-commerce` branch is still in development; it will be ported later as additive migrations with `tenant_id` + RLS from its first migration.
+- **Central commerce / multi-store:** BUILT on this branch (Phase 9 port, 2026-11-22 — see `docs/central-commerce/PORT-RECORD.md`): schema + migrations, `apps/backend/src/stores/` (WooCommerce / Shopify / custom-bridge providers, product / stock / order sync, HMAC webhooks, Sync Center, import), per-provider feature keys + store limits, one-click OAuth connect, and the `sync_operations` meter. Pricing catalogue work continues on `feat/pricing-engine-impl`. Staging live proof against real Woo + Shopify stores (D14) is still OPEN — nothing here is called "done" for SaaS until that proof lands and Boss signs off.
 - **No existing client data:** the SaaS starts with a fresh baseline; there is no backfill.
 - **Entitlements:** plans and features come from the platform control plane. The legacy license server has been removed.
 

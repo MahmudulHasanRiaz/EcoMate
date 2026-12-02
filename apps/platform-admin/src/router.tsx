@@ -20,8 +20,13 @@ import { LeadsPage } from './pages/leads';
 import { LoginPage } from './pages/login';
 import { MediaPage } from './pages/media';
 import { MetricsPage } from './pages/metrics';
+import { MarginDashboardPage } from './pages/margin-dashboard';
 import { OverviewPage } from './pages/overview';
 import { PlansPage } from './pages/plans';
+import { PublishApprovalsPage } from './pages/publish-approvals';
+import { RateCardsPage } from './pages/rate-cards';
+import { TenantCostPage } from './pages/tenant-cost';
+import { WhatIfPage } from './pages/what-if';
 import { FeaturesPage } from './pages/features';
 import { SettingsPage } from './pages/settings';
 import { DEFAULT_SETTINGS_SECTION } from './pages/settings/sections';
@@ -218,6 +223,58 @@ const metricsRoute = createRoute({
   ),
 });
 
+// Pricing console (2B): rate cards, margin dashboard, per-tenant cost,
+// what-if simulation, publish approvals.
+const rateCardsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/pricing/rate-cards',
+  component: () => (
+    <AppShell>
+      <RateCardsPage />
+    </AppShell>
+  ),
+});
+
+const marginDashboardRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/pricing/margin',
+  component: () => (
+    <AppShell>
+      <MarginDashboardPage />
+    </AppShell>
+  ),
+});
+
+const tenantCostRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/pricing/margin/tenants/$tenantId',
+  component: () => (
+    <AppShell>
+      <TenantCostPage />
+    </AppShell>
+  ),
+});
+
+const whatIfRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/pricing/what-if',
+  component: () => (
+    <AppShell>
+      <WhatIfPage />
+    </AppShell>
+  ),
+});
+
+const publishApprovalsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/pricing/approvals',
+  component: () => (
+    <AppShell>
+      <PublishApprovalsPage />
+    </AppShell>
+  ),
+});
+
 // /settings redirects to the first registry section; /settings/$sectionId
 // renders the section (SettingsPage renders its own AppShell so it can
 // pass the settings nav column as secondaryNav).
@@ -290,6 +347,11 @@ const routeTree = rootRoute.addChildren([
   plansRoute,
   featuresRoute,
   addOnsRoute,
+  rateCardsRoute,
+  marginDashboardRoute,
+  tenantCostRoute,
+  whatIfRoute,
+  publishApprovalsRoute,
   landingRoute,
   mediaRoute,
   caseStudiesRoute,

@@ -11,12 +11,12 @@ import { FeaturePicker } from '../components/feature-picker';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
 import {
-  BLOCKING_AREAS,
   BLOCKING_AREA_LABELS,
   effectSummary,
   formatMoney2dp,
   OVERRIDE_LABELS,
   parsePricingDocument,
+  SELECTABLE_BLOCKING_AREAS,
   traceSourceLabel,
 } from '../lib/pricing';
 import type {
@@ -169,9 +169,11 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
               'grace_then_block',
           );
           setBlockingAreas(
-            blockingResult.override?.blockedAreas ??
+            (
+              blockingResult.override?.blockedAreas ??
               blockingResult.planBlocking?.blockedAreas ??
-              [],
+              []
+            ).filter((area) => SELECTABLE_BLOCKING_AREAS.includes(area)),
           );
           setBlockingNote(blockingResult.override?.note ?? '');
           setError(null);
@@ -844,7 +846,7 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
             </label>
           </div>
           <div className="domain-flags">
-            {BLOCKING_AREAS.map((area) => (
+            {SELECTABLE_BLOCKING_AREAS.map((area) => (
               <label key={area}>
                 <input
                   type="checkbox"

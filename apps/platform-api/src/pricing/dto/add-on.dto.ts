@@ -14,6 +14,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { PricingMeteringDto } from './pricing-document.dto';
+import type { PlanLimits } from '@ecomate/shared-types';
 
 export class CreateAddOnDto {
   @IsString()
@@ -50,7 +51,8 @@ export class CreateAddOnDto {
 
   @IsOptional()
   @IsObject()
-  limits?: Record<string, number>;
+  /** Plan-limit grants — see PlanLimits in @ecomate/shared-types/limits. */
+  limits?: PlanLimits;
 
   @IsOptional()
   @IsBoolean()
@@ -97,7 +99,8 @@ export class UpdateAddOnDto {
 
   @IsOptional()
   @IsObject()
-  limits?: Record<string, number>;
+  /** Plan-limit grants — see PlanLimits in @ecomate/shared-types/limits. */
+  limits?: PlanLimits;
 
   @IsOptional()
   @IsBoolean()

@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BLOCKING_AREAS,
   effectSummary,
   meteredBill,
   meteringExampleLine,
   parsePricingDocument,
   pricingSummary,
+  SELECTABLE_BLOCKING_AREAS,
   traceSourceLabel,
 } from './pricing';
 import type { PricingDocument } from '../types';
@@ -119,5 +121,22 @@ describe('parsePricingDocument', () => {
     });
     expect(doc?.baseFee?.amount).toBe(100);
     expect(doc?.metering?.ratePerUnit).toBe(10);
+  });
+});
+
+describe('R-4 selectable blocking areas', () => {
+  it('never offers orders or storefront_checkout as blocked areas', () => {
+    expect(SELECTABLE_BLOCKING_AREAS).not.toContain('orders');
+    expect(SELECTABLE_BLOCKING_AREAS).not.toContain('storefront_checkout');
+    expect(SELECTABLE_BLOCKING_AREAS).toEqual([
+      'pos',
+      'products',
+      'admin_writes',
+    ]);
+  });
+
+  it('keeps the full set for display of stored values', () => {
+    expect(BLOCKING_AREAS).toContain('orders');
+    expect(BLOCKING_AREAS).toContain('storefront_checkout');
   });
 });

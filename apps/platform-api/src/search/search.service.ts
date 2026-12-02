@@ -133,6 +133,11 @@ const JOB_LABELS: Record<JobName, string> = {
   'email-balance-reconcile': 'Email balance reconcile',
   'sms-balance-expiry': 'SMS balance expiry',
   'sms-balance-reconcile': 'SMS balance reconcile',
+  'held-limit-snapshots': 'Held-limit snapshots',
+  'ceiling-check': 'Financial ceiling check',
+  'margin-summary': 'Daily margin summary',
+  'margin-alerts': 'Margin alerts',
+  'quote-expiry': 'Quote expiry',
 };
 
 function day(value: Date | string): string {

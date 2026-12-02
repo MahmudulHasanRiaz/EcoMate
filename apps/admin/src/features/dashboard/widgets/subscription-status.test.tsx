@@ -84,7 +84,7 @@ describe('SubscriptionStatus', () => {
     expect(screen.getByText('Active')).toBeTruthy()
     const renew = screen.getByRole('link', { name: 'Renew' })
     expect(renew.getAttribute('href')).toBe(
-      '/mon/settings/subscription?tab=renew',
+      '/mon/subscription?tab=renew',
     )
   })
 

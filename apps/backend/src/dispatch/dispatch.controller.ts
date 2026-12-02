@@ -16,6 +16,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { DispatchCancelService } from '../dispatch-cancel/dispatch-cancel.service';
+import { RevenueWrite } from '../tenancy/revenue-write.decorator';
 
 @Controller('dispatch')
 export class DispatchController {
@@ -52,6 +53,7 @@ export class DispatchController {
   }
 
   @Roles('superadmin', 'admin', 'employee')
+  @RevenueWrite()
   @Post(':id/assign')
   assignToOrder(
     @Param('id') id: string,
@@ -74,6 +76,7 @@ export class DispatchController {
   }
 
   @Roles('superadmin', 'admin', 'employee')
+  @RevenueWrite()
   @Post('sync-status')
   syncStatusFromCourier(
     @Body() dto: SyncDispatchStatusDto,
@@ -86,12 +89,14 @@ export class DispatchController {
   }
 
   @Roles('superadmin', 'admin', 'employee')
+  @RevenueWrite()
   @Post()
   create(@Body() dto: CreateDispatchDto) {
     return this.dispatchService.create(dto);
   }
 
   @Roles('superadmin', 'admin', 'employee')
+  @RevenueWrite()
   @Patch(':id/status')
   updateStatus(
     @Param('id') id: string,

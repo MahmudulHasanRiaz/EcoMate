@@ -754,13 +754,16 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No custom domain; the storefront only answers on its EcoMate subdomain.',
   },
 
-  // ── P: External Stores (5) ──
-  // Central commerce (Phase 9, multi-tenant first). All five are
-  // add-ons, sold together as the single `external-stores` add-on
-  // (ruling D2, Option A) — but each key stays individually addressable
-  // in the catalogue (pricing-v2 three-catalogue direction), so
-  // per-provider / per-feature splits stay expressible later through
-  // console add-on configuration alone, with no code change.
+  // ── P: External Stores (8) ──
+  // Central commerce (Phase 9, multi-tenant first). The store keys are
+  // PER PROVIDER (Boss D1/D10, 2026-11-30): WooCommerce, Shopify and
+  // custom-bridge stores are separate features, each independently
+  // grantable with its own store limit. Each provider has its own
+  // add-on row below, bundling its store key + the four shared sync
+  // keys (D9: no plan/add-on may grant a sync key without that
+  // provider's store feature). The four sync keys stay shared and
+  // provider-agnostic — per-provider gating of them happens at runtime
+  // (connect + sync queues), not by splitting the keys.
   admin_stores: {
     kind: ADD_ON,
     category: 'P: External Stores',
@@ -768,6 +771,30 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'External stores: connect WooCommerce, Shopify, or custom-bridge stores to EcoMate and manage them from Sales Channels — connection, health, and per-store settings.',
     withoutAccess:
       'No Sales Channels section; no external store can be connected, so products, orders, and stock live only in EcoMate.',
+  },
+  admin_woocommerce_stores: {
+    kind: ADD_ON,
+    category: 'P: External Stores',
+    scope:
+      'WooCommerce stores: connect WooCommerce stores to EcoMate and manage them from Sales Channels — connection, health, and per-store settings.',
+    withoutAccess:
+      'No WooCommerce store can be connected; products, orders, and stock from WooCommerce live outside EcoMate.',
+  },
+  admin_shopify_stores: {
+    kind: ADD_ON,
+    category: 'P: External Stores',
+    scope:
+      'Shopify stores: connect Shopify stores to EcoMate and manage them from Sales Channels — connection, health, and per-store settings.',
+    withoutAccess:
+      'No Shopify store can be connected; products, orders, and stock from Shopify live outside EcoMate.',
+  },
+  admin_custom_stores: {
+    kind: ADD_ON,
+    category: 'P: External Stores',
+    scope:
+      'Custom stores: connect custom-bridge stores to EcoMate and manage them from Sales Channels — connection, health, and per-store settings.',
+    withoutAccess:
+      'No custom-bridge store can be connected; products, orders, and stock from custom stores live outside EcoMate.',
   },
   store_product_sync: {
     kind: ADD_ON,
@@ -811,11 +838,15 @@ export const ADD_ON_BATCH: string[] = Object.entries(FEATURE_CONTENT)
 /**
  * Placeholder add-on rows seeded for the add-on batch — one add-on per
  * feature (Boss: prices are Muse's choice for now, all configurable
- * from the console), EXCEPT `external-stores`, which bundles the five
- * External Stores keys into one add-on (Phase 9 ruling D2, Option A).
- * Slugs follow the convert-flow derivation (featureKey with '_' → '-'),
- * so a later conversion of an already-seeded feature finds its add-on
- * instead of duplicating it — the bundled row is the one exception.
+ * from the console), EXCEPT the External Stores keys, which are sold
+ * per provider (Boss D1, 2026-11-30): one row per provider, each
+ * bundling its provider store key + the four shared sync keys
+ * (D9 — a sync key is never granted without its provider's store
+ * feature) + that provider's store limit. Slugs follow the
+ * convert-flow derivation (featureKey with '_' → '-') for
+ * single-feature rows; the per-provider rows are the documented
+ * multi-feature exception (like the old bundled `external-stores`
+ * row they replace).
  * All MONTHLY / BDT; public unless isPublic is false.
  *
  * isPublic: false marks the four infra add-ons whose features have NO
@@ -824,10 +855,10 @@ export const ADD_ON_BATCH: string[] = Object.entries(FEATURE_CONTENT)
  * hasFeature checks for them). They stay private / console-only until
  * enforcement is wired — selling an add-on nothing enforces would
  * charge tenants for nothing. Flip to public when the gates land.
- * `external-stores` is likewise private until the Phase 9 isolation
- * gate passes (port plan §3.12.2). Trial attach ignores isPublic, so
- * trial tenants still get them — except external-stores, which trial
- * never attaches (ruling D3).
+ * The three per-provider store rows are likewise private until the
+ * Phase 9 two-tenant isolation gate passes (D12, port plan §3.12.2).
+ * Trial attach ignores isPublic, so trial tenants still get them —
+ * except the store rows, which trial never attaches (D11).
  */
 export interface AddOnSeedRow {
   slug: string;
@@ -836,7 +867,7 @@ export interface AddOnSeedRow {
   /** Placeholder monthly price in BDT. */
   price: number;
   features: string[];
-  /** Plan-limit grants, merged max-wins with the plan (e.g. { external_stores: 3 }). */
+  /** Plan-limit grants, merged max-wins with the plan (e.g. { woocommerce_stores: 3 }). */
   limits?: Record<string, number>;
   sortOrder: number;
   /** Default true. False = private, console-only (see the note above). */
@@ -1025,25 +1056,66 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     features: ['mobile_distribution_pos'],
     sortOrder: 82,
   },
+  // Per-provider store rows (Boss D1/D2/D16): each provider is its own
+  // add-on, independently grantable with its own store limit. Prices
+  // are PLACEHOLDERS (Muse's choice for now — price HOLD, G5: no real
+  // price until the first measured card + the D12 isolation gate).
+  // Private until the Phase 9 two-tenant isolation gate passes (D12,
+  // port plan §3.12.2) — the keys must not be sold before then.
+  // Trial never attaches these add-ons (D11).
   {
-    slug: 'external-stores',
-    name: 'External Stores',
+    slug: 'woocommerce-stores',
+    name: 'WooCommerce Stores',
     description:
-      'Connect WooCommerce, Shopify, or custom-bridge stores and sync products, orders, and stock with EcoMate.',
+      'Connect WooCommerce stores and sync products, orders, and stock with EcoMate.',
     price: 499,
     features: [
       'admin_stores',
+      'admin_woocommerce_stores',
       'store_product_sync',
       'store_order_sync',
       'store_stock_sync',
       'admin_sync_center',
     ],
-    // Ruling D4: the add-on grants 3 connected external stores.
-    limits: { external_stores: 3 },
+    // D16: this provider's own store cap (per-provider, not a shared pool).
+    limits: { woocommerce_stores: 3 },
     sortOrder: 90,
-    // Private until the Phase 9 two-tenant isolation gate passes
-    // (port plan §3.12.2) — the keys must not be sold before then.
-    // Trial never attaches this add-on (ruling D3).
+    isPublic: false,
+  },
+  {
+    slug: 'shopify-stores',
+    name: 'Shopify Stores',
+    description:
+      'Connect Shopify stores and sync products, orders, and stock with EcoMate.',
+    price: 499,
+    features: [
+      'admin_stores',
+      'admin_shopify_stores',
+      'store_product_sync',
+      'store_order_sync',
+      'store_stock_sync',
+      'admin_sync_center',
+    ],
+    limits: { shopify_stores: 3 },
+    sortOrder: 91,
+    isPublic: false,
+  },
+  {
+    slug: 'custom-stores',
+    name: 'Custom Stores',
+    description:
+      'Connect custom-bridge stores and sync products, orders, and stock with EcoMate.',
+    price: 499,
+    features: [
+      'admin_stores',
+      'admin_custom_stores',
+      'store_product_sync',
+      'store_order_sync',
+      'store_stock_sync',
+      'admin_sync_center',
+    ],
+    limits: { custom_stores: 3 },
+    sortOrder: 92,
     isPublic: false,
   },
 ];

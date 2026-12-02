@@ -54,6 +54,16 @@ function makeController() {
       .fn()
       .mockResolvedValue({ unit: 'PER_SMS', pricePerUnit: 0.3 }),
     updateTrial: jest.fn().mockResolvedValue({ trialDays: 30, graceDays: 7 }),
+    getBillingSettings: jest.fn().mockReturnValue({
+      minDepositBdt: 2000,
+      refundPolicy: { enabled: false, periodDays: null },
+      posGraceOrders: 10,
+    }),
+    updateBillingSettings: jest.fn().mockResolvedValue({
+      minDepositBdt: 500,
+      refundPolicy: { enabled: false, periodDays: null },
+      posGraceOrders: 10,
+    }),
     updateTax: jest.fn().mockResolvedValue({ ratePercent: 15 }),
     updateBranding: jest.fn().mockResolvedValue({ platformName: 'Acme' }),
     updateMaintenance: jest
@@ -250,6 +260,32 @@ describe('SettingsController', () => {
     const trialCall = audit.record.mock.calls[0][0];
     expect(trialCall.before).toEqual({ trialDays: 14, graceDays: 7 });
     expect(trialCall.after).toEqual({ trialDays: 30, graceDays: 7 });
+  });
+
+  it('audits billing-settings updates with before/after', async () => {
+    const { controller, settings, audit } = makeController();
+
+    const result = await controller.updateBilling(
+      { minDepositBdt: 500 } as any,
+      { id: 'user-1' },
+    );
+
+    expect(settings.updateBillingSettings).toHaveBeenCalledWith({
+      minDepositBdt: 500,
+    });
+    expect(result).toEqual({
+      minDepositBdt: 500,
+      refundPolicy: { enabled: false, periodDays: null },
+      posGraceOrders: 10,
+    });
+    const call = audit.record.mock.calls[0][0];
+    expect(call.action).toBe('settings.billing.update');
+    expect(call.entityId).toBe('billing_settings');
+    expect(call.before).toEqual({
+      minDepositBdt: 2000,
+      refundPolicy: { enabled: false, periodDays: null },
+      posGraceOrders: 10,
+    });
   });
 
   it('audits landing updates with before/after', async () => {

@@ -54,7 +54,15 @@ function makeService() {
     },
   };
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
-  return { prisma, audit, service: new UsageService(prisma, audit) };
+  const emailBalance = {
+    countSendsInWindow: jest.fn().mockResolvedValue(42),
+  };
+  return {
+    prisma,
+    audit,
+    emailBalance,
+    service: new UsageService(prisma, audit as any, emailBalance as any),
+  };
 }
 
 function storedRow(metric: string, value: number, date = new Date()) {
@@ -114,7 +122,7 @@ describe('UsageService.refreshTenant', () => {
         headers: { 'x-platform-service-token': 'service-secret' },
       }),
     );
-    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(4);
+    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(5);
     expect(prisma.usageDaily.upsert).toHaveBeenCalledWith({
       where: {
         tenantId_date_metric: {
@@ -139,6 +147,139 @@ describe('UsageService.refreshTenant', () => {
     expect(result.planName).toBe('Growth');
   });
 
+  it('snapshots the D4 sync meter and the D3 order split from the same payload', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-16T18:30:00.000Z'));
+    const { service, prisma } = makeService();
+    const payload = {
+      capturedAt: '2026-11-16T18:30:00.000Z',
+      limits: [
+        { key: 'products', used: 4 },
+        { key: 'orders_per_month', used: 12 },
+      ],
+      ordersBreakdown: { total: 12, storefront: 7, imported: 3, other: 2 },
+      meters: [
+        {
+          key: 'sync_operations',
+          label: 'Sync operations',
+          used: 9,
+          note: 'Defined and counted — not yet priced.',
+        },
+      ],
+    };
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => payload,
+    }) as any;
+
+    await service.refreshTenant(TENANT_ID);
+
+    // 2 limit rows + 1 sync meter + 3 order-split rows + 1 email meter,
+    // same Dhaka day.
+    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(7);
+    const upserted = (prisma.usageDaily.upsert as jest.Mock).mock.calls.map(
+      (call) => call[0].create,
+    );
+    expect(upserted).toContainEqual(
+      expect.objectContaining({ metric: 'sync_operations', value: 9 }),
+    );
+    expect(upserted).toContainEqual(
+      expect.objectContaining({ metric: 'orders_storefront', value: 7 }),
+    );
+    expect(upserted).toContainEqual(
+      expect.objectContaining({ metric: 'orders_imported', value: 3 }),
+    );
+    expect(upserted).toContainEqual(
+      expect.objectContaining({ metric: 'orders_other', value: 2 }),
+    );
+    // The D3 split is disclosure, not a limit: it never lands in the
+    // limit rows, and the sync meter never lands in a priced meter.
+    expect(upserted.map((row: any) => row.metric)).not.toContain(
+      'ordersBreakdown',
+    );
+  });
+
+  it('snapshots the phase-2 meters as floats and the email meter from the ledger', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-16T18:30:00.000Z'));
+    const { service, prisma, emailBalance } = makeService();
+    const payload = {
+      limits: [{ key: 'products', used: 4 }],
+      meters: [
+        { key: 'swu', used: 123.5 },
+        { key: 'tracked_events', used: 880 },
+        { key: 'storage_gb_months', used: 2.75 },
+        { key: 'unknown_meter', used: 1 },
+      ],
+    };
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => payload,
+    }) as any;
+
+    await service.refreshTenant(TENANT_ID);
+
+    // 1 limit + 3 meters + 1 email meter; the unknown meter is ignored.
+    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(5);
+    const upserted = (prisma.usageDaily.upsert as jest.Mock).mock.calls.map(
+      (call) => call[0].create,
+    );
+    // Floats are stored, NEVER floored: 2.75 GB-months is real usage.
+    expect(upserted).toContainEqual(
+      expect.objectContaining({ metric: 'swu', value: 123.5 }),
+    );
+    expect(upserted).toContainEqual(
+      expect.objectContaining({ metric: 'tracked_events', value: 880 }),
+    );
+    expect(upserted).toContainEqual(
+      expect.objectContaining({ metric: 'storage_gb_months', value: 2.75 }),
+    );
+    expect(upserted).toContainEqual(
+      expect.objectContaining({ metric: 'emails_sent', value: 42 }),
+    );
+    expect(upserted.map((row: any) => row.metric)).not.toContain(
+      'unknown_meter',
+    );
+    // The email count covers the current Dhaka month (Nov 2026).
+    expect(emailBalance.countSendsInWindow).toHaveBeenCalledWith(
+      TENANT_ID,
+      new Date('2026-10-31T18:00:00.000Z'),
+      expect.any(Date),
+    );
+  });
+
+  it('still refreshes the rest when the email count fails (ledger stays authoritative)', async () => {
+    const { service, prisma, emailBalance } = makeService();
+    (emailBalance.countSendsInWindow as jest.Mock).mockRejectedValue(
+      new Error('ledger down'),
+    );
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ limits: [{ key: 'products', used: 4 }] }),
+    }) as any;
+
+    await service.refreshTenant(TENANT_ID);
+
+    // Only the limit row: the failed email count stores no row.
+    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.usageDaily.upsert.mock.calls[0][0].create.metric).toBe(
+      'products',
+    );
+  });
+
+  it('still refreshes when an older backend sends no meters or breakdown', async () => {
+    const { service, prisma } = makeService();
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        limits: [{ key: 'products', used: 4 }],
+      }),
+    }) as any;
+
+    await service.refreshTenant(TENANT_ID);
+
+    // 1 limit row + the platform-side email meter (the backend sends none).
+    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(2);
+  });
+
   it('does not snapshot keys the tenant did not report', async () => {
     const { service, prisma } = makeService();
     global.fetch = jest.fn().mockResolvedValue({
@@ -148,7 +289,8 @@ describe('UsageService.refreshTenant', () => {
 
     await service.refreshTenant(TENANT_ID);
 
-    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(1);
+    // 1 limit row + the platform-side email meter; nothing else.
+    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(2);
     expect(prisma.usageDaily.upsert.mock.calls[0][0].create.metric).toBe(
       'products',
     );
@@ -267,6 +409,51 @@ describe('UsageService.getTenantUsage', () => {
     await expect(service.getTenantUsage(TENANT_ID, 30)).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  it('exposes the D3 order split and the D4 sync meter from stored snapshots', async () => {
+    const { prisma, service } = makeService();
+    const day = new Date('2026-11-15T10:00:00.000Z');
+    prisma.usageDaily.findMany.mockResolvedValue([
+      storedRow('orders_per_month', 12, day),
+      storedRow('orders_storefront', 7, day),
+      storedRow('orders_imported', 3, day),
+      storedRow('orders_other', 2, day),
+      storedRow('sync_operations', 9, day),
+    ]);
+
+    const result = await service.getTenantUsage(TENANT_ID, 30);
+
+    // The split sums to the billed U1 count — disclosure, not a second meter.
+    expect(result.ordersBreakdown).toEqual({
+      total: 12,
+      storefront: 7,
+      imported: 3,
+      other: 2,
+      capturedAt: '2026-11-15',
+    });
+    expect(
+      result.metrics.find((row) => row.key === 'orders_per_month')?.used,
+    ).toBe(12);
+    expect(result.syncOperations).toEqual({
+      used: 9,
+      capturedAt: '2026-11-15',
+    });
+    expect(result.history.sync_operations).toEqual([
+      { date: '2026-11-15', value: 9 },
+    ]);
+  });
+
+  it('reports nulls for the split and the sync meter before any such snapshot exists', async () => {
+    const { prisma, service } = makeService();
+    prisma.usageDaily.findMany.mockResolvedValue([
+      storedRow('orders_per_month', 12),
+    ]);
+
+    const result = await service.getTenantUsage(TENANT_ID, 30);
+
+    expect(result.ordersBreakdown).toBeNull();
+    expect(result.syncOperations).toEqual({ used: null, capturedAt: null });
   });
 });
 

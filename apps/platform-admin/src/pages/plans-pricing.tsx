@@ -1,29 +1,31 @@
+import { useEffect, useState } from 'react';
 import type {
   BlockingArea,
   BlockingMode,
   OneTimeFee,
   PricingDocument,
 } from '../types';
+import { useAuth } from '../auth';
+import { readJson } from '../lib/api';
 import {
-  BLOCKING_AREAS,
   BLOCKING_AREA_LABELS,
   meteringExampleLine,
+  SELECTABLE_BLOCKING_AREAS,
 } from '../lib/pricing';
+import {
+  checkBaseFeeAgainstFloor,
+  checkRateAgainstFloor,
+  METER_DEFS,
+} from '../lib/pricing-console';
+import type { CommercialConfigView, RateCard } from '../types';
 import { FeaturePicker } from '../components/feature-picker';
 
-export const LIMIT_KEYS = [
-  'products',
-  'staff_users',
-  'orders_per_month',
-  'storage_mb',
-] as const;
-
-export const LIMIT_LABELS: Record<string, string> = {
-  products: 'Products',
-  staff_users: 'Staff users',
-  orders_per_month: 'Orders per month',
-  storage_mb: 'Media storage (MB)',
-};
+// Limit keys + labels live in lib/limits.ts (mirror of
+// @ecomate/shared-types/limits) — imported for use here and
+// re-exported so the existing imports from './plans-pricing' keep
+// working.
+import { LIMIT_KEYS, LIMIT_LABELS } from '../lib/limits';
+export { LIMIT_KEYS, LIMIT_LABELS };
 
 export type PricingCycle = 'MONTHLY' | 'YEARLY' | 'WEEKLY_7D' | 'CUSTOM';
 
@@ -137,7 +139,9 @@ export function pricingFormFrom(
     }),
     overLimit: { ...(pricing?.overLimit ?? {}) },
     blockingMode: pricing?.blocking?.mode ?? 'grace_then_block',
-    blockedAreas: [...(pricing?.blocking?.blockedAreas ?? [])],
+    blockedAreas: [...(pricing?.blocking?.blockedAreas ?? [])].filter(
+      (area) => SELECTABLE_BLOCKING_AREAS.includes(area),
+    ),
   };
 }
 
@@ -283,14 +287,105 @@ export function buildPricingBody(
   return { body };
 }
 
+/**
+ * Live margin preview (B1): the plan's per-order rate and base fee
+ * checked against the floor from the effective commercial config +
+ * effective rate card. A red warning shows below the floor; the
+ * server re-checks on publish. When no config/card exists yet, the
+ * preview says so instead of guessing.
+ */
+export function MarginPreview({
+  baseFee,
+  rate,
+  included,
+}: {
+  baseFee?: number;
+  rate: number | null;
+  included: number;
+}) {
+  const { api } = useAuth();
+  const [config, setConfig] = useState<CommercialConfigView | null>(null);
+  const [card, setCard] = useState<RateCard | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      api('/pricing/commercial-config/effective').then((r) => readJson<CommercialConfigView>(r)),
+      api('/pricing/rate-cards/effective').then((r) => readJson<RateCard | null>(r)),
+    ])
+      .then(([effectiveConfig, effectiveCard]) => {
+        if (cancelled) return;
+        setConfig(effectiveConfig);
+        setCard(effectiveCard);
+      })
+      .catch(() => {
+        if (!cancelled) setUnavailable(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
+
+  if (unavailable || !config || !card) {
+    return (
+      <p className="muted-note">
+        Margin preview unavailable — no effective commercial config or rate card yet.
+      </p>
+    );
+  }
+  const entry = card.entries.find((e) => e.meterKey === 'orders_per_month');
+  if (!entry) {
+    return <p className="muted-note">Margin preview unavailable — the rate card has no orders cost.</p>;
+  }
+  const lines: { label: string; check: ReturnType<typeof checkRateAgainstFloor> }[] = [];
+  if (rate !== null) {
+    lines.push({
+      label: `Per-order rate ৳${rate}`,
+      check: checkRateAgainstFloor(rate, entry.unitCost, config.minimumMarginPct, config.safetyBufferPct),
+    });
+  }
+  if (baseFee !== undefined && included > 0) {
+    lines.push({
+      label: `Base fee ৳${baseFee} (${included} included)`,
+      check: checkBaseFeeAgainstFloor(baseFee, included, entry.unitCost, config.minimumMarginPct, config.safetyBufferPct),
+    });
+  }
+  if (lines.length === 0) return null;
+  return (
+    <div>
+      <h3 className="subhead">Margin preview (live)</h3>
+      {lines.map((line) => (
+        <p
+          key={line.label}
+          className={line.check.result === 'FAIL' ? 'notice notice--error' : 'muted-note'}
+        >
+          {line.label} — floor ৳{line.check.floorBdt.toFixed(2)} · headroom ৳
+          {line.check.headroomBdt.toFixed(2)} ({line.check.headroomPct.toFixed(1)}%) ·{' '}
+          {line.check.result === 'FAIL'
+            ? 'BELOW THE FLOOR — this price sells below cost. Raise it before publishing.'
+            : 'above the floor.'}
+        </p>
+      ))}
+      <p className="muted-note">
+        Config v{config.version} (min margin {config.minimumMarginPct}%, buffer{' '}
+        {config.safetyBufferPct}%) · rate card v{card.version} · figures are examples (G5).
+      </p>
+    </div>
+  );
+}
+
 export function PricingFields({
   form,
   onChange,
   currency,
+  baseFee,
 }: {
   form: PricingForm;
   onChange: (next: PricingForm) => void;
   currency: string;
+  /** Plan base fee (BDT) — drives the live margin preview. */
+  baseFee?: number;
 }) {
   const set = (patch: Partial<PricingForm>) => onChange({ ...form, ...patch });
   const setFee = (index: number, patch: Partial<OneTimeFeeForm>) =>
@@ -376,7 +471,12 @@ export function PricingFields({
             <label>
               Metric
               <select value="orders_per_month" disabled>
-                <option value="orders_per_month">Orders per month</option>
+                {METER_DEFS.map((meter) => (
+                  <option key={meter.key} value={meter.key} disabled={!meter.priced}>
+                    {meter.label}
+                    {meter.priced ? '' : ' — defined, not yet priced'}
+                  </option>
+                ))}
               </select>
             </label>
             <label>
@@ -428,6 +528,16 @@ export function PricingFields({
               )}
             </p>
           ) : null}
+          <p className="muted-note">
+            Only orders per month is priced. The other meters (storefront workload units, tracked
+            events, emails sent, storage, sync operations) are defined but not yet priced — no rate
+            can be set for them until the first measured rate card + Boss approval.
+          </p>
+          <MarginPreview
+            baseFee={baseFee}
+            rate={form.meteringEnabled && Number.isFinite(rate) ? rate : null}
+            included={form.meteringEnabled && Number.isInteger(included) && included >= 0 ? included : 0}
+          />
         </>
       ) : null}
 
@@ -628,7 +738,7 @@ export function PricingFields({
         </label>
       </div>
       <div className="domain-flags">
-        {BLOCKING_AREAS.map((area) => (
+        {SELECTABLE_BLOCKING_AREAS.map((area) => (
           <label key={area}>
             <input
               type="checkbox"

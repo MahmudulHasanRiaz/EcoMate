@@ -17,6 +17,8 @@ function mockController() {
       .fn()
       .mockReturnValue(['admin_products', 'admin_orders']),
     getAccessState: jest.fn().mockReturnValue('full'),
+    getQuotaState: jest.fn().mockResolvedValue(null),
+    clearQuotaCache: jest.fn(),
   };
   const limits = {
     getUsageSnapshot: jest.fn().mockResolvedValue({
@@ -55,9 +57,9 @@ function mockController() {
 }
 
 describe('EntitlementsController', () => {
-  it('returns the full snapshot for the authenticated tenant', () => {
+  it('returns the full snapshot for the authenticated tenant', async () => {
     const { controller, entitlements } = mockController();
-    const snapshot = controller.getMine();
+    const snapshot = await controller.getMine();
 
     expect(entitlements.getSnapshot).toHaveBeenCalled();
     expect(snapshot).toEqual({
@@ -68,7 +70,26 @@ describe('EntitlementsController', () => {
       features: ['admin_products', 'admin_orders'],
       limits: { products: 500 },
       validUntil: '2026-12-31T00:00:00.000Z',
+      quotaState: null,
     });
+  });
+
+  it('carries the C2b quota state in the snapshot', async () => {
+    const { controller, entitlements } = mockController();
+    entitlements.getQuotaState.mockResolvedValue({
+      included: 100,
+      used: 120,
+      graceOrders: 10,
+      graceRemaining: 0,
+      exhausted: true,
+      postpaid: false,
+      periodStart: '2026-12-01T00:00:00.000Z',
+      periodEnd: '2026-12-31T00:00:00.000Z',
+    });
+    const snapshot = await controller.getMine();
+
+    expect(snapshot.quotaState?.exhausted).toBe(true);
+    expect(snapshot.quotaState?.graceRemaining).toBe(0);
   });
 
   it('exposes only plan name, features and access state publicly', () => {

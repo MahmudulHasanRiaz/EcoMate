@@ -36,8 +36,11 @@
  *    2026-11-25): best-effort, recorded as a skip, never a failure.
  *
  * BR-17: only status travels outward; totals/items/prices are never read,
- * never written. Shopify/Custom adapters stay stubbed until P9/P10 — the
- * stub throw is classified (permanent) and recorded, never swallowed.
+ * never written. Shopify implements pushOrderStatus + markIngestedOrder
+ * and Custom implements pushOrderStatus (bridge POST
+ * /orders/:id/status) — neither is stubbed. A stub throw survives only
+ * for a provider method with no implementation at all (base-provider
+ * stub) — classified (permanent) and recorded, never swallowed.
  *
  * Direction note (Boss decision 2026-11-24): EcoMate is the source of
  * truth for order status. Status flows EcoMate → store ONLY — the store

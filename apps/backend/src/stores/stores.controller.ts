@@ -28,7 +28,6 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { BillingArea } from '../tenancy/billing-area.decorator';
-import { RequiresLimit } from '../entitlements/requires-limit.decorator';
 import { StoresService } from './stores.service';
 import { SyncQueuesService } from './sync/sync-queues.service';
 import { ProviderRegistryService } from './providers/provider-registry.service';
@@ -80,10 +79,12 @@ export class StoresController {
 
   @Post()
   @Roles('superadmin', 'admin')
-  // SaaS §5.2: the `external_stores` plan limit is enforced here (guard)
-  // AND in the service (non-HTTP callers); `admin_writes` puts connect
-  // under strict blocking (a workspace change).
-  @RequiresLimit('external_stores')
+  // SaaS §5.2 / Boss D1/D16: the per-provider store limit is enforced
+  // in the service (non-HTTP callers too), BEFORE the platform claim —
+  // a static @RequiresLimit cannot select the per-provider key because
+  // the provider is only known from the request body. The class-level
+  // @RequiresFeature('admin_stores') still gates the umbrella feature.
+  // `admin_writes` puts connect under strict blocking (a workspace change).
   @BillingArea('admin_writes')
   create(@Body() dto: CreateStoreDto, @CurrentUser() user?: any) {
     this.assertEnabled();

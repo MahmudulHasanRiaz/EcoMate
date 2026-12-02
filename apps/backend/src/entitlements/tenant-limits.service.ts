@@ -8,6 +8,8 @@ import {
   LimitKey,
   coerceLimit,
 } from './limit-keys';
+import { StorefrontMeterService } from './storefront-meter/storefront-meter.service';
+import { StorageGaugeService } from './storage-gauge/storage-gauge.service';
 
 export interface LimitUsageRow {
   key: LimitKey;
@@ -23,7 +25,100 @@ export interface UsageSnapshot {
   planName: string | null;
   accessState: string;
   limits: LimitUsageRow[];
+  /**
+   * D3 (Boss 2026-11-30): the U1 order count split by origin. `total` is
+   * the billed U1 count — ALL orders count toward it, including imported
+   * ones; the split is visibility / cost attribution within ONE U1 meter
+   * (one allowance, one rate — the rate card may revisit rates later).
+   * `total = storefront + imported + other` always.
+   */
+  ordersBreakdown: OrdersBreakdown;
+  /** Defined-but-not-yet-priced meters (D4). No allowance, no rate. */
+  meters: MeterUsageRow[];
 }
+
+/**
+ * D3 order-origin split (Boss 2026-11-30). The discriminator is the
+ * existing `Order.storeId` provenance column — no schema change:
+ * `storeId` set = ingested from a connected external store;
+ * `storeId` null = a native EcoMate order. Native orders split further
+ * by `source`: `ECOMMERCE` = the built-in storefront; anything else
+ * (POS, staff/manual creates) = `other`.
+ */
+export interface OrdersBreakdown {
+  /** All non-trashed orders in the window — the billed U1 count. */
+  total: number;
+  /** Native orders from EcoMate's own storefront. */
+  storefront: number;
+  /** Orders ingested from a connected WooCommerce / Shopify / custom store. */
+  imported: number;
+  /** Native orders from other channels (POS + staff/manual creates). */
+  other: number;
+}
+
+/** One defined meter reading. `sync_operations` (D4/D19), `swu` (2A),
+ * `tracked_events` (2A, U2) and `storage_gb_months` (2A, U4) are the rows. */
+export interface MeterUsageRow {
+  key: 'sync_operations' | 'swu' | 'tracked_events' | 'storage_gb_months';
+  label: string;
+  used: number;
+  /** No allowance or rate exists yet — counted, not priced. */
+  note: string;
+}
+
+/**
+ * D4 sync meter (D19) — the unit, defined to pass v2 §4.1 T1–T6:
+ *
+ * 1 sync_operation = 1 distinct store object successfully synced in one
+ * SyncRun = 1 SyncRunItem with status SUCCESS, deduplicated by
+ * (runId, objectType, externalObjectId, productId), counted only for runs
+ * whose scope is PRODUCT, STOCK, ORDER_PUSH, PUBLISH or PRODUCT_IMPORT,
+ * in the billing window (run startedAt in [from, to); without a window,
+ * the Dhaka calendar month).
+ *
+ * Excluded, by design:
+ * - ORDER_INGEST + RECONCILE scopes — their SUCCESS items are ingested
+ *   orders, which already count toward U1 orders_per_month. Counting them
+ *   here too would bill the same order twice (T6).
+ * - MAINTENANCE scope — housekeeping (retention sweeps), not tenant-
+ *   driven sync (T4).
+ * - No-write stock outcomes (reason `IN_SYNC…` / `COOLDOWN_SUPPRESSED…`)
+ *   — the remote already held the right state (or a cooldown suppressed
+ *   the re-check), so no provider write happened; counting audit reads
+ *   would let EcoMate-initiated checks inflate a tenant's bill (T4).
+ * - SKIPPED / FAILED / DEAD items (no work delivered) and SyncAttempt
+ *   rows (retries are never counted — one operation per object per run,
+ *   however many attempts it took).
+ *
+ * T1: every counted item is a real provider write (product / variant /
+ * category / media / publication push, stock push with read-back verify,
+ * order-status push, imported product) — real API + DB cost. T2: one
+ * counting point, SyncRunItem rows joined to SyncRun, per tenant (RLS),
+ * per window. T3: "one object synced to/from one connected store", shown
+ * in those words on the plan card / hub. T4: the tenant drives it (their
+ * edits, imports, manual syncs); EcoMate-initiated no-write checks are
+ * excluded. T5: one operation ≈ one object write + read-back; media
+ * ensures count per image because each is a separate provider write.
+ * T6: see the exclusions above — imported products consume the `products`
+ * LIMIT (a limit, not a meter), so there is no second meter on them.
+ *
+ * Retention note: SyncRun rows purge after 30 days, so a window reaching
+ * further back than retention undercounts. Billing windows are monthly,
+ * so the count is exact within a period.
+ */
+export const SYNC_OPERATION_SCOPES = [
+  'PRODUCT',
+  'STOCK',
+  'ORDER_PUSH',
+  'PUBLISH',
+  'PRODUCT_IMPORT',
+] as const;
+
+/** Reason prefixes of stock items that performed no provider write. */
+export const SYNC_OPERATION_NO_WRITE_REASON_PREFIXES = [
+  'IN_SYNC',
+  'COOLDOWN_SUPPRESSED',
+] as const;
 
 /**
  * Optional period window for the period counters (orders_per_month).
@@ -50,6 +145,8 @@ export class TenantLimitsService {
   constructor(
     private readonly entitlements: TenantEntitlementsService,
     private readonly prisma: PrismaService,
+    private readonly meter: StorefrontMeterService,
+    private readonly storageGauge: StorageGaugeService,
   ) {}
 
   getLimit(key: string): number | null {
@@ -96,16 +193,104 @@ export class TenantLimitsService {
         const bytes = aggregate._sum.size ?? 0;
         return Math.ceil(bytes / BYTES_PER_MB);
       }
-      case 'external_stores': {
-        // Phase 9 §5.2: non-NATIVE stores in connectable states. DISCONNECTED
-        // frees the slot; the NATIVE row never counts.
+      case 'woocommerce_stores':
+      case 'shopify_stores':
+      case 'custom_stores': {
+        // Boss D1/D16: per-provider store caps — each provider counts
+        // its own stores. DISCONNECTED frees the slot; the NATIVE row
+        // never counts.
+        const kind =
+          key === 'woocommerce_stores'
+            ? 'WOOCOMMERCE'
+            : key === 'shopify_stores'
+              ? 'SHOPIFY'
+              : 'CUSTOM';
         return this.prisma.store.count({
-          where: { kind: { not: 'NATIVE' }, status: { not: 'DISCONNECTED' } },
+          where: { kind, status: { not: 'DISCONNECTED' } },
         });
       }
       default:
         return 0;
     }
+  }
+
+  async getOrdersBreakdown(window?: UsageWindow): Promise<OrdersBreakdown> {
+    // D3: one U1 count, split by origin for disclosure. `other` is derived
+    // (total − storefront − imported) so the three buckets always sum to
+    // the billed total — no order can vanish from the disclosure.
+    const base = window
+      ? {
+          trashedAt: null,
+          createdAt: { gte: window.from, lt: window.to },
+        }
+      : {
+          trashedAt: null,
+          createdAt: { gte: startOfDhakaMonth() },
+        };
+    const [total, storefront, imported] = await Promise.all([
+      this.prisma.order.count({ where: base }),
+      this.prisma.order.count({
+        where: { ...base, storeId: null, source: 'ECOMMERCE' },
+      }),
+      this.prisma.order.count({
+        where: { ...base, storeId: { not: null } },
+      }),
+    ]);
+    return { total, storefront, imported, other: total - storefront - imported };
+  }
+
+  /**
+   * D4 `sync_operations` counter — see the unit definition above
+   * SYNC_OPERATION_SCOPES. Counts distinct (run, object) SUCCESS items;
+   * the groupBy IS the dedupe (one row per distinct object per run).
+   */
+  async getSyncOperationsUsage(window?: UsageWindow): Promise<number> {
+    const from = window?.from ?? startOfDhakaMonth();
+    const to = window?.to;
+    const groups = await this.prisma.syncRunItem.groupBy({
+      by: ['runId', 'objectType', 'externalObjectId', 'productId'],
+      where: {
+        status: 'SUCCESS',
+        run: {
+          scope: { in: [...SYNC_OPERATION_SCOPES] },
+          startedAt: to ? { gte: from, lt: to } : { gte: from },
+        },
+        // No-write stock outcomes carry a reason starting with one of the
+        // prefixes; a NULL reason (no reason recorded) still counts — every
+        // SUCCESS item the engine writes today carries a reason, and a
+        // missing one must never silently drop a real sync.
+        AND: SYNC_OPERATION_NO_WRITE_REASON_PREFIXES.map((prefix) => ({
+          OR: [
+            { reason: null },
+            { reason: { not: { startsWith: prefix } } },
+          ],
+        })),
+      },
+    });
+    return groups.length;
+  }
+
+  /**
+   * U2 tracked-events counter (v2.1 §4.5a, D5).
+   *
+   * Unit: Billable Event Units = Event Count × Destination Count. One
+   * `TrackingDispatch` row IS one event × one destination (one row per
+   * (snapshot, provider, destinationId)), so counting attempted rows
+   * counts the product directly — no multiplication at read time.
+   *
+   * A row counts once it has been attempted at least once
+   * (`attemptCount >= 1`): retries never double-count, and rows that
+   * never sent (PENDING / SKIPPED / DEDUPED, attemptCount 0) never
+   * count. A FAILED row that was attempted counts — the attempt consumed
+   * the provider call.
+   */
+  async getTrackedEventsUsage(window?: UsageWindow): Promise<number> {
+    const createdAt = window
+      ? { gte: window.from, lt: window.to }
+      : { gte: startOfDhakaMonth() };
+    return this.prisma.trackingDispatch.count({
+      where: { attemptCount: { gte: 1 }, createdAt },
+    });
   }
 
   async assertWithinLimit(key: LimitKey, amount = 1): Promise<void> {
@@ -123,33 +308,73 @@ export class TenantLimitsService {
   }
 
   async getUsageSnapshot(window?: UsageWindow): Promise<UsageSnapshot> {
-    const rows = await Promise.all(
-      LIMIT_KEYS.map(async (key): Promise<LimitUsageRow> => {
-        const limit = this.getLimit(key);
-        const used = await this.getUsage(key, window);
-        const percent =
-          limit === null
-            ? null
-            : limit === 0
-              ? used > 0
-                ? 100
-                : 0
-              : Math.min(100, Math.round((used / limit) * 100));
-        return {
-          key,
-          label: LIMIT_LABELS[key],
-          limit,
-          used,
-          percent,
-          warning: percent !== null && percent >= 80,
-        };
-      }),
-    );
+    const [rows, ordersBreakdown, syncOperations, swu, trackedEvents, storage] =
+      await Promise.all([
+        Promise.all(
+          LIMIT_KEYS.map(async (key): Promise<LimitUsageRow> => {
+            const limit = this.getLimit(key);
+            const used = await this.getUsage(key, window);
+            const percent =
+              limit === null
+                ? null
+                : limit === 0
+                  ? used > 0
+                    ? 100
+                    : 0
+                  : Math.min(100, Math.round((used / limit) * 100));
+            return {
+              key,
+              label: LIMIT_LABELS[key],
+              limit,
+              used,
+              percent,
+              warning: percent !== null && percent >= 80,
+            };
+          }),
+        ),
+        this.getOrdersBreakdown(window),
+        this.getSyncOperationsUsage(window),
+        this.meter.getSwuUsage(window),
+        this.getTrackedEventsUsage(window),
+        this.storageGauge.getStorageGbMonths(window),
+      ]);
 
     return {
       planName: this.entitlements.getPlanName(),
       accessState: this.entitlements.getAccessState(),
       limits: rows,
+      ordersBreakdown,
+      meters: [
+        {
+          key: 'sync_operations',
+          label: 'Sync operations',
+          used: syncOperations,
+          note: 'Defined and counted — not yet priced. No rate or allowance applies.',
+        },
+        {
+          key: 'swu',
+          label: 'Storefront workload (SWU)',
+          used: swu.swu,
+          // The snapshot reads persisted counters only; the in-memory
+          // buckets flush every 60s, so the figure can lag by up to a
+          // minute. The billing path flushes before reading.
+          note: `Defined and counted — not yet priced. No rate or allowance applies. Weights ${swu.weightsVersion}; counts may lag up to 60s.`,
+        },
+        {
+          key: 'tracked_events',
+          label: 'Tracked events',
+          used: trackedEvents,
+          note: 'Defined and counted — not yet priced. No rate or allowance applies. One row = one event × one destination; attempts only (attemptCount ≥ 1).',
+        },
+        {
+          key: 'storage_gb_months',
+          label: 'Storage (GB-months)',
+          used: storage.gbMonths,
+          note: storage.fallbackUsed
+            ? 'Defined and counted — not yet priced. No rate or allowance applies. No daily gauge yet — live point-in-time count (fallback), not a measured period average.'
+            : `Defined and counted — not yet priced. No rate or allowance applies. Average of ${storage.gaugeDays} daily gauge(s) over ${storage.windowDays} day(s) in period.`,
+        },
+      ],
     };
   }
 }

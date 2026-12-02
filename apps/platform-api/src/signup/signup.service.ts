@@ -17,6 +17,7 @@ import { CaptchaService } from './captcha.service';
 import { CreateSignupDto } from './dto/create-signup.dto';
 import { ResendVerificationDto } from './dto/resend-verification.dto';
 import { PlatformMailService } from '../common/platform-mail.service';
+import { SettingsService } from '../settings/settings.service';
 import { SignupRateLimitService } from './signup-rate-limit.service';
 import { isDisposableEmail } from './signup-disposable';
 import { normalizePhone, phoneVariants } from './signup-phone';
@@ -68,6 +69,7 @@ export class SignupService {
     private readonly mail: PlatformMailService,
     private readonly provisioning: ProvisioningService,
     private readonly domainConfig: DomainConfigService,
+    private readonly settings: SettingsService,
   ) {}
 
   async create(dto: CreateSignupDto, meta: SignupRequestMeta = {}) {
@@ -92,6 +94,20 @@ export class SignupService {
     await this.assertAvailable(slug, ownerEmail, ownerPhone);
     await this.rateLimit.assert(`signup:email:${ownerEmail}`, EMAIL_LIMIT, EMAIL_WINDOW_MS);
 
+    // F4: the trial verification requirements come from settings and
+    // are honoured here, not hardcoded. Email verification defaults
+    // ON (a signup email MUST be verified to start a trial); an
+    // operator may switch it off, in which case the trial starts
+    // immediately. Phone verification has no signup flow yet (SMS
+    // integration pending) — when the setting requires it, signup
+    // fails closed rather than provisioning an unverified trial.
+    const trial = this.settings.getTrialDefaults();
+    if (trial.requirePhoneVerification) {
+      throw new BadRequestException(
+        'Phone verification is required for signup but is not available yet — please try again later',
+      );
+    }
+
     const passwordHash = await bcrypt.hash(dto.password, 12);
     const token = randomBytes(32).toString('hex');
     const now = new Date();
@@ -105,9 +121,14 @@ export class SignupService {
           ownerEmail,
           ownerPhone,
           passwordHash,
-          status: 'PENDING_EMAIL',
-          verificationTokenHash: sha256(token),
-          verificationExpiresAt: new Date(now.getTime() + TOKEN_TTL_MS),
+          status: trial.requireEmailVerification ? 'PENDING_EMAIL' : 'VERIFIED',
+          verificationTokenHash: trial.requireEmailVerification
+            ? sha256(token)
+            : null,
+          verificationExpiresAt: trial.requireEmailVerification
+            ? new Date(now.getTime() + TOKEN_TTL_MS)
+            : null,
+          verifiedAt: trial.requireEmailVerification ? null : now,
           ipAddress: meta.ip || null,
           userAgent: meta.userAgent || null,
         },
@@ -121,6 +142,21 @@ export class SignupService {
         throw new ConflictException('This store address is already taken');
       }
       throw err;
+    }
+
+    // Email verification switched off: the trial starts at once —
+    // provisioning kicks off here, exactly as verify() does after a
+    // successful email verification.
+    if (!trial.requireEmailVerification) {
+      void this.provisioning
+        .startForSignup(signup.id)
+        .catch(() => undefined);
+      return {
+        signupId: signup.id,
+        status: signup.status,
+        email: ownerEmail,
+        message: 'Your store is being created.',
+      };
     }
 
     try {

@@ -236,6 +236,14 @@ model PlatformUser {
   mediaUploads   MediaAsset[]          @relation("MediaUploadedBy")
   /// Leads assigned to this operator (Batch 2, item 12).
   assignedLeads  Lead[]                @relation("LeadAssignedTo")
+  /// Pricing engine (2A): configs/rate cards/basket entries this
+  /// operator created or approved. Two-person rule: approver must differ
+  /// from creator (enforced in CommercialConfigService, not here).
+  commercialConfigsCreated  CommercialConfig[]           @relation("CommercialConfigCreatedBy")
+  commercialConfigsApproved CommercialConfig[]           @relation("CommercialConfigApprovedBy")
+  rateCardsCreated          RateCard[]                   @relation("RateCardCreatedBy")
+  providerPricesCreated     ProviderPrice[]              @relation("ProviderPriceCreatedBy")
+  cascadeRunsTriggered      CommercialConfigCascadeRun[] @relation("CascadeRunTriggeredBy")
 
   @@index([role, status])
   /// Media delete clears avatars by key (MediaService.delete).
@@ -328,6 +336,16 @@ model Tenant {
   smsTopUps         SmsTopUp[]
   smsAccount        TenantSmsAccount?
   planChangeRequests PlanChangeRequest[]
+  /// 2C: postpaid-exception grants (prepaid is the default — a grant
+  /// is the only way a tenant/meter becomes postpaid).
+  postpaidGrants    PostpaidGrant[]
+  /// 2C: daily held-count gauges for priced limits (max-held billing).
+  heldLimitSnapshots HeldLimitSnapshot[]
+  /// 2C: formal quotes (F2), refund requests (G7/G8), flexible
+  /// deposits (G12).
+  quotes            Quote[]
+  refundRequests    RefundRequest[]
+  prepaidDeposits   PrepaidDeposit[]
 
   @@index([status, createdAt])
   @@index([status, graceEndsAt])
@@ -462,6 +480,8 @@ model Plan {
   versions PlanVersion[]
 
   planChangeRequests PlanChangeRequest[]
+  /// 2C: formal quotes built from this plan (F2).
+  quotes             Quote[]
 
   @@index([isActive, isPublic, sortOrder])
 }
@@ -499,6 +519,8 @@ model PlanVersion {
   subscriptions Subscription[]
   pendingSubscriptions Subscription[] @relation("PendingPlanVersion")
   planChangeRequests PlanChangeRequest[]
+  /// 2C: formal quotes built from this version (F2).
+  quotes             Quote[]
 
   @@unique([planId, version])
   @@index([planId, effectiveFrom])
@@ -506,6 +528,277 @@ model PlanVersion {
   /// "which plan versions include key X" (array-contains). A b-tree
   /// cannot serve that; GIN can.
   @@index([features], type: Gin)
+}
+
+/// ─── Pricing engine core (2A) ──────────────────────────────────────
+/// CommercialConfig (add.2 §4.1): the versioned, effective-dated,
+/// append-only home of the P1–P12 commercial parameters. Margin 30% +
+/// buffer 10% are the DEFAULTS (G1) — changeable from the console (2B
+/// UI); the model + versioning + API exist now. Two-person rule (B5):
+/// a SUPERADMIN proposes, a DIFFERENT SUPERADMIN approves; the single
+/// -admin fallback (self-approval, scheduled-only, SELF_APPROVED flag)
+/// lives in the service, not in this table.
+/// Lifecycle: DRAFT → SCHEDULED → ACTIVE → SUPERSEDED. CANCELLED /
+/// REJECTED are terminal states for a draft/scheduled config that never
+/// activates (audit: pricing.commercial_config_cancelled/_rejected).
+/// Floor proof stamps (rate-card version, config version) are stored on
+/// the validated price, not here — see floor-engine.ts.
+/// No-hardcoding (§4.6): the ONLY read path is getEffectiveConfig(at);
+/// a missing ACTIVE config fails closed (never silently falls back to a
+/// default margin — the seed is the only bootstrap).
+enum CommercialConfigStatus {
+  DRAFT
+  SCHEDULED
+  ACTIVE
+  SUPERSEDED
+  CANCELLED
+  REJECTED
+}
+
+/// P5: the global default for a new PlanMeterTerm's overageMode.
+/// Boss's rule is "allowance end = PAYG overage, never block" — the
+/// default must BE that rule, in config. Per-term override to BLOCK
+/// remains possible (explicitly configured, never the default).
+enum OverageMode {
+  OVERAGE
+  BLOCK
+}
+
+/// G3: VAT inclusive/exclusive, toggleable anytime in the pricing
+/// engine config. Full accounting treatment is deferred to the
+/// Accounting Module — this flag (and vatRatePct) is all the engine
+/// carries.
+enum VatMode {
+  INCLUSIVE
+  EXCLUSIVE
+}
+
+model CommercialConfig {
+  id        String                 @id @default(uuid())
+  version   Int                    @unique
+  status    CommercialConfigStatus @default(DRAFT)
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  changeReason  String?
+  /// True when the change takes effect immediately (emergency only —
+  /// see §4.4.2: needs a separate emergency reason, two-person approval
+  /// even under the single-admin fallback, and the P12 grace applies).
+  immediate       Boolean @default(false)
+  emergencyReason String?
+  /// Single-admin fallback flag (§4.2.2): true only when the config was
+  /// self-approved because exactly one ACTIVE SUPERADMIN exists — and
+  /// only for SCHEDULED (never immediate) changes.
+  selfApproved  Boolean @default(false)
+  /// Version number of the config this one supersedes (versions, not
+  /// row ids, are the identity here).
+  supersedesVersion Int?
+
+  createdById  String?
+  createdBy    PlatformUser? @relation("CommercialConfigCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  approvedById String?
+  approvedBy   PlatformUser? @relation("CommercialConfigApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  // P1–P12 (add.2 §4.1.2). Every value is an ASSUMPTION default from the
+  // seed — changeable, never hardcoded in code (see the literal-scan
+  // test in src/pricing/no-hardcoded-pricing-params.spec.ts).
+  minimumMarginPct             Decimal @db.Decimal(5, 2) // P1
+  safetyBufferPct              Decimal @db.Decimal(5, 2) // P2
+  tierMarginPct                Decimal @db.Decimal(5, 2) // P3
+  absoluteMarginFloorPct       Decimal @db.Decimal(5, 2) // P4
+  defaultOverageMode           OverageMode @default(OVERAGE) // P5
+  defaultSoftCeilingMultiple   Decimal @db.Decimal(8, 2) // P6
+  defaultHardCeilingMultiple   Decimal @db.Decimal(8, 2) // P7
+  consistencyDivergencePct     Decimal @db.Decimal(5, 2) // P8
+  overrideDefaultExpiryDays    Int // P9
+  paygIdleRatioAssumptionPct   Decimal @db.Decimal(5, 2) // P10
+  paygDormancyDays             Int // P11
+  configChangeGraceDays        Int // P12
+  vatMode                      VatMode @default(EXCLUSIVE) // G3
+  vatRatePct                   Decimal? @db.Decimal(5, 2) // G3; null = no conversion
+  /// G2 placeholder: the overhead figure is a pre-launch input for the
+  /// later expense module; the engine takes it as a configurable input.
+  overheadBudgetBdt            Decimal? @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  cascadeRuns CommercialConfigCascadeRun[]
+
+  @@index([status, effectiveFrom])
+}
+
+/// Rate card (v2 §4 + add.1 V2-S2/V2-S3): pool-derived unit costs per
+/// meter, versioned like the config. `source` is the card's provenance:
+/// ASSUMPTION until the first measured card (k6 + 30 days of data) —
+/// prices stay HELD until then + Boss approval (G5). Rates are carried
+/// at full precision internally and rounded only for display (V2-C8).
+enum RateCardStatus {
+  DRAFT
+  SCHEDULED
+  ACTIVE
+  SUPERSEDED
+}
+
+model RateCard {
+  id            String         @id @default(uuid())
+  version       Int            @unique
+  status        RateCardStatus @default(DRAFT)
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  source        String         @default("ASSUMPTION")
+  createdById   String?
+  createdBy     PlatformUser? @relation("RateCardCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  entries RateCardEntry[]
+
+  @@index([status, effectiveFrom])
+}
+
+/// Confidence tier of a derived rate (V2-T3 transition rules):
+/// PROVISIONAL → STABILIZING → STABLE as measured months accumulate.
+enum RateConfidence {
+  PROVISIONAL
+  STABILIZING
+  STABLE
+}
+
+model RateCardEntry {
+  id         String  @id @default(uuid())
+  rateCardId String
+  rateCard   RateCard @relation(fields: [rateCardId], references: [id], onDelete: Cascade)
+  /// Meter key: orders_per_month, swu, tracked_events, emails_sent,
+  /// storage_gb_months, sync_operations (defined-but-not-priced).
+  meterKey   String
+  /// Unit cost in BDT, full precision (Decimal 18,6 — 4dp+ per spec).
+  unitCost   Decimal @db.Decimal(18, 6)
+  /// Marginal rows (add.1 V2-S2): idle / saturated marginal cost, the
+  /// variable share, the binding pool + utilisation band, and the step
+  /// (cost + capacity) that bites when the pool saturates.
+  mcIdle           Decimal? @db.Decimal(18, 6)
+  mcSat            Decimal? @db.Decimal(18, 6)
+  variableSharePct Decimal? @db.Decimal(5, 2)
+  bindingPool      String?
+  utilisationBand  String?
+  stepCostBdt      Decimal? @db.Decimal(12, 2)
+  stepCapacity     Int?
+  /// How the cost was derived (ASSUMPTION | MEDIAN_BASKET | MEASURED |
+  /// VENDOR_INVOICE), the pool it was derived from, and whether the
+  /// retry factor was applied.
+  derivationMethod   String  @default("ASSUMPTION")
+  poolRef            String?
+  retryFactorApplied Boolean @default(false)
+  /// V2-T3-9: confidence tier, derivation window, derived value, drift
+  /// vs the previous card, and the phasing schedule (max 3 months).
+  confidence      RateConfidence @default(PROVISIONAL)
+  window          String?
+  derivedValue    Decimal? @db.Decimal(18, 6)
+  drift           Decimal? @db.Decimal(8, 4)
+  phasingSchedule Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([rateCardId, meterKey])
+  @@index([meterKey])
+}
+
+/// Provider basket entry (A1): one fetched or manually-entered price
+/// for one provider spec. The targeted rate is the MEDIAN of the basket
+/// (amendment §2) — computed by the service, never stored as a price.
+/// RENEWAL price, never promo (Hostinger tier is manual-entry).
+/// `source` API = fetched from an official pricing API (Hetzner price
+/// API, DigitalOcean /v2/sizes, Vultr plans API); MANUAL = operator
+/// entry (incl. the no-API providers); QUOTE = our own negotiated quote
+/// as a cross-check.
+enum ProviderPriceSource {
+  API
+  MANUAL
+  QUOTE
+}
+
+model ProviderPrice {
+  id             String              @id @default(uuid())
+  provider       String
+  specKey        String
+  amountBdt      Decimal             @db.Decimal(12, 2)
+  currency       String              @default("BDT")
+  source         ProviderPriceSource
+  fetchedAt      DateTime?
+  isRenewalPrice Boolean             @default(true)
+  notes          String?
+  createdById    String?
+  createdBy      PlatformUser? @relation("ProviderPriceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  @@index([provider, specKey, fetchedAt])
+  @@index([specKey, fetchedAt])
+}
+
+/// Vendor invoice (V2-T3-9): the actual infra bill a measured card is
+/// reconciled against. `status` TRUED_UP = a later invoice corrected an
+/// ESTIMATED one. Feeds the drift check (actual vs targeted rate);
+/// invoices feed monitoring/drift ONLY — never an auto price change.
+enum VendorInvoiceStatus {
+  DRAFT
+  FINAL
+  ESTIMATED
+  TRUED_UP
+}
+
+model VendorInvoice {
+  id          String              @id @default(uuid())
+  provider    String
+  periodStart DateTime
+  periodEnd   DateTime
+  amountBdt   Decimal             @db.Decimal(12, 2)
+  currency    String              @default("BDT")
+  status      VendorInvoiceStatus @default(DRAFT)
+  notes       String?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@index([provider, periodStart])
+}
+
+/// One activation cascade run (add.2 §4.5): the report produced when a
+/// CommercialConfig activates — header, per-item rows
+/// (PLAN_BASE_FEE / OVERAGE_RATE / PAYG_RATE / OVERRIDE / TIER_RATE /
+/// EMAIL_RATE / ADDON_ADVISORY with PASS / FAIL / ADVISORY_BELOW_COST /
+/// THIN_HEADROOM), footer with the thin-headroom watch list + activation
+/// deltas. Failing published plans are frozen for new sales from the
+/// effective date; the freeze is READ from the latest run
+/// (getFrozenPlanVersions) — actual sales blocking is 2C enforcement.
+enum CascadeRunStatus {
+  COMPLETED
+  FAILED
+}
+
+/// PREVIEW = dry run (no effect — the report the approver signs);
+/// ACTIVATION = the re-run at activation time (compared against the
+/// approved preview for activation deltas, §4.5.5).
+enum CascadeRunType {
+  PREVIEW
+  ACTIVATION
+}
+
+model CommercialConfigCascadeRun {
+  id                      String           @id @default(uuid())
+  commercialConfigId      String
+  commercialConfig        CommercialConfig @relation(fields: [commercialConfigId], references: [id], onDelete: Cascade)
+  commercialConfigVersion Int
+  runType                 CascadeRunType   @default(PREVIEW)
+  status                  CascadeRunStatus @default(COMPLETED)
+  report                  Json
+  frozenPlanVersionIds    String[]         @default([])
+  error                   String?
+  triggeredById           String?
+  triggeredBy             PlatformUser? @relation("CascadeRunTriggeredBy", fields: [triggeredById], references: [id], onDelete: SetNull)
+  createdAt               DateTime         @default(now())
+
+  @@index([commercialConfigId, createdAt])
 }
 
 /// A tenant's request to move to another (public) plan, decided by an
@@ -555,11 +848,154 @@ model PlanChangeRequest {
   /// Platform user id that decided the request.
   decidedBy           String?
   decidedAt           DateTime?
+  /// C3 payment-verification split (2C): the operator approves the
+  /// PAYMENT, not the plan change. NOT_REQUIRED = downgrade, free
+  /// plan, or no amount due (apply() works as before).
+  /// PENDING_APPROVAL = manual/proof payment awaiting operator
+  /// payment approval; apply() refuses until approvePayment() runs.
+  /// APPROVED = the operator approved the payment; apply() applies
+  /// the change immediately. VERIFIED = automatic-gateway payment —
+  /// FUTURE, no gateway exists yet; unreachable until one lands, and
+  /// apply() treats it like APPROVED.
+  paymentStatus       String                  @default("NOT_REQUIRED")
+  /// Payment proof the tenant attached for this change (manual
+  /// payments). approvePayment() requires the proof APPROVED.
+  paymentProofId      String?
+  paymentProof        PaymentProof?           @relation(fields: [paymentProofId], references: [id], onDelete: SetNull)
   createdAt           DateTime                @default(now())
   updatedAt           DateTime                @updatedAt
 
   @@index([tenantId, status])
   @@index([status, createdAt])
+}
+
+/// ─── 2C enforcement / billing models ────────────────────────────────
+/// Prepaid is the DEFAULT for every tenant and every meter (amendment
+/// §3.0): the customer pays first and uses against paid quota. Postpaid
+/// (use first, invoice later) is a SPECIAL EXCEPTION, granted
+/// per-tenant/per-metric by an operator, for specific clients only.
+/// A grant is the only thing that makes a meter postpaid; revoking it
+/// returns the meter to prepaid at once. No grant row = prepaid.
+model PostpaidGrant {
+  id          String    @id @default(uuid())
+  tenantId    String
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// Meter this grant covers ('orders_per_month', 'swu', …) or '*'
+  /// for every meter of the tenant.
+  metric      String
+  grantedById String?
+  reason      String?
+  revokedAt   DateTime?
+  revokedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([tenantId, metric])
+  @@index([tenantId])
+}
+
+/// Daily held-count gauge for a priced limit (R-5 max-held billing,
+/// 2C). One row per tenant per Dhaka day per limit key: the count held
+/// at snapshot time (e.g. staff seats, custom domains). The billing
+/// engine bills `max(0, maxHeld − included) × unitPrice`, so the job
+/// snapshots once a day and billing takes the max over the period.
+/// Rows are never edited in place — a re-snapshot upserts the day.
+model HeldLimitSnapshot {
+  id        String   @id @default(uuid())
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  date      DateTime @db.Date
+  limitKey  String
+  held      Int
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, date, limitKey])
+  @@index([tenantId, limitKey, date])
+}
+
+/// Formal quote (F2): an operator builds a tailored package, sends it
+/// to the client, the client accepts, and it becomes their plan.
+/// `pricing` carries the tailored package (JSON: the pricing document
+/// for the quoted version + any per-client overrides to apply on
+/// accept). Status is a plain string (no enum migration needed):
+/// DRAFT → SENT → ACCEPTED | DECLINED | EXPIRED.
+model Quote {
+  id            String       @id @default(uuid())
+  tenantId      String
+  tenant        Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  planId        String
+  plan          Plan         @relation(fields: [planId], references: [id], onDelete: Restrict)
+  planVersionId String?
+  planVersion   PlanVersion? @relation(fields: [planVersionId], references: [id], onDelete: SetNull)
+  pricing       Json         @default("{}")
+  status        String       @default("DRAFT")
+  validUntil    DateTime?
+  note          String?
+  createdById   String?
+  sentAt        DateTime?
+  decidedAt     DateTime?
+  declineReason String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([tenantId, status])
+  @@index([status, createdAt])
+}
+
+/// Refund request (G7/G8): early termination of a multi-year prepaid
+/// commitment is NO REFUND by default. IF a refund policy + period is
+/// ever configured, a refund request goes through OPERATOR REVIEW
+/// (verify → approve/reject). An approval creates an open credit note
+/// for the amount; a rejection records the reason. Status is a plain
+/// string: PENDING | APPROVED | REJECTED.
+model RefundRequest {
+  id              String        @id @default(uuid())
+  tenantId        String
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  subscriptionId  String?
+  subscription    Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  invoiceId       String?
+  invoice         Invoice?      @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  amount          Decimal       @db.Decimal(12, 2)
+  currency        String        @default("BDT")
+  reason          String
+  status          String        @default("PENDING")
+  reviewedById    String?
+  rejectionReason String?
+  decidedAt       DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([tenantId, status])
+}
+
+/// Flexible deposit (G12): NO fixed mandatory ৳2,000 PAYG deposit —
+/// the tenant deposits ANY amount they want (flexible wallet top-up);
+/// the minimum deposit is CONFIGURABLE (the ৳2,000 seed is the
+/// suggested default-minimum, changeable in console settings). A
+/// deposit is a manual payment: the tenant submits the amount + proof,
+/// the operator approves, and the amount becomes OPEN CREDIT (a
+/// CreditNote with no invoice applied) the tenant's future invoices
+/// draw from. Status is a plain string: PENDING | APPROVED | REJECTED.
+model PrepaidDeposit {
+  id              String         @id @default(uuid())
+  tenantId        String
+  tenant          Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  amount          Decimal        @db.Decimal(12, 2)
+  currency        String         @default("BDT")
+  methodId        String?
+  method          PaymentMethod? @relation(fields: [methodId], references: [id], onDelete: Restrict)
+  transactionId   String?
+  status          String         @default("PENDING")
+  reviewedById    String?
+  rejectionReason String?
+  decidedAt       DateTime?
+  /// Credit note created on approval (the open credit the deposit becomes).
+  creditNoteId    String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([tenantId, status])
 }
 
 model Subscription {
@@ -590,6 +1026,8 @@ model Subscription {
   invoices  Invoice[]
   addOns    SubscriptionAddOn[]
   purchases TenantPurchase[]
+  /// 2C: refund requests against this subscription (G7/G8).
+  refundRequests RefundRequest[]
 
   @@index([status, currentPeriodEnd])
   @@index([status, trialEndsAt])
@@ -686,6 +1124,8 @@ model Invoice {
   purchase           TenantPurchase?
   topUp              EmailTopUp?
   smsTopUp           SmsTopUp?
+  /// 2C: refund requests against this invoice (G7/G8).
+  refundRequests     RefundRequest[]
 
   @@index([tenantId, status])
   @@index([status, dueAt])
@@ -737,6 +1177,8 @@ model PaymentMethod {
 
   proofs   PaymentProof[]
   payments Payment[]
+  /// 2C: flexible deposits paid through this method (G12).
+  prepaidDeposits PrepaidDeposit[]
 
   @@index([type, isActive])
 }
@@ -762,6 +1204,9 @@ model PaymentProof {
   updatedAt       DateTime           @updatedAt
 
   payments Payment[]
+
+  /// 2C: plan-change requests this proof was attached to (C3).
+  planChangeRequests PlanChangeRequest[]
 
   // No full unique on (methodId, transactionId): a REJECTED proof's
   // transaction id must be resubmittable. Duplicate detection for live

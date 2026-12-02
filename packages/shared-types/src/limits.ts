@@ -10,9 +10,15 @@ export const LIMIT_KEYS = [
   'staff_users',
   'orders_per_month',
   'storage_mb',
-  // Connected external stores (WooCommerce / Shopify / custom bridge),
-  // excluding the per-tenant NATIVE row and DISCONNECTED stores (Phase 9).
-  'external_stores',
+  // Connected stores, PER PROVIDER (Boss D1/D16, 2026-11-30): each
+  // provider feature carries its own store cap — the old single shared
+  // `external_stores` pool (any mix of Woo/Shopify/Custom) is gone.
+  // A store counts while its kind matches and its status is not
+  // DISCONNECTED (DISCONNECTED frees the slot; the NATIVE row never
+  // counts — see TenantLimitsService.getUsage in the backend).
+  'woocommerce_stores',
+  'shopify_stores',
+  'custom_stores',
 ] as const;
 
 export type LimitKey = (typeof LIMIT_KEYS)[number];
@@ -22,7 +28,47 @@ export const LIMIT_LABELS: Record<LimitKey, string> = {
   staff_users: 'Staff users',
   orders_per_month: 'Orders per month',
   storage_mb: 'Media storage (MB)',
-  external_stores: 'External stores',
+  woocommerce_stores: 'WooCommerce stores',
+  shopify_stores: 'Shopify stores',
+  custom_stores: 'Custom stores',
+};
+
+/**
+ * The plan-version `limits` JSON shape: a sparse object of limit key →
+ * max units. Stored opaque on the plan version (and merged max-wins
+ * with add-on grants at provisioning); only keys listed here are
+ * enforced — an unknown key in stored JSON is ignored by the runtime
+ * and preserved by the console editor. Absent key = unlimited.
+ */
+export type PlanLimits = Partial<Record<LimitKey, number>>;
+
+/** Per-provider store limits: the three keys that cap connected stores. */
+export const STORE_LIMIT_KEYS = [
+  'woocommerce_stores',
+  'shopify_stores',
+  'custom_stores',
+] as const;
+
+export type StoreLimitKey = (typeof STORE_LIMIT_KEYS)[number];
+
+/**
+ * EXAMPLE starting defaults for the per-provider store limits, per
+ * package (Boss D2, 2026-11-30 — "EXAMPLE starting defaults only").
+ * These are SEED / console-prefill values, never enforcement
+ * constants: the operator can change every one of them from the
+ * console plan editor, and enforcement reads only the stored plan /
+ * add-on values. PAYG includes 0 (add-on only); trial is 0
+ * (exclusion, D11 — itself a config value, changeable like any other).
+ */
+export const EXAMPLE_PLAN_STORE_LIMITS: Record<
+  'starter' | 'growth' | 'scale' | 'payg' | 'trial',
+  Record<StoreLimitKey, number>
+> = {
+  starter: { woocommerce_stores: 1, shopify_stores: 1, custom_stores: 1 },
+  growth: { woocommerce_stores: 2, shopify_stores: 2, custom_stores: 2 },
+  scale: { woocommerce_stores: 3, shopify_stores: 3, custom_stores: 3 },
+  payg: { woocommerce_stores: 0, shopify_stores: 0, custom_stores: 0 },
+  trial: { woocommerce_stores: 0, shopify_stores: 0, custom_stores: 0 },
 };
 
 const LIMIT_KEY_SET = new Set<string>(LIMIT_KEYS);

@@ -11,11 +11,12 @@ import { TenantRefreshService } from '../common/tenant-refresh.service';
 import { addInterval } from '../billing/billing-dates';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { formatDhakaDate } from '../usage/usage.limits';
-import { resolveBlockedAreas, resolveBlockingConfig } from './blocking';
+import { resolveBlockedAreas, resolveBlockingConfig, isForbiddenBlockingArea } from './blocking';
 import {
   PricingDocument,
   isBlockingArea,
   isBlockingMode,
+  isMeterKey,
   isOverrideKey,
   parsePricingDocument,
   resolveVersionPricing,
@@ -294,6 +295,24 @@ export class PricingService {
       }
       captured[key] = Math.floor(used);
     }
+    // Period meters (2A): the backend's `meters` array rides the same
+    // payload. Floats are preserved here — storage GB-months is
+    // fractional, and the engine floors only its own configured metric
+    // at compute time. Billing callers pass the whole record to the
+    // engine, which reads only the metric the plan prices, so carrying
+    // unpriced meters is safe.
+    const meters = (payload as { meters?: unknown })?.meters;
+    if (Array.isArray(meters)) {
+      for (const row of meters) {
+        if (!row || typeof row !== 'object') continue;
+        const { key, used } = row as { key?: unknown; used?: unknown };
+        if (typeof key !== 'string' || !isMeterKey(key)) continue;
+        if (typeof used !== 'number' || !Number.isFinite(used) || used < 0) {
+          continue;
+        }
+        captured[key] = used;
+      }
+    }
     if (Object.keys(captured).length === 0) {
       throw new BadGatewayException(
         'Tenant usage payload did not include any known limit counter',
@@ -485,6 +504,14 @@ export class PricingService {
     for (const area of areas) {
       if (!isBlockingArea(area)) {
         throw new BadRequestException(`Unknown blocking area "${area}"`);
+      }
+      // R-4: orders / storefront_checkout can never be selected as
+      // blocked areas — the console enforces this in the UI and the
+      // server enforces it here, at write time.
+      if (isForbiddenBlockingArea(area)) {
+        throw new BadRequestException(
+          `"${area}" can never be a blocked area (R-4 — order intake and storefront serving are never blocked)`,
+        );
       }
     }
     const before = await this.prisma.tenantBlockingOverride.findUnique({

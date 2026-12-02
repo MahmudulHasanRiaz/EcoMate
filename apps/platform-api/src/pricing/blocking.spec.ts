@@ -1,12 +1,14 @@
 import {
+  FORBIDDEN_BLOCKING_AREAS,
   resolveBlockedAreas,
   resolveBlockingConfig,
+  sanitizeBlockedAreas,
 } from './blocking';
 import { BlockingConfig } from './pricing-document';
 
 const PLAN_CONFIG: BlockingConfig = {
   mode: 'grace_then_block',
-  blockedAreas: ['orders', 'pos'],
+  blockedAreas: ['products', 'pos'],
 };
 
 describe('resolveBlockingConfig', () => {
@@ -37,10 +39,71 @@ describe('resolveBlockingConfig', () => {
         planBlocking: null,
         override: {
           mode: 'block_immediately',
-          blockedAreas: ['orders', 'teleport'],
+          blockedAreas: ['products', 'teleport'],
         },
       }),
-    ).toEqual({ mode: 'block_immediately', blockedAreas: ['orders'] });
+    ).toEqual({ mode: 'block_immediately', blockedAreas: ['products'] });
+  });
+});
+
+describe('R-4 — orders / storefront_checkout can never be blocked areas', () => {
+  it('FORBIDDEN_BLOCKING_AREAS names exactly the two revenue areas', () => {
+    expect([...FORBIDDEN_BLOCKING_AREAS]).toEqual([
+      'orders',
+      'storefront_checkout',
+    ]);
+  });
+
+  it('sanitizeBlockedAreas strips forbidden + unknown areas, keeps the rest', () => {
+    expect(
+      sanitizeBlockedAreas([
+        'orders',
+        'pos',
+        'storefront_checkout',
+        'products',
+        'teleport',
+      ]),
+    ).toEqual(['pos', 'products']);
+  });
+
+  it('resolveBlockingConfig strips forbidden areas from a plan config', () => {
+    expect(
+      resolveBlockingConfig({
+        planBlocking: {
+          mode: 'block_immediately',
+          blockedAreas: ['orders', 'storefront_checkout', 'pos'],
+        },
+        override: null,
+      }),
+    ).toEqual({ mode: 'block_immediately', blockedAreas: ['pos'] });
+  });
+
+  it('resolveBlockingConfig strips forbidden areas from an override too', () => {
+    expect(
+      resolveBlockingConfig({
+        planBlocking: null,
+        override: {
+          mode: 'block_immediately',
+          blockedAreas: ['orders', 'admin_writes'],
+        },
+      }),
+    ).toEqual({ mode: 'block_immediately', blockedAreas: ['admin_writes'] });
+  });
+
+  it('resolveBlockedAreas never returns a forbidden area, even when the config lists one', () => {
+    const now = new Date('2026-11-18T12:00:00.000Z');
+    expect(
+      resolveBlockedAreas({
+        subscriptionStatus: 'PAST_DUE',
+        tenantStatus: 'PAST_DUE',
+        graceEndsAt: new Date('2026-11-17T12:00:00.000Z'),
+        config: {
+          mode: 'block_immediately',
+          blockedAreas: ['orders', 'storefront_checkout', 'pos'],
+        },
+        now,
+      }),
+    ).toEqual(['pos']);
   });
 });
 
@@ -55,7 +118,7 @@ describe('resolveBlockedAreas', () => {
         subscriptionStatus: 'ACTIVE',
         tenantStatus: 'ACTIVE',
         graceEndsAt: pastGrace,
-        config: { mode: 'block_immediately', blockedAreas: ['orders'] },
+        config: { mode: 'block_immediately', blockedAreas: ['products'] },
         now,
       }),
     ).toEqual([]);
@@ -67,16 +130,16 @@ describe('resolveBlockedAreas', () => {
         subscriptionStatus: 'PAST_DUE',
         tenantStatus: 'PAST_DUE',
         graceEndsAt: inGrace,
-        config: { mode: 'block_immediately', blockedAreas: ['orders', 'pos'] },
+        config: { mode: 'block_immediately', blockedAreas: ['products', 'pos'] },
         now,
       }),
-    ).toEqual(['orders', 'pos']);
+    ).toEqual(['products', 'pos']);
   });
 
   it('grace_then_block blocks only after graceEndsAt', () => {
     const config: BlockingConfig = {
       mode: 'grace_then_block',
-      blockedAreas: ['orders'],
+      blockedAreas: ['products'],
     };
     expect(
       resolveBlockedAreas({
@@ -95,7 +158,7 @@ describe('resolveBlockedAreas', () => {
         config,
         now,
       }),
-    ).toEqual(['orders']);
+    ).toEqual(['products']);
   });
 
   it('PAST_DUE with no graceEndsAt has no grace window — blocked', () => {
@@ -106,11 +169,11 @@ describe('resolveBlockedAreas', () => {
         graceEndsAt: null,
         config: {
           mode: 'grace_then_block',
-          blockedAreas: ['orders'],
+          blockedAreas: ['products'],
         } as BlockingConfig,
         now,
       }),
-    ).toEqual(['orders']);
+    ).toEqual(['products']);
   });
 
   it('blocks nothing when the config lists no areas', () => {

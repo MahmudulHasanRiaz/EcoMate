@@ -1,18 +1,16 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 import {
-  SubscriptionSettings,
   isSubscriptionTab,
   type SubscriptionTab,
 } from '@/features/settings/subscription'
 
+// C6: the hub moved out of Settings to /mon/subscription — keep the old
+// URL working (bookmarks, in-app links), carrying the tab across.
 export const Route = createFileRoute('/_authenticated/mon/settings/subscription/')({
-  component: SubscriptionRoute,
   validateSearch: (search: Record<string, unknown>): { tab?: SubscriptionTab } => ({
     tab: isSubscriptionTab(search.tab) ? search.tab : undefined,
   }),
+  beforeLoad: ({ search }) => {
+    throw redirect({ to: '/mon/subscription', search })
+  },
 })
-
-function SubscriptionRoute() {
-  const { tab } = Route.useSearch()
-  return <SubscriptionSettings initialTab={tab} />
-}

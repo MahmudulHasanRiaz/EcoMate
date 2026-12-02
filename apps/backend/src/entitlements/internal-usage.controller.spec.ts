@@ -19,6 +19,15 @@ function makeController() {
           warning: false,
         },
       ],
+      ordersBreakdown: { total: 6, storefront: 4, imported: 2, other: 0 },
+      meters: [
+        {
+          key: 'sync_operations',
+          label: 'Sync operations',
+          used: 9,
+          note: 'Defined and counted — not yet priced. No rate or allowance applies.',
+        },
+      ],
       context: getTenantContext()?.tenantId ?? null,
     })),
   };
@@ -43,6 +52,15 @@ describe('InternalUsageController', () => {
       planName: 'Growth',
       accessState: 'full',
       context: TENANT_ID,
+      // D3 split + D4 meter ride the same snapshot to the platform.
+      ordersBreakdown: { total: 6, storefront: 4, imported: 2, other: 0 },
+      meters: [
+        {
+          key: 'sync_operations',
+          label: 'Sync operations',
+          used: 9,
+        },
+      ],
     });
     expect(result.capturedAt).toEqual(expect.any(String));
   });

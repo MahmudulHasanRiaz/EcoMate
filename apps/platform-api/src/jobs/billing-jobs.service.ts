@@ -4,9 +4,13 @@ import { PlatformMailService } from '../common/platform-mail.service';
 import { TRIAL_PLAN_SLUG } from '../provisioning/provisioning.service';
 import { addInterval } from '../billing/billing-dates';
 import { InvoiceService } from '../billing/invoice.service';
+import { QuotesService } from '../billing/quotes.service';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
 import { SmsBalanceService } from '../sms-balance/sms-balance.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { CeilingService } from '../pricing/ceiling.service';
+import { MarginService } from '../pricing/margin.service';
+import { MaxHeldService } from '../pricing/max-held.service';
 import {
   parsePricingDocument,
   renewalLeadDays,
@@ -27,6 +31,16 @@ export const JOB_NAMES = [
   'email-balance-reconcile',
   'sms-balance-expiry',
   'sms-balance-reconcile',
+  // 2C enforcement jobs: held-limit snapshots feed priced-limit fees
+  // (R-5) and the margin dashboard; the ceiling check enforces the
+  // financial ceilings (E4); margin-summary + margin-alerts deliver
+  // D1/D2 on a schedule (the daily summary + immediate CRITICAL
+  // alerts); quote-expiry closes stale SENT quotes.
+  'held-limit-snapshots',
+  'ceiling-check',
+  'margin-summary',
+  'margin-alerts',
+  'quote-expiry',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -47,7 +61,13 @@ interface LastRun {
 
 const DAY_MS = 86_400_000;
 const DEFAULT_INTERVAL_MS = 3_600_000; // 1 hour
-const RENEWAL_NOTICE_DAYS = 3;
+/**
+ * Renewal notice (E2/E3): the tenant is reminded 30 days before a
+ * subscription period ends, and open invoices surface as due-soon
+ * inside the same 30-day window. Was 3 days — too late for a tenant
+ * to arrange a manual (proof-based) payment before renewal.
+ */
+export const RENEWAL_NOTICE_DAYS = 30;
 const TRIAL_ENDING_NOTICE_DAYS = 3;
 const DEFAULT_CANCEL_AFTER_DAYS = 30;
 /**
@@ -84,6 +104,8 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private readonly lastRuns = new Map<JobName, LastRun>();
+  /** Dhaka date (YYYY-MM-DD) the margin summary last ran — once a day. */
+  private lastMarginSummaryDate: string | null = null;
 
   constructor(
     private readonly prisma: PlatformPrismaService,
@@ -95,6 +117,10 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly pricing: PricingService,
     private readonly emailBalance: EmailBalanceService,
     private readonly smsBalance: SmsBalanceService,
+    private readonly maxHeld: MaxHeldService,
+    private readonly ceilings: CeilingService,
+    private readonly margins: MarginService,
+    private readonly quotes: QuotesService,
   ) {}
 
   onModuleInit() {
@@ -160,6 +186,21 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           break;
         case 'sms-balance-reconcile':
           await this.smsBalanceReconcile(result);
+          break;
+        case 'held-limit-snapshots':
+          await this.heldLimitSnapshots(result);
+          break;
+        case 'ceiling-check':
+          await this.ceilingCheck(result);
+          break;
+        case 'margin-summary':
+          await this.marginSummary(result);
+          break;
+        case 'margin-alerts':
+          await this.marginAlerts(result);
+          break;
+        case 'quote-expiry':
+          await this.quoteExpiry(result);
           break;
       }
     } catch (error) {
@@ -236,6 +277,8 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     subscriptionId: string;
     lines: Array<{ description: string; quantity: number; unitPrice: number }>;
     kind: 'SUBSCRIPTION' | 'METERED';
+    /** Flat discount applied to the subtotal (E4 mid-cycle credit). */
+    discount?: number;
     metadata?: Record<string, unknown>;
     periodStart: Date;
     periodEnd: Date;
@@ -246,6 +289,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       subscriptionId: input.subscriptionId,
       lines: input.lines,
       kind: input.kind,
+      discount: input.discount,
       metadata: input.metadata,
       dueAt: input.dueAt,
       periodStart: input.periodStart,
@@ -262,6 +306,66 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       periodEnd: input.periodEnd,
     });
     return invoice;
+  }
+
+  /**
+   * Max-held readings for a period-end metered invoice (R-5). Returns
+   * undefined when the plan has no priced limits. Throws when a priced
+   * limit has no snapshot — the caller records the error and retries
+   * next tick; a priced-limit fee is never billed from a guessed
+   * number.
+   */
+  private async heldLimitsForRenewal(
+    subscription: { tenantId: string; currentPeriodStart: Date; currentPeriodEnd: Date },
+    pricing: ReturnType<typeof parsePricingDocument>,
+  ): Promise<Record<string, number> | undefined> {
+    const keys = (pricing.pricedLimits ?? []).map((l) => l.limitKey);
+    if (keys.length === 0) return undefined;
+    const heldLimits: Record<string, number> = {};
+    for (const key of keys) {
+      const held = await this.maxHeld.maxHeldForBilling(
+        subscription.tenantId,
+        key,
+        subscription.currentPeriodStart,
+        subscription.currentPeriodEnd,
+      );
+      if (held === null) {
+        // The renewal loop's catch records this; throwing skips the
+        // invoice so the tenant is retried next tick.
+        throw new Error(
+          `No held reading for priced limit "${key}" — refusing to bill from a guessed number`,
+        );
+      }
+      heldLimits[key] = held;
+    }
+    return heldLimits;
+  }
+
+  /**
+   * Σ pre-tax subtotals of OPEN + PAID mid-cycle (E4) METERED invoices
+   * for a period — the amount the final invoice credits. A mid-cycle
+   * invoice is identified by metadata.midCycle = true (set by the
+   * ceiling service); DRAFT/VOID invoices never count.
+   */
+  private async midCycleCreditForPeriod(
+    subscriptionId: string,
+    periodStart: Date,
+  ): Promise<number> {
+    const midCycle = await this.prisma.invoice.findMany({
+      where: {
+        subscriptionId,
+        kind: 'METERED',
+        status: { in: ['OPEN', 'PAID'] },
+        periodStart,
+        metadata: { path: ['midCycle'], equals: true },
+      },
+      select: { subtotal: true },
+    });
+    return (
+      Math.round(
+        midCycle.reduce((sum, row) => sum + Number(row.subtotal), 0) * 100,
+      ) / 100
+    );
   }
 
   /**
@@ -369,7 +473,10 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
         // First invoice covers the UPCOMING period: the pre-paid part
         // only (base fee + add-ons). Metering is post-paid and bills at
         // the end of that period, so it is stripped here — the trial
-        // period itself is free and has no usage to bill.
+        // period itself is free and has no usage to bill. Priced-limit
+        // fees are stripped for the same reason: they bill at period
+        // end from max-held snapshots (R-5), never in a pre-paid
+        // invoice for a period that has not started.
         const resolved = await this.pricing.resolveForSubscription(
           subscription.id,
           subscription.planVersion,
@@ -385,7 +492,11 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           subscription.planVersion.intervalDays,
         );
         const computed = PricingEngine.compute({
-          pricing: { ...resolved.pricing, metering: undefined },
+          pricing: {
+            ...resolved.pricing,
+            metering: undefined,
+            pricedLimits: undefined,
+          },
           sources: resolved.sources,
           addOns: resolved.addOns,
           usage: {},
@@ -600,6 +711,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       pendingApplied: 0,
       freePeriodsConsumed: 0,
       zeroBillRolls: 0,
+      renewalReminders: 0,
     };
     const dueSoon = await this.prisma.subscription.findMany({
       where: {
@@ -628,6 +740,44 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     for (const subscription of dueSoon) {
       if (subscription.tenant.status === 'DELETED') continue;
       const periodEnded = subscription.currentPeriodEnd <= now;
+      // Renewal reminder (E2/E3): 30 days before the period ends, once
+      // per period. The reference carries the period end so next
+      // month's renewal gets its own reminder; a failed send leaves
+      // no row, so the next tick retries.
+      if (!periodEnded) {
+        const reminderRef = `${subscription.id}:${subscription.currentPeriodEnd.toISOString().slice(0, 10)}`;
+        const reminderSent = await this.prisma.invoiceReminder.findUnique({
+          where: {
+            tenantId_kind_referenceId: {
+              tenantId: subscription.tenantId,
+              kind: 'RENEWAL_REMINDER',
+              referenceId: reminderRef,
+            },
+          },
+        });
+        if (!reminderSent) {
+          try {
+            await this.mail.sendRenewalReminder({
+              to: subscription.tenant.ownerEmail,
+              tenantName: subscription.tenant.name,
+              planName: subscription.planVersion.plan.name,
+              periodEndsAt: subscription.currentPeriodEnd,
+            });
+            await this.prisma.invoiceReminder.create({
+              data: {
+                tenantId: subscription.tenantId,
+                kind: 'RENEWAL_REMINDER',
+                referenceId: reminderRef,
+              },
+            });
+            counts.renewalReminders = (counts.renewalReminders ?? 0) + 1;
+          } catch (error) {
+            this.logger.warn(
+              `Renewal reminder failed for ${subscription.tenantId}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+      }
       try {
         // Apply a pending next-period plan change before invoicing, so the
         // renewal invoice prices the new plan.
@@ -751,6 +901,10 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
             sources: resolved.sources,
             addOns: resolved.addOns,
             usage,
+            heldLimits: await this.heldLimitsForRenewal(
+              subscription,
+              resolved.pricing,
+            ),
             period: {
               start: subscription.currentPeriodStart,
               end: subscription.currentPeriodEnd,
@@ -778,15 +932,53 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
             counts.zeroBillRolls += 1;
             continue;
           }
+          // Mid-cycle credit (E4): a soft financial ceiling already
+          // billed part of this period mid-cycle (postpaid-exception
+          // tenants). The final invoice charges only the REMAINDER —
+          // the mid-cycle invoices' SUBTOTALS are credited in full
+          // (capped at the total), so the tenant is never billed twice
+          // for the same usage. The credit is pre-tax: the mid-cycle
+          // invoice already charged tax on its own lines, and the
+          // final invoice taxes only the remainder — so the sum of
+          // both invoices equals exactly the period total + tax.
+          // If the credit covers the whole bill, the period rolls
+          // forward with no final invoice (a zero-bill roll).
+          const midCycleCredit = await this.midCycleCreditForPeriod(
+            subscription.id,
+            subscription.currentPeriodStart,
+          );
+          const remainder = Math.max(
+            0,
+            Math.round((computed.total - midCycleCredit) * 100) / 100,
+          );
+          if (remainder <= 0) {
+            const periodEnd = addInterval(
+              subscription.currentPeriodEnd,
+              planVersion.interval,
+              planVersion.intervalDays,
+            );
+            await this.prisma.subscription.update({
+              where: { id: subscription.id },
+              data: {
+                currentPeriodStart: subscription.currentPeriodEnd,
+                currentPeriodEnd: periodEnd,
+              },
+            });
+            counts.zeroBillRolls += 1;
+            continue;
+          }
           // Metered idempotency guard: an OPEN metered invoice already
           // covering this exact period (the fixed guard below keys on
-          // the NEW period start and cannot see it).
+          // the NEW period start and cannot see it). Mid-cycle
+          // invoices are EXCLUDED — they are partial bills for this
+          // same period, not the final invoice.
           const existingMetered = await this.prisma.invoice.findFirst({
             where: {
               subscriptionId: subscription.id,
               status: 'OPEN',
               kind: 'METERED',
               periodStart: subscription.currentPeriodStart,
+              NOT: { metadata: { path: ['midCycle'], equals: true } },
             },
             select: { id: true },
           });
@@ -796,7 +988,13 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
               subscriptionId: subscription.id,
               lines: computed.lines,
               kind: 'METERED',
-              metadata: computed.trace as unknown as Record<string, unknown>,
+              discount: midCycleCredit > 0 ? midCycleCredit : undefined,
+              metadata: {
+                ...(computed.trace as unknown as Record<string, unknown>),
+                ...(midCycleCredit > 0
+                  ? { midCycleCredit, midCycleCreditNote: 'Mid-cycle invoice(s) for this period were credited in full (pre-tax subtotals, E4).' }
+                  : {}),
+              },
               periodStart: subscription.currentPeriodStart,
               periodEnd: subscription.currentPeriodEnd,
               dueAt: new Date(now.getTime() + graceDays * DAY_MS),
@@ -811,7 +1009,10 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
             planVersion.intervalDays,
           );
           const computed = PricingEngine.compute({
-            pricing: resolved.pricing,
+            // Pre-paid fixed invoice for the UPCOMING period: priced
+            // limits bill at period end from max-held snapshots (R-5),
+            // never in a pre-paid invoice for a period not yet started.
+            pricing: { ...resolved.pricing, pricedLimits: undefined },
             sources: resolved.sources,
             addOns: resolved.addOns,
             usage: {},
@@ -1144,5 +1345,212 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       accountsChecked: reconciled.checked,
       accountsDrifted: reconciled.drifted,
     };
+  }
+
+  /**
+   * Held-limit snapshots (R-5): once an hour, record today's held
+   * count for every priced limit on every live subscription, so the
+   * period-end metered invoice can bill max-held and the margin
+   * dashboard can include priced-limit fees. The fetcher reads the
+   * tenant backend's current-period usage; per-tenant failures are
+   * recorded, never thrown — a missing snapshot fails the invoice
+   * closed at period end, it never invents a number.
+   */
+  private async heldLimitSnapshots(result: JobResult): Promise<void> {
+    const now = new Date();
+    const fetcher = async (tenantId: string, slug: string) => {
+      const sub = await this.prisma.subscription.findFirst({
+        where: {
+          tenantId,
+          status: { in: ['ACTIVE', 'TRIAL', 'PAST_DUE'] },
+        },
+        select: { currentPeriodStart: true, currentPeriodEnd: true },
+      });
+      if (!sub || !sub.currentPeriodStart || !sub.currentPeriodEnd) return {};
+      return this.pricing.fetchPeriodUsage(
+        tenantId,
+        slug,
+        sub.currentPeriodStart,
+        sub.currentPeriodEnd,
+      );
+    };
+    const outcome = await this.maxHeld.snapshotPricedLimits(fetcher, now);
+    result.errors.push(...outcome.errors);
+    result.counts = {
+      ...result.counts,
+      tenantsChecked: outcome.tenantsChecked,
+      snapshotsRecorded: outcome.snapshotsRecorded,
+      snapshotErrors: outcome.errors.length,
+    };
+  }
+
+  /**
+   * Financial ceiling check (E4): for every ACTIVE / PAST_DUE metered
+   * subscription, compare accrued spend against the soft/hard
+   * financial ceilings. A soft breach on a postpaid-exception tenant
+   * creates a mid-cycle invoice (the ceiling service owns that); a
+   * hard breach only alerts operators. Ceilings are financial limits
+   * — a breach NEVER pauses service by itself (Never Pause Policy).
+   */
+  private async ceilingCheck(result: JobResult): Promise<void> {
+    const counts = {
+      checked: 0,
+      softBreached: 0,
+      midCycleInvoices: 0,
+      hardBreached: 0,
+    };
+    const subs = await this.prisma.subscription.findMany({
+      where: { status: { in: ['ACTIVE', 'PAST_DUE'] } },
+      orderBy: { currentPeriodEnd: 'asc' },
+      take: BILLING_JOB_BATCH_SIZE,
+      include: {
+        tenant: { select: { status: true } },
+        planVersion: { select: { pricing: true } },
+      },
+    });
+    this.warnIfCapped('ceiling-check', 'metered subscriptions', subs);
+    for (const sub of subs) {
+      if (sub.tenant.status === 'DELETED') continue;
+      if (!parsePricingDocument(sub.planVersion.pricing).metering) continue;
+      counts.checked += 1;
+      try {
+        const check = await this.ceilings.checkTenant(sub.tenantId);
+        if (check.state === 'soft') {
+          counts.softBreached += 1;
+          if (check.midCycleInvoiceId) counts.midCycleInvoices += 1;
+        } else if (check.state === 'hard') {
+          counts.hardBreached += 1;
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        result.errors.push(`ceiling ${sub.tenantId}: ${message}`);
+        this.logger.error(`Ceiling check failed for ${sub.tenantId}: ${message}`);
+      }
+    }
+    result.counts = { ...result.counts, ...counts };
+  }
+
+  /**
+   * Daily margin summary (D1): once a day, mail the operators a fleet
+   * summary (loss-makers, fleet margin, CRITICAL alerts). The date
+   * guard is in-memory — a restart re-sends that day's summary once,
+   * which is acceptable for an ops digest (and the summary is cheap
+   * to re-read).
+   */
+  private async marginSummary(result: JobResult): Promise<void> {
+    const today = new Date().toLocaleDateString('en-CA', {
+      timeZone: 'Asia/Dhaka',
+    });
+    if (this.lastMarginSummaryDate === today) {
+      result.counts = { ...result.counts, skipped: 1 };
+      return;
+    }
+    const dashboard = await this.margins.getDashboard(30);
+    const { summary } = dashboard;
+    const critical = dashboard.alerts.filter((a) => a.severity === 'CRITICAL');
+    const lines = [
+      `Fleet margin: ${summary.fleetMarginPct ?? '—'}% across ${summary.tenantCount} tenants (${summary.tenantsWithData} with data).`,
+      `Loss-making tenants: ${summary.lossMakingCount}; margin breaches: ${summary.marginBreachCount}.`,
+      `Revenue ৳${summary.totalRevenueBdt.toLocaleString('en-US')} · cost ৳${summary.totalCostBdt.toLocaleString('en-US')}.`,
+    ];
+    for (const alert of critical.slice(0, 20)) {
+      lines.push(`CRITICAL: ${alert.message}`);
+    }
+    if (critical.length > 20) {
+      lines.push(`…and ${critical.length - 20} more CRITICAL alerts — see the console margin dashboard.`);
+    }
+    await this.sendOpsAlert(
+      'EcoMate daily margin summary',
+      lines.join('\n'),
+      result,
+    );
+    this.lastMarginSummaryDate = today;
+    result.counts = {
+      ...result.counts,
+      summariesSent: 1,
+      criticalAlerts: critical.length,
+    };
+  }
+
+  /**
+   * Immediate margin alerts (D2): CRITICAL alerts (loss-making,
+   * margin breach, rate below floor) are mailed to operators as soon
+   * as they appear — once per tenant per day, deduped via the
+   * once-only InvoiceReminder pattern (kind MARGIN_CRITICAL,
+   * referenceId tenantId:date).
+   */
+  private async marginAlerts(result: JobResult): Promise<void> {
+    const today = new Date().toLocaleDateString('en-CA', {
+      timeZone: 'Asia/Dhaka',
+    });
+    const counts = { alertsSent: 0, alreadySent: 0 };
+    const dashboard = await this.margins.getDashboard(30);
+    const critical = dashboard.alerts.filter(
+      (a) => a.severity === 'CRITICAL' && a.tenantId,
+    );
+    for (const alert of critical) {
+      const referenceId = `${alert.tenantId}:${today}`;
+      const sent = await this.prisma.invoiceReminder.findUnique({
+        where: {
+          tenantId_kind_referenceId: {
+            tenantId: alert.tenantId!,
+            kind: 'MARGIN_CRITICAL',
+            referenceId,
+          },
+        },
+      });
+      if (sent) {
+        counts.alreadySent += 1;
+        continue;
+      }
+      await this.sendOpsAlert(
+        `EcoMate margin alert: ${alert.tenantName ?? alert.tenantId}`,
+        alert.message,
+        result,
+      );
+      await this.prisma.invoiceReminder.create({
+        data: {
+          tenantId: alert.tenantId!,
+          kind: 'MARGIN_CRITICAL',
+          referenceId,
+        },
+      });
+      counts.alertsSent += 1;
+    }
+    result.counts = { ...result.counts, ...counts };
+  }
+
+  /** Expire SENT quotes past validUntil (F2). */
+  private async quoteExpiry(result: JobResult): Promise<void> {
+    const expired = await this.quotes.expireDue();
+    result.counts = { ...result.counts, quotesExpired: expired };
+  }
+
+  /**
+   * Ops alert: mail every ACTIVE SUPERADMIN. A per-recipient failure
+   * is recorded, never thrown — one bad mailbox must not kill the job.
+   */
+  private async sendOpsAlert(
+    subject: string,
+    body: string,
+    result: JobResult,
+  ): Promise<void> {
+    const operators = await this.prisma.platformUser.findMany({
+      where: { role: 'SUPERADMIN', status: 'ACTIVE' },
+      select: { email: true },
+    });
+    for (const operator of operators) {
+      try {
+        await this.mail.sendOpsAlert({
+          to: operator.email,
+          subject,
+          text: body,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        result.errors.push(`ops alert to ${operator.email}: ${message}`);
+        this.logger.warn(`Ops alert failed for ${operator.email}: ${message}`);
+      }
+    }
   }
 }

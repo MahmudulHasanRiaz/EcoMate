@@ -188,6 +188,9 @@ describe('MediaService — upload', () => {
     );
     expect(driver.put).toHaveBeenCalledTimes(1);
     const putKey = (driver.put as jest.Mock).mock.calls[0]![0] as string;
+    // Upload keys are stamped with the UTC year/month — the key builder in
+    // media-validation.ts uses getUTCFullYear/getUTCMonth; a hardcoded
+    // month goes stale at the month boundary.
     const now = new Date();
     const yearMonth = `${now.getUTCFullYear()}/${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
     expect(putKey).toMatch(new RegExp(`^media/${yearMonth}/[0-9a-f-]{36}-My-Logo\\.png$`));

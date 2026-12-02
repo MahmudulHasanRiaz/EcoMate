@@ -55,6 +55,8 @@ describe('SettingsService', () => {
       graceDays: 7,
       trialAddOnSlugs: null,
       trialEndPolicy: 'grace_then_suspend',
+      requireEmailVerification: true,
+      requirePhoneVerification: false,
     });
     expect(service.getTax()).toEqual({
       ratePercent: 0,
@@ -186,6 +188,8 @@ describe('SettingsService', () => {
       graceDays: 10,
       trialAddOnSlugs: null,
       trialEndPolicy: 'grace_then_suspend',
+      requireEmailVerification: true,
+      requirePhoneVerification: false,
     });
     expect(service.getTax()).toEqual({
       ratePercent: 15,
@@ -500,6 +504,8 @@ describe('SettingsService', () => {
       graceDays: 7,
       trialAddOnSlugs: null,
       trialEndPolicy: 'grace_then_suspend',
+      requireEmailVerification: true,
+      requirePhoneVerification: false,
     });
     expect(service.getTrialDefaults().trialDays).toBe(21);
     expect(prisma.platformSetting.upsert).toHaveBeenCalledWith(
@@ -551,6 +557,60 @@ describe('SettingsService', () => {
     await expect(
       service.updateTrial({ trialAddOnSlugs: ['storefront', 42 as any] }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('defaults billing settings (min deposit 2000 seed, no refunds, POS grace 10)', async () => {
+    const { service } = buildService();
+    await service.onModuleInit();
+
+    expect(service.getBillingSettings()).toEqual({
+      minDepositBdt: 2000,
+      refundPolicy: { enabled: false, periodDays: null },
+      posGraceOrders: 10,
+    });
+  });
+
+  it('persists billing updates and validates them (G7/G8/G12, C2b)', async () => {
+    const { service, prisma } = buildService();
+    await service.onModuleInit();
+
+    const next = await service.updateBillingSettings({
+      minDepositBdt: 500,
+      refundPolicy: { enabled: true, periodDays: 30 },
+      posGraceOrders: 5,
+    });
+
+    expect(next).toEqual({
+      minDepositBdt: 500,
+      refundPolicy: { enabled: true, periodDays: 30 },
+      posGraceOrders: 5,
+    });
+    expect(prisma.platformSetting.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { key: 'billing_settings' } }),
+    );
+    await expect(
+      service.updateBillingSettings({ minDepositBdt: -1 }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateBillingSettings({ posGraceOrders: 10001 }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateBillingSettings({
+        refundPolicy: { periodDays: 4000 },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('updates trial verification requirements (F4)', async () => {
+    const { service } = buildService();
+    await service.onModuleInit();
+
+    const next = await service.updateTrial({
+      requireEmailVerification: false,
+      requirePhoneVerification: true,
+    });
+    expect(next.requireEmailVerification).toBe(false);
+    expect(next.requirePhoneVerification).toBe(true);
   });
 
   it('loads stored trial add-ons and policy on boot, tolerating bad values', async () => {
@@ -639,7 +699,7 @@ describe('SettingsService', () => {
         upsert: jest.fn(),
       },
     } as any;
-    const service = new SettingsService(prisma);
+    const service = new SettingsService(prisma, new EncryptionService());
 
     await expect(service.onModuleInit()).resolves.not.toThrow();
     expect(service.getTrialDefaults()).toEqual({
@@ -647,6 +707,8 @@ describe('SettingsService', () => {
       graceDays: 7,
       trialAddOnSlugs: null,
       trialEndPolicy: 'grace_then_suspend',
+      requireEmailVerification: true,
+      requirePhoneVerification: false,
     });
     expect(service.isMaintenanceEnabled()).toBe(false);
   });

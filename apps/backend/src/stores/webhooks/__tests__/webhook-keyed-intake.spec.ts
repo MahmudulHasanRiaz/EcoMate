@@ -100,7 +100,14 @@ describe('keyed webhook intake — Shopify (Issue 1, items 3–9)', () => {
       headers: { 'X-Shopify-Topic': 'products/update' },
     });
     const res = await svc.intake('shopify', SHOPIFY_STORE_ID, d.headers, d.rawBody);
-    expect(res).toEqual({ received: true, duplicate: false });
+    // D8: the unlinked remote product is a visible PRODUCT_NOT_LINKED
+    // skip — still recorded, still no order ingest, still no job.
+    expect(res).toEqual({
+      received: true,
+      duplicate: false,
+      skipped: true,
+      skipReason: 'PRODUCT_NOT_LINKED',
+    });
     expect(queues.enqueueOrThrow).not.toHaveBeenCalled();
     expect(prisma.storeWebhookDelivery.seen.size).toBe(1);
   });

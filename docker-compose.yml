@@ -275,6 +275,16 @@ services:
       # Registration fails loudly when unset; the VALUE is set per
       # environment at deploy (staging uses its own API host).
       PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-}
+      # One-click store connect (Boss D5/D18): the EcoMate Shopify OAuth
+      # app (Partner Dashboard) credentials. Unset = one-click Shopify
+      # connect answers 400 (manual Client ID/Secret connect still
+      # works). The redirect URI registered in the Shopify app is
+      # {PUBLIC_API_BASE_URL}/api/stores/oauth/shopify/callback.
+      # OAUTH_STATE_SECRET signs the OAuth round-trip state; unset =
+      # APP_ENCRYPTION_KEY fallback (same chain as EncryptionService).
+      SHOPIFY_OAUTH_CLIENT_ID: ${SHOPIFY_OAUTH_CLIENT_ID:-}
+      SHOPIFY_OAUTH_CLIENT_SECRET: ${SHOPIFY_OAUTH_CLIENT_SECRET:-}
+      OAUTH_STATE_SECRET: ${OAUTH_STATE_SECRET:-}
       # Phase 9 (central-commerce) kill switches (§3.8, rulings D5/D6):
       # ALL OFF by default at launch. The enablement flags default ON in
       # code (only an explicit 'false' disables), so the launch-off state

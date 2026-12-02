@@ -15,6 +15,12 @@ import {
   StatusBadge,
 } from '../components/ui';
 import { FeaturePicker } from '../components/feature-picker';
+import { LimitsFields } from '../components/limits-fields';
+import {
+  emptyLimitValues,
+  limitsToBody,
+  splitLimits,
+} from '../lib/limits';
 
 interface AddOnForm {
   slug: string;
@@ -24,7 +30,10 @@ interface AddOnForm {
   currency: string;
   interval: 'MONTHLY' | 'YEARLY';
   features: string[];
-  limits: string;
+  /** Per-limit input strings; '' = unlimited. */
+  limits: Record<string, string>;
+  /** Stored keys outside the catalogue, preserved verbatim on save. */
+  limitsExtra: Record<string, number>;
   isPublic: boolean;
   sortOrder: string;
   meteringEnabled: boolean;
@@ -41,7 +50,8 @@ const EMPTY_FORM: AddOnForm = {
   currency: 'BDT',
   interval: 'MONTHLY',
   features: [],
-  limits: '',
+  limits: emptyLimitValues(),
+  limitsExtra: {},
   isPublic: true,
   sortOrder: '',
   meteringEnabled: false,
@@ -51,6 +61,9 @@ const EMPTY_FORM: AddOnForm = {
 };
 
 function formFrom(addOn: AddOn): AddOnForm {
+  const { values, extra } = splitLimits(
+    (addOn.limits ?? {}) as Record<string, unknown>,
+  );
   return {
     slug: addOn.slug,
     name: addOn.name,
@@ -59,7 +72,8 @@ function formFrom(addOn: AddOn): AddOnForm {
     currency: addOn.currency,
     interval: addOn.interval === 'YEARLY' ? 'YEARLY' : 'MONTHLY',
     features: [...(addOn.features ?? [])],
-    limits: JSON.stringify(addOn.limits ?? {}, null, 2),
+    limits: values,
+    limitsExtra: extra,
     isPublic: addOn.isPublic,
     sortOrder: String(addOn.sortOrder ?? 0),
     meteringEnabled: !!addOn.metering,
@@ -103,28 +117,12 @@ function parseForm(
   body.currency = form.currency.trim() || 'BDT';
   body.interval = form.interval;
   body.features = [...form.features];
-  const limitsRaw = form.limits.trim();
-  if (limitsRaw !== '') {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(limitsRaw);
-    } catch {
-      return { error: 'Limits must be valid JSON, e.g. {"products": 100}.' };
-    }
-    if (
-      typeof parsed !== 'object' ||
-      parsed === null ||
-      Array.isArray(parsed) ||
-      Object.values(parsed).some(
-        (value) => typeof value !== 'number' || !Number.isFinite(value),
-      )
-    ) {
-      return {
-        error: 'Limits must be a JSON object of numbers, e.g. {"products": 100}.',
-      };
-    }
-    body.limits = parsed;
-  }
+  // Structured limits: the form is fully explicit — the body always
+  // carries the limits object, even when empty, so a save means
+  // exactly what the form shows (blank = unlimited).
+  const parsedLimits = limitsToBody(form.limits, form.limitsExtra);
+  if ('error' in parsedLimits) return parsedLimits;
+  body.limits = parsedLimits.body;
   body.isPublic = form.isPublic;
   if (form.sortOrder.trim() !== '') {
     const order = Number(form.sortOrder);
@@ -461,17 +459,11 @@ export function AddOnsPage() {
             }
           />
         </div>
-        <label>
-          Limits (JSON object of numbers)
-          <textarea
-            value={form.limits}
-            onChange={(event) =>
-              setForm({ ...form, limits: event.target.value })
-            }
-            placeholder={'{"products": 100}'}
-            rows={3}
-          />
-        </label>
+        <LimitsFields
+          values={form.limits}
+          extra={form.limitsExtra}
+          onChange={(limits) => setForm({ ...form, limits })}
+        />
         <label>
           Sort order
           <input

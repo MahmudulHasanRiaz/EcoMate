@@ -15,6 +15,7 @@
  *     audit, nothing is enqueued, and the response body is identical to
  *     the success case (no entitlement oracle).
  */
+import { createHash } from 'crypto';
 import { ShopifyProvider } from '../../providers/shopify.provider';
 import { buildShopifyDelivery } from '../../providers/__tests__/fixtures';
 import { StoreWebhookService } from '../store-webhook.service';
@@ -35,6 +36,8 @@ function buildIntake(opts: {
   resolveResult?: { tenantId: string; status: string } | null;
   canUseOrderSync?: boolean;
   readOnly?: boolean;
+  /** Per-store webhook secret (D12: each store verifies with its OWN secret). */
+  clientSecret?: string;
 } = {}) {
   const storeRow = opts.storeRow === undefined ? STORE_ROW : opts.storeRow;
   const prisma: any = {
@@ -61,13 +64,13 @@ function buildIntake(opts: {
   };
   const stores: any = {
     storeWithSecrets: jest.fn().mockResolvedValue({
-      id: STORE_ID,
+      id: storeRow?.id ?? STORE_ID,
       kind: 'SHOPIFY',
       settings: { shop: 'test-shop.myshopify.com' },
       secrets: {
         shop: 'test-shop.myshopify.com',
         clientId: 'test-client-id-fake',
-        clientSecret: CLIENT_SECRET,
+        clientSecret: opts.clientSecret ?? CLIENT_SECRET,
       },
     }),
   };
@@ -180,5 +183,81 @@ describe('resolver-first webhook intake (SaaS §3.3)', () => {
     expect(entitlements.canUse).toHaveBeenCalledWith('store_order_sync');
     expect(runs.begin).toHaveBeenCalledTimes(1);
     expect(queues.enqueueOrThrow).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * D12 webhook isolation (Boss 2026-12-01, strictest gate): a webhook for
+ * B's store cannot be processed as A's. Each store verifies with its OWN
+ * per-store HMAC secret (`webhookSecret ?? clientSecret`), so a delivery
+ * signed with another store's secret must fail closed with the generic
+ * 401 — never ingested, never enqueued, never recorded as B's delivery.
+ */
+describe('webhook isolation (D12: per-store HMAC secret)', () => {
+  const TENANT_A = 'tenant-isolation-a';
+  const TENANT_B = 'tenant-isolation-b';
+  const STORE_A = 'store-isolation-a';
+  const STORE_B = 'store-isolation-b';
+  const SECRET_A = 'whsec-tenant-a-secret';
+  const SECRET_B = 'whsec-tenant-b-secret';
+
+  function buildStore(storeId: string, tenantId: string, secret: string) {
+    return buildIntake({
+      storeRow: {
+        id: storeId,
+        kind: 'SHOPIFY',
+        status: 'CONNECTED',
+        name: storeId,
+      },
+      resolveResult: { tenantId, status: 'ACTIVE' },
+      clientSecret: secret,
+    });
+  }
+
+  it("a delivery for B's store signed with A's secret is rejected (401) and never enqueued", async () => {
+    const { svc, prisma, queues } = buildStore(STORE_B, TENANT_B, SECRET_B);
+    const d = buildShopifyDelivery(SECRET_A, payload);
+    await expect(
+      svc.intake('shopify', STORE_B, d.headers, d.rawBody),
+    ).rejects.toThrow('Unauthorized');
+    expect(queues.enqueueOrThrow).not.toHaveBeenCalled();
+    // The unverified body is never persisted — not even as a delivery row.
+    expect(prisma.storeWebhookDelivery.create).not.toHaveBeenCalled();
+  });
+
+  it("a delivery for B's store signed with B's secret is processed as B (control)", async () => {
+    const { svc, prisma, queues } = buildStore(STORE_B, TENANT_B, SECRET_B);
+    const d = buildShopifyDelivery(SECRET_B, payload);
+    const res = await svc.intake('shopify', STORE_B, d.headers, d.rawBody);
+    expect(res).toEqual({ received: true, duplicate: false });
+    expect(queues.enqueueOrThrow).toHaveBeenCalledTimes(1);
+    const expectedKey = createHash('sha256')
+      .update(`${STORE_B}:shopify-delivery-1`)
+      .digest('hex');
+    expect(prisma.storeWebhookDelivery.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        storeId: STORE_B,
+        deliveryKey: expectedKey,
+      }),
+    });
+  });
+
+  it("a delivery for A's store signed with B's secret is rejected — B's webhook cannot run as A", async () => {
+    const { svc, prisma, queues } = buildStore(STORE_A, TENANT_A, SECRET_A);
+    const d = buildShopifyDelivery(SECRET_B, payload);
+    await expect(
+      svc.intake('shopify', STORE_A, d.headers, d.rawBody),
+    ).rejects.toThrow('Unauthorized');
+    expect(queues.enqueueOrThrow).not.toHaveBeenCalled();
+    expect(prisma.storeWebhookDelivery.create).not.toHaveBeenCalled();
+  });
+
+  it('an unsigned delivery for B is rejected even though the store resolves', async () => {
+    const { svc, queues } = buildStore(STORE_B, TENANT_B, SECRET_B);
+    const rawBody = Buffer.from(JSON.stringify(payload), 'utf8');
+    await expect(
+      svc.intake('shopify', STORE_B, { 'X-Shopify-Topic': 'orders/create' }, rawBody),
+    ).rejects.toThrow('Unauthorized');
+    expect(queues.enqueueOrThrow).not.toHaveBeenCalled();
   });
 });

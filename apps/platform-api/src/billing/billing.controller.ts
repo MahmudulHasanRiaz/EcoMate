@@ -134,6 +134,12 @@ export class BillingController {
     return this.billing.invoiceDetail(id);
   }
 
+  @Get('invoices/:id/breakdown')
+  @Roles(...READ_ROLES)
+  invoiceBreakdown(@Param('id', ParseUUIDPipe) id: string) {
+    return this.billing.invoiceBreakdown(id);
+  }
+
   @Get('invoices/:id/pdf')
   @Roles(...READ_ROLES)
   @Header('Content-Type', 'application/pdf')

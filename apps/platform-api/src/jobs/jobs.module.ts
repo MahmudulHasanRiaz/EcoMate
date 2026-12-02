@@ -5,6 +5,7 @@ import { EmailBalanceModule } from '../email-balance/email-balance.module';
 import { SmsBalanceModule } from '../sms-balance/sms-balance.module';
 import { AlertsModule } from '../observability/alerts.module';
 import { ObservabilityModule } from '../observability/observability.module';
+import { PlanChangeRequestsModule } from '../plan-change-requests/plan-change-requests.module';
 import { PricingModule } from '../pricing/pricing.module';
 import { TenantsModule } from '../tenants/tenants.module';
 import { BillingJobsService } from './billing-jobs.service';
@@ -17,6 +18,7 @@ import { TlsHealthService } from './tls-health.service';
     BillingModule,
     TenantsModule,
     PricingModule,
+    PlanChangeRequestsModule,
     AlertsModule,
     DomainConfigModule,
     EmailBalanceModule,

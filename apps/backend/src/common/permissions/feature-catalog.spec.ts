@@ -43,6 +43,9 @@ describe('feature catalog — courier settlement (settlement module)', () => {
 describe('feature catalog — central-commerce P0 keys', () => {
   const NEW_KEYS = [
     'admin_stores',
+    'admin_woocommerce_stores',
+    'admin_shopify_stores',
+    'admin_custom_stores',
     'store_product_sync',
     'store_order_sync',
     'store_stock_sync',
@@ -59,6 +62,14 @@ describe('feature catalog — central-commerce P0 keys', () => {
     expect(DEPENDENCY_MAP['admin_stores']).toEqual(
       expect.arrayContaining(['admin_products', 'admin_orders']),
     );
+    // Per-provider store keys (Boss D1): same parents as the umbrella.
+    for (const child of [
+      'admin_woocommerce_stores',
+      'admin_shopify_stores',
+      'admin_custom_stores',
+    ]) {
+      expect(DEPENDENCY_MAP[child]).toEqual(['admin_products', 'admin_orders']);
+    }
     for (const child of [
       'store_product_sync',
       'store_order_sync',

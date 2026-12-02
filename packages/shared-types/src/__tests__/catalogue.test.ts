@@ -4,8 +4,8 @@ import { ClientConfig } from '../client-config';
 
 describe('shared-types', () => {
   describe('FEATURES', () => {
-    it('has 93 features', () => {
-      expect(Object.keys(FEATURES).length).toBe(93);
+    it('has 96 features', () => {
+      expect(Object.keys(FEATURES).length).toBe(96);
     });
 
     it('registers the six backend-gated admin keys (fix #3)', () => {
@@ -81,9 +81,12 @@ describe('shared-types', () => {
       expect(f.dependencies).toEqual(['admin_products']);
     });
 
-    it('registers the five external-stores keys with the exact upstream dependencies (Phase 9)', () => {
+    it('registers the eight external-stores keys with the exact upstream dependencies (Phase 9, Boss D1)', () => {
       for (const key of [
         'admin_stores',
+        'admin_woocommerce_stores',
+        'admin_shopify_stores',
+        'admin_custom_stores',
         'store_product_sync',
         'store_order_sync',
         'store_stock_sync',
@@ -99,6 +102,17 @@ describe('shared-types', () => {
         'admin_products',
         'admin_orders',
       ]);
+      // Per-provider store keys (Boss D1): same parents as the umbrella.
+      for (const key of [
+        'admin_woocommerce_stores',
+        'admin_shopify_stores',
+        'admin_custom_stores',
+      ]) {
+        expect(FEATURES[key].dependencies).toEqual([
+          'admin_products',
+          'admin_orders',
+        ]);
+      }
       for (const key of [
         'store_product_sync',
         'store_order_sync',

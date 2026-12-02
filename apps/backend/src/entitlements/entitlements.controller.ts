@@ -24,8 +24,11 @@ export class EntitlementsController {
   // read-only plan metadata; billing reads stay employee-and-up.
   @Roles('superadmin', 'admin', 'employee', 'cashier')
   @Get('me')
-  getMine() {
-    return this.entitlements.getSnapshot();
+  async getMine() {
+    return {
+      ...(this.entitlements.getSnapshot() ?? {}),
+      quotaState: await this.entitlements.getQuotaState(),
+    };
   }
 
   @Roles('superadmin', 'admin', 'employee', 'cashier')
@@ -55,6 +58,7 @@ export class EntitlementsController {
   @Post('refresh')
   async refresh() {
     const refreshed = await this.registrySync.refreshNow();
+    this.entitlements.clearQuotaCache();
     return { refreshed, ...this.registrySync.getStatus() };
   }
 }

@@ -4,7 +4,7 @@ import { join } from 'path';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import * as bcrypt from 'bcryptjs';
-import { FEATURES } from '@ecomate/shared-types';
+import { EXAMPLE_PLAN_STORE_LIMITS, FEATURES } from '@ecomate/shared-types';
 import { PrismaClient } from '../src/generated/prisma';
 import {
   ADD_ON_SEED_ROWS,
@@ -27,12 +27,18 @@ const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
 
 /**
  * Catalogue features NEVER in a fresh trial plan v1 (see seedTrialPlan):
- * custom_domain (Boss 2026-11-19) + the five External Stores keys
- * (Phase 9 ruling D3 — out of trial until the isolation gate passes).
+ * custom_domain (Boss 2026-11-19) + the External Stores keys
+ * (Phase 9, Boss D11 — trial tenants cannot connect a store; external-
+ * store integration is paid plans only). The exclusion is a CONFIG
+ * value (trial = 0 stores), not a fixed rule — an operator can grant
+ * these keys from the console plan editor.
  */
 const TRIAL_EXCLUDED_FEATURES = new Set([
   'custom_domain',
   'admin_stores',
+  'admin_woocommerce_stores',
+  'admin_shopify_stores',
+  'admin_custom_stores',
   'store_product_sync',
   'store_order_sync',
   'store_stock_sync',
@@ -310,16 +316,19 @@ async function seedTrialPlan(): Promise<void> {
         // Trial includes every catalog feature EXCEPT custom_domain (Boss
         // decision 2026-11-19: trial tenants don't get custom domains; an
         // operator can grant it later from the console plan editor) and
-        // EXCEPT the five External Stores keys (Phase 9 ruling D3: the
-        // keys stay out of trial until the two-tenant isolation gate
-        // passes; trial never attaches the external-stores add-on).
+        // EXCEPT the eight External Stores keys (Boss D11: trial tenants
+        // cannot connect a store; trial never attaches a per-provider
+        // store add-on). The per-provider store limits are seeded
+        // explicitly at 0 (D2 EXAMPLE defaults for trial) so the
+        // exclusion is visible as config — an operator can raise any
+        // of them from the console like any other package setting.
         // Same filter shape as the custom_domain exclusion. This only
         // runs when trial v1 does not exist yet — an existing trial v1
         // is never rewritten, so a re-seed cannot add or remove keys.
         features: Object.values(FEATURES)
           .map((f) => f.key)
           .filter((k) => !TRIAL_EXCLUDED_FEATURES.has(k)),
-        limits: {},
+        limits: { ...EXAMPLE_PLAN_STORE_LIMITS.trial },
         graceDays: 7,
         isDefault: !currentDefault,
       },
@@ -357,11 +366,54 @@ async function seedLandingContentFromJson(): Promise<void> {
   );
 }
 
+async function seedCommercialConfigV1(): Promise<void> {
+  // Pricing engine bootstrap (2A, add.2 §4.1.2): the ONLY place the
+  // P1–P12 defaults live. getEffectiveConfig() fails closed when no
+  // ACTIVE config exists — this seeded v1 is the bootstrap that keeps a
+  // fresh database working. Create-if-not-exists ONLY: an operator-edited
+  // config is never overwritten by a re-seed (later versions are created
+  // through the console API, never here).
+  // ALL values are ASSUMPTION defaults, changeable from the console.
+  const existing = await prisma.commercialConfig.findFirst({
+    where: { version: 1 },
+  });
+  if (existing) {
+    console.log('[seed] commercial config v1 already present — skipped');
+    return;
+  }
+  await prisma.commercialConfig.create({
+    data: {
+      version: 1,
+      status: 'ACTIVE',
+      effectiveFrom: new Date(),
+      changeReason:
+        'Initial seed — P1–P12 ASSUMPTION defaults (add.2 §4.1.2). Margin 30% + buffer 10% are defaults, changeable from the console.',
+      minimumMarginPct: 30, // P1
+      safetyBufferPct: 10, // P2
+      tierMarginPct: 5, // P3
+      absoluteMarginFloorPct: 0, // P4
+      defaultOverageMode: 'OVERAGE', // P5
+      defaultSoftCeilingMultiple: 10, // P6
+      defaultHardCeilingMultiple: 50, // P7
+      consistencyDivergencePct: 20, // P8
+      overrideDefaultExpiryDays: 90, // P9
+      paygIdleRatioAssumptionPct: 30, // P10
+      paygDormancyDays: 90, // P11
+      configChangeGraceDays: 7, // P12
+      vatMode: 'EXCLUSIVE', // G3
+      vatRatePct: null,
+      overheadBudgetBdt: null, // G2 placeholder — expense module supplies it later
+    },
+  });
+  console.log('[seed] commercial config v1 created (ACTIVE)');
+}
+
 async function main(): Promise<void> {
   await seedPlatformAdmin();
   await seedFeatureCatalog();
   await seedAddOns();
   await seedTrialPlan();
+  await seedCommercialConfigV1();
   await seedLandingContentFromJson();
 }
 

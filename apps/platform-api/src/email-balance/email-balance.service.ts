@@ -90,6 +90,29 @@ export class EmailBalanceService {
     return lots._sum.emailsRemaining ?? 0;
   }
 
+  /**
+   * U3 email meter (D3): count of SaaS emails sent in [from, to).
+   * THE LEDGER IS THE COUNTER — one SEND row per send. Retries share
+   * one reference (unique index on (tenantId, reference) WHERE
+   * kind='SEND'), so a retried send never double-counts; ADJUSTMENT
+   * rows are grants/corrections, never sends. This is the authoritative
+   * count for billing; the daily `emails_sent_saas` UsageDaily counter
+   * (recordSaasSend) is a best-effort relay diagnostic only.
+   */
+  async countSendsInWindow(
+    tenantId: string,
+    from: Date,
+    to: Date,
+  ): Promise<number> {
+    return this.prisma.emailBalanceLedger.count({
+      where: {
+        tenantId,
+        kind: 'SEND',
+        createdAt: { gte: from, lt: to },
+      },
+    });
+  }
+
   /** Ensure the tenant has an email account row (created by provisioning / the backfill; this is the safety net). */
   private async ensureAccount(tx: Tx, tenantId: string) {
     return tx.tenantEmailAccount.upsert({

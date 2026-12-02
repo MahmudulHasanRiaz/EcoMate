@@ -148,3 +148,153 @@ describe('SyncQueuesService.replaceFinishedJob', () => {
     await expect(s2.replaceFinishedJob('store-stock-sync', 'x')).resolves.toBeUndefined();
   });
 });
+
+/**
+ * Per-provider queue gating (Boss D1/D10).
+ *
+ * The shared sync key alone does not say WHICH provider may sync: a
+ * tenant granted Woo but not Shopify must not sync a Shopify store,
+ * even though it holds the shared sync keys via Woo. The enqueue
+ * requires the store's provider feature on top of the queue's sync
+ * key. The provider rides the job data on the webhook path
+ * (`provider` slug); every other store-scoped job carries `storeId`
+ * and is resolved with one PK lookup.
+ */
+describe('SyncQueuesService.enqueue — per-provider gating (D1/D10)', () => {
+  function providerQueueSvc(opts: {
+    granted: string[];
+    storeKind?: string | null;
+    lookupError?: boolean;
+  }) {
+    const add = jest.fn().mockResolvedValue({ id: 'job-1' });
+    const queue = { add };
+    const s = Object.create(SyncQueuesService.prototype) as any;
+    s.queueFor = () => queue;
+    s.logger = { error: jest.fn(), warn: jest.fn(), log: jest.fn() };
+    s.entitlements = {
+      canUse: jest.fn((key: string) => opts.granted.includes(key)),
+    };
+    if (opts.storeKind !== undefined || opts.lookupError) {
+      s.prisma = {
+        store: {
+          findUnique: jest.fn().mockImplementation(async () => {
+            if (opts.lookupError) throw new Error('db down');
+            if (opts.storeKind === null) return null;
+            return { kind: opts.storeKind };
+          }),
+        },
+      };
+    }
+    return { svc: s as SyncQueuesService, queue, add };
+  }
+
+  it('skips a Shopify job when the tenant holds the sync key but not the Shopify feature', async () => {
+    const { svc, add } = providerQueueSvc({
+      granted: ['store_order_sync'],
+      storeKind: 'SHOPIFY',
+    });
+    const out = await svc.enqueueOrThrow(
+      'store-order-ingest',
+      'webhook-order',
+      { runId: 'run-1', storeId: 's1', provider: 'shopify' },
+      'webhook:x',
+    );
+    expect(out).toBeNull();
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it('queues a Shopify job when the tenant holds the sync key AND the Shopify feature', async () => {
+    const { svc, add } = providerQueueSvc({
+      granted: ['store_order_sync', 'admin_shopify_stores'],
+      storeKind: 'SHOPIFY',
+    });
+    const out = await svc.enqueueOrThrow(
+      'store-order-ingest',
+      'webhook-order',
+      { runId: 'run-1', storeId: 's1', provider: 'shopify' },
+      'webhook:x',
+    );
+    expect(out).toEqual({ id: 'job-1' });
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves the provider from the store row when the job carries only storeId', async () => {
+    const { svc, add } = providerQueueSvc({
+      granted: ['store_product_sync'],
+      storeKind: 'SHOPIFY',
+    });
+    const out = await svc.enqueueOrThrow(
+      'store-product-sync',
+      'store-sync',
+      { runId: 'run-1', storeId: 's1' },
+      'store-sync:run-1',
+    );
+    expect(out).toBeNull();
+    expect(add).not.toHaveBeenCalled();
+    expect(svc['prisma'].store.findUnique).toHaveBeenCalledWith({
+      where: { id: 's1' },
+      select: { kind: true },
+    });
+  });
+
+  it('queues when the store lookup says Woo and Woo is granted', async () => {
+    const { svc, add } = providerQueueSvc({
+      granted: ['store_product_sync', 'admin_woocommerce_stores'],
+      storeKind: 'WOOCOMMERCE',
+    });
+    const out = await svc.enqueueOrThrow(
+      'store-product-sync',
+      'store-sync',
+      { runId: 'run-1', storeId: 's1' },
+      'store-sync:run-1',
+    );
+    expect(out).toEqual({ id: 'job-1' });
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
+  it('proceeds on the shared key only when the store is gone (deleted mid-flight)', async () => {
+    const { svc, add } = providerQueueSvc({
+      granted: ['store_product_sync'],
+      storeKind: null,
+    });
+    const out = await svc.enqueueOrThrow(
+      'store-product-sync',
+      'store-sync',
+      { runId: 'run-1', storeId: 's1' },
+      'store-sync:run-1',
+    );
+    expect(out).toEqual({ id: 'job-1' });
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
+  it('proceeds on the shared key only when the provider lookup fails (transient, not a revocation)', async () => {
+    const { svc, add } = providerQueueSvc({
+      granted: ['store_product_sync'],
+      lookupError: true,
+    });
+    const out = await svc.enqueueOrThrow(
+      'store-product-sync',
+      'store-sync',
+      { runId: 'run-1', storeId: 's1' },
+      'store-sync:run-1',
+    );
+    expect(out).toEqual({ id: 'job-1' });
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
+  it('fan-out ticks skip the provider check (per-store jobs are checked when fanned out)', async () => {
+    const { svc, add } = providerQueueSvc({
+      granted: ['store_order_sync'],
+      storeKind: 'SHOPIFY',
+    });
+    const out = await svc.enqueueOrThrow(
+      'store-reconcile',
+      'order-reconcile-tick',
+      { cursor: 'x' },
+      'tick:1',
+      { fanOut: true },
+    );
+    expect(out).toEqual({ id: 'job-1' });
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+});

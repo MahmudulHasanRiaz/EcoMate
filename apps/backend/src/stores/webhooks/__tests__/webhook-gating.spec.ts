@@ -4,7 +4,9 @@
  * - autoSyncEnabled === false → ack 200, NO ingest, IGNORED failure row
  *   (reason AUTO_SYNC_DISABLED). Defaults null/unset = enabled.
  * - syncScope.orders === false → same for order topics only; product
- *   topics are unaffected (recorded + acked, no failure row).
+ *   topics go through the D8 product path (products scope + mapping),
+ *   never the order gate — an unlinked product takes the visible
+ *   PRODUCT_NOT_LINKED skip, still with no failure row.
  * - G-15 intake pre-filter (Woo only): non-creatable status on a
  *   non-create event for a never-seen order never reaches the queue;
  *   existing orders always enqueue (reconcile — D-07).
@@ -147,7 +149,7 @@ describe('intake gating — syncScope.orders (G-08)', () => {
     });
   });
 
-  it('syncScope.orders false leaves product topics unaffected (recorded + acked, no failure row)', async () => {
+  it('syncScope.orders false leaves product topics unaffected (D8 product path, no failure row)', async () => {
     const { svc, prisma, queues } = buildIntake({
       ...BASE_STORE,
       settings: { syncScope: { orders: false } },
@@ -156,7 +158,16 @@ describe('intake gating — syncScope.orders (G-08)', () => {
       headers: { 'X-WC-Webhook-Topic': 'product.updated' },
     });
     const res = await svc.intake('woocommerce', STORE_ID, d.headers, d.rawBody);
-    expect(res).toEqual({ received: true, duplicate: false });
+    // D8: the orders scope does not gate the product path — the unlinked
+    // product takes the D8 PRODUCT_NOT_LINKED skip (still no order job,
+    // still no failure row; the product path is gated by the products
+    // scope, not the orders scope).
+    expect(res).toEqual({
+      received: true,
+      duplicate: false,
+      skipped: true,
+      skipReason: 'PRODUCT_NOT_LINKED',
+    });
     expect(prisma.storeWebhookDelivery.create).toHaveBeenCalledTimes(1);
     expect(queues.enqueueOrThrow).not.toHaveBeenCalled();
     expect(prisma.storeWebhookFailure.upsert).not.toHaveBeenCalled();

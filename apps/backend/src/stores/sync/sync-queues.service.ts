@@ -21,6 +21,11 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
+import {
+  entitlementForProviderSlug,
+  entitlementForStoreKind,
+} from '@ecomate/shared-types';
+import { PrismaService } from '../../prisma/prisma.service';
 import { SyncRunService } from './sync-run.service';
 import { CacheService } from '../../cache/cache.service';
 import { TenantEntitlementsService } from '../../tenancy/tenant-entitlements.service';
@@ -90,6 +95,13 @@ export class SyncQueuesService {
     // working; production always wires both via StoresModule.
     @Optional() private readonly cache?: CacheService,
     @Optional() private readonly entitlements?: TenantEntitlementsService,
+    // Per-provider queue gating (Boss D1/D10): resolves a store-scoped
+    // job's provider so the enqueue can require that provider's store
+    // feature. Trailing @Optional like the rest — specs constructing
+    // the service manually keep working; without it the provider layer
+    // is skipped (the shared-key check above still runs). Production
+    // always wires it via StoresModule (PrismaModule).
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   private queueFor(name: SyncQueueName): Queue {
@@ -203,6 +215,21 @@ export class SyncQueuesService {
         );
         return null;
       }
+      // Per-provider layer (Boss D1/D10): the shared sync key alone
+      // does not say WHICH provider may sync — a tenant granted Woo
+      // but not Shopify must not sync a Shopify store (and a tenant
+      // whose Shopify grant was revoked must stop syncing it, even
+      // though it still holds the shared sync keys via Woo). The
+      // provider's store feature is required on top of the sync key.
+      if (key && this.entitlements) {
+        const providerKey = await this.providerFeatureKeyForJob(data);
+        if (providerKey && !this.entitlements.canUse(providerKey)) {
+          this.logger.log(
+            `enqueue ${name}/${jobName} skipped: tenant lacks feature ${providerKey}`,
+          );
+          return null;
+        }
+      }
     }
     // BullMQ custom ids cannot contain ':' (key separator) — sanitize so a
     // store-scoped identity (`store:{id}:order:{ext}`) stays a valid job id
@@ -221,6 +248,46 @@ export class SyncQueuesService {
       removeOnComplete: 100,
       removeOnFail: 50,
     });
+  }
+
+  /**
+   * Resolve the provider store feature key for a store-scoped job, or
+   * null when the job carries no provider (fan-out ticks, maintenance)
+   * or the provider cannot be determined. The webhook path already
+   * carries `provider` (the URL slug); every other store-scoped job
+   * carries `storeId`, resolved with one PK lookup. A lookup failure
+   * fails OPEN (log + proceed): the shared-key check above already
+   * ran, and a failed lookup is a transient error, not a revocation.
+   */
+  private async providerFeatureKeyForJob(
+    data: Record<string, unknown>,
+  ): Promise<string | null> {
+    const provider = typeof data.provider === 'string' ? data.provider : null;
+    if (provider) {
+      return (
+        entitlementForProviderSlug(provider)?.featureKey ??
+        entitlementForStoreKind(provider)?.featureKey ??
+        null
+      );
+    }
+    const storeId = typeof data.storeId === 'string' ? data.storeId : null;
+    if (!storeId || !this.prisma) return null;
+    try {
+      const store = await this.prisma.store.findUnique({
+        where: { id: storeId },
+        select: { kind: true },
+      });
+      if (!store) return null;
+      return (
+        entitlementForStoreKind((store as { kind: string }).kind)
+          ?.featureKey ?? null
+      );
+    } catch (err) {
+      this.logger.warn(
+        `provider lookup for store ${storeId} failed, proceeding on the shared key only: ${err}`,
+      );
+      return null;
+    }
   }
 
   /**

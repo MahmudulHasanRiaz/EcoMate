@@ -56,10 +56,32 @@ const basePlanDto = {
   limits: { products: 100 },
 };
 
+/**
+ * A valid E2 effective date: 00:00 Dhaka on the 1st of the month after
+ * the month containing (now + 30 days) — always ≥30 days out and on a
+ * month boundary.
+ */
+function futureMonthBoundary(): string {
+  const t = Date.now() + 30 * 86_400_000;
+  const dhaka = new Date(t + 6 * 3_600_000);
+  const boundaryUtc = Date.UTC(
+    dhaka.getUTCFullYear(),
+    dhaka.getUTCMonth() + 1,
+    1,
+    0,
+    0,
+    0,
+  );
+  return new Date(boundaryUtc - 6 * 3_600_000).toISOString();
+}
+
 describe('PlansService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     audit.record.mockResolvedValue(undefined);
+    // PAYG safe-rate check (G9) reads all active plans on every
+    // create/add-version — default to "no other plans".
+    prisma.plan.findMany.mockResolvedValue([]);
   });
 
   it('lists plans with Decimal prices converted to JSON numbers', async () => {
@@ -366,7 +388,11 @@ describe('PlansService', () => {
         planId: 'plan-1',
       });
 
-      await service.addVersion('plan-1', { price: 1500 } as any, 'u1');
+      await service.addVersion(
+        'plan-1',
+        { price: 1500, effectiveFrom: futureMonthBoundary() } as any,
+        'u1',
+      );
 
       const data = prisma.planVersion.create.mock.calls[0][0].data;
       expect(data.price).toBe(1500);
@@ -406,6 +432,7 @@ describe('PlansService', () => {
         'plan-1',
         {
           price: 2000,
+          effectiveFrom: futureMonthBoundary(),
           pricing: {
             pricingVersion: 1,
             baseFee: { amount: 2000, currency: 'BDT' },
@@ -419,6 +446,234 @@ describe('PlansService', () => {
       expect(data.price).toBe(2000);
       expect(data.pricing.metering).toBeUndefined();
       expect(data.pricing.freeMonths).toBeUndefined();
+    });
+  });
+
+  describe('E2 rate-change notice + G9 PAYG safe rates', () => {
+    const meteredLatest = {
+      version: 1,
+      price: 1000,
+      currency: 'BDT',
+      interval: 'MONTHLY',
+      intervalDays: null,
+      trialDays: 14,
+      graceDays: 7,
+      features: ['admin_products'],
+      limits: {},
+      pricing: {
+        pricingVersion: 1,
+        baseFee: { amount: 1000, currency: 'BDT' },
+        billingCycle: 'MONTHLY',
+        metering: {
+          metric: 'orders_per_month',
+          included: 0,
+          ratePerUnit: 10,
+          minimumMonthly: null,
+        },
+      },
+    };
+
+    function mockLatest(prismaOverrides: Record<string, unknown> = {}) {
+      prisma.plan.findUnique.mockResolvedValue({
+        id: 'plan-1',
+        slug: 'starter',
+      });
+      prisma.planVersion.findFirst.mockResolvedValue({
+        ...meteredLatest,
+        ...prismaOverrides,
+      });
+      prisma.planVersion.create.mockResolvedValue({
+        id: 'v2',
+        version: 2,
+        planId: 'plan-1',
+      });
+    }
+
+    it('a price change without an effective date is a 400', async () => {
+      mockLatest();
+      await expect(
+        service.addVersion('plan-1', { price: 1500 } as any, 'u1'),
+      ).rejects.toThrow('set an effective date at least 30 days out');
+    });
+
+    it('an effective date under 30 days out is a 400', async () => {
+      mockLatest();
+      const soon = new Date(Date.now() + 10 * 86_400_000).toISOString();
+      await expect(
+        service.addVersion(
+          'plan-1',
+          { price: 1500, effectiveFrom: soon } as any,
+          'u1',
+        ),
+      ).rejects.toThrow("30 days' notice");
+    });
+
+    it('an effective date off the month boundary is a 400', async () => {
+      mockLatest();
+      // 40 days out but mid-month (the 15th, 00:00 Dhaka).
+      const t = Date.now() + 40 * 86_400_000;
+      const dhaka = new Date(t + 6 * 3_600_000);
+      const midMonthUtc =
+        Date.UTC(dhaka.getUTCFullYear(), dhaka.getUTCMonth(), 15, 0, 0, 0) -
+        6 * 3_600_000;
+      await expect(
+        service.addVersion(
+          'plan-1',
+          {
+            price: 1500,
+            effectiveFrom: new Date(midMonthUtc).toISOString(),
+          } as any,
+          'u1',
+        ),
+      ).rejects.toThrow('month boundary');
+    });
+
+    it('a valid notice date stores effectiveFrom on the version', async () => {
+      mockLatest();
+      await service.addVersion(
+        'plan-1',
+        { price: 1500, effectiveFrom: futureMonthBoundary() } as any,
+        'u1',
+      );
+      const data = prisma.planVersion.create.mock.calls[0][0].data;
+      expect(data.effectiveFrom).toBeInstanceOf(Date);
+      expect(data.effectiveFrom.toISOString()).toBe(futureMonthBoundary());
+    });
+
+    it('an unchanged rate needs no notice date', async () => {
+      mockLatest();
+      await service.addVersion('plan-1', { price: 1000 } as any, 'u1');
+      const data = prisma.planVersion.create.mock.calls[0][0].data;
+      expect(data.effectiveFrom).toBeUndefined();
+    });
+
+    it('a PAYG version must price above every other plan', async () => {
+      prisma.plan.findUnique.mockResolvedValue({ id: 'plan-payg', slug: 'payg' });
+      prisma.planVersion.findFirst.mockResolvedValue(null);
+      prisma.plan.findMany.mockResolvedValue([
+        {
+          slug: 'growth',
+          versions: [
+            {
+              pricing: {
+                metering: {
+                  metric: 'orders_per_month',
+                  included: 0,
+                  ratePerUnit: 10,
+                  minimumMonthly: null,
+                },
+              },
+            },
+          ],
+        },
+      ]);
+      prisma.planVersion.create.mockResolvedValue({
+        id: 'v1',
+        version: 1,
+        planId: 'plan-payg',
+      });
+      // PAYG at ৳10 ties Growth — not higher, so it is refused.
+      await expect(
+        service.addVersion(
+          'plan-payg',
+          {
+            price: 0,
+            pricing: {
+              pricingVersion: 1,
+              baseFee: { amount: 0, currency: 'BDT' },
+              billingCycle: 'MONTHLY',
+              metering: {
+                metric: 'orders_per_month',
+                included: 0,
+                ratePerUnit: 10,
+                minimumMonthly: null,
+              },
+            },
+          } as any,
+          'u1',
+        ),
+      ).rejects.toThrow('must be higher than every other plan');
+      // PAYG at ৳15 passes.
+      await service.addVersion(
+        'plan-payg',
+        {
+          price: 0,
+          pricing: {
+            pricingVersion: 1,
+            baseFee: { amount: 0, currency: 'BDT' },
+            billingCycle: 'MONTHLY',
+            metering: {
+              metric: 'orders_per_month',
+              included: 0,
+              ratePerUnit: 15,
+              minimumMonthly: null,
+            },
+          },
+        } as any,
+        'u1',
+      );
+      expect(prisma.planVersion.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('a non-PAYG version may not price at or above the PAYG rate', async () => {
+      prisma.plan.findUnique.mockResolvedValue({ id: 'plan-1', slug: 'growth' });
+      prisma.planVersion.findFirst.mockResolvedValue({
+        ...meteredLatest,
+        price: 1000,
+      });
+      prisma.plan.findMany.mockResolvedValue([
+        {
+          slug: 'payg',
+          versions: [
+            {
+              pricing: {
+                metering: {
+                  metric: 'orders_per_month',
+                  included: 0,
+                  ratePerUnit: 12,
+                  minimumMonthly: null,
+                },
+              },
+            },
+          ],
+        },
+      ]);
+      await expect(
+        service.addVersion(
+          'plan-1',
+          {
+            price: 1000,
+            effectiveFrom: futureMonthBoundary(),
+            pricing: {
+              pricingVersion: 1,
+              baseFee: { amount: 1000, currency: 'BDT' },
+              billingCycle: 'MONTHLY',
+              metering: {
+                metric: 'orders_per_month',
+                included: 0,
+                ratePerUnit: 12,
+                minimumMonthly: null,
+              },
+            },
+          } as any,
+          'u1',
+        ),
+      ).rejects.toThrow('must stay below the PAYG rate');
+    });
+
+    it('plan create leaves freeMonths unset unless explicitly given (default OFF)', async () => {
+      prisma.plan.findUnique.mockResolvedValue(null);
+      prisma.plan.create.mockResolvedValue({
+        id: 'plan-1',
+        slug: 'starter',
+        name: 'Starter',
+        versions: [{ id: 'v1', version: 1 }],
+      });
+
+      await service.create(basePlanDto as any, 'u1');
+
+      const data = prisma.plan.create.mock.calls[0][0].data;
+      expect(data.versions.create.pricing.freeMonths).toBeUndefined();
     });
   });
 

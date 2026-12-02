@@ -25,6 +25,8 @@ function makeRow(overrides: Record<string, unknown> = {}) {
     status: 'PENDING',
     note: 'Need more orders',
     rejectionReason: null,
+    paymentStatus: 'NOT_REQUIRED',
+    paymentProofId: null,
     // Mirrors the real DB row: a non-nullable list + the choice flag.
     // Default = no add-on choice was made (empty list, flag false).
     requestedAddOnIds: [],
@@ -49,7 +51,7 @@ function makeService() {
   const prisma: any = {
     tenant: { findUnique: jest.fn() },
     plan: { findUnique: jest.fn() },
-    planVersion: { findFirst: jest.fn() },
+    planVersion: { findFirst: jest.fn(), findUnique: jest.fn() },
     planChangeRequest: {
       findFirst: jest.fn(),
       findMany: jest.fn(),
@@ -60,6 +62,8 @@ function makeService() {
     },
     subscription: { findUnique: jest.fn() },
     addOn: { findMany: jest.fn().mockResolvedValue([]) },
+    paymentProof: { findUnique: jest.fn() },
+    invoice: { findFirst: jest.fn() },
   };
   const tenants = { changePlan: jest.fn().mockResolvedValue({}) };
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
@@ -76,11 +80,13 @@ function makeService() {
 }
 
 /** Default happy-path mocks for create(): tenant on another plan, a
- * public active target plan with a latest version, no pending request. */
-function mockCreateHappyPath(prisma: any) {
+ * public active target plan with a latest version, no pending request.
+ * Prices are equal by default, so no payment is due (NOT_REQUIRED). */
+function mockCreateHappyPath(prisma: any, targetPrice = 1000) {
   prisma.tenant.findUnique.mockResolvedValue({
     id: TENANT_ID,
     planVersionId: CURRENT_VERSION_ID,
+    planVersion: { price: 1000 },
   });
   prisma.plan.findUnique.mockResolvedValue({
     id: PLAN_ID,
@@ -88,7 +94,7 @@ function mockCreateHappyPath(prisma: any) {
     isActive: true,
     isPublic: true,
   });
-  prisma.planVersion.findFirst.mockResolvedValue({ id: VERSION_ID });
+  prisma.planVersion.findFirst.mockResolvedValue({ id: VERSION_ID, price: targetPrice });
   prisma.planChangeRequest.findFirst.mockResolvedValue(null);
   prisma.planChangeRequest.create.mockImplementation(async ({ data }: any) => ({
     ...makeRow({ ...data, targetPlan: { name: 'Growth' } }),
@@ -111,7 +117,7 @@ describe('PlanChangeRequestsService', () => {
       expect(prisma.planVersion.findFirst).toHaveBeenCalledWith({
         where: { planId: PLAN_ID, archivedAt: null },
         orderBy: { version: 'desc' },
-        select: { id: true },
+        select: { id: true, price: true },
       });
       expect(prisma.planChangeRequest.create).toHaveBeenCalledWith({
         data: {
@@ -119,6 +125,8 @@ describe('PlanChangeRequestsService', () => {
           targetPlanId: PLAN_ID,
           targetPlanVersionId: VERSION_ID,
           note: 'Need more orders',
+          paymentStatus: 'NOT_REQUIRED',
+          paymentProofId: null,
           // No add-on choice: empty list + flag false (never a NULL
           // list — Prisma has no nullable list).
           requestedAddOnIds: [],
@@ -128,6 +136,7 @@ describe('PlanChangeRequestsService', () => {
         include: { targetPlan: { select: { name: true } } },
       });
       expect(result.status).toBe('PENDING');
+      expect(result.paymentStatus).toBe('NOT_REQUIRED');
       expect(result.targetPlanName).toBe('Growth');
       expect(result.targetPlanVersionId).toBe(VERSION_ID);
     });
@@ -843,6 +852,195 @@ describe('PlanChangeRequestsService', () => {
       });
       const errors = await validate(invalid);
       expect(errors.map((e) => e.property)).toEqual(['addOnIds']);
+    });
+  });
+
+  describe('C3 payment split', () => {
+    const PROOF_ID = '88888888-8888-4888-8888-888888888888';
+
+    it('an upgrade without a proof waits for operator payment approval', async () => {
+      const { service, prisma } = makeService();
+      mockCreateHappyPath(prisma, 2000); // target 2000 vs current 1000
+
+      const result = await service.create(TENANT_ID, {
+        targetPlanId: PLAN_ID,
+        payment: { method: 'manual' },
+      });
+
+      expect(result.paymentStatus).toBe('PENDING_APPROVAL');
+      expect(result.paymentProofId).toBeNull();
+    });
+
+    it('an upgrade with an already-approved proof is APPROVED at once', async () => {
+      const { service, prisma } = makeService();
+      mockCreateHappyPath(prisma, 2000);
+      prisma.paymentProof.findUnique.mockResolvedValue({
+        id: PROOF_ID,
+        tenantId: TENANT_ID,
+        status: 'APPROVED',
+      });
+
+      const result = await service.create(TENANT_ID, {
+        targetPlanId: PLAN_ID,
+        payment: { method: 'manual', proofId: PROOF_ID },
+      });
+
+      expect(result.paymentStatus).toBe('APPROVED');
+      expect(result.paymentProofId).toBe(PROOF_ID);
+    });
+
+    it('an upgrade with a pending proof stays PENDING_APPROVAL with the proof stored', async () => {
+      const { service, prisma } = makeService();
+      mockCreateHappyPath(prisma, 2000);
+      prisma.paymentProof.findUnique.mockResolvedValue({
+        id: PROOF_ID,
+        tenantId: TENANT_ID,
+        status: 'PENDING',
+      });
+
+      const result = await service.create(TENANT_ID, {
+        targetPlanId: PLAN_ID,
+        payment: { method: 'manual', proofId: PROOF_ID },
+      });
+
+      expect(result.paymentStatus).toBe('PENDING_APPROVAL');
+      expect(result.paymentProofId).toBe(PROOF_ID);
+    });
+
+    it('a verified (automatic-gateway) payment is rejected — the gateway is future', async () => {
+      const { service, prisma } = makeService();
+      mockCreateHappyPath(prisma, 2000);
+
+      await expect(
+        service.create(TENANT_ID, {
+          targetPlanId: PLAN_ID,
+          payment: { method: 'verified' },
+        }),
+      ).rejects.toThrow('Automatic payment verification is not available yet');
+    });
+
+    it('a downgrade needs no payment', async () => {
+      const { service, prisma } = makeService();
+      mockCreateHappyPath(prisma, 500); // target cheaper than current
+
+      const result = await service.create(TENANT_ID, { targetPlanId: PLAN_ID });
+
+      expect(result.paymentStatus).toBe('NOT_REQUIRED');
+    });
+
+    it('apply refuses while the payment waits for approval', async () => {
+      const { service, prisma, tenants } = makeService();
+      prisma.planChangeRequest.findUnique.mockResolvedValue(
+        makeRow({ paymentStatus: 'PENDING_APPROVAL' }),
+      );
+
+      await expect(
+        service.apply(REQUEST_ID, { effectiveAt: 'immediate' }, ACTOR_ID),
+      ).rejects.toThrow('Payment not yet approved');
+      expect(tenants.changePlan).not.toHaveBeenCalled();
+    });
+
+    it('approvePayment verifies an approved proof and applies immediately', async () => {
+      const { service, prisma, tenants } = makeService();
+      const pending = makeRow({
+        paymentStatus: 'PENDING_APPROVAL',
+        paymentProofId: PROOF_ID,
+      });
+      const approved = makeRow({
+        paymentStatus: 'APPROVED',
+        paymentProofId: PROOF_ID,
+      });
+      // approvePayment reads the row, then apply() reads it again —
+      // the second read sees the APPROVED payment status.
+      prisma.planChangeRequest.findUnique
+        .mockResolvedValueOnce(pending)
+        .mockResolvedValueOnce(approved);
+      prisma.tenant.findUnique.mockResolvedValue({
+        planVersion: { price: 1000 },
+      });
+      prisma.planVersion.findUnique.mockResolvedValue({ price: 2000 });
+      prisma.paymentProof.findUnique.mockResolvedValue({
+        status: 'APPROVED',
+        amount: 1000,
+      });
+      prisma.planChangeRequest.updateMany.mockResolvedValue({ count: 1 });
+      prisma.planChangeRequest.update.mockImplementation(
+        async ({ data }: any) =>
+          makeRow({ ...data, status: 'APPLIED', decidedBy: ACTOR_ID, decidedAt: NOW }),
+      );
+
+      const result = await service.approvePayment(REQUEST_ID, ACTOR_ID);
+
+      expect(result.status).toBe('APPLIED');
+      expect(tenants.changePlan).toHaveBeenCalledWith(
+        TENANT_ID,
+        { planVersionId: VERSION_ID, effectiveAt: 'immediate' },
+        ACTOR_ID,
+      );
+    });
+
+    it('approvePayment accepts a PAID invoice covering the amount due', async () => {
+      const { service, prisma, tenants } = makeService();
+      const pending = makeRow({ paymentStatus: 'PENDING_APPROVAL' });
+      const approved = makeRow({ paymentStatus: 'APPROVED' });
+      prisma.planChangeRequest.findUnique
+        .mockResolvedValueOnce(pending)
+        .mockResolvedValueOnce(approved);
+      prisma.tenant.findUnique.mockResolvedValue({
+        planVersion: { price: 1000 },
+      });
+      prisma.planVersion.findUnique.mockResolvedValue({ price: 2000 });
+      prisma.invoice.findFirst.mockResolvedValue({ id: 'inv-1' });
+      prisma.planChangeRequest.updateMany.mockResolvedValue({ count: 1 });
+      prisma.planChangeRequest.update.mockImplementation(
+        async ({ data }: any) =>
+          makeRow({ ...data, status: 'APPLIED', decidedBy: ACTOR_ID, decidedAt: NOW }),
+      );
+
+      const result = await service.approvePayment(REQUEST_ID, ACTOR_ID);
+
+      expect(result.status).toBe('APPLIED');
+      expect(prisma.invoice.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            tenantId: TENANT_ID,
+            status: 'PAID',
+          }),
+        }),
+      );
+      expect(tenants.changePlan).toHaveBeenCalled();
+    });
+
+    it('approvePayment refuses without an approved proof or a paid invoice', async () => {
+      const { service, prisma, tenants } = makeService();
+      prisma.planChangeRequest.findUnique.mockResolvedValue(
+        makeRow({ paymentStatus: 'PENDING_APPROVAL', paymentProofId: PROOF_ID }),
+      );
+      prisma.tenant.findUnique.mockResolvedValue({
+        planVersion: { price: 1000 },
+      });
+      prisma.planVersion.findUnique.mockResolvedValue({ price: 2000 });
+      prisma.paymentProof.findUnique.mockResolvedValue({
+        status: 'PENDING',
+        amount: 1000,
+      });
+      prisma.invoice.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.approvePayment(REQUEST_ID, ACTOR_ID),
+      ).rejects.toThrow('No approved payment found');
+      expect(tenants.changePlan).not.toHaveBeenCalled();
+    });
+
+    it('approvePayment refuses when no payment is required', async () => {
+      const { service, prisma } = makeService();
+      prisma.planChangeRequest.findUnique.mockResolvedValue(
+        makeRow({ paymentStatus: 'NOT_REQUIRED' }),
+      );
+
+      await expect(
+        service.approvePayment(REQUEST_ID, ACTOR_ID),
+      ).rejects.toThrow('No payment is required');
     });
   });
 });

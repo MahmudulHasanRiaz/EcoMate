@@ -13,11 +13,46 @@ function mockService(limits: Record<string, unknown> = {}) {
     order: { count: jest.fn().mockResolvedValue(0) },
     media: { aggregate: jest.fn().mockResolvedValue({ _sum: { size: 0 } }) },
     store: { count: jest.fn().mockResolvedValue(0) },
+    syncRunItem: { groupBy: jest.fn().mockResolvedValue([]) },
+    trackingDispatch: { count: jest.fn().mockResolvedValue(0) },
+  };
+  const meter = {
+    getSwuUsage: jest.fn().mockResolvedValue({
+      counters: {
+        renders: 0,
+        missHeavy: 0,
+        missMedium: 0,
+        missLight: 0,
+        apiCalls: 0,
+        enumUnits: 0,
+      },
+      swu: 0,
+      weightsVersion: 'assumption-2026-12-01',
+      from: new Date('2026-12-01T00:00:00+06:00'),
+      to: new Date('2027-01-01T00:00:00+06:00'),
+    }),
+  };
+  const storageGauge = {
+    getStorageGbMonths: jest.fn().mockResolvedValue({
+      gbMonths: 0,
+      gaugeDays: 0,
+      windowDays: 1,
+      fallbackUsed: true,
+      from: new Date('2026-12-01T00:00:00+06:00'),
+      to: new Date('2026-12-02T00:00:00+06:00'),
+    }),
   };
   return {
     entitlements,
     prisma,
-    service: new TenantLimitsService(entitlements as any, prisma as any),
+    meter,
+    storageGauge,
+    service: new TenantLimitsService(
+      entitlements as any,
+      prisma as any,
+      meter as any,
+      storageGauge as any,
+    ),
   };
 }
 
@@ -116,13 +151,188 @@ describe('TenantLimitsService', () => {
       });
     });
 
-    it('counts non-NATIVE, non-DISCONNECTED stores only (Phase 9 §5.2)', async () => {
-      const { service, prisma } = mockService({ external_stores: 3 });
+    it('counts WooCommerce stores only for the WooCommerce cap (per-provider, Boss D1/D16)', async () => {
+      const { service, prisma } = mockService({ woocommerce_stores: 3 });
       prisma.store.count.mockResolvedValue(2);
-      expect(await service.getUsage('external_stores')).toBe(2);
+      expect(await service.getUsage('woocommerce_stores')).toBe(2);
       expect(prisma.store.count).toHaveBeenCalledWith({
-        where: { kind: { not: 'NATIVE' }, status: { not: 'DISCONNECTED' } },
+        where: { kind: 'WOOCOMMERCE', status: { not: 'DISCONNECTED' } },
       });
+    });
+
+    it('counts Shopify stores only for the Shopify cap (per-provider, Boss D1/D16)', async () => {
+      const { service, prisma } = mockService({ shopify_stores: 2 });
+      prisma.store.count.mockResolvedValue(1);
+      expect(await service.getUsage('shopify_stores')).toBe(1);
+      expect(prisma.store.count).toHaveBeenCalledWith({
+        where: { kind: 'SHOPIFY', status: { not: 'DISCONNECTED' } },
+      });
+    });
+
+    it('counts custom-bridge stores only for the custom cap', async () => {
+      const { service, prisma } = mockService({ custom_stores: 1 });
+      prisma.store.count.mockResolvedValue(0);
+      expect(await service.getUsage('custom_stores')).toBe(0);
+      expect(prisma.store.count).toHaveBeenCalledWith({
+        where: { kind: 'CUSTOM', status: { not: 'DISCONNECTED' } },
+      });
+    });
+
+    it('enforces the per-provider caps independently (Woo full, Shopify open)', async () => {
+      const { service, prisma } = mockService({
+        woocommerce_stores: 1,
+        shopify_stores: 2,
+      });
+      prisma.store.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+      await expect(
+        service.assertWithinLimit('woocommerce_stores'),
+      ).rejects.toThrow(/Plan limit reached for WooCommerce stores \(1\/1\)/);
+      await expect(
+        service.assertWithinLimit('shopify_stores'),
+      ).resolves.toBeUndefined();
+    });
+  });
+
+  describe('getOrdersBreakdown (D3: storefront vs imported, one U1 meter)', () => {
+    function countByWhere(prisma: any, values: Record<string, number>) {
+      prisma.order.count.mockImplementation(async ({ where }: any) => {
+        if (where?.storeId === null && where?.source === 'ECOMMERCE')
+          return values.storefront;
+        if (where?.storeId && typeof where.storeId === 'object')
+          return values.imported;
+        return values.total;
+      });
+    }
+
+    it('splits the U1 total into storefront / imported / other, summing to the total', async () => {
+      const { service, prisma } = mockService({ orders_per_month: 100 });
+      countByWhere(prisma, { total: 12, storefront: 7, imported: 3 });
+
+      expect(await service.getOrdersBreakdown()).toEqual({
+        total: 12,
+        storefront: 7,
+        imported: 3,
+        other: 2,
+      });
+    });
+
+    it('counts imported orders by the existing storeId marker (no new column)', async () => {
+      const { service, prisma } = mockService({ orders_per_month: 100 });
+      countByWhere(prisma, { total: 5, storefront: 5, imported: 0 });
+
+      await service.getOrdersBreakdown();
+      expect(prisma.order.count).toHaveBeenCalledWith({
+        where: expect.objectContaining({ storeId: { not: null } }),
+      });
+      expect(prisma.order.count).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          storeId: null,
+          source: 'ECOMMERCE',
+        }),
+      });
+    });
+
+    it('passes the billing window to all three counts (half-open [from, to))', async () => {
+      const { service, prisma } = mockService({ orders_per_month: 100 });
+      countByWhere(prisma, { total: 9, storefront: 6, imported: 2 });
+      const from = new Date('2026-11-01T00:00:00.000Z');
+      const to = new Date('2026-12-01T00:00:00.000Z');
+
+      expect(await service.getOrdersBreakdown({ from, to })).toEqual({
+        total: 9,
+        storefront: 6,
+        imported: 2,
+        other: 1,
+      });
+      for (const call of prisma.order.count.mock.calls) {
+        expect(call[0].where.createdAt).toEqual({ gte: from, lt: to });
+        expect(call[0].where.trashedAt).toBeNull();
+      }
+    });
+
+    it('does not change the billed U1 count: getUsage still counts every non-trashed order', async () => {
+      const { service, prisma } = mockService({ orders_per_month: 100 });
+      prisma.order.count.mockResolvedValue(12);
+      expect(await service.getUsage('orders_per_month')).toBe(12);
+      expect(prisma.order.count).toHaveBeenCalledWith({
+        where: expect.objectContaining({ trashedAt: null }),
+      });
+      // …and the breakdown of the same window sums to that same total.
+      countByWhere(prisma, { total: 12, storefront: 7, imported: 3 });
+      expect((await service.getOrdersBreakdown()).total).toBe(12);
+    });
+  });
+
+  describe('getSyncOperationsUsage (D4 sync meter, D19)', () => {
+    it('counts one operation per distinct (run, object) SUCCESS item', async () => {
+      const { service, prisma } = mockService({});
+      prisma.syncRunItem.groupBy.mockResolvedValue([
+        { runId: 'r1', objectType: 'PRODUCT', externalObjectId: 'p1', productId: 'x' },
+        { runId: 'r1', objectType: 'VARIANT', externalObjectId: 'p1', productId: 'x' },
+        { runId: 'r2', objectType: 'ORDER', externalObjectId: 'o1', productId: null },
+      ]);
+
+      expect(await service.getSyncOperationsUsage()).toBe(3);
+      const args = prisma.syncRunItem.groupBy.mock.calls[0][0];
+      expect(args.by).toEqual([
+        'runId',
+        'objectType',
+        'externalObjectId',
+        'productId',
+      ]);
+      expect(args.where.status).toBe('SUCCESS');
+    });
+
+    it('counts only the sync scopes — ORDER_INGEST / RECONCILE / MAINTENANCE are excluded (T6 vs U1)', async () => {
+      const { service, prisma } = mockService({});
+      await service.getSyncOperationsUsage();
+
+      const scopes = prisma.syncRunItem.groupBy.mock.calls[0][0].where.run.scope
+        .in as string[];
+      expect(scopes).toEqual([
+        'PRODUCT',
+        'STOCK',
+        'ORDER_PUSH',
+        'PUBLISH',
+        'PRODUCT_IMPORT',
+      ]);
+      expect(scopes).not.toContain('ORDER_INGEST');
+      expect(scopes).not.toContain('RECONCILE');
+      expect(scopes).not.toContain('MAINTENANCE');
+    });
+
+    it('excludes no-write stock outcomes (IN_SYNC / COOLDOWN_SUPPRESSED) but keeps reason-less items', async () => {
+      const { service, prisma } = mockService({});
+      await service.getSyncOperationsUsage();
+
+      const where = prisma.syncRunItem.groupBy.mock.calls[0][0].where;
+      const flat = JSON.stringify(where);
+      expect(flat).toContain('IN_SYNC');
+      expect(flat).toContain('COOLDOWN_SUPPRESSED');
+      // A NULL reason must still count (see the service comment) — the
+      // exclusion is `reason IS NULL OR reason NOT LIKE prefix`, never a
+      // bare NOT LIKE that would drop NULLs.
+      expect(flat).toContain('"reason":null');
+    });
+
+    it('scopes the count to the billing window on run start (Dhaka month by default)', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-11-01T00:30:00.000Z'));
+      try {
+        const { service, prisma } = mockService({});
+        await service.getSyncOperationsUsage();
+        expect(
+          prisma.syncRunItem.groupBy.mock.calls[0][0].where.run.startedAt,
+        ).toEqual({ gte: new Date('2026-10-31T18:00:00.000Z') });
+
+        const from = new Date('2026-11-01T00:00:00.000Z');
+        const to = new Date('2026-12-01T00:00:00.000Z');
+        await service.getSyncOperationsUsage({ from, to });
+        expect(
+          prisma.syncRunItem.groupBy.mock.calls[1][0].where.run.startedAt,
+        ).toEqual({ gte: from, lt: to });
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 
@@ -219,8 +429,24 @@ describe('TenantLimitsService', () => {
           warning: false,
         },
         {
-          key: 'external_stores',
-          label: 'External stores',
+          key: 'woocommerce_stores',
+          label: 'WooCommerce stores',
+          limit: null,
+          used: 0,
+          percent: null,
+          warning: false,
+        },
+        {
+          key: 'shopify_stores',
+          label: 'Shopify stores',
+          limit: null,
+          used: 0,
+          percent: null,
+          warning: false,
+        },
+        {
+          key: 'custom_stores',
+          label: 'Custom stores',
           limit: null,
           used: 0,
           percent: null,
@@ -243,6 +469,99 @@ describe('TenantLimitsService', () => {
       prisma.product.count.mockResolvedValue(3);
       const over = await service.getUsageSnapshot();
       expect(over.limits[0]).toMatchObject({ percent: 100, warning: true });
+    });
+
+    it('carries the D3 order split and the D4 sync meter alongside the limits', async () => {
+      const { service, prisma } = mockService({ orders_per_month: 100 });
+      prisma.order.count.mockImplementation(async ({ where }: any) => {
+        if (where?.storeId === null && where?.source === 'ECOMMERCE') return 7;
+        if (where?.storeId && typeof where.storeId === 'object') return 3;
+        return 12;
+      });
+      prisma.syncRunItem.groupBy.mockResolvedValue([
+        { runId: 'r1', objectType: 'PRODUCT', externalObjectId: 'p1', productId: 'x' },
+        { runId: 'r1', objectType: 'ORDER', externalObjectId: 'o1', productId: null },
+      ]);
+
+      const snapshot = await service.getUsageSnapshot();
+
+      // D3: imported orders count toward the same U1 total (12), split out
+      // for disclosure — the split never changes the billed count.
+      expect(snapshot.ordersBreakdown).toEqual({
+        total: 12,
+        storefront: 7,
+        imported: 3,
+        other: 2,
+      });
+      expect(
+        snapshot.limits.find((row) => row.key === 'orders_per_month')?.used,
+      ).toBe(12);
+      // D4: defined and counted, explicitly not priced.
+      expect(snapshot.meters).toEqual([
+        {
+          key: 'sync_operations',
+          label: 'Sync operations',
+          used: 2,
+          note: 'Defined and counted — not yet priced. No rate or allowance applies.',
+        },
+        {
+          key: 'swu',
+          label: 'Storefront workload (SWU)',
+          used: 0,
+          note: 'Defined and counted — not yet priced. No rate or allowance applies. Weights assumption-2026-12-01; counts may lag up to 60s.',
+        },
+        {
+          key: 'tracked_events',
+          label: 'Tracked events',
+          used: 0,
+          note: 'Defined and counted — not yet priced. No rate or allowance applies. One row = one event × one destination; attempts only (attemptCount ≥ 1).',
+        },
+        {
+          key: 'storage_gb_months',
+          label: 'Storage (GB-months)',
+          used: 0,
+          note: 'Defined and counted — not yet priced. No rate or allowance applies. No daily gauge yet — live point-in-time count (fallback), not a measured period average.',
+        },
+      ]);
+    });
+
+    it('counts tracked events once per attempted dispatch (retries never double-count)', async () => {
+      const { service, prisma } = mockService({});
+      prisma.trackingDispatch.count.mockResolvedValue(7);
+      const window = {
+        from: new Date('2026-12-01T00:00:00+06:00'),
+        to: new Date('2027-01-01T00:00:00+06:00'),
+      };
+      expect(await service.getTrackedEventsUsage(window)).toBe(7);
+      // D5: attemptCount >= 1 is the whole rule — one row is already one
+      // event × one destination, so no status filter and no dedupe here.
+      expect(prisma.trackingDispatch.count).toHaveBeenCalledWith({
+        where: {
+          attemptCount: { gte: 1 },
+          createdAt: { gte: window.from, lt: window.to },
+        },
+      });
+    });
+
+    it('discloses storage gauge coverage in the snapshot note', async () => {
+      const { service, storageGauge } = mockService({});
+      storageGauge.getStorageGbMonths.mockResolvedValue({
+        gbMonths: 2.5,
+        gaugeDays: 12,
+        windowDays: 12,
+        fallbackUsed: false,
+        from: new Date('2026-12-01T00:00:00+06:00'),
+        to: new Date('2026-12-13T00:00:00+06:00'),
+      });
+      const snapshot = await service.getUsageSnapshot();
+      expect(
+        snapshot.meters.find((row) => row.key === 'storage_gb_months'),
+      ).toEqual({
+        key: 'storage_gb_months',
+        label: 'Storage (GB-months)',
+        used: 2.5,
+        note: 'Defined and counted — not yet priced. No rate or allowance applies. Average of 12 daily gauge(s) over 12 day(s) in period.',
+      });
     });
   });
 });

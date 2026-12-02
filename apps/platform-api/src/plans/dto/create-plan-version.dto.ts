@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsDateString,
   IsIn,
   IsInt,
   IsNumber,
@@ -11,6 +12,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { PricingDocumentDto } from '../../pricing/dto/pricing-document.dto';
+import type { PlanLimits } from '@ecomate/shared-types';
 
 export class CreatePlanVersionDto {
   @IsNumber()
@@ -42,12 +44,23 @@ export class CreatePlanVersionDto {
 
   @IsOptional()
   @IsObject()
-  limits?: Record<string, number>;
+  /** Plan-limit grants — see PlanLimits in @ecomate/shared-types/limits. */
+  limits?: PlanLimits;
 
   @IsOptional()
   @IsInt()
   @Min(0)
   graceDays?: number;
+
+  /**
+   * E2 rate-change notice: when this version changes the base fee or
+   * the metering rate vs the latest version, the effective date must
+   * be at least 30 days out and on a Dhaka month boundary (00:00 on
+   * the 1st). Unchanged rates need no date (defaults to now).
+   */
+  @IsOptional()
+  @IsDateString()
+  effectiveFrom?: string;
 
   /**
    * Structured pricing document (§3). When supplied, price is derived

@@ -124,4 +124,114 @@ describe('ExternalStoreResolver', () => {
     expect(platform.resolveByStoreId).not.toHaveBeenCalled();
     expect(platform.resolveByProviderDomain).not.toHaveBeenCalled();
   });
+
+  /**
+   * D12 cache isolation (Boss 2026-12-01, strictest gate): the resolver /
+   * binding cache must never serve tenant B's binding to tenant A.
+   * Leakage = access WITHOUT membership — these tests are the leakage
+   * case (a caller asking for A's store must never receive B's tenant,
+   * even when B's binding is warm in the same cache). Multi-org
+   * membership (one user in A *and* B) is legitimate and is NOT what
+   * is tested here.
+   */
+  describe('cache isolation (D12)', () => {
+    const TENANT_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const TENANT_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const STORE_A = 'a0000000-0000-4000-8000-00000000000a';
+    const STORE_B = 'b0000000-0000-4000-8000-00000000000b';
+
+    function buildTwoTenant() {
+      const { store, cache, platform, resolver } = build();
+      platform.resolveByStoreId.mockImplementation(async (id: string) => {
+        if (id === STORE_A) return { tenantId: TENANT_A, status: 'ACTIVE' };
+        if (id === STORE_B) return { tenantId: TENANT_B, status: 'ACTIVE' };
+        return null;
+      });
+      platform.resolveByProviderDomain.mockImplementation(
+        async (provider: string, domain: string) => {
+          if (provider === 'SHOPIFY' && domain === 'shared.example.com')
+            return { tenantId: TENANT_B, status: 'ACTIVE' };
+          if (provider === 'WOOCOMMERCE' && domain === 'shared.example.com')
+            return { tenantId: TENANT_A, status: 'ACTIVE' };
+          return null;
+        },
+      );
+      return { store, cache, platform, resolver };
+    }
+
+    it("resolving A's store never returns B's cached binding (and vice versa)", async () => {
+      const { resolver, platform } = buildTwoTenant();
+      expect(await resolver.resolveStore(STORE_B)).toEqual({
+        tenantId: TENANT_B,
+        status: 'ACTIVE',
+      });
+      expect(await resolver.resolveStore(STORE_A)).toEqual({
+        tenantId: TENANT_A,
+        status: 'ACTIVE',
+      });
+      // B again — still B from its own cache entry, no cross-key bleed.
+      expect(await resolver.resolveStore(STORE_B)).toEqual({
+        tenantId: TENANT_B,
+        status: 'ACTIVE',
+      });
+      expect(platform.resolveByStoreId).toHaveBeenCalledTimes(2);
+    });
+
+    it('cacheBinding for B does not leak into a later resolve of A', async () => {
+      const { resolver, platform } = buildTwoTenant();
+      await resolver.cacheBinding(STORE_B, TENANT_B, {
+        provider: 'SHOPIFY',
+        domain: 'b.myshopify.com',
+      });
+      expect(await resolver.resolveStore(STORE_A)).toEqual({
+        tenantId: TENANT_A,
+        status: 'ACTIVE',
+      });
+      // B served from the warmed entry without a platform round-trip.
+      expect(await resolver.resolveStore(STORE_B)).toEqual({
+        tenantId: TENANT_B,
+        status: 'ACTIVE',
+      });
+      expect(platform.resolveByStoreId).toHaveBeenCalledTimes(1);
+      expect(platform.resolveByStoreId).toHaveBeenCalledWith(STORE_A);
+    });
+
+    it('domain cache keys are provider-scoped: the same domain string resolves per provider', async () => {
+      const { resolver } = buildTwoTenant();
+      expect(
+        await resolver.resolveDomain('SHOPIFY', 'shared.example.com'),
+      ).toEqual({ tenantId: TENANT_B, status: 'ACTIVE' });
+      expect(
+        await resolver.resolveDomain('WOOCOMMERCE', 'shared.example.com'),
+      ).toEqual({ tenantId: TENANT_A, status: 'ACTIVE' });
+    });
+
+    it("invalidate(B) drops only B's entries; A's cached binding survives", async () => {
+      const { resolver, platform } = buildTwoTenant();
+      await resolver.cacheBinding(STORE_A, TENANT_A, {
+        provider: 'WOOCOMMERCE',
+        domain: 'a.example.com',
+      });
+      await resolver.cacheBinding(STORE_B, TENANT_B, {
+        provider: 'SHOPIFY',
+        domain: 'b.myshopify.com',
+      });
+      await resolver.invalidate(STORE_B, {
+        provider: 'SHOPIFY',
+        domain: 'b.myshopify.com',
+      });
+      // A still served from cache (no platform call for A).
+      expect(await resolver.resolveStore(STORE_A)).toEqual({
+        tenantId: TENANT_A,
+        status: 'ACTIVE',
+      });
+      // B re-reads from the platform after invalidation.
+      expect(await resolver.resolveStore(STORE_B)).toEqual({
+        tenantId: TENANT_B,
+        status: 'ACTIVE',
+      });
+      expect(platform.resolveByStoreId).toHaveBeenCalledTimes(1);
+      expect(platform.resolveByStoreId).toHaveBeenCalledWith(STORE_B);
+    });
+  });
 });

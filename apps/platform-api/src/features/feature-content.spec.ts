@@ -6,17 +6,17 @@ import {
 } from './feature-content';
 
 describe('feature-content', () => {
-  it('covers every catalogue key exactly once (93 features)', () => {
+  it('covers every catalogue key exactly once (96 features)', () => {
     const catalogueKeys = Object.keys(FEATURES).sort();
     const contentKeys = Object.keys(FEATURE_CONTENT).sort();
     expect(contentKeys).toEqual(catalogueKeys);
-    expect(contentKeys).toHaveLength(93);
+    expect(contentKeys).toHaveLength(96);
   });
 
-  it('classifies 67 initial / 26 add-on', () => {
+  it('classifies 67 initial / 29 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
     expect(kinds.filter((k) => k === 'initial')).toHaveLength(67);
-    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(26);
+    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(29);
   });
 
   it('classifies the six backend-gated admin keys as initial (fix #3)', () => {
@@ -59,7 +59,7 @@ describe('feature-content', () => {
     }
   });
 
-  it('classifies the Boss §0 add-on batch as add-on (21 keys) + the 5 External Stores keys', () => {
+  it('classifies the Boss §0 add-on batch as add-on (21 keys) + the 8 External Stores keys', () => {
     expect(ADD_ON_BATCH.sort()).toEqual(
       [
         'storefront',
@@ -83,9 +83,13 @@ describe('feature-content', () => {
         'mobile_distribution_pos',
         'custom_domain',
         'smtp_server',
-        // Phase 9 (ruling D2): the five External Stores keys, sold as
-        // the single `external-stores` add-on.
+        // Phase 9 (Boss D1): the eight External Stores keys — the
+        // umbrella + three per-provider store keys + the four shared
+        // sync keys, sold as one add-on row per provider.
         'admin_stores',
+        'admin_woocommerce_stores',
+        'admin_shopify_stores',
+        'admin_custom_stores',
         'store_product_sync',
         'store_order_sync',
         'store_stock_sync',
@@ -100,9 +104,12 @@ describe('feature-content', () => {
     expect(FEATURE_CONTENT.admin_email_campaigns.kind).toBe('initial');
   });
 
-  it('classifies the five External Stores keys as add-ons in category P (Phase 9)', () => {
+  it('classifies the eight External Stores keys as add-ons in category P (Phase 9, Boss D1)', () => {
     for (const key of [
       'admin_stores',
+      'admin_woocommerce_stores',
+      'admin_shopify_stores',
+      'admin_custom_stores',
       'store_product_sync',
       'store_order_sync',
       'store_stock_sync',
@@ -117,29 +124,42 @@ describe('feature-content', () => {
     }
   });
 
-  it('seeds the external-stores add-on as one private row granting all five keys + the 3-store limit (Phase 9 ruling D2/D4)', () => {
-    const row = ADD_ON_SEED_ROWS.find((r) => r.slug === 'external-stores');
-    expect(row).toBeDefined();
-    expect(row?.price).toBe(499);
-    expect(row?.features).toEqual([
-      'admin_stores',
-      'store_product_sync',
-      'store_order_sync',
-      'store_stock_sync',
-      'admin_sync_center',
-    ]);
-    expect(row?.limits).toEqual({ external_stores: 3 });
-    expect(row?.isPublic).toBe(false);
+  it('seeds one private per-provider store row, each granting its provider key + the four shared sync keys + its own 3-store limit (Boss D1/D2/D9/D16)', () => {
+    const bySlug = new Map(ADD_ON_SEED_ROWS.map((row) => [row.slug, row]));
+    for (const [slug, providerKey, limitKey] of [
+      ['woocommerce-stores', 'admin_woocommerce_stores', 'woocommerce_stores'],
+      ['shopify-stores', 'admin_shopify_stores', 'shopify_stores'],
+      ['custom-stores', 'admin_custom_stores', 'custom_stores'],
+    ] as const) {
+      const row = bySlug.get(slug);
+      expect(row).toBeDefined();
+      expect(row?.price).toBe(499);
+      expect(row?.features).toEqual([
+        'admin_stores',
+        providerKey,
+        'store_product_sync',
+        'store_order_sync',
+        'store_stock_sync',
+        'admin_sync_center',
+      ]);
+      expect(row?.limits).toEqual({ [limitKey]: 3 });
+      expect(row?.isPublic).toBe(false);
+    }
+    // No shared row survives: a tenant can be granted Woo without
+    // Shopify and vice versa, each with its own store limit.
+    expect(bySlug.get('external-stores')).toBeUndefined();
   });
 
-  it('seeds the four un-enforced infra add-ons + external-stores as private, the rest public (fix #5)', () => {
+  it('seeds the four un-enforced infra add-ons + the three per-provider store rows as private, the rest public (fix #5)', () => {
     const bySlug = new Map(ADD_ON_SEED_ROWS.map((row) => [row.slug, row]));
     for (const slug of [
       's3-storage',
       'db-backup',
       'image-resize-proxy',
       'offline-conversion',
-      'external-stores',
+      'woocommerce-stores',
+      'shopify-stores',
+      'custom-stores',
     ]) {
       expect(bySlug.get(slug)?.isPublic).toBe(false);
     }
@@ -149,11 +169,14 @@ describe('feature-content', () => {
     }
     expect(
       ADD_ON_SEED_ROWS.filter((row) => row.isPublic === false),
-    ).toHaveLength(5);
+    ).toHaveLength(7);
   });
 
   it('seeds one add-on row per batch feature with a positive placeholder price', () => {
-    const covered = ADD_ON_SEED_ROWS.flatMap((row) => row.features).sort();
+    // Shared keys appear in several per-provider rows (each provider
+    // bundle grants the umbrella + the four sync keys), so coverage is
+    // compared as a SET, not a list.
+    const covered = [...new Set(ADD_ON_SEED_ROWS.flatMap((row) => row.features))].sort();
     expect(covered).toEqual([...ADD_ON_BATCH].sort());
     const slugs = new Set<string>();
     for (const row of ADD_ON_SEED_ROWS) {
@@ -162,8 +185,8 @@ describe('feature-content', () => {
       expect(slugs.has(row.slug)).toBe(false);
       slugs.add(row.slug);
       // Slug follows the convert-flow derivation (featureKey _ → -) for
-      // single-feature rows. The bundled `external-stores` row is the
-      // one documented exception (Phase 9 ruling D2, Option A).
+      // single-feature rows. The per-provider store rows are the
+      // documented multi-feature exception (Phase 9, Boss D1).
       if (row.features.length === 1) {
         expect(row.slug).toBe(row.features[0].replace(/_/g, '-'));
       }

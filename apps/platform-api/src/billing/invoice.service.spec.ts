@@ -253,4 +253,71 @@ describe('InvoiceService', () => {
       ).rejects.toBeInstanceOf(BadRequestException);
     });
   });
+
+  describe('applyDiscount (F3 offers)', () => {
+    function mockOpenInvoice(prisma: any, overrides: Record<string, unknown> = {}) {
+      const invoice = {
+        id: 'inv-1',
+        tenantId: TENANT_ID,
+        status: 'OPEN',
+        subtotal: 2000,
+        discount: 0,
+        total: 2300,
+        payments: [],
+        creditNotes: [],
+        ...overrides,
+      };
+      prisma.invoice.findUnique.mockResolvedValue(invoice);
+      prisma.invoice.update.mockImplementation(async ({ data }: any) => ({
+        ...invoice,
+        ...data,
+      }));
+      return invoice;
+    }
+
+    it('recomputes tax + total with the createInvoice rule', async () => {
+      const { service, prisma, audit } = makeService();
+      mockOpenInvoice(prisma);
+
+      const updated = await service.applyDiscount('inv-1', 500, 'op-1');
+
+      // Taxable 1500 × 15% = 225; total 1725.
+      expect(prisma.invoice.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'inv-1' },
+          data: { discount: 500, tax: 225, total: 1725 },
+        }),
+      );
+      expect(updated.total).toBe(1725);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'billing.invoice.discount' }),
+      );
+    });
+
+    it('refuses a discount above the subtotal, a non-OPEN invoice, and one with payments', async () => {
+      const { service, prisma } = makeService();
+      mockOpenInvoice(prisma);
+      await expect(service.applyDiscount('inv-1', 2001)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+
+      mockOpenInvoice(prisma, { status: 'PAID' });
+      await expect(service.applyDiscount('inv-1', 100)).rejects.toThrow(
+        'only to OPEN invoices',
+      );
+
+      mockOpenInvoice(prisma, { payments: [{ amount: 100 }] });
+      await expect(service.applyDiscount('inv-1', 100)).rejects.toThrow(
+        'already has payments',
+      );
+    });
+
+    it('404s for an unknown invoice', async () => {
+      const { service, prisma } = makeService();
+      prisma.invoice.findUnique.mockResolvedValue(null);
+      await expect(service.applyDiscount('inv-1', 100)).rejects.toThrow(
+        'Invoice not found',
+      );
+    });
+  });
 });

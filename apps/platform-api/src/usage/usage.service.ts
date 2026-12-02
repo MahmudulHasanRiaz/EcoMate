@@ -12,6 +12,7 @@ import {
   isLimitKey,
 } from '@ecomate/shared-types';
 import { AuditService } from '../common/audit.service';
+import { EmailBalanceService } from '../email-balance/email-balance.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import {
   EffectiveLimitRow,
@@ -43,6 +44,92 @@ export interface TenantUsageResponse {
   overrides: Array<LimitOverrideLike & { updatedAt: string }>;
   history: Record<string, Array<{ date: string; value: number }>>;
   lastCollectedAt: string | null;
+  /**
+   * D3 order-origin split (same Dhaka day as the orders_per_month
+   * snapshot). Null until a refresh has stored one — the split sums to
+   * the orders_per_month `used` value: total = storefront + imported +
+   * other. ALL orders count toward U1; the split is disclosure, not a
+   * second meter.
+   */
+  ordersBreakdown: {
+    total: number;
+    storefront: number;
+    imported: number;
+    other: number;
+    capturedAt: string;
+  } | null;
+  /** D4 sync meter (defined, counted, not yet priced). Nulls until captured. */
+  syncOperations: { used: number | null; capturedAt: string | null };
+}
+
+/**
+ * UsageDaily metrics that are not plan limits: the D4 sync meter and the
+ * D3 order-origin split. They are stored in the same table (one row per
+ * metric per Dhaka day) so history works identically; they never flow
+ * through describeLimits / overrides (they have no plan limit).
+ *
+ * The phase-2 meters (2A) join them: `swu`, `tracked_events`,
+ * `storage_gb_months` (from the backend snapshot) and `emails_sent`
+ * (from the platform email ledger — see refreshTenant). All are
+ * defined-but-not-priced: stored for history, never billed yet (G5).
+ */
+const EXTRA_USAGE_METRICS = [
+  'sync_operations',
+  'orders_storefront',
+  'orders_imported',
+  'orders_other',
+  'swu',
+  'tracked_events',
+  'emails_sent',
+  'storage_gb_months',
+] as const;
+
+/** Backend-snapshot meter keys (the `meters` array of /internal/usage). */
+const METER_USAGE_KEYS = new Set([
+  'sync_operations',
+  'swu',
+  'tracked_events',
+  'storage_gb_months',
+]);
+
+/** 1st of the current calendar month, Asia/Dhaka (UTC+6, no DST). */
+export function startOfDhakaMonth(now: Date = new Date()): Date {
+  const dhaka = new Date(now.getTime() + 6 * 60 * 60 * 1000);
+  return new Date(
+    Date.UTC(dhaka.getUTCFullYear(), dhaka.getUTCMonth(), 1) - 6 * 60 * 60 * 1000,
+  );
+}
+
+function isUsageMetricKey(value: string): boolean {
+  return (
+    isLimitKey(value) ||
+    (EXTRA_USAGE_METRICS as readonly string[]).includes(value)
+  );
+}
+
+type LatestMetric = { value: number; date: string };
+
+function buildOrdersBreakdown(
+  latest: Map<string, LatestMetric>,
+): TenantUsageResponse['ordersBreakdown'] {
+  const storefront = latest.get('orders_storefront');
+  const imported = latest.get('orders_imported');
+  const other = latest.get('orders_other');
+  if (!storefront || !imported || !other) return null;
+  return {
+    total: storefront.value + imported.value + other.value,
+    storefront: storefront.value,
+    imported: imported.value,
+    other: other.value,
+    capturedAt: [storefront.date, imported.date, other.date].sort().at(-1)!,
+  };
+}
+
+function buildSyncOperations(
+  latest: Map<string, LatestMetric>,
+): TenantUsageResponse['syncOperations'] {
+  const row = latest.get('sync_operations');
+  return { used: row?.value ?? null, capturedAt: row?.date ?? null };
 }
 
 function apiBase(): string {
@@ -77,6 +164,7 @@ export class UsageService {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
+    private readonly emailBalance: EmailBalanceService,
   ) {}
 
   async refreshTenant(id: string): Promise<TenantUsageResponse> {
@@ -140,9 +228,66 @@ export class UsageService {
       );
     }
 
+    // D3 + D4 extras (optional — older backends do not send them; absent
+    // simply means nothing is stored for them this refresh). They ride
+    // the same UsageDaily table so the console gets history for free.
+    // Meter readings are stored as floats — NEVER floored: storage
+    // GB-months is fractional (2.75 GB-months is real usage), and the
+    // engine floors only its own configured metric at compute time.
+    const extra = new Map<string, number>();
+    const meters = (payload as { meters?: unknown })?.meters;
+    if (Array.isArray(meters)) {
+      for (const row of meters) {
+        if (!row || typeof row !== 'object') continue;
+        const { key, used } = row as { key?: unknown; used?: unknown };
+        if (typeof key !== 'string' || !METER_USAGE_KEYS.has(key)) continue;
+        if (typeof used !== 'number' || !Number.isFinite(used) || used < 0) {
+          continue;
+        }
+        extra.set(key, used);
+      }
+    }
+    const breakdown = (payload as { ordersBreakdown?: unknown })
+      ?.ordersBreakdown;
+    if (breakdown && typeof breakdown === 'object') {
+      const parts: Array<[string, string]> = [
+        ['storefront', 'orders_storefront'],
+        ['imported', 'orders_imported'],
+        ['other', 'orders_other'],
+      ];
+      for (const [field, metric] of parts) {
+        const value = (breakdown as Record<string, unknown>)[field];
+        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+          extra.set(metric, Math.floor(value));
+        }
+      }
+    }
+
+    // U3 email meter (D3): the ledger IS the counter. Current Dhaka
+    // month, counted live from platform-api's own ledger — the backend
+    // snapshot carries no email count. Best-effort for this display
+    // snapshot: a failed count skips the row (and warns) instead of
+    // failing the whole refresh; the ledger stays authoritative and
+    // billing (2C) reads it directly at invoice time.
+    try {
+      const now = new Date();
+      const sent = await this.emailBalance.countSendsInWindow(
+        id,
+        startOfDhakaMonth(now),
+        now,
+      );
+      extra.set('emails_sent', sent);
+    } catch (error) {
+      this.logger.warn(
+        `Email meter count failed for tenant ${id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+
     const date = dhakaDateOnly(new Date());
     await Promise.all(
-      Array.from(captured.entries()).map(([metric, value]) =>
+      [...captured.entries(), ...extra.entries()].map(([metric, value]) =>
         this.prisma.usageDaily.upsert({
           where: {
             tenantId_date_metric: {
@@ -178,7 +323,7 @@ export class UsageService {
     const collected: string[] = [];
 
     for (const row of rows) {
-      if (!isLimitKey(row.metric)) continue;
+      if (!isUsageMetricKey(row.metric)) continue;
       const value = Number(row.value);
       if (!Number.isFinite(value)) continue;
       const date = formatDhakaDate(new Date(row.date));
@@ -224,6 +369,8 @@ export class UsageService {
       history,
       lastCollectedAt:
         collected.length > 0 ? collected[collected.length - 1] : null,
+      ordersBreakdown: buildOrdersBreakdown(latest),
+      syncOperations: buildSyncOperations(latest),
     };
   }
 
@@ -267,7 +414,7 @@ export class UsageService {
     const latest = new Map<string, Map<string, { value: number; date: string }>>();
     const collected = new Map<string, string>();
     for (const row of rows) {
-      if (!isLimitKey(row.metric)) continue;
+      if (!isUsageMetricKey(row.metric)) continue;
       const value = Number(row.value);
       if (!Number.isFinite(value)) continue;
       const perTenant = latest.get(row.tenantId) ?? new Map();
@@ -320,6 +467,8 @@ export class UsageService {
           0,
         ),
         lastCollectedAt,
+        ordersBreakdown: buildOrdersBreakdown(snapshots),
+        syncOperations: buildSyncOperations(snapshots),
       };
     });
 
