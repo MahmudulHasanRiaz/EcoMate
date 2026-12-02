@@ -8,6 +8,7 @@ import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import viteCompression from 'vite-plugin-compression'
 import { playwright } from '@vitest/browser-playwright'
+import { configDefaults } from 'vitest/config'
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
@@ -311,7 +312,7 @@ export default defineConfig(({ mode }) => {
     test: {
       silent: 'passed-only',
       unstubEnvs: true,
-      exclude: ['src/__tests__/route-integration.test.ts'],
+      exclude: [...configDefaults.exclude, 'src/__tests__/route-integration.test.ts'],
       browser: {
         enabled: true,
         provider: playwright(),

@@ -103,7 +103,8 @@
     },
     "terser": "^5.51.3",
     "ws": "^8.23.0",
-    "tar": "^8.0.2"
+    "tar": "^8.0.2",
+    "@tiptap/html": "3.31.3"
   },
   "devDependencies": {
     "concurrently": "^9.2.1",
