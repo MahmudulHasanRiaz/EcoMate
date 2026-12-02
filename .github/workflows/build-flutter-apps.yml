@@ -1,0 +1,282 @@
+name: Build Flutter Apps
+
+# EcoMate multi-app builds: one Flutter codebase (apps/packing) builds
+# EcoMate, EcoMate Packing, EcoMate Order Management and EcoMate POS
+# for Android, iOS, Windows, macOS and Web (4 x 5 = 20).
+#
+# Optimisation (Boss, 2026-12-02): only affected app/platform
+# combinations build. Pushes are path-filtered and the detect job
+# narrows the matrix further (e.g. a packing-feature change builds
+# only EcoMate + EcoMate Packing; an android/ change builds only
+# Android). Superseded runs are cancelled. Flutter/pub/Gradle caches
+# are reused. All jobs run on GitHub-hosted runners.
+#
+# Artifacts are predictable: EcoMate.apk, EcoMate-Packing.apk,
+# EcoMate-Order-Management.apk, EcoMate-POS.apk (and -iOS/-macOS/
+# -Windows/-Web zips). Successful builds publish to the rolling
+# `app-latest` GitHub Release (private repo: links need sign-in).
+# NOTE: EcoMate.apk is now the all-in-one app; the packing app is
+# EcoMate-Packing.apk (same installed identity as before).
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: 'App to build'
+        required: true
+        default: 'all'
+        type: choice
+        options: [all, ecomate, packing, orders, pos]
+      platform:
+        description: 'Platform to build'
+        required: true
+        default: 'all'
+        type: choice
+        options: [all, android, ios, windows, macos, web]
+  push:
+    branches: [feat/saas-multitenant]
+    paths:
+      - 'apps/packing/**'
+      - '.github/workflows/build-flutter-apps.yml'
+
+concurrency:
+  group: build-flutter-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    name: Detect affected apps/platforms
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
+      any: ${{ steps.detect.outputs.any }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_APP: ${{ inputs.app }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          APPS = {
+              'ecomate': ('EcoMate', 'EcoMate'),
+              'packing': ('EcoMate-Packing', 'EcoMate Packing'),
+              'orders': ('EcoMate-Order-Management', 'EcoMate Order Management'),
+              'pos': ('EcoMate-POS', 'EcoMate POS'),
+          }
+          PLATFORMS = {
+              'android': 'ubuntu-latest',
+              'ios': 'macos-latest',
+              'windows': 'windows-latest',
+              'macos': 'macos-latest',
+              'web': 'ubuntu-latest',
+          }
+
+          if os.environ['EVENT'] == 'workflow_dispatch':
+              apps = list(APPS) if os.environ['INPUT_APP'] == 'all' else [os.environ['INPUT_APP']]
+              platforms = list(PLATFORMS) if os.environ['INPUT_PLATFORM'] == 'all' else [os.environ['INPUT_PLATFORM']]
+          else:
+              before = os.environ.get('BEFORE', '')
+              if before and set(before) != {'0'}:
+                  files = subprocess.check_output(
+                      ['git', 'diff', '--name-only', before, os.environ['SHA']],
+                      text=True).splitlines()
+              else:
+                  files = ['apps/packing/']
+              apps, platforms = set(), set()
+              for f in files:
+                  if '/lib/features/packing/' in f or '/lib/core/printing/' in f or '/lib/core/scanning/' in f:
+                      apps |= {'ecomate', 'packing'}
+                  elif '/lib/features/orders/' in f:
+                      apps |= {'ecomate', 'orders'}
+                  elif '/lib/features/pos/' in f:
+                      apps |= {'ecomate', 'pos'}
+                  elif '/android/' in f:
+                      apps |= set(APPS); platforms.add('android')
+                  elif '/ios/' in f:
+                      apps |= set(APPS); platforms.add('ios')
+                  elif '/macos/' in f:
+                      apps |= set(APPS); platforms.add('macos')
+                  elif '/windows/' in f:
+                      apps |= set(APPS); platforms.add('windows')
+                  elif '/web/' in f:
+                      apps |= set(APPS); platforms.add('web')
+                  elif f.startswith('apps/packing/') or 'build-flutter-apps' in f:
+                      apps |= set(APPS)
+              if not platforms:
+                  platforms = set(PLATFORMS)
+              apps = [a for a in APPS if a in apps]
+              platforms = [p for p in PLATFORMS if p in platforms]
+
+          include = []
+          for app in apps:
+              artifact, display = APPS[app]
+              for platform in platforms:
+                  include.append({
+                      'app': app, 'platform': platform,
+                      'os': PLATFORMS[platform],
+                      'artifact': artifact, 'display': display,
+                  })
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write('matrix=' + json.dumps({'include': include}) + '\n')
+              out.write('any=' + ('true' if include else 'false') + '\n')
+          print(json.dumps(include, indent=2))
+          PY
+
+  analyze-test:
+    name: Flutter analyze + test
+    needs: detect
+    if: ${{ needs.detect.outputs.any == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/packing
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.x'
+          channel: stable
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('apps/packing/pubspec.lock') }}
+          restore-keys: pub-${{ runner.os }}-
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  build:
+    name: ${{ matrix.display }} (${{ matrix.platform }})
+    needs: [detect, analyze-test]
+    if: ${{ needs.detect.outputs.any == 'true' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.detect.outputs.matrix) }}
+    defaults:
+      run:
+        working-directory: apps/packing
+    env:
+      APP: ${{ matrix.app }}
+      PLATFORM: ${{ matrix.platform }}
+      ARTIFACT: ${{ matrix.artifact }}
+      DISPLAY: ${{ matrix.display }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.x'
+          channel: stable
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('apps/packing/pubspec.lock') }}
+          restore-keys: pub-${{ runner.os }}-
+      - name: Cache Gradle (Android)
+        if: matrix.platform == 'android'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('apps/packing/android/**/*.gradle*', 'apps/packing/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+      - name: Cache CocoaPods (iOS/macOS)
+        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            apps/packing/ios/Pods
+            apps/packing/macos/Pods
+          key: pods-${{ matrix.platform }}-${{ hashFiles('apps/packing/ios/Podfile.lock', 'apps/packing/macos/Podfile.lock') }}
+          restore-keys: pods-${{ matrix.platform }}-
+      - run: flutter pub get
+
+      - name: Build Android APK
+        if: matrix.platform == 'android'
+        run: |
+          flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart"
+          mkdir -p ../../mobile-builds
+          cp "build/app/outputs/flutter-apk/app-$APP-release.apk" "../../mobile-builds/$ARTIFACT.apk"
+
+      - name: Build iOS app (no codesign)
+        if: matrix.platform == 'ios'
+        run: |
+          flutter build ios --release --no-codesign --flavor "$APP" -t "lib/main_$APP.dart"
+          mkdir -p ../../mobile-builds
+          ditto -c -k --keepParent build/ios/iphoneos/Runner.app "../../mobile-builds/$ARTIFACT-iOS.zip"
+
+      - name: Build macOS app
+        if: matrix.platform == 'macos'
+        run: |
+          flutter build macos --release --flavor "$APP" -t "lib/main_$APP.dart"
+          mkdir -p ../../mobile-builds
+          ditto -c -k --keepParent "build/macos/Build/Products/Release/$DISPLAY.app" "../../mobile-builds/$ARTIFACT-macOS.zip"
+
+      - name: Build Windows app
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          ECOMATE_BINARY_NAME: ${{ matrix.artifact }}
+          ECOMATE_PRODUCT_NAME: ${{ matrix.display }}
+        run: |
+          flutter build windows --release -t "lib/main_$env:APP.dart"
+          New-Item -ItemType Directory -Force ../../mobile-builds | Out-Null
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "../../mobile-builds/$env:ARTIFACT-Windows.zip" -Force
+
+      - name: Build Web app
+        if: matrix.platform == 'web'
+        run: |
+          # Per-app title/manifest in the disposable checkout.
+          sed -i "s/EcoMate Packing/$DISPLAY/g" web/index.html web/manifest.json
+          flutter build web --release -t "lib/main_$APP.dart" --base-href "/$APP/"
+          mkdir -p ../../mobile-builds
+          (cd build/web && zip -r "../../../mobile-builds/$ARTIFACT-Web.zip" .)
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ matrix.artifact }}-${{ matrix.platform }}
+          path: mobile-builds/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish rolling release (app-latest)
+    needs: build
+    if: ${{ always() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Upload to rolling release (overwrite)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -la release-assets
+          if ! gh release view app-latest >/dev/null 2>&1; then
+            gh release create app-latest --target "${{ github.sha }}" \
+              --title "EcoMate Apps — Latest" \
+              --notes "Rolling builds of the EcoMate Flutter apps. Android APKs install directly. iOS zips hold unsigned Runner.app builds (dev use only; real iPhones need TestFlight/App Store)."
+          fi
+          gh release upload app-latest release-assets/* --clobber
+          gh api "repos/${{ github.repository }}/git/refs/tags/app-latest" -X PATCH -f "sha=${{ github.sha }}" 2>/dev/null \
+            || echo "::warning::Could not move the app-latest tag; assets were still updated."
