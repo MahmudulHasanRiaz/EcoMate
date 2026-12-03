@@ -9,7 +9,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { FastifyReply } from 'fastify';
 import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
@@ -62,19 +62,21 @@ export class MarginController {
   /**
    * Report exports (D3: CSV + PDF both). `days` selects the cadence:
    * 1 = daily summary, 7 = weekly detail, 30 = monthly (default).
+   * Headers go on the Fastify reply — this app runs Fastify, where
+   * Express-style res.setHeader() does not exist.
    */
   @Get('export')
   @Roles(...READ_ROLES)
   async exportReport(
     @Query('format') format: string,
     @Query('days') days?: string,
-    @Res() res?: Response,
+    @Res() res?: FastifyReply,
   ) {
     const windowDays = days === undefined ? 30 : Number(days);
     if (format === 'pdf') {
       const pdf = await this.margins.exportPdf(windowDays);
-      res!.setHeader('Content-Type', 'application/pdf');
-      res!.setHeader(
+      res!.header('Content-Type', 'application/pdf');
+      res!.header(
         'Content-Disposition',
         `attachment; filename="margin-report-${windowDays}d.pdf"`,
       );
@@ -82,8 +84,8 @@ export class MarginController {
       return;
     }
     const csv = await this.margins.exportCsv(windowDays);
-    res!.setHeader('Content-Type', 'text/csv');
-    res!.setHeader(
+    res!.header('Content-Type', 'text/csv');
+    res!.header(
       'Content-Disposition',
       `attachment; filename="margin-report-${windowDays}d.csv"`,
     );
