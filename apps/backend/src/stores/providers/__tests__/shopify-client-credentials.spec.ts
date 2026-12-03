@@ -415,7 +415,7 @@ describe('Shopify token trap — stored-credentials probe must prove a real exch
 });
 
 describe('Shopify authorization-code exchange (D5 one-click)', () => {
-  it('sends ONLY client_id + client_secret + code (no grant_type/redirect_uri)', async () => {
+  it('sends client_id + client_secret + code + expiring=1 (no grant_type/redirect_uri)', async () => {
     const mock = new MockFetch();
     mock.onPrefix(TOKEN_URL, () =>
       jsonResponse(200, { access_token: 'shpoauth_fake', scope: 'read_products' }),
@@ -428,6 +428,7 @@ describe('Shopify authorization-code exchange (D5 one-click)', () => {
       ),
     ).resolves.toEqual({ accessToken: 'shpoauth_fake', scope: 'read_products' });
     const params = new URLSearchParams(String(tokenCalls(mock)[0]!.init?.body ?? ''));
-    expect([...params.keys()].sort()).toEqual(['client_id', 'client_secret', 'code']);
+    expect([...params.keys()].sort()).toEqual(['client_id', 'client_secret', 'code', 'expiring']);
+    expect(params.get('expiring')).toBe('1');
   });
 });

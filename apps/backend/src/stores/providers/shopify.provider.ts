@@ -527,6 +527,7 @@ export class ShopifyProvider extends BaseCommerceProvider {
    */
   private readonly tokenCache = new Map<string, ShopifyTokenEntry>();
   private readonly tokenInflight = new Map<string, Promise<string>>();
+  private readonly oauthTokenCache = new Map<string, { token: string; refreshToken: string; expiresAtMs: number }>();
 
   /**
    * Drop the cached bearer (and any in-flight exchange) for one store —
@@ -565,7 +566,24 @@ export class ShopifyProvider extends BaseCommerceProvider {
     // A revoked token surfaces as a 401 from the API call, never as a
     // silent client-credentials fallback.
     const oauthAccessToken = String(secrets.oauthAccessToken ?? '').trim();
-    if (oauthAccessToken) return oauthAccessToken;
+    if (oauthAccessToken) {
+      // Expiring offline token (1 h): refresh via the stored refresh
+      // token when near/past expiry or on a 401 force-refresh. The
+      // rotated pair is cached in-memory; the presented refresh token
+      // stays usable until the new one is presented (Shopify docs),
+      // so a restart can still refresh from the stored pair.
+      const cachedOauth = this.oauthTokenCache.get(store.id);
+      if (cachedOauth && !opts?.forceRefresh && Date.now() < cachedOauth.expiresAtMs - SHOPIFY_TOKEN_EARLY_REFRESH_MS) {
+        return cachedOauth.token;
+      }
+      const refreshToken = cachedOauth?.refreshToken ?? String(secrets.oauthRefreshToken ?? '').trim();
+      const expiresAtMs = cachedOauth?.expiresAtMs ?? Date.parse(String(secrets.oauthAccessTokenExpiresAt ?? ''));
+      const nearExpiry = Number.isFinite(expiresAtMs) && Date.now() >= expiresAtMs - SHOPIFY_TOKEN_EARLY_REFRESH_MS;
+      if (refreshToken && (opts?.forceRefresh || nearExpiry)) {
+        return this.refreshOAuthToken(store, refreshToken);
+      }
+      return cachedOauth?.token ?? oauthAccessToken;
+    }
     const inflight = this.tokenInflight.get(store.id);
     if (inflight) return inflight;
     if (!opts?.forceRefresh) {
@@ -680,16 +698,55 @@ export class ShopifyProvider extends BaseCommerceProvider {
     return token;
   }
 
+  /** Refresh an expiring offline token (grant_type=refresh_token). */
+  private async refreshOAuthToken(store: StoreWithSecrets, refreshToken: string): Promise<string> {
+    const ctx = ctxOf(store);
+    const secrets = store.secrets ?? {};
+    const body = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      client_id: String(secrets.clientId ?? '').trim(),
+      client_secret: String(secrets.clientSecret ?? '').trim(),
+    }).toString();
+    const res = await this.fetchFn(`https://${ctx.shop}${SHOPIFY_TOKEN_PATH}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    let parsed: any = null;
+    try { parsed = JSON.parse(await res.text()); } catch { parsed = null; }
+    const token = typeof parsed?.access_token === 'string' ? parsed.access_token : '';
+    if (!res.ok || !token) {
+      const shopifyError = (typeof parsed?.error === 'string' && parsed.error) || `http-${res.status}`;
+      throw new ProviderError(
+        `[shopify] offline token refresh refused shopify_error=${shopifyError} — reconnect the store from EcoMate`,
+        ProviderErrorCategory.INVALID_REQUEST,
+        'shopify',
+      );
+    }
+    const ttl = Number(parsed?.expires_in);
+    this.oauthTokenCache.set(store.id, {
+      token,
+      refreshToken: typeof parsed?.refresh_token === 'string' ? parsed.refresh_token : refreshToken,
+      expiresAtMs: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 3600) * 1000,
+    });
+    return token;
+  }
+
   /**
    * Authorization-code exchange (Boss D5 one-click OAuth — NOT the
    * manual flow's client_credentials grant).
    *
    * POST https://{shop}/admin/oauth/access_token (form-urlencoded
-   * `client_id` + `client_secret` + `code` ONLY — Shopify's
-   * authorization-code exchange takes no `grant_type`/`redirect_uri`;
-   * sending them is refused and surfaced live as a callback 500)
-   * → `{access_token,
-   * scope}`. The offline token is long-lived and is stored on the
+   * `client_id` + `client_secret` + `code` + `expiring=1` — no
+   * `grant_type`/`redirect_uri` in this grant. `expiring=1` is
+   * REQUIRED for apps created on/after 2026-12-01 (our Partner app
+   * was created 2026-12-03): without it Shopify mints a
+   * non-expiring token the Admin API then rejects, which surfaced
+   * live as a callback 502 at the identity check)
+   * → `{access_token, scope, expires_in, refresh_token,
+   * refresh_token_expires_in}`. The expiring offline token (1 h)
+   * + refresh pair are stored on the
    * store's credential row (`oauthAccessToken`); it is deliberately
    * NOT put in the in-memory token cache, which belongs to the
    * client-credentials grant. `invalid_grant` (stale/replayed code)
@@ -698,7 +755,7 @@ export class ShopifyProvider extends BaseCommerceProvider {
   async exchangeAuthorizationCode(
     app: { shop: string; clientId: string; clientSecret: string },
     code: string,
-  ): Promise<{ accessToken: string; scope?: string }> {
+  ): Promise<{ accessToken: string; scope?: string; refreshToken?: string; expiresIn?: number; refreshTokenExpiresIn?: number }> {
     const shop = String(app.shop ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
     if (!shop || !app.clientId || !app.clientSecret || !code) {
       throw new ProviderError(
@@ -709,6 +766,7 @@ export class ShopifyProvider extends BaseCommerceProvider {
     }
     const body = new URLSearchParams({
       code,
+      expiring: '1',
       client_id: app.clientId,
       client_secret: app.clientSecret,
     }).toString();
@@ -741,6 +799,10 @@ export class ShopifyProvider extends BaseCommerceProvider {
     }
     if (!res.ok) {
       const detail = JSON.stringify(parsed ?? null).slice(0, 300);
+      const shopifyError =
+        (typeof parsed?.error === 'string' && parsed.error) ||
+        /Oauth error ([A-Za-z0-9_]+)/.exec(rawText)?.[1] ||
+        `http-${res.status}`;
       if (/invalid_grant/i.test(detail)) {
         throw new ProviderError(
           `[shopify] authorization-code exchange refused (invalid_grant): the authorization code is expired or already used — restart the connect from EcoMate → Sales Channels. ${detail}`,
@@ -749,7 +811,7 @@ export class ShopifyProvider extends BaseCommerceProvider {
         );
       }
       throw new ProviderError(
-        `[shopify] authorization-code exchange → http-${res.status}: ${detail}`,
+        `[shopify] authorization-code exchange refused shopify_error=${shopifyError} http-${res.status}: ${detail}`,
         ProviderErrorCategory.TEMPORARY_FAILURE,
         'shopify',
       );
@@ -765,6 +827,11 @@ export class ShopifyProvider extends BaseCommerceProvider {
     return {
       accessToken: token,
       ...(typeof parsed?.scope === 'string' ? { scope: parsed.scope } : {}),
+      ...(typeof parsed?.refresh_token === 'string' ? { refreshToken: parsed.refresh_token } : {}),
+      ...(Number.isFinite(Number(parsed?.expires_in)) ? { expiresIn: Number(parsed.expires_in) } : {}),
+      ...(Number.isFinite(Number(parsed?.refresh_token_expires_in))
+        ? { refreshTokenExpiresIn: Number(parsed.refresh_token_expires_in) }
+        : {}),
     };
   }
 

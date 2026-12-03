@@ -126,6 +126,8 @@ function makeService(features: string[]): Harness {
     exchangeAuthorizationCode: jest.fn().mockResolvedValue({
       accessToken: 'shpoauth_offline_token_abc',
       scope: 'read_products,write_products',
+      refreshToken: 'shprt_fake',
+      expiresIn: 3600,
     }),
     fetchShopIdentity: jest.fn().mockResolvedValue({
       name: 'Test Shop',
@@ -246,6 +248,8 @@ describe('StoreOAuthService — Shopify callback (D5)', () => {
         clientId: APP_CLIENT_ID,
         clientSecret: APP_CLIENT_SECRET,
         oauthAccessToken: 'shpoauth_offline_token_abc',
+        oauthRefreshToken: 'shprt_fake',
+        oauthAccessTokenExpiresAt: expect.any(String),
       },
     });
   });

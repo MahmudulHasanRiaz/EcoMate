@@ -194,7 +194,7 @@ export class StoreOAuthService {
     // ProviderError is not an HttpException — unmapped it surfaced as
     // an opaque callback 500 live (2026-12-03). Map it: a refused /
     // stale code is a 400 restart; anything else is a 502 upstream.
-    let exchanged: { accessToken: string; scope?: string };
+    let exchanged: { accessToken: string; scope?: string; refreshToken?: string; expiresIn?: number; refreshTokenExpiresIn?: number };
     let identity: { name: string; myshopifyDomain: string };
     try {
       exchanged = await this.shopify.exchangeAuthorizationCode(
@@ -215,8 +215,9 @@ export class StoreOAuthService {
             'The Shopify authorization code is expired or already used. Restart the connect from EcoMate → Sales Channels → Connect a store.',
           );
         }
+        const shopifyError = /shopify_error=([A-Za-z0-9_-]+)/.exec(err.message)?.[1];
         throw new BadGatewayException(
-          'Shopify refused the connection exchange. Please try connecting again from EcoMate → Sales Channels.',
+          `Shopify refused the connection exchange${shopifyError ? ` (${shopifyError})` : ''}. Please try connecting again from EcoMate → Sales Channels.`,
         );
       }
       throw err;
@@ -228,6 +229,10 @@ export class StoreOAuthService {
       clientId: app.clientId,
       clientSecret: app.clientSecret,
       oauthAccessToken: exchanged.accessToken,
+      ...(exchanged.refreshToken ? { oauthRefreshToken: exchanged.refreshToken } : {}),
+      ...(exchanged.expiresIn
+        ? { oauthAccessTokenExpiresAt: new Date(Date.now() + exchanged.expiresIn * 1000).toISOString() }
+        : {}),
     };
     return this.connectOrReconnect({
       kind: 'SHOPIFY',
