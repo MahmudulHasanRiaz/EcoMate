@@ -225,7 +225,7 @@ jobs:
         run: |
           flutter build macos --release --flavor "$APP" -t "lib/main_$APP.dart"
           mkdir -p ../../mobile-builds
-          ditto -c -k --keepParent "build/macos/Build/Products/Release/$DISPLAY.app" "../../mobile-builds/$ARTIFACT-macOS.zip"
+          ditto -c -k --keepParent "build/macos/Build/Products/Release-$APP/$DISPLAY.app" "../../mobile-builds/$ARTIFACT-macOS.zip"
 
       - name: Build Windows app
         if: matrix.platform == 'windows'
