@@ -413,3 +413,21 @@ describe('Shopify token trap — stored-credentials probe must prove a real exch
     expect(res.webhooksOk).toBe(false);
   });
 });
+
+describe('Shopify authorization-code exchange (D5 one-click)', () => {
+  it('sends ONLY client_id + client_secret + code (no grant_type/redirect_uri)', async () => {
+    const mock = new MockFetch();
+    mock.onPrefix(TOKEN_URL, () =>
+      jsonResponse(200, { access_token: 'shpoauth_fake', scope: 'read_products' }),
+    );
+    const shopify = new ShopifyProvider(mock.fetch);
+    await expect(
+      shopify.exchangeAuthorizationCode(
+        { shop: SHOP, clientId: 'cid-fake', clientSecret: 'secret-fake' },
+        'code-fake',
+      ),
+    ).resolves.toEqual({ accessToken: 'shpoauth_fake', scope: 'read_products' });
+    const params = new URLSearchParams(String(tokenCalls(mock)[0]!.init?.body ?? ''));
+    expect([...params.keys()].sort()).toEqual(['client_id', 'client_secret', 'code']);
+  });
+});

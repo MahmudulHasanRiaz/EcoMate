@@ -685,8 +685,10 @@ export class ShopifyProvider extends BaseCommerceProvider {
    * manual flow's client_credentials grant).
    *
    * POST https://{shop}/admin/oauth/access_token (form-urlencoded
-   * `grant_type=authorization_code` + `code` + the exact
-   * `redirect_uri` from the authorize step) → `{access_token,
+   * `client_id` + `client_secret` + `code` ONLY — Shopify's
+   * authorization-code exchange takes no `grant_type`/`redirect_uri`;
+   * sending them is refused and surfaced live as a callback 500)
+   * → `{access_token,
    * scope}`. The offline token is long-lived and is stored on the
    * store's credential row (`oauthAccessToken`); it is deliberately
    * NOT put in the in-memory token cache, which belongs to the
@@ -696,10 +698,9 @@ export class ShopifyProvider extends BaseCommerceProvider {
   async exchangeAuthorizationCode(
     app: { shop: string; clientId: string; clientSecret: string },
     code: string,
-    redirectUri: string,
   ): Promise<{ accessToken: string; scope?: string }> {
     const shop = String(app.shop ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-    if (!shop || !app.clientId || !app.clientSecret || !code || !redirectUri) {
+    if (!shop || !app.clientId || !app.clientSecret || !code) {
       throw new ProviderError(
         '[shopify] missing OAuth authorization-code exchange settings',
         ProviderErrorCategory.INVALID_REQUEST,
@@ -707,11 +708,9 @@ export class ShopifyProvider extends BaseCommerceProvider {
       );
     }
     const body = new URLSearchParams({
-      grant_type: 'authorization_code',
       code,
       client_id: app.clientId,
       client_secret: app.clientSecret,
-      redirect_uri: redirectUri,
     }).toString();
     let res: { status: number; ok: boolean; text(): Promise<string> };
     try {

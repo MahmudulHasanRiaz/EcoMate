@@ -29,6 +29,7 @@
  * does today. No secret is ever logged or returned.
  */
 import {
+  BadGatewayException,
   BadRequestException,
   ForbiddenException,
   Injectable,
@@ -58,6 +59,7 @@ import {
   type OAuthStatePayload,
 } from './store-oauth-state';
 import { ShopifyOAuthAppClient } from './shopify-oauth-app.client';
+import { ProviderError } from '../../marketing/ad-provider.adapter';
 
 export interface OAuthConnectResult {
   storeId: string;
@@ -184,22 +186,41 @@ export class StoreOAuthService {
       throw new UnauthorizedException('Unauthorized');
     }
     await this.assertProviderConnectAllowed('SHOPIFY', { checkLimit: false });
-    // Code → offline access token (authorization_code grant — NOT the
-    // manual flow's client_credentials grant).
-    const exchanged = await this.shopify.exchangeAuthorizationCode(
-      { shop, clientId: app.clientId, clientSecret: app.clientSecret },
-      code,
-      shopifyOAuthRedirectUri(),
-    );
-    // GraphQL-first verification (D5 API rule): the token must prove
-    // itself against the Admin GraphQL API before anything is stored,
-    // and the shop identity it reports is the canonical store identity.
-    const identity = await this.shopify.fetchShopIdentity({
-      id: `oauth:${shop}`,
-      kind: 'SHOPIFY',
-      settings: {},
-      secrets: { shop, oauthAccessToken: exchanged.accessToken },
-    });
+    // Code → offline access token (authorization-code exchange — NOT
+    // the manual flow's client_credentials grant), then GraphQL-first
+    // verification (D5 API rule): the token must prove itself against
+    // the Admin GraphQL API before anything is stored, and the shop
+    // identity it reports is the canonical store identity.
+    // ProviderError is not an HttpException — unmapped it surfaced as
+    // an opaque callback 500 live (2026-12-03). Map it: a refused /
+    // stale code is a 400 restart; anything else is a 502 upstream.
+    let exchanged: { accessToken: string; scope?: string };
+    let identity: { name: string; myshopifyDomain: string };
+    try {
+      exchanged = await this.shopify.exchangeAuthorizationCode(
+        { shop, clientId: app.clientId, clientSecret: app.clientSecret },
+        code,
+      );
+      identity = await this.shopify.fetchShopIdentity({
+        id: `oauth:${shop}`,
+        kind: 'SHOPIFY',
+        settings: {},
+        secrets: { shop, oauthAccessToken: exchanged.accessToken },
+      });
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        this.logger.warn(`Shopify OAuth callback provider failure: ${err.message}`);
+        if (/invalid_grant|expired or already used/i.test(err.message)) {
+          throw new BadRequestException(
+            'The Shopify authorization code is expired or already used. Restart the connect from EcoMate → Sales Channels → Connect a store.',
+          );
+        }
+        throw new BadGatewayException(
+          'Shopify refused the connection exchange. Please try connecting again from EcoMate → Sales Channels.',
+        );
+      }
+      throw err;
+    }
     const domain = normaliseDomain(identity.myshopifyDomain) ?? shop;
     const storeName = state.name ?? identity.name ?? domain;
     const credentials = {

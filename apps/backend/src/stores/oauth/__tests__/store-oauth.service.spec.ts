@@ -30,6 +30,7 @@ import {
 } from '../store-oauth-state';
 import { OAUTH_STATE_TTL_MS } from '../store-oauth-state';
 import { isInstallTimestampFresh, verifyShopifyInstallHmac } from '../../providers/webhook-crypto';
+import { ProviderError, ProviderErrorCategory } from '../../../marketing/ad-provider.adapter';
 
 const APP_CLIENT_ID = 'test-shopify-oauth-client-id';
 const APP_CLIENT_SECRET = 'test-shopify-oauth-client-secret';
@@ -231,7 +232,6 @@ describe('StoreOAuthService — Shopify callback (D5)', () => {
     expect(shopify.exchangeAuthorizationCode).toHaveBeenCalledWith(
       { shop: SHOP, clientId: APP_CLIENT_ID, clientSecret: APP_CLIENT_SECRET },
       'oauth-code-123',
-      `${API_BASE}/api/stores/oauth/shopify/callback`,
     );
     expect(shopify.fetchShopIdentity).toHaveBeenCalledTimes(1);
     const identityStore = shopify.fetchShopIdentity.mock.calls[0][0];
@@ -248,6 +248,24 @@ describe('StoreOAuthService — Shopify callback (D5)', () => {
         oauthAccessToken: 'shpoauth_offline_token_abc',
       },
     });
+  });
+
+  it('provider exchange failure → 502, never an opaque 500', async () => {
+    const { service, shopify } = makeService(['admin_shopify_stores']);
+    shopify.exchangeAuthorizationCode.mockRejectedValueOnce(
+      new ProviderError('[shopify] authorization-code exchange → http-400: {}', ProviderErrorCategory.TEMPORARY_FAILURE, 'shopify'),
+    );
+    const err = await service.handleShopifyCallback(signedShopifyQuery(shopifyStateToken())).catch((e) => e);
+    expect(err?.status).toBe(502);
+  });
+
+  it('invalid_grant exchange failure → 400 restart', async () => {
+    const { service, shopify } = makeService(['admin_shopify_stores']);
+    shopify.exchangeAuthorizationCode.mockRejectedValueOnce(
+      new ProviderError('[shopify] authorization-code exchange refused (invalid_grant): expired or already used', ProviderErrorCategory.INVALID_REQUEST, 'shopify'),
+    );
+    const err = await service.handleShopifyCallback(signedShopifyQuery(shopifyStateToken())).catch((e) => e);
+    expect(err?.status).toBe(400);
   });
 
   it('bad HMAC → 401 and no exchange', async () => {
