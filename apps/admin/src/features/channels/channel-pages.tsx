@@ -244,7 +244,7 @@ const POS_PERMISSIONS: [string, Record<PosRole, boolean>][] = [
 function RolesMatrix() {
   const roles = Object.keys(POS_ROLE_LABELS) as PosRole[]
   return <div className="overflow-x-auto rounded-[4px] border">
-    <table className="w-full text-sm"><thead><tr className="border-b bg-muted/40 text-left">
+    <table className="w-full min-w-[620px] text-sm"><thead><tr className="border-b bg-muted/40 text-left">
       <th className="px-3 py-2 font-medium">Permission</th>
       <th className="px-2 py-2 text-center font-medium">Owner / Admin</th>
       {roles.map(r => <th key={r} className="px-2 py-2 text-center font-medium">{POS_ROLE_LABELS[r]}</th>)}
@@ -307,7 +307,8 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
   const online = s.posTerminals.filter((t: any) => terminalStatus(t, s.posSessions).label === 'Online').length
   const secT = (x: string) => <div className="mb-1.5 mt-3.5 text-xs font-extrabold uppercase tracking-[0.06em] text-muted-foreground first:mt-0">{x}</div>
   const kv = (k: string, v: any) => <div key={k} className="flex justify-between gap-3 border-b py-1.5 text-[13px] last:border-0">
-    <span className="font-semibold text-muted-foreground">{k}</span><span className="text-right font-bold">{v}</span></div>
+    <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
+    <span className="min-w-0 break-words text-right font-bold">{v}</span></div>
   return <Dialog open onOpenChange={v => !v && close()}>
     <DialogContent className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-[6px] p-0">
     <div className="flex h-full min-h-0 max-md:flex-col">
@@ -316,7 +317,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
           <Avatar name={s.name} logoUrl={s.logoUrl} large />
           <div className="min-w-0 flex-1">
             <div className="text-[17px] font-extrabold leading-tight">{s.name}</div>
-            <div className="mt-0.5 break-all text-[12.5px] text-muted-foreground">{[s.city, s.address].filter(Boolean).join(' · ') || '—'}</div>
+            <div className="mt-0.5 break-words text-[12.5px] text-muted-foreground">{[s.city, s.address].filter(Boolean).join(' · ') || '—'}</div>
           </div>
         </div>
         <div className="mt-2.5"><Pill tone={s.isActive ? 'g' : 'r'}>{s.isActive ? 'Open' : 'Closed'}</Pill></div>
@@ -338,14 +339,14 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-1.5 border-b pl-3.5 pr-2.5">
-          <nav className="flex flex-1 gap-0.5 overflow-x-auto">
+          <nav className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto">
             {tabs.map(t => <button key={t} onClick={() => setTab(t)}
               className={`h-[42px] whitespace-nowrap border-b-2 px-3.5 text-[13.5px] font-bold ${tab === t ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>{t}</button>)}
           </nav>
           <button aria-label="Close showroom window" onClick={close}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground"><X className="h-4 w-4" /></button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-5 py-4">
         {tab === 'Overview' && <div>
           {secT('Today')}
           {kv('Orders today', s.ordersToday)}{kv('Sales today', `৳${s.salesToday.toLocaleString()}`)}
@@ -372,7 +373,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
         {tab === 'Staff' && <div className="space-y-3">
           {secT(`Staff with access · ${s.posStaff.length}`)}
           {s.posStaff.map((x: any) => <div key={x.id} className="flex flex-wrap items-center gap-2 border-b py-2 text-sm">
-            <span className="flex-1 font-semibold">{x.user.firstName} {x.user.lastName}</span>
+            <span className="min-w-0 flex-1 truncate font-semibold">{x.user.firstName} {x.user.lastName}</span>
             {['superadmin', 'admin'].includes(x.user.role) ? <Pill tone="g">Full access</Pill>
               : x.roles.map((r: PosRole) => <span key={r} className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 text-[11px] font-bold">{POS_ROLE_LABELS[r]}</span>)}
             <Button size="sm" variant="ghost" className="h-8 rounded-[4px]" onClick={() => channelEntitiesApi.removeStaff(s.id, x.userId).then(invalidate)}>Remove</Button></div>)}
@@ -395,7 +396,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
           {s.posTerminals.map((t: any) => { const st = terminalStatus(t, s.posSessions); return (
             <div key={t.id} className="border-b py-2 text-sm">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="flex-1 font-semibold">{t.name}</span>
+                <span className="min-w-0 flex-1 truncate font-semibold">{t.name}</span>
                 <Pill tone={st.tone}>{st.label}</Pill>
                 {!!t.offlineQueueCount && <Pill tone="a">{t.offlineQueueCount} queued</Pill>}
                 <Button size="sm" variant="ghost" className="h-8 rounded-[4px]" onClick={() => channelEntitiesApi.deleteTerminal(s.id, t.id).then(invalidate)}><Trash2 className="h-4 w-4" /></Button>

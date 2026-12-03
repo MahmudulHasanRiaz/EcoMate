@@ -114,7 +114,8 @@ function SecT({ children }: { children: React.ReactNode }) {
 }
 function Kv({ k, v }: { k: string; v: React.ReactNode }) {
   return <div className="flex justify-between gap-3 border-b py-1.5 text-[13px] last:border-0">
-    <span className="font-semibold text-muted-foreground">{k}</span><span className="text-right font-bold">{v}</span></div>
+    <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
+    <span className="min-w-0 break-words text-right font-bold">{v}</span></div>
 }
 function StoreOverviewSections({ store, health }: { store: StoreResponse; health?: any }) {
   const hooks = webhookEnsureOf(store.settings)
@@ -122,8 +123,8 @@ function StoreOverviewSections({ store, health }: { store: StoreResponse; health
     <div className="flex items-start gap-2.5 py-[7px]">
       <span className={`mt-px flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${ok ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'}`}>
         {ok ? <Check className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}</span>
-      <span><span className="block text-[13px] font-bold">{title}</span>
-      <span className="block text-xs text-muted-foreground">{subText}</span></span>
+      <span className="min-w-0"><span className="block text-[13px] font-bold">{title}</span>
+      <span className="block break-words text-xs text-muted-foreground">{subText}</span></span>
     </div>)
   return <div>
     <SecT>Connection</SecT>
@@ -246,7 +247,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                   : <span className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[4px] bg-primary text-lg font-extrabold text-primary-foreground">{store.name.slice(0,1).toUpperCase()}</span>}
                 <div className="min-w-0 flex-1">
                   <div className="text-[17px] font-extrabold leading-tight">{store.name}</div>
-                  <div className="mt-0.5 break-all text-[12.5px] text-muted-foreground">{store.domainNormalised ?? '—'}</div>
+                  <div className="mt-0.5 truncate text-[12.5px] text-muted-foreground" title={store.domainNormalised ?? undefined}>{store.domainNormalised ?? '—'}</div>
                 </div>
                 {store.domainNormalised && <a href={`https://${store.domainNormalised}`} target="_blank" rel="noreferrer" title="Visit store"
                   className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:text-primary">
@@ -276,7 +277,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
               </div>
               <div className="mt-2.5 text-[12.5px] leading-relaxed text-muted-foreground">
                 Platform: <b className="text-foreground">{store.kind}</b><br />
-                Provider id: <b className="text-foreground">{store.providerStoreId ?? '—'}</b><br />
+                Provider id: <b className="break-all text-foreground">{store.providerStoreId ?? '—'}</b><br />
                 Plugin: <b className="text-foreground">{store.pluginVersion ?? 'not reported'}</b>
               </div>
               {!!store.lastError && <div className="mt-3 rounded-[4px] bg-destructive/10 px-[11px] py-[9px] text-[12.5px] leading-relaxed">
@@ -296,14 +297,14 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
             </aside>
             <div className="flex min-w-0 flex-1 flex-col">
               <div className="flex items-center gap-1.5 border-b pl-3.5 pr-2.5">
-                <nav className="flex flex-1 gap-0.5 overflow-x-auto">
+                <nav className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto">
                   {TABS.map(tabName => <button key={tabName} onClick={() => setTab(tabName)}
                     className={`h-[42px] whitespace-nowrap border-b-2 px-3.5 text-[13.5px] font-bold ${tab === tabName ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>{tabName}</button>)}
                 </nav>
                 {onClose && <button aria-label="Close store window" onClick={onClose}
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground"><X className="h-4 w-4" /></button>}
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-5 py-4">
                 {justConnected && store.kind === 'WOOCOMMERCE' && (
                   <div className="mb-3 flex flex-wrap items-center gap-2 rounded-[4px] border p-3 text-sm">
                     <span>Store connected. This store has products on WooCommerce that aren&apos;t in EcoMate yet.</span>
@@ -472,7 +473,8 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         <Link
           to="/op/products/$id"
           params={{ id: row.original.id }}
-          className="font-medium underline-offset-4 hover:underline"
+          className="block truncate font-medium underline-offset-4 hover:underline"
+          title={row.original.name}
         >
           {row.original.name}
         </Link>
@@ -482,7 +484,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       accessorKey: 'sku',
       header: 'SKU',
       cell: ({ row }) => (
-        <span className="font-mono text-xs text-muted-foreground">{row.original.sku ?? '—'}</span>
+        <span className="block truncate font-mono text-xs text-muted-foreground">{row.original.sku ?? '—'}</span>
       ),
     },
     {
@@ -507,7 +509,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
             {cell?.effective
               ? <Badge variant="success">Available</Badge>
               : <Badge variant="secondary">Off</Badge>}
-            <span className="text-xs text-muted-foreground">{cell?.source ?? '—'}</span>
+            <span className="whitespace-normal text-xs text-muted-foreground">{cell?.source ?? '—'}</span>
           </div>
         )
       },
@@ -516,12 +518,12 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       cell: ({ row }) => { const state = row.original.syncState
         return <span><Pill tone={state === 'synced' ? 'g' : state === 'failed' ? 'r' : 'a'}>
           {state[0].toUpperCase() + state.slice(1)}</Pill>
-          {row.original.reason && <span className="mt-0.5 block text-[11px] font-semibold text-destructive">{row.original.reason}</span>}</span> } },
+          {row.original.reason && <span className="mt-0.5 block whitespace-normal break-words text-[11px] font-semibold leading-snug text-destructive">{row.original.reason}</span>}</span> } },
     {
       id: 'actions',
       header: () => <div className="text-right">Actions</div>,
       cell: ({ row }) => (
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-1.5">
           {store.kind !== 'NATIVE' && (
             <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setPushProduct(row.original as unknown as ProductResponse)}>
               <Send className="mr-1 h-3 w-3" /> Push
@@ -558,20 +560,20 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
 
   return (
     <>
-      <Card className="rounded-[4px] shadow-none">
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-          <div>
+      <Card className="min-w-0 max-w-full overflow-hidden rounded-[4px] shadow-none">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-5">
+          <div className="min-w-0">
             <CardTitle className="text-base">Products on this store</CardTitle>
             <CardDescription>
-              {counts.synced + counts.failed + counts.pending} product{counts.synced + counts.failed + counts.pending === 1 ? '' : 's'} on this store · availability resolves per product (§8.2).
+              {counts.synced + counts.failed + counts.pending} product{counts.synced + counts.failed + counts.pending === 1 ? '' : 's'} on this store
             </CardDescription>
           </div>
-          <div className="flex items-center gap-2">
-            <Button size="sm" className="h-8 rounded-[4px]" onClick={() => setAssignOpen(true)}>Assign products</Button>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Button size="sm" className="h-8 shrink-0 whitespace-nowrap rounded-[4px]" onClick={() => setAssignOpen(true)}>Assign products</Button>
             <Input placeholder="Search products…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="h-8 w-52 rounded-[4px]"
+              className="h-8 w-44 min-w-0 rounded-[4px]"
             />
           </div>
         </CardHeader>
@@ -600,7 +602,10 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
               } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Retry failed') }
               finally { setBulkBusy(false) } }} />
           {isLoading ? <SkeletonRows /> : (
-            <Table>
+            <Table className="min-w-[780px] table-fixed">
+              <colgroup><col style={{ width: 36 }} /><col /><col style={{ width: 128 }} />
+                <col style={{ width: 82 }} /><col style={{ width: 132 }} />
+                <col style={{ width: 196 }} /><col style={{ width: 204 }} /></colgroup>
               <TableHeader>
                 {table.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -637,7 +642,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
             <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
               Next
             </Button>
-            <SearchableSelect
+            <div className="w-32 shrink-0"><SearchableSelect
               options={[
                 { id: '10', label: '10 / page' },
                 { id: '25', label: '25 / page' },
@@ -646,8 +651,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
               value={String(perPage)}
               onChange={(v) => { setPerPage(Number(v) || 10); setPage(1) }}
               placeholder="Rows per page"
-              className="w-36"
-            />
+            /></div>
           </div>
         </CardContent>
       </Card>
@@ -864,7 +868,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             {row.original.displayId}
           </Link>
           {row.original.externalOrderId && (
-            <div className="font-mono text-[11px] text-muted-foreground">ext: {row.original.externalOrderId}</div>
+            <div className="truncate font-mono text-[11px] text-muted-foreground">ext: {row.original.externalOrderId}</div>
           )}
         </div>
       ),
@@ -878,7 +882,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
         const phone = o.customer?.phoneNumber ?? o.guestPhone ?? ''
         return (
           <div className="text-sm">
-            <div className="font-medium">{name || '—'}</div>
+            <div className="truncate font-medium">{name || '—'}</div>
             {phone && <div className="text-xs text-muted-foreground">{phone}</div>}
           </div>
         )
@@ -927,11 +931,11 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
   })
 
   return (
-    <Card className="rounded-[4px] shadow-none">
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <div>
+    <Card className="min-w-0 max-w-full overflow-hidden rounded-[4px] shadow-none">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-5">
+        <div className="min-w-0">
           <CardTitle className="text-base">Orders from this store</CardTitle>
-          <CardDescription>{total} order{total === 1 ? '' : 's'} ingested from this store (server filter storeId).</CardDescription>
+          <CardDescription>{total} order{total === 1 ? '' : 's'} from this store</CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Link to="/op/channels/sync-center">
@@ -946,19 +950,18 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
       <CardContent className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <Input placeholder="Search orders…" value={search}
-            onChange={(e) => setSearch(e.target.value)} className="h-8 w-52 rounded-[4px]" />
+            onChange={(e) => setSearch(e.target.value)} className="h-8 w-44 min-w-0 rounded-[4px]" />
           <SyncChips value={chip} onChange={(v) => { setChip(v); setPage(1); setSel({}) }}
             counts={syncStates?.orderCounts ?? { synced: 0, failed: 0, pending: 0 }} />
           <div className="w-40"><SearchableSelect value={sort} onChange={setSort} options={[
             { id: 'newest', label: 'Newest first' }, { id: 'oldest', label: 'Oldest first' },
             { id: 'total', label: 'Highest total' }]} /></div>
-          <SearchableSelect
+          <div className="w-44 shrink-0"><SearchableSelect
             options={statusOptions}
             value={statusFilter}
             onChange={(v) => { setStatusFilter(v || 'all'); setPage(1) }}
             placeholder="Status"
-            className="w-48"
-          />
+          /></div>
         </div>
         <BulkBar count={Object.values(sel).filter(Boolean).length} busy={syncing || !!retryingId}
           failed={syncChip ? syncRows.filter(r => sel[r.id] && r.retryable).length : 0}
@@ -968,7 +971,9 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             setSel({})
           } : handleSyncOrders} />
         {syncChip ? (syncRowsLoading ? <SkeletonRows /> : (
-          <Table>
+          <Table className="min-w-[720px] table-fixed">
+            <colgroup><col style={{ width: 36 }} /><col style={{ width: 190 }} /><col />
+              <col style={{ width: 92 }} /><col style={{ width: 156 }} /><col style={{ width: 92 }} /></colgroup>
             <TableHeader><TableRow>
               <TableHead className="w-8"><input type="checkbox" className="h-4 w-4" aria-label="Select all"
                 checked={syncRows.length > 0 && syncRows.every(r => sel[r.id])}
@@ -986,12 +991,12 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
                     checked={!!sel[row.id]}
                     onChange={e => setSel({ ...sel, [row.id]: e.target.checked })} /></TableCell>
                   <TableCell>
-                    <div className="font-medium">{row.externalOrderId ? `ext: ${row.externalOrderId}` : (row.topic ?? row.objectKey ?? '—')}</div>
+                    <div className="truncate font-medium">{row.externalOrderId ? `ext: ${row.externalOrderId}` : (row.topic ?? row.objectKey ?? '—')}</div>
                     <div className="font-mono text-[11px] text-muted-foreground">
                       {row.topic ?? ''}{row.occurrences && row.occurrences > 1 ? ` · ${row.occurrences}×` : ''}
                       {row.attemptNo ? `attempt ${row.attemptNo}` : ''}</div>
                   </TableCell>
-                  <TableCell><span className="text-[12px] font-semibold text-destructive">{row.reason}</span></TableCell>
+                  <TableCell className="whitespace-normal"><span className="break-words text-[12px] font-semibold leading-snug text-destructive">{row.reason}</span></TableCell>
                   <TableCell><Pill tone={row.kind === 'failed' ? 'r' : 'a'}>{row.kind === 'failed' ? 'Failed' : 'Pending'}</Pill></TableCell>
                   <TableCell><span className="text-xs text-muted-foreground">{new Date(row.lastSeenAt).toLocaleString()}</span></TableCell>
                   <TableCell><div className="flex justify-end">
@@ -1009,7 +1014,10 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             </TableBody>
           </Table>
         )) : isLoading ? <SkeletonRows /> : (
-          <Table>
+          <Table className="min-w-[740px] table-fixed">
+            <colgroup><col style={{ width: 36 }} /><col style={{ width: 168 }} /><col />
+              <col style={{ width: 92 }} /><col style={{ width: 112 }} />
+              <col style={{ width: 92 }} /><col style={{ width: 164 }} /></colgroup>
             <TableHeader>
               {table.getHeaderGroups().map((hg) => (
                 <TableRow key={hg.id}>
@@ -1046,9 +1054,9 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
           <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
             Next
           </Button>
-          <SearchableSelect options={[{ id: '10', label: '10 / page' }, { id: '25', label: '25 / page' },
+          <div className="w-32 shrink-0"><SearchableSelect options={[{ id: '10', label: '10 / page' }, { id: '25', label: '25 / page' },
             { id: '50', label: '50 / page' }]} value={String(perPage)}
-            onChange={(v) => { setPerPage(Number(v) || 10); setPage(1) }} className="w-36" />
+            onChange={(v) => { setPerPage(Number(v) || 10); setPage(1) }} /></div>
         </div>
       </CardContent>
     </Card>
@@ -1217,13 +1225,10 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
 
   return (
     <>
-      <Card className="rounded-[4px] shadow-none">
-        <CardHeader>
+      <Card className="min-w-0 max-w-full overflow-hidden rounded-[4px] shadow-none">
+        <CardHeader className="px-5">
           <CardTitle className="text-base">Synchronization</CardTitle>
-          <CardDescription>
-            Manual triggers return a run id immediately; heavy work runs in the worker (BR-21).
-            Runs poll every 5s while one is RUNNING, 30s otherwise.
-          </CardDescription>
+          <CardDescription>Manual sync runs for this store</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <SyncSettingsRows storeId={storeId} store={store} />
@@ -1265,7 +1270,10 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
               <EcoMateLoader size="sm" /> Loading runs…
             </div>
           ) : (
-            <Table>
+            <Table className="min-w-[660px] table-fixed">
+              <colgroup><col style={{ width: 112 }} /><col style={{ width: 128 }} />
+                <col style={{ width: 124 }} /><col /><col style={{ width: 92 }} />
+                <col style={{ width: 92 }} /></colgroup>
               <TableHeader>
                 {table.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -1304,7 +1312,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
             </Table>
           )}
           {list.filter((r) => r.status === 'FAILED' || r.status === 'PARTIAL').map((run) => (
-            <p key={run.id} className="text-sm text-muted-foreground">
+            <p key={run.id} className="break-words text-sm text-muted-foreground">
               <Badge variant={runStatusTone(run.status) as never} className="mr-2">{run.status}</Badge>
               {failureSummary(run).sentence}
             </p>
@@ -1340,15 +1348,15 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
     {
       accessorKey: 'code',
       header: 'Code',
-      cell: ({ row }) => <Badge variant="outline">{row.original.code}</Badge>,
+      cell: ({ row }) => <Badge variant="outline" className="whitespace-normal break-all text-left">{row.original.code}</Badge>,
     },
     {
       accessorKey: 'message',
       header: 'Message',
       cell: ({ row }) => (
-        <div className="max-w-md text-sm">
-          <div>{row.original.message}</div>
-          {row.original.field && <Badge variant="secondary" className="mt-1">{row.original.field}</Badge>}
+        <div className="min-w-0 whitespace-normal text-sm">
+          <div className="break-words leading-snug">{row.original.message}</div>
+          {row.original.field && <Badge variant="secondary" className="mt-1 whitespace-normal break-all text-left">{row.original.field}</Badge>}
         </div>
       ),
     },
@@ -1381,7 +1389,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       id: 'what',
       header: 'Field',
       cell: ({ row }) => (
-        <span className="text-sm">{row.original.field ?? row.original.objectType}</span>
+        <span className="whitespace-normal break-words text-sm">{row.original.field ?? row.original.objectType}</span>
       ),
     },
     {
@@ -1397,7 +1405,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       accessorKey: 'reason',
       header: 'Reason',
       cell: ({ row }) => (
-        <span className="max-w-md truncate text-xs text-muted-foreground">{row.original.reason ?? '—'}</span>
+        <span className="block truncate text-xs text-muted-foreground">{row.original.reason ?? '—'}</span>
       ),
     },
   ], [])
@@ -1417,7 +1425,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         id: 'object',
         header: 'Object',
         cell: ({ row }) => (
-          <span className="text-sm text-muted-foreground">
+          <span className="whitespace-normal break-all text-sm text-muted-foreground">
             {row.original.objectType} · {row.original.objectKey.slice(0, 48)}
           </span>
         ),
@@ -1461,10 +1469,9 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
 
   return (
     <div className="space-y-4">
-      <Card className="rounded-[4px] shadow-none">
-        <CardHeader>
+      <Card className="min-w-0 max-w-full overflow-hidden rounded-[4px] shadow-none">
+        <CardHeader className="px-5">
           <CardTitle className="text-base">Issues ({issueRows.length})</CardTitle>
-          <CardDescription>Compact current-state rows for this store (read-only here — resolve in Sync Center).</CardDescription>
         </CardHeader>
         <CardContent>
           {issuesLoading ? (
@@ -1472,7 +1479,9 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
           ) : issueRows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No issues for this store.</p>
           ) : (
-            <Table>
+            <Table className="min-w-[720px] table-fixed">
+              <colgroup><col style={{ width: 172 }} /><col /><col style={{ width: 44 }} />
+                <col style={{ width: 86 }} /><col style={{ width: 156 }} /></colgroup>
               <TableHeader>
                 {issueTable.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -1496,10 +1505,9 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         </CardContent>
       </Card>
 
-      <Card className="rounded-[4px] shadow-none">
-        <CardHeader>
+      <Card className="min-w-0 max-w-full overflow-hidden rounded-[4px] shadow-none">
+        <CardHeader className="px-5">
           <CardTitle className="text-base">Override history ({historyRows.length})</CardTitle>
-          <CardDescription>Every Force / Keep action for this store with actor and previous state (BR-04).</CardDescription>
         </CardHeader>
         <CardContent>
           {historyLoading ? (
@@ -1507,7 +1515,9 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
           ) : historyRows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No override actions recorded for this store yet.</p>
           ) : (
-            <Table>
+            <Table className="min-w-[640px] table-fixed">
+              <colgroup><col style={{ width: 104 }} /><col />
+                <col style={{ width: 164 }} /><col style={{ width: 220 }} /></colgroup>
               <TableHeader>
                 {historyTable.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -1531,10 +1541,9 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         </CardContent>
       </Card>
 
-      <Card className="rounded-[4px] shadow-none">
-        <CardHeader>
+      <Card className="min-w-0 max-w-full overflow-hidden rounded-[4px] shadow-none">
+        <CardHeader className="px-5">
           <CardTitle className="text-base">Recent attempts ({attemptRows.length})</CardTitle>
-          <CardDescription>Retry-window attempts for this store (read-only here — retry in Sync Center).</CardDescription>
         </CardHeader>
         <CardContent>
           {attemptsLoading ? (
@@ -1542,7 +1551,9 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
           ) : attemptRows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No attempts in the 90-day window.</p>
           ) : (
-            <Table>
+            <Table className="min-w-[640px] table-fixed">
+              <colgroup><col style={{ width: 104 }} /><col />
+                <col style={{ width: 144 }} /><col style={{ width: 164 }} /></colgroup>
               <TableHeader>
                 {attemptTable.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
