@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { healthTone, capabilityNotices, DEFAULT_SYNC_SCOPE, INITIAL_SYNC_POLICY, type ProviderCapabilities } from './api'
+import { healthTone, capabilityNotices, webhookEnsureOf, DEFAULT_SYNC_SCOPE, INITIAL_SYNC_POLICY, type ProviderCapabilities } from './api'
 
 const baseCaps: ProviderCapabilities = {
   products: true, variations: true, categories: true, media: true,
@@ -74,6 +74,30 @@ describe('channels API helpers (P1)', () => {
 
     it('fixes the initial sync policy to adopt_existing (BR-05, not editable)', () => {
       expect(INITIAL_SYNC_POLICY).toBe('adopt_existing')
+    })
+  })
+
+  describe('webhookEnsureOf (auto-configured summary)', () => {
+    it('reads the persisted outcome with topics', () => {
+      const outcome = webhookEnsureOf({
+        webhookEnsure: {
+          status: 'ok',
+          topics: ['orders/create', 'products/update'],
+          created: ['orders/create'],
+          recreated: [],
+          deleted: 0,
+          at: '2026-12-03T00:00:00.000Z',
+        },
+      })
+      expect(outcome?.status).toBe('ok')
+      expect(outcome?.topics).toEqual(['orders/create', 'products/update'])
+    })
+
+    it('returns null when never reported or malformed — never invents', () => {
+      expect(webhookEnsureOf(null)).toBeNull()
+      expect(webhookEnsureOf({})).toBeNull()
+      expect(webhookEnsureOf({ webhookEnsure: { status: 'weird' } })).toBeNull()
+      expect(webhookEnsureOf({ webhookEnsure: 'ok' })).toBeNull()
     })
   })
 })

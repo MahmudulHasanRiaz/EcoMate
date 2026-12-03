@@ -26,6 +26,41 @@ export interface StoreResponse {
   _count?: { credentials: number; healthChecks: number }
 }
 
+/**
+ * Last webhook auto-registration outcome, persisted by the backend into
+ * `settings.webhookEnsure` on connect/test (topics + counts, no secrets).
+ */
+export interface WebhookEnsureOutcome {
+  status: 'ok' | 'failed'
+  topics: string[]
+  created: string[]
+  recreated: string[]
+  deleted: number
+  error?: string
+  at: string
+}
+
+/** Defensive read of `settings.webhookEnsure`; null when never reported. */
+export function webhookEnsureOf(
+  settings: Record<string, unknown> | null | undefined,
+): WebhookEnsureOutcome | null {
+  const raw = settings?.webhookEnsure
+  if (!raw || typeof raw !== 'object') return null
+  const o = raw as Record<string, unknown>
+  if (o.status !== 'ok' && o.status !== 'failed') return null
+  const strings = (v: unknown) =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+  return {
+    status: o.status,
+    topics: strings(o.topics),
+    created: strings(o.created),
+    recreated: strings(o.recreated),
+    deleted: typeof o.deleted === 'number' ? o.deleted : 0,
+    ...(typeof o.error === 'string' ? { error: o.error } : {}),
+    at: typeof o.at === 'string' ? o.at : '',
+  }
+}
+
 export interface ProviderCapabilities {
   products: boolean
   variations: boolean

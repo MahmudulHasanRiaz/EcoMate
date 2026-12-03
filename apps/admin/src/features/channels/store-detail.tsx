@@ -10,7 +10,7 @@ import {
   getCoreRowModel,
   useReactTable,
 } from '@tanstack/react-table'
-import { healthTone, storesApi, type StoreResponse } from './api'
+import { healthTone, storesApi, webhookEnsureOf, type StoreResponse } from './api'
 import { useStoreDetail, useStoreHealth, STORES_KEYS } from './hooks'
 import { CapabilityNotice } from './components/capability-notice'
 import { Header } from '@/components/layout/header'
@@ -87,6 +87,55 @@ function ImportProductsButton({ storeId, store }: { storeId: string; store: Stor
         <TooltipContent>{reason}</TooltipContent>
       </Tooltip>
     </TooltipProvider>
+  )
+}
+
+/**
+ * What connect auto-configured, from real stored data only: connection
+ * status/health, the last webhook-registration outcome
+ * (`settings.webhookEnsure`), auto-sync and last sync. Nothing invented —
+ * unreported webhooks say so.
+ */
+function AutoConfiguredCard({ store }: { store: StoreResponse }) {
+  const hooks = webhookEnsureOf(store.settings)
+  return (
+    <Card>
+      <CardHeader><CardTitle>Auto-configured</CardTitle></CardHeader>
+      <CardContent className="space-y-2 text-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-muted-foreground">API access</span>
+          <Badge variant={store.status === 'CONNECTED' ? 'default' : 'secondary'}>{store.status}</Badge>
+          <Badge variant={healthTone(store.healthState) as never}>{store.healthState}</Badge>
+        </div>
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-muted-foreground">Webhooks</span>
+            {hooks ? (
+              <Badge variant={hooks.status === 'ok' ? 'default' : 'destructive'}>
+                {hooks.status === 'ok' ? `${hooks.topics.length} active` : 'failed'}
+              </Badge>
+            ) : (
+              <span>not reported yet — run Test Connection</span>
+            )}
+          </div>
+          {hooks && hooks.topics.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {hooks.topics.map((t) => (
+                <Badge key={t} variant="outline" className="font-normal">{t}</Badge>
+              ))}
+            </div>
+          )}
+          {hooks?.status === 'failed' && hooks.error && (
+            <p className="text-xs text-muted-foreground">{hooks.error}</p>
+          )}
+        </div>
+        <div>
+          <span className="text-muted-foreground">Auto-sync</span>{' '}
+          {store.autoSyncEnabled ? 'on' : 'off'}
+          <span className="text-muted-foreground"> · Last sync</span> {store.lastSyncAt ?? '—'}
+        </div>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -169,6 +218,7 @@ export function ChannelStoreDetail() {
                     {health && <div>Probe: {health.reason ?? health.state} ({health.checkedAt})</div>}
                   </CardContent>
                 </Card>
+                {store.kind !== 'NATIVE' && <AutoConfiguredCard store={store} />}
                 <Card>
                   <CardHeader><CardTitle>Capabilities</CardTitle></CardHeader>
                   <CardContent>
