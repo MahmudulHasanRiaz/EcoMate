@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import type { AssignStaffDto, CreateEntityDto, CreateShowroomDto, TerminalDto, UpdateEntityDto, UpdateShowroomDto, UpdateTerminalDto } from './channel-entities.dto';
+import type { AssignStaffDto, CreateEntityDto, CreateShowroomDto, DayCloseDto, TerminalDto, TerminalHeartbeatDto, UpdateEntityDto, UpdateShowroomDto, UpdateTerminalDto } from './channel-entities.dto';
 import { MESSAGING_PLATFORMS } from './channel-entities.dto';
 
 const blank = (v: unknown) => (v === undefined ? undefined : v === '' || v === null ? null : v);
@@ -52,7 +52,7 @@ export class ChannelEntitiesService {
       include: {
         posStaff: { include: { user: { select: { id: true, firstName: true, lastName: true, email: true, role: true } } } },
         posTerminals: { orderBy: { createdAt: 'asc' } },
-        posSessions: { where: { status: 'open' }, select: { id: true, cashierId: true, openedAt: true } },
+        posSessions: { where: { status: 'open' }, select: { id: true, cashierId: true, openedAt: true, terminalId: true } },
       },
     });
     const start = new Date(); start.setHours(0, 0, 0, 0);
@@ -132,16 +132,17 @@ export class ChannelEntitiesService {
   }
 
   // ── Report + overview ──
-  async showroomReport(showroomId: string, from?: string, to?: string, staffId?: string) {
+  async showroomReport(showroomId: string, from?: string, to?: string, staffId?: string, payment?: string) {
     await this.mustShowroom(showroomId);
     const createdAt: any = {};
     if (from) createdAt.gte = new Date(from);
     if (to) createdAt.lte = new Date(to);
     const where: any = { showroomId, ...(Object.keys(createdAt).length ? { createdAt } : {}) };
     if (staffId) where.posSession = { cashierId: staffId };
+    if (payment) where.payments = { some: { gatewayCode: payment, status: 'PAID' } };
     const orders = await this.prisma.order.findMany({
       where, orderBy: { createdAt: 'desc' }, take: 500,
-      select: { id: true, displayId: true, total: true, createdAt: true, posSession: { select: { cashierId: true } } },
+      select: { id: true, displayId: true, total: true, createdAt: true, posSession: { select: { cashierId: true } }, payments: { where: { status: 'PAID' }, select: { gatewayCode: true, amount: true } } },
     });
     const sales = orders.reduce((a, o) => a + Number(o.total), 0);
     const byStaff = new Map<string, { staffId: string; orders: number; sales: number }>();
@@ -150,23 +151,106 @@ export class ChannelEntitiesService {
       const r = byStaff.get(k) ?? { staffId: k, orders: 0, sales: 0 };
       r.orders++; r.sales += Number(o.total); byStaff.set(k, r);
     }
+    const byDay = new Map<string, { date: string; orders: number; sales: number }>();
+    for (const o of orders) {
+      const k = o.createdAt.toISOString().slice(0, 10);
+      const r = byDay.get(k) ?? { date: k, orders: 0, sales: 0 };
+      r.orders++; r.sales += Number(o.total); byDay.set(k, r);
+    }
+    const refundAgg = await this.prisma.refund.aggregate({
+      where: { status: 'completed', order: { showroomId, ...(staffId ? { posSession: { cashierId: staffId } } : {}) },
+        ...(Object.keys(createdAt).length ? { createdAt } : {}) },
+      _count: true, _sum: { amount: true },
+    });
     return { orders: orders.length, sales, avgOrder: orders.length ? sales / orders.length : 0,
-      rows: orders.map(o => ({ id: o.id, displayId: o.displayId, total: Number(o.total), createdAt: o.createdAt, staffId: o.posSession?.cashierId ?? null })),
-      byStaff: [...byStaff.values()] };
+      refunds: Number(refundAgg._sum.amount ?? 0), refundCount: refundAgg._count,
+      rows: orders.map(o => ({ id: o.id, displayId: o.displayId, total: Number(o.total), createdAt: o.createdAt,
+        staffId: o.posSession?.cashierId ?? null,
+        paymentMethods: [...new Set(o.payments.map(pay => pay.gatewayCode))] })),
+      byStaff: [...byStaff.values()], byDay: [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date)) };
+  }
+  async terminalHeartbeat(showroomId: string, id: string, dto: TerminalHeartbeatDto) {
+    const t = await this.prisma.posTerminal.findFirst({ where: { id, showroomId } });
+    if (!t) throw new NotFoundException('Terminal not found');
+    return this.prisma.posTerminal.update({ where: { id },
+      data: { lastSeenAt: new Date(), offlineQueueCount: dto.offlineQueueCount ?? t.offlineQueueCount } });
+  }
+  /** Z report for one day: sessions, sales by payment, refunds, cash expected. */
+  async dayCloseReport(showroomId: string, date?: string) {
+    await this.mustShowroom(showroomId);
+    const day = date ? new Date(`${date}T00:00:00`) : new Date(new Date().setHours(0, 0, 0, 0));
+    const next = new Date(day.getTime() + 86400000);
+    const range = { gte: day, lt: next };
+    const [sessions, orders, refundAgg] = await Promise.all([
+      this.prisma.posSession.findMany({ where: { showroomId, openedAt: range },
+        select: { id: true, cashierId: true, terminalId: true, status: true, openingBalance: true,
+          closingBalance: true, expectedBalance: true, openedAt: true, closedAt: true } }),
+      this.prisma.order.findMany({ where: { showroomId, createdAt: range },
+        select: { total: true, payments: { where: { status: 'PAID' }, select: { gatewayCode: true, amount: true } } } }),
+      this.prisma.refund.aggregate({ where: { status: 'completed', order: { showroomId }, createdAt: range },
+        _count: true, _sum: { amount: true } }),
+    ]);
+    const byPayment = new Map<string, number>();
+    for (const o of orders) for (const pay of o.payments)
+      byPayment.set(pay.gatewayCode, (byPayment.get(pay.gatewayCode) ?? 0) + Number(pay.amount));
+    const opening = sessions.reduce((a, s) => a + Number(s.openingBalance), 0);
+    const cash = byPayment.get('cash') ?? 0;
+    const refunds = Number(refundAgg._sum.amount ?? 0);
+    return { date: day.toISOString().slice(0, 10), orders: orders.length,
+      sales: orders.reduce((a, o) => a + Number(o.total), 0),
+      byPayment: [...byPayment].map(([method, amount]) => ({ method, amount })),
+      refunds, refundCount: refundAgg._count, openingBalance: opening,
+      expectedCash: opening + cash - refunds,
+      openSessions: sessions.filter(s => s.status === 'open').length,
+      sessions: sessions.map(s => ({ ...s, openingBalance: Number(s.openingBalance),
+        closingBalance: s.closingBalance === null ? null : Number(s.closingBalance),
+        expectedBalance: s.expectedBalance === null ? null : Number(s.expectedBalance) })) };
+  }
+  /** Close every still-open session opened that day; returns the Z report. */
+  async dayClose(showroomId: string, dto: DayCloseDto) {
+    const z = await this.dayCloseReport(showroomId, dto.date);
+    const open = z.sessions.filter(s => s.status === 'open');
+    for (const s of open) {
+      const agg = await this.prisma.order.aggregate({
+        where: { posSessionId: s.id, paymentStatus: 'PAID' }, _sum: { total: true } });
+      await this.prisma.posSession.update({ where: { id: s.id }, data: {
+        status: 'closed', closedAt: new Date(),
+        expectedBalance: s.openingBalance + Number(agg._sum.total ?? 0),
+        ...(dto.closingBalance !== undefined ? { closingBalance: dto.closingBalance } : {}),
+        ...(dto.notes ? { notes: dto.notes } : {}) } });
+    }
+    return { closedSessions: open.length, z: await this.dayCloseReport(showroomId, dto.date) };
   }
   async overview() {
     const start = new Date(); start.setHours(0, 0, 0, 0);
-    const [stores, showrooms, messaging, phone, ordersToday] = await Promise.all([
-      this.prisma.store.findMany({ where: { kind: { not: 'NATIVE' } }, select: { status: true, healthState: true } }),
+    const [stores, showrooms, messaging, phone, ordersToday, terminals] = await Promise.all([
+      this.prisma.store.findMany({ where: { kind: { not: 'NATIVE' } },
+        select: { id: true, name: true, status: true, healthState: true, autoSyncEnabled: true, lastError: true } }),
       this.prisma.warehouse.count({ where: { type: 'showroom', isActive: true } }),
       this.prisma.salesChannelEntity.count({ where: { channel: 'MESSAGING', isActive: true } }),
       this.prisma.salesChannelEntity.count({ where: { channel: 'PHONE_CALL', isActive: true } }),
       this.prisma.order.groupBy({ by: ['channel'], where: { createdAt: { gte: start } }, _count: true, _sum: { total: true } }),
+      this.prisma.posTerminal.findMany({ where: { isActive: true },
+        select: { id: true, name: true, showroomId: true, lastSeenAt: true, offlineQueueCount: true,
+          showroom: { select: { name: true } } } }),
     ]);
+    const onlineCutoff = Date.now() - 5 * 60000;
+    const isOnline = (x: { lastSeenAt: Date | null }) => !!x.lastSeenAt && x.lastSeenAt.getTime() >= onlineCutoff;
     return {
       website: { total: stores.length, connected: stores.filter(s => s.status === 'CONNECTED').length,
         problems: stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED').length },
-      pos: { showrooms }, messaging: { entities: messaging }, phone: { entities: phone },
+      pos: { showrooms, terminalsOnline: terminals.filter(isOnline).length, terminalsTotal: terminals.length,
+        offlineQueue: terminals.reduce((a, x) => a + x.offlineQueueCount, 0) },
+      messaging: { entities: messaging }, phone: { entities: phone },
+      attention: [
+        ...stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || !s.autoSyncEnabled)
+          .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${s.status !== 'CONNECTED' ? s.status : !s.autoSyncEnabled ? 'Sync off' : 'Sync error'}`,
+            detail: s.lastError ?? '', href: '/op/channels/website' })),
+        ...terminals.filter(x => x.lastSeenAt && !isOnline(x))
+          .map(x => ({ kind: 'terminal', id: x.id, title: `${x.name} offline — ${x.showroom.name}`,
+            detail: `Last heartbeat ${x.lastSeenAt!.toISOString()}${x.offlineQueueCount ? ` · ${x.offlineQueueCount} in offline queue` : ''}`,
+            href: '/op/channels/pos' })),
+      ],
       ordersToday: ordersToday.map(o => ({ channel: o.channel, orders: o._count, sales: Number(o._sum.total ?? 0) })),
     };
   }

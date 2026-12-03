@@ -321,7 +321,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           </p>
 
           {(provider === 'SHOPIFY' || provider === 'WOOCOMMERCE') && (
-            <div className="space-y-2 rounded-md border p-3">
+            <div className="space-y-2 rounded-[4px] border p-3">
               <Button onClick={handleOAuthConnect} disabled={oauthLoading || !name.trim() || !domain.trim()}>
                 {oauthLoading && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
                 Connect with {provider === 'SHOPIFY' ? 'Shopify' : 'WooCommerce'}
@@ -333,7 +333,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           )}
 
           {probe && (
-            <div className="space-y-2 rounded-md border p-3">
+            <div className="space-y-2 rounded-[4px] border p-3">
               <div className="flex flex-wrap gap-2">
                 <Badge variant={probe.reachable ? 'default' : 'destructive'}>reachable: {String(probe.reachable)}</Badge>
                 <Badge variant={probe.authenticated ? 'default' : 'destructive'}>auth: {String(probe.authenticated)}</Badge>
@@ -358,14 +358,14 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
             </div>
           )}
 
-          <div className="rounded-md border p-3 text-xs text-muted-foreground">
+          <div className="rounded-[4px] border p-3 text-xs text-muted-foreground">
             Initial sync policy: <span className="font-medium">adopt_existing</span> (default, BR-05) —
             products already on the store keep their values as the baseline; EcoMate never
             overwrites them on first contact.
           </div>
 
           {probe?.authenticated && createdId && (
-            <div className="space-y-3 rounded-md border p-3">
+            <div className="space-y-3 rounded-[4px] border p-3">
               <div className="text-sm font-medium">Sync configuration</div>
               <div className="space-y-2">
                 {(

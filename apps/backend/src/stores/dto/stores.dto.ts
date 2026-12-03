@@ -66,6 +66,12 @@ export class UpdateStoreDto {
   @IsBoolean()
   autoSyncEnabled?: boolean;
 
+  /** Store logo (media-library URL/path); empty string clears it. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(1024)
+  logoUrl?: string;
+
   /**
    * P9 wizard "Sync configuration" step (additive): per-scope toggles
    * persisted into `settings.syncScope`. Merged server-side — never replaces

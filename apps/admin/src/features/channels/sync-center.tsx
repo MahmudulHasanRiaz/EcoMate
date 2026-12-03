@@ -94,7 +94,7 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
           <h1 className="font-semibold">Sync Center</h1>
         </div>
         <div className="ml-auto flex items-center gap-2">
-          <div className="flex items-center gap-1 rounded-md border p-0.5" role="group" aria-label="Sync-all scope">
+          <div className="flex items-center gap-1 rounded-[4px] border p-0.5" role="group" aria-label="Sync-all scope">
             <Button
               size="sm"
               variant={syncAllScope === 'PRODUCT' ? 'default' : 'ghost'}
@@ -233,8 +233,16 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
           <TabsContent value="issues">
             <Card>
               <CardContent className="space-y-2 pt-4">
-                {(issues ?? []).map((issue) => (
-                  <IssueRow key={issue.id} issue={issue} />
+                {Object.entries((issues ?? []).reduce<Record<string, typeof issues>>((acc, issue) => {
+                  const k = issue.code; (acc[k] = acc[k] ?? []).push(issue); return acc
+                }, {})).map(([code, group]) => (
+                  <div key={code}>
+                    <div className="mb-1 mt-3 flex items-center gap-2 first:mt-0">
+                      <span className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 font-mono text-[11px] font-bold">{code}</span>
+                      <span className="text-xs font-semibold text-muted-foreground">{group?.length} open</span>
+                    </div>
+                    {(group ?? []).map((issue) => <IssueRow key={issue.id} issue={issue} />)}
+                  </div>
                 ))}
                 {(issues ?? []).length === 0 && <p className="text-sm text-muted-foreground">No open issues.</p>}
               </CardContent>
@@ -379,7 +387,7 @@ function FailedRetry({ onDone }: { onDone: () => void }) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <input
-            className="min-w-52 flex-1 rounded border px-2 py-1 text-sm"
+            className="h-9 min-w-52 flex-1 rounded-[4px] border px-2 text-sm"
             placeholder="Ignore note (recorded on the attempt)…"
             value={note}
             onChange={(e) => setNote(e.target.value)}
@@ -617,7 +625,7 @@ function IssueRow({ issue }: { issue: { id: string; code: string; message: strin
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <input
-          className="min-w-52 flex-1 rounded border px-2 py-1 text-sm"
+          className="h-9 min-w-52 flex-1 rounded-[4px] border px-2 text-sm"
           placeholder="Resolution note (audited)…"
           value={note}
           onChange={(e) => setNote(e.target.value)}

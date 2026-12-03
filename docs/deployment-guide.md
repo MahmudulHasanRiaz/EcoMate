@@ -10,7 +10,7 @@
 > **Secrets policy.** This guide lists env var and secret **names only**.
 > Never write a secret value in this file, in chat, or in the repo.
 
-Last reviewed: 2026-12-03.
+Last reviewed: 2026-12-04.
 
 ---
 
@@ -158,13 +158,8 @@ Names only — values live in Portainer, never in git. Grouped by purpose:
   `store_order_push_enabled`, `store_reconcile_enabled`,
   `store_stock_audit_enabled`.
 
-**Not env:** OAuth providers (Google/GitHub/Facebook), the Shopify OAuth
-app (one-click store connect; console Settings → OAuth → Shopify, secret
-encrypted at rest in the `shopify_oauth` platform setting), SMTP, and the
-SMS gateway are configured **from the console UI**. The legacy
-`SHOPIFY_OAUTH_CLIENT_ID` / `SHOPIFY_OAUTH_CLIENT_SECRET` stack env vars
-are only a migration fallback while no console row exists — once the
-Shopify app is saved in the console, remove them from the stack env. A feature that is not
+**Not env:** OAuth providers (Google/GitHub/Facebook), SMTP, and the SMS
+gateway are configured **from the console UI**. A feature that is not
 configured yet is still built — it hides at runtime until configured;
 never skip building it and never hardcode a provider value in env/compose.
 
@@ -181,6 +176,42 @@ never skip building it and never hardcode a provider value in env/compose.
       production with **only the central redirect URIs** (§2). GitHub and
       Facebook apps do not exist yet — social row stays hidden until a
       provider is configured in console.
+- [ ] **Shopify one-click connect (console-configured, never env):** the
+      platform Shopify app's Client ID/secret are entered in SaaS console
+      → Settings → OAuth → Shopify card and stored AES-256-GCM-encrypted in
+      the DB (`shopify_oauth` platform setting); the tenant backend reads
+      them via platform-api's service-token internal endpoint (60 s cache,
+      no restart). Env vars are only a pre-console fallback — once a console
+      row is saved it is authoritative (disabling in console turns connect
+      off even if env is set). Partner app: App URL
+      `https://api.<env>.em.commercians.com/store-install`, redirection URL
+      `https://api.<env>.em.commercians.com/api/stores/oauth/shopify/callback`,
+      11 scopes (incl. merchant-managed fulfilment read/write), embedded
+      app OFF, legacy install flow ON, custom distribution. Apps created
+      on/after 2026-12-01 must use **expiring offline tokens**: the token
+      exchange sends `expiring=1` (body is only client_id + client_secret +
+      code + expiring) and stores the refresh token + expiry; the provider
+      refreshes near expiry / on 401. Without `expiring=1` the minted token
+      is rejected by the Admin API.
+- [ ] **WooCommerce one-click connect:** no platform config needed — the
+      merchant approves on their store and Woo POSTs consumer keys to
+      `/api/stores/oauth/woocommerce/callback`. That callback **must return
+      HTTP 200**; Woo treats any other status (incl. 201) as failure and
+      revokes the just-generated key.
+- [ ] **Caddy OAuth callback routing:** the api-host block must route
+      `/api/stores/oauth/shopify/callback`,
+      `/api/stores/oauth/woocommerce/callback` and
+      `/api/stores/oauth/woocommerce/return` to `backend:4000`
+      (`@store_oauth_callbacks` handle). Without it callbacks fall through
+      to platform-api and 404. Authenticated authorize endpoints stay on
+      the tenant host.
+- [ ] **Sales Channels entities:** migration
+      `20261203230000_sales_channel_entities_pos` adds `SalesChannelEntity`
+      (messaging/phone), `PosShowroomStaff` (multi-role), `PosTerminal`,
+      plus `logoUrl` on Store/Warehouse and `hours` on Warehouse. It runs
+      with the normal backend migration step — no extra deploy action, but
+      the admin Sales Channels pages (Overview/Website/POS/Messaging/Phone)
+      need backend + admin images from the same commit.
 - [ ] SMS gateway (when enabling phone OTP): platform-shared gateway
       configured from console (MiMSMS, BulkSMSBD, UmmahHostBD, Automas).
       Provider IP/host whitelist must be approved by the provider before

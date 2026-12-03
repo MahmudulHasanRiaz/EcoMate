@@ -1,4 +1,4 @@
-import { IsArray, IsBoolean, IsIn, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, Min, MinLength } from 'class-validator';
 
 export const ENTITY_CHANNELS = ['MESSAGING', 'PHONE_CALL'] as const;
 export const MESSAGING_PLATFORMS = ['facebook','instagram','whatsapp','tiktok','telegram','threads'] as const;
@@ -73,4 +73,13 @@ export class UpdateTerminalDto {
   @IsOptional() @IsBoolean() offlineSelling?: boolean;
   @IsOptional() @IsString() shift?: string;
   @IsOptional() @IsBoolean() isActive?: boolean;
+}
+
+export class TerminalHeartbeatDto {
+  @IsOptional() @IsInt() @Min(0) offlineQueueCount?: number;
+}
+export class DayCloseDto {
+  @IsOptional() @IsString() date?: string;
+  @IsOptional() @IsNumber() closingBalance?: number;
+  @IsOptional() @IsString() notes?: string;
 }

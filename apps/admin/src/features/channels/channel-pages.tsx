@@ -2,13 +2,17 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { ExternalLink, Globe, MessageCircle, Phone, Plus, Search, Store, Trash2 } from 'lucide-react'
+import { AlertTriangle, Check, Download, ExternalLink, Globe, ImageIcon, MessageCircle, Minus, Phone, Plus, Search, Store, Trash2, X } from 'lucide-react'
+import { apiClient } from '@/lib/api-client'
+import { ProductSkuCombobox } from '@/features/inventory/components/product-sku-combobox'
+import { MediaPicker } from '@/components/media-picker'
+import { SafeImage } from '@/components/safe-image'
+import { mediaUrl } from '@/features/media/api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -23,36 +27,103 @@ function Shell({ title, icon, children }: any) {
     <div className="ml-auto flex items-center gap-2"><ThemeSwitch /><ProfileDropdown /></div></Header>
     <Main><div className="mx-auto w-full max-w-[1560px]">{children}</div></Main></>)
 }
-function Avatar({ name, logoUrl }: { name: string; logoUrl?: string | null }) {
+function Avatar({ name, logoUrl, large }: { name: string; logoUrl?: string | null; large?: boolean }) {
+  const cls = large ? 'h-[46px] w-[46px] text-lg' : 'h-[34px] w-[34px] text-sm'
   return logoUrl
-    ? <img src={logoUrl} alt="" className="h-9 w-9 rounded-full object-cover" />
-    : <span className="flex h-9 w-9 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary">{name.slice(0,1).toUpperCase()}</span>
+    ? <SafeImage src={mediaUrl(logoUrl)} alt="" className={`${cls} shrink-0 rounded-[4px] object-cover`} />
+    : <span className={`${cls} flex shrink-0 items-center justify-center rounded-[4px] bg-primary font-extrabold text-primary-foreground`}>{name.slice(0,1).toUpperCase()}</span>
+}
+export function Pill({ tone, children }: { tone: 'g' | 'r' | 'a' | 'n'; children: React.ReactNode }) {
+  const cls = { g: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400',
+    r: 'bg-destructive/15 text-destructive', a: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
+    n: 'bg-muted text-muted-foreground' }[tone]
+  const dot = { g: 'bg-emerald-500', r: 'bg-destructive', a: 'bg-amber-500', n: 'bg-muted-foreground' }[tone]
+  return <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-extrabold ${cls}`}>
+    <i className={`h-2 w-2 rounded-full ${dot}`} />{children}</span>
+}
+/** Real media-library uploader (upload + library + URL inside the picker). */
+function LogoField({ label, value, onChange }: { label: string; value?: string | null; onChange: (v: string) => void }) {
+  const [picker, setPicker] = useState(false)
+  return <div><Label>{label}</Label>
+    <div className="flex items-center gap-2">
+      {value ? <SafeImage src={mediaUrl(value)} alt="" className="h-10 w-10 rounded-[4px] border object-cover" />
+        : <span className="flex h-10 w-10 items-center justify-center rounded-[4px] border bg-muted"><ImageIcon className="h-4 w-4 text-muted-foreground" /></span>}
+      <Button type="button" size="sm" variant="outline" className="h-8 rounded-[4px]" onClick={() => setPicker(true)}>{value ? 'Change' : 'Upload / choose'}</Button>
+      {!!value && <Button type="button" size="sm" variant="ghost" className="rounded-[4px] h-8 text-destructive" onClick={() => onChange('')}>Clear</Button>}
+    </div>
+    <MediaPicker open={picker} onOpenChange={setPicker} selected={value ? [value] : []} multiple={false}
+      onSelect={m => { onChange(m[0] ?? ''); setPicker(false) }} />
+  </div>
 }
 
 export function ChannelsOverviewPage() {
   const { data } = useQuery({ queryKey: ['channels-overview'], queryFn: channelEntitiesApi.overview })
+  const ordersFor = (keys: string[]) => (data?.ordersToday ?? [])
+    .filter(o => keys.includes(String(o.channel ?? '').toUpperCase())).reduce((a, o) => a + o.orders, 0)
   const cards = [
-    { title: 'Website', to: '/op/channels/website', icon: <Globe className="h-5 w-5" />, count: data?.website.total ?? 0, sub: `${data?.website.connected ?? 0} connected${data?.website.problems ? ` · ${data.website.problems} problem` : ''}` },
-    { title: 'Point of Sale', to: '/op/channels/pos', icon: <Store className="h-5 w-5" />, count: data?.pos.showrooms ?? 0, sub: 'showrooms' },
-    { title: 'Messaging', to: '/op/channels/messaging', icon: <MessageCircle className="h-5 w-5" />, count: data?.messaging.entities ?? 0, sub: 'accounts' },
-    { title: 'Phone Call', to: '/op/channels/phone', icon: <Phone className="h-5 w-5" />, count: data?.phone.entities ?? 0, sub: 'call centers' },
+    { code: 'WEBSITE', title: 'Website', to: '/op/channels/website', icon: <Globe className="h-[19px] w-[19px]" />,
+      count: data?.website.total ?? 0, label: 'stores', sub: `${data?.website.connected ?? 0} connected`,
+      orders: ordersFor(['WEBSITE']), foot: data?.website.problems
+        ? <span className="font-bold text-destructive">{data.website.problems} need attention</span>
+        : <span className="font-bold text-emerald-600">All connected</span> },
+    { code: 'POS', title: 'Point of Sale', to: '/op/channels/pos', icon: <Store className="h-[19px] w-[19px]" />,
+      count: data?.pos.showrooms ?? 0, label: 'showrooms',
+      sub: `${data?.pos.terminalsOnline ?? 0}/${data?.pos.terminalsTotal ?? 0} terminals online`,
+      orders: ordersFor(['POS']), foot: (data?.pos.terminalsTotal ?? 0) > (data?.pos.terminalsOnline ?? 0)
+        ? <span className="font-bold text-destructive">{(data?.pos.terminalsTotal ?? 0) - (data?.pos.terminalsOnline ?? 0)} terminal offline{data?.pos.offlineQueue ? ` · ${data.pos.offlineQueue} queued` : ''}</span>
+        : <span className="font-bold text-emerald-600">All open</span> },
+    { code: 'MESSAGING', title: 'Messaging', to: '/op/channels/messaging', icon: <MessageCircle className="h-[19px] w-[19px]" />,
+      count: data?.messaging.entities ?? 0, label: 'accounts', sub: `${data?.messaging.entities ?? 0} active`,
+      orders: ordersFor(['MESSAGING', 'FACEBOOK', 'INSTAGRAM', 'WHATSAPP', 'TIKTOK', 'MESSENGER', 'THREADS']),
+      foot: <span className="font-bold text-emerald-600">All active</span> },
+    { code: 'PHONE_CALL', title: 'Phone Call', to: '/op/channels/phone', icon: <Phone className="h-[19px] w-[19px]" />,
+      count: data?.phone.entities ?? 0, label: 'call centers', sub: `${data?.phone.entities ?? 0} lines taking orders`,
+      orders: ordersFor(['PHONE_CALL', 'CALL']), foot: <span className="font-bold text-emerald-600">All lines active</span> },
   ]
+  const totalOrders = (data?.ordersToday ?? []).reduce((a, o) => a + o.orders, 0)
   return <Shell title="Sales Channels" icon={<Store className="h-5 w-5" />}>
-    {!!data?.website.problems && <div className="mb-3 rounded-[4px] border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm">
-      {data.website.problems} website store problem — <Link className="underline" to={"/op/channels/website" as any}>view</Link></div>}
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      {cards.map(c => <Link key={c.title} to={c.to as any}><Card className="rounded-[4px] hover:border-primary"><CardContent className="p-4">
-        <div className="flex items-center gap-2 text-sm font-medium">{c.icon}{c.title}</div>
-        <div className="mt-2 text-2xl font-semibold">{c.count}</div>
-        <div className="text-xs text-muted-foreground">{c.sub}</div></CardContent></Card></Link>)}
+    <div className="mb-3 flex flex-wrap gap-3 text-[13px] text-muted-foreground">
+      <span><b className="text-foreground">{cards.reduce((a, c) => a + c.count, 0)}</b> channels</span>
+      <span><b className="text-foreground">{totalOrders}</b> orders today</span>
+      <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-destructive" />
+        <b className="text-foreground">{data?.attention.length ?? 0}</b> need attention</span>
     </div>
-    <Card className="mt-3 rounded-[4px]"><CardContent className="p-4">
-      <div className="mb-2 text-sm font-medium">Orders today by channel</div>
-      {(data?.ordersToday ?? []).map(o => <div key={o.channel ?? 'none'} className="flex justify-between py-1 text-sm">
-        <span>{o.channel ?? '—'}</span><span>{o.orders} orders · ৳{o.sales.toLocaleString()}</span></div>)}
-      {!data?.ordersToday?.length && <p className="text-sm text-muted-foreground">No orders today yet.</p>}
-      <p className="mt-2 text-xs text-muted-foreground">Entities are selectable by name when creating an order; optional stays optional.</p>
-    </CardContent></Card>
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {cards.map(c => <Link key={c.code} to={c.to as any}>
+        <Card className="rounded-[4px] shadow-none hover:border-primary"><CardContent className="p-4">
+          <div className="flex items-center justify-between">
+            <span className="flex h-9 w-9 items-center justify-center rounded-[4px] bg-primary/10 text-primary">{c.icon}</span>
+            <span className="text-[10.5px] font-extrabold tracking-wider text-muted-foreground">{c.code}</span></div>
+          <div className="mt-2.5 font-bold">{c.title}</div>
+          <div className="text-2xl font-extrabold">{c.count} <span className="text-[13px] font-semibold text-muted-foreground">{c.label}</span></div>
+          <div className="text-xs text-muted-foreground">{c.sub}</div>
+          <div className="mt-2 flex items-center justify-between border-t pt-2 text-xs">
+            <span>{c.orders} orders today</span>{c.foot}</div>
+        </CardContent></Card></Link>)}
+    </div>
+    <div className="mt-3 grid gap-3 xl:grid-cols-2">
+      <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
+        <div className="flex items-center gap-2 border-b px-3 py-2">
+          <h2 className="text-[13px] font-extrabold">Needs attention</h2><span className="flex-1" />
+          <Link to={"/op/channels/website" as any}><Button size="sm" variant="ghost" className="h-8 rounded-[4px]">View all issues</Button></Link></div>
+        {(data?.attention ?? []).map(a => <div key={a.kind + a.id} className="flex items-center gap-2.5 border-b px-3 py-2 last:border-0">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] bg-destructive/15 text-destructive">
+            <AlertTriangle className="h-3.5 w-3.5" /></span>
+          <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-bold">{a.title}</span>
+            {!!a.detail && <span className="block truncate text-xs text-muted-foreground">{a.detail}</span>}</span>
+          <Link to={a.href as any}><Button size="sm" variant="ghost" className="h-8 rounded-[4px]">{a.kind === 'store' ? 'Open store' : 'View terminal'}</Button></Link>
+        </div>)}
+        {!data?.attention.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">All clear — nothing needs attention.</p>}
+      </CardContent></Card>
+      <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
+        <div className="border-b px-3 py-2"><h2 className="text-[13px] font-extrabold">Recent orders by channel</h2></div>
+        {(data?.ordersToday ?? []).map(o => <div key={o.channel ?? 'none'} className="flex justify-between border-b px-3 py-2 text-sm last:border-0">
+          <span className="font-semibold">{o.channel ?? '—'}</span><span>{o.orders} orders · ৳{o.sales.toLocaleString()}</span></div>)}
+        {!data?.ordersToday?.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">No orders today yet.</p>}
+      </CardContent></Card>
+    </div>
+    <p className="mt-3 rounded-[4px] bg-muted/50 px-3 py-2.5 text-[12.5px] text-muted-foreground">
+      Every order can carry the channel it came from — a website store, a showroom, a chat account or a call center, picked by name when the order is created. The channel stays optional: orders without one work exactly as before.</p>
   </Shell>
 }
 
@@ -75,25 +146,31 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
       <Button className="h-9 rounded-[4px]" onClick={() => { setEdit(null); setForm({ platform: 'facebook' }); setOpen(true) }}>
         <Plus className="mr-1 h-4 w-4" />{isMsg ? 'Add account' : 'Add call center'}</Button>
     </div>
-    <Card className="rounded-[4px]"><CardContent className="p-0">
-      {rows.map(e => <div key={e.id} className="flex items-center gap-3 border-b px-3 py-2 last:border-0">
+    <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
+      <div className="flex items-center gap-2 border-b px-3 py-2"><h2 className="text-[13px] font-extrabold">{isMsg ? 'Accounts' : 'Call centers'}</h2>
+        <span className="text-xs font-semibold text-muted-foreground">{rows.length}</span></div>
+      {rows.map(e => <div key={e.id} className="flex min-h-[52px] items-center gap-2.5 border-b px-3 py-2 last:border-0 hover:bg-muted/40">
         <Avatar name={e.name} logoUrl={e.logoUrl} />
         <div className="min-w-0 flex-1"><div className="flex items-center gap-1 font-medium">{e.name}
           {e.link && <a href={e.link} target="_blank" rel="noreferrer" title="Visit"><ExternalLink className="h-3.5 w-3.5 text-muted-foreground" /></a>}</div>
           <div className="truncate text-xs text-muted-foreground">{[e.platform, e.username && `@${e.username}`, e.phone, e.address].filter(Boolean).join(' · ')}</div></div>
-        <Badge variant={e.isActive ? 'default' : 'secondary'}>{e.isActive ? 'Active' : 'Paused'}</Badge>
+        <Pill tone={e.isActive ? 'g' : 'a'}>{e.isActive ? 'Active' : 'Paused'}</Pill>
         <Button size="sm" variant="outline" className="h-8 rounded-[4px]" onClick={() => { setEdit(e); setForm(e); setOpen(true) }}>Edit</Button>
-        <Button size="sm" variant="ghost" className="h-8" onClick={() => del.mutate(e.id)}><Trash2 className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" className="rounded-[4px] h-8" onClick={() => del.mutate(e.id)}><Trash2 className="h-4 w-4" /></Button>
       </div>)}
-      {!rows.length && <p className="p-4 text-sm text-muted-foreground">Nothing here yet.</p>}
+      {!rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">No {isMsg ? 'accounts' : 'call centers'} match.</p>}
     </CardContent></Card>
+    <p className="mt-3 rounded-[4px] bg-muted/50 px-3 py-2.5 text-[12.5px] text-muted-foreground">
+      {isMsg ? 'Chat accounts appear by name in the channel picker when an order is created — picking one stays optional.'
+        : 'Call centers are selectable by name when an order is created — picking one stays optional.'}</p>
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="rounded-[6px]">
       <DialogHeader><DialogTitle>{edit ? 'Edit' : 'Add'} {isMsg ? 'account' : 'call center'}</DialogTitle></DialogHeader>
       <div className="space-y-3">
         {isMsg && <div><Label>Platform</Label><SearchableSelect options={PLATFORMS.map(p => ({ id: p, label: p }))}
           value={form.platform} onChange={v => setForm({ ...form, platform: v })} /></div>}
-        {[['name','Name'], ...(isMsg ? [['username','Username'],['link','Link'],['phone','Number']] : [['phone','Phone number'],['address','Address'],['note','Note']]), ['logoUrl','Logo / profile picture URL']].map(([k, label]) =>
+        {[['name','Name'], ...(isMsg ? [['username','Username'],['link','Link'],['phone','Number']] : [['phone','Phone number'],['address','Address'],['note','Note']])].map(([k, label]) =>
           <div key={k}><Label>{label}</Label><Input className="h-9 rounded-[4px]" value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value })} /></div>)}
+        <LogoField label={isMsg ? 'Profile picture' : 'Icon / picture'} value={form.logoUrl} onChange={v => setForm({ ...form, logoUrl: v })} />
         <Button className="h-9 w-full rounded-[4px]" disabled={!form.name || save.isPending} onClick={() => save.mutate()}>Save</Button>
       </div></DialogContent></Dialog>
   </Shell>
@@ -119,22 +196,27 @@ export function PosPage() {
         <Input className="h-9 rounded-[4px] pl-8" placeholder="Search showrooms…" value={q} onChange={e => setQ(e.target.value)} /></div>
       <Button className="h-9 rounded-[4px]" onClick={() => { setForm({}); setOpen(true) }}><Plus className="mr-1 h-4 w-4" />Add showroom</Button>
     </div>
-    <Card className="rounded-[4px]"><CardContent className="p-0">
-      {rows.map(s => <button key={s.id} onClick={() => { setSel(s); setTab('Overview') }} className="flex w-full items-center gap-3 border-b px-3 py-2 text-left last:border-0 hover:bg-muted/40">
+    <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
+      <div className="flex items-center gap-2 border-b px-3 py-2"><h2 className="text-[13px] font-extrabold">Showrooms</h2>
+        <span className="text-xs font-semibold text-muted-foreground">{rows.length}</span></div>
+      {rows.map(s => <button key={s.id} onClick={() => { setSel(s); setTab('Overview') }} className="flex min-h-[52px] w-full items-center gap-2.5 border-b px-3 py-2 text-left last:border-0 hover:bg-muted/40">
         <Avatar name={s.name} logoUrl={s.logoUrl} />
         <span className="flex-1"><span className="font-medium">{s.name}</span>
           <span className="block text-xs text-muted-foreground">{[s.city, s.address].filter(Boolean).join(' · ') || '—'}</span></span>
         <span className="hidden text-xs text-muted-foreground md:block">{s.ordersToday} orders today · {s.posStaff.length} staff · {s.posTerminals.filter(t => t.isActive).length} terminals</span>
-        <Badge variant={s.isActive ? 'default' : 'secondary'}>{s.isActive ? 'Open' : 'Closed'}</Badge>
+        <Pill tone={s.isActive ? 'g' : 'r'}>{s.isActive ? 'Open' : 'Closed'}</Pill>
       </button>)}
-      {!rows.length && <p className="p-4 text-sm text-muted-foreground">No showrooms yet.</p>}
+      {!rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">No showrooms match.</p>}
     </CardContent></Card>
+    <p className="mt-3 rounded-[4px] bg-muted/50 px-3 py-2.5 text-[12.5px] text-muted-foreground">
+      Showrooms appear by name in the channel picker when an order is created — picking one stays optional.</p>
 
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="rounded-[6px]">
       <DialogHeader><DialogTitle>Add showroom</DialogTitle></DialogHeader>
       <div className="space-y-3">
-        {[['name','Name'],['city','City'],['address','Address'],['phone','Phone'],['hours','Hours'],['logoUrl','Logo URL']].map(([k, label]) =>
+        {[['name','Name'],['city','City'],['address','Address'],['phone','Phone'],['hours','Hours']].map(([k, label]) =>
           <div key={k}><Label>{label}</Label><Input className="h-9 rounded-[4px]" value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value })} /></div>)}
+        <LogoField label="Logo" value={form.logoUrl} onChange={v => setForm({ ...form, logoUrl: v })} />
         <div><Label>Stock location</Label>
           <div className="flex gap-2">{[['new','New warehouse'],['existing','Existing warehouse']].map(([v, l]) =>
             <Button key={v} size="sm" variant={stockMode === v ? 'default' : 'outline'} className="h-8 rounded-[4px]" onClick={() => setStockMode(v)}>{l}</Button>)}</div>
@@ -145,69 +227,273 @@ export function PosPage() {
         <Button className="h-9 w-full rounded-[4px]" disabled={!form.name || create.isPending} onClick={() => create.mutate()}>Save showroom</Button>
       </div></DialogContent></Dialog>
 
-    {current && <ShowroomModal s={current} tab={tab} setTab={setTab} close={() => setSel(null)} candidates={candidates ?? []} invalidate={invalidate} />}
+    {current && <ShowroomModal s={current} tab={tab} setTab={setTab} close={() => setSel(null)} candidates={candidates ?? []} warehouses={warehouses ?? []} invalidate={invalidate} />}
   </Shell>
 }
 
-function ShowroomModal({ s, tab, setTab, close, candidates, invalidate }: any) {
+const POS_PERMISSIONS: [string, Record<PosRole, boolean>][] = [
+  ['Sell / create order', { POS_ADMIN: true, POS_MANAGER: true, POS_CASHIER: true, POS_SALESMAN: true }],
+  ['Take payment', { POS_ADMIN: true, POS_MANAGER: true, POS_CASHIER: true, POS_SALESMAN: false }],
+  ['Give discount', { POS_ADMIN: true, POS_MANAGER: true, POS_CASHIER: false, POS_SALESMAN: false }],
+  ['Day close', { POS_ADMIN: true, POS_MANAGER: true, POS_CASHIER: true, POS_SALESMAN: false }],
+  ['Stock transfer', { POS_ADMIN: true, POS_MANAGER: true, POS_CASHIER: false, POS_SALESMAN: false }],
+  ['Reports', { POS_ADMIN: true, POS_MANAGER: true, POS_CASHIER: false, POS_SALESMAN: false }],
+  ['Manage staff', { POS_ADMIN: true, POS_MANAGER: false, POS_CASHIER: false, POS_SALESMAN: false }],
+  ['Showroom settings', { POS_ADMIN: true, POS_MANAGER: false, POS_CASHIER: false, POS_SALESMAN: false }],
+]
+function RolesMatrix() {
+  const roles = Object.keys(POS_ROLE_LABELS) as PosRole[]
+  return <div className="overflow-x-auto rounded-[4px] border">
+    <table className="w-full text-sm"><thead><tr className="border-b bg-muted/40 text-left">
+      <th className="px-3 py-2 font-medium">Permission</th>
+      <th className="px-2 py-2 text-center font-medium">Owner / Admin</th>
+      {roles.map(r => <th key={r} className="px-2 py-2 text-center font-medium">{POS_ROLE_LABELS[r]}</th>)}
+    </tr></thead><tbody>
+      {POS_PERMISSIONS.map(([label, per]) => <tr key={label} className="border-b last:border-0">
+        <td className="px-3 py-1.5">{label}</td>
+        <td className="px-2 py-1.5 text-center"><Check className="mx-auto h-4 w-4 text-emerald-600" /></td>
+        {roles.map(r => <td key={r} className="px-2 py-1.5 text-center">{per[r]
+          ? <Check className="mx-auto h-4 w-4 text-emerald-600" /> : <Minus className="mx-auto h-4 w-4 text-muted-foreground" />}</td>)}
+      </tr>)}
+    </tbody></table>
+    <p className="px-3 py-2 text-xs text-muted-foreground">Owner/Admin always have full access. Cashier discount needs manager approval.</p>
+  </div>
+}
+function terminalStatus(t: any, sessions: any[]) {
+  const session = sessions.find((x: any) => x.terminalId === t.id)
+  if (!t.lastSeenAt) return { label: 'Not paired', tone: 'n' as const, session }
+  const mins = (Date.now() - new Date(t.lastSeenAt).getTime()) / 60000
+  return mins <= 5
+    ? { label: 'Online', tone: 'g' as const, session }
+    : { label: `Offline · ${mins < 60 ? `${Math.round(mins)}m` : `${Math.round(mins / 60)}h`} ago`, tone: 'r' as const, session }
+}
+
+function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalidate }: any) {
+  const qc = useQueryClient()
   const [staffId, setStaffId] = useState(''); const [roles, setRoles] = useState<PosRole[]>(['POS_CASHIER'])
   const [term, setTerm] = useState<any>({}); const [from, setFrom] = useState(''); const [to, setTo] = useState('')
-  const { data: report } = useQuery({ queryKey: ['pos-report', s.id, from, to], enabled: tab === 'Reports',
-    queryFn: () => channelEntitiesApi.report(s.id, { ...(from ? { from } : {}), ...(to ? { to } : {}) }) })
+  const [repStaff, setRepStaff] = useState(''); const [repPay, setRepPay] = useState('')
+  const [zDate, setZDate] = useState(''); const [closing, setClosing] = useState('')
+  const [xferProduct, setXferProduct] = useState<any>(null); const [xferTo, setXferTo] = useState(''); const [xferQty, setXferQty] = useState('1')
+  const tabs = ['Overview', 'Staff', 'Terminals', 'Reports', 'Orders', 'Activity']
+  const { data: report } = useQuery({ queryKey: ['pos-report', s.id, from, to, repStaff, repPay],
+    enabled: tab === 'Reports' || tab === 'Orders',
+    queryFn: () => channelEntitiesApi.report(s.id, { ...(from ? { from } : {}), ...(to ? { to } : {}),
+      ...(repStaff ? { staffId: repStaff } : {}), ...(repPay ? { payment: repPay } : {}) }) })
+  const { data: z } = useQuery({ queryKey: ['pos-day-close', s.id, zDate], enabled: tab === 'Reports',
+    queryFn: () => channelEntitiesApi.dayCloseReport(s.id, zDate || undefined) })
+  const staffName = (id: string) => { const c = candidates.find((x: any) => x.id === id); return c ? `${c.firstName} ${c.lastName}` : id }
+  const exportCsv = () => {
+    const esc = (v: unknown) => `"${String(v ?? '').split('"').join('""')}"`
+    const lines = [['Order', 'Date', 'Staff', 'Payment', 'Total'],
+      ...(report?.rows ?? []).map(r => [r.displayId, new Date(r.createdAt).toISOString(), r.staffId ? staffName(r.staffId) : '', r.paymentMethods.join('+'), r.total]),
+      [], ['Orders', report?.orders ?? 0], ['Sales', report?.sales ?? 0], ['Refunds', report?.refunds ?? 0]]
+    const url = URL.createObjectURL(new Blob([lines.map(l => l.map(esc).join(',')).join('\n')], { type: 'text/csv' }))
+    const a = document.createElement('a'); a.href = url; a.download = `${s.name}-report.csv`; a.click(); URL.revokeObjectURL(url)
+  }
   const assign = useMutation({ mutationFn: () => channelEntitiesApi.assignStaff(s.id, staffId, roles),
     onSuccess: () => { toast.success('Staff assigned'); invalidate() }, onError: err })
   const addTerm = useMutation({ mutationFn: () => channelEntitiesApi.createTerminal(s.id, term),
     onSuccess: () => { toast.success('Terminal added'); setTerm({}); invalidate() }, onError: err })
-  return <Dialog open onOpenChange={v => !v && close()}><DialogContent className="h-[90dvh] w-[94vw] max-w-[1240px] overflow-y-auto rounded-[6px]">
-    <DialogHeader><DialogTitle className="flex items-center gap-2"><Avatar name={s.name} logoUrl={s.logoUrl} />{s.name}</DialogTitle></DialogHeader>
-    <div className="flex flex-wrap gap-1">{['Overview','Staff','Terminals','Reports'].map(t =>
-      <Button key={t} size="sm" variant={tab === t ? 'default' : 'outline'} className="h-8 rounded-[4px]" onClick={() => setTab(t)}>{t}</Button>)}</div>
-    {tab === 'Overview' && <div className="grid gap-2 text-sm sm:grid-cols-3">
-      {[['Orders today', s.ordersToday],['Sales today', `৳${s.salesToday.toLocaleString()}`],['Staff', s.posStaff.length],
-        ['Terminals', s.posTerminals.length],['Open sessions', s.posSessions.length],['City', s.city ?? '—'],
-        ['Address', s.address ?? '—'],['Phone', s.phone ?? '—'],['Hours', s.hours ?? '—']].map(([k, v]: any) =>
-        <div key={k} className="rounded-[4px] border p-3"><div className="text-xs text-muted-foreground">{k}</div><div className="font-medium">{v}</div></div>)}
-    </div>}
-    {tab === 'Staff' && <div className="space-y-3">
-      {s.posStaff.map((x: any) => <div key={x.id} className="flex flex-wrap items-center gap-2 border-b py-2 text-sm">
-        <span className="flex-1 font-medium">{x.user.firstName} {x.user.lastName}</span>
-        {['superadmin','admin'].includes(x.user.role) ? <Badge>Full access</Badge> : x.roles.map((r: PosRole) => <Badge key={r} variant="secondary">{POS_ROLE_LABELS[r]}</Badge>)}
-        <Button size="sm" variant="ghost" onClick={() => channelEntitiesApi.removeStaff(s.id, x.userId).then(invalidate)}>Remove</Button></div>)}
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="min-w-56 flex-1"><Label>Assign staff</Label><SearchableSelect placeholder="Select staff"
-          options={candidates.map((c: any) => ({ id: c.id, label: `${c.firstName} ${c.lastName}`, subLabel: c.email }))}
-          value={staffId} onChange={setStaffId} /></div>
-        {(Object.keys(POS_ROLE_LABELS) as PosRole[]).map(r =>
-          <Button key={r} size="sm" variant={roles.includes(r) ? 'default' : 'outline'} className="h-8 rounded-[4px]"
-            onClick={() => setRoles(roles.includes(r) ? roles.filter(x => x !== r) : [...roles, r])}>{POS_ROLE_LABELS[r]}</Button>)}
-        <Button size="sm" className="h-8 rounded-[4px]" disabled={!staffId || !roles.length} onClick={() => assign.mutate()}>Assign</Button>
+  const dayClose = useMutation({ mutationFn: () => channelEntitiesApi.dayClose(s.id,
+      { ...(zDate ? { date: zDate } : {}), ...(closing ? { closingBalance: Number(closing) } : {}) }),
+    onSuccess: (r: any) => { toast.success(`Day closed — ${r.closedSessions} session(s)`); invalidate()
+      qc.invalidateQueries({ queryKey: ['pos-day-close', s.id] }) }, onError: err })
+  const transfer = useMutation({ mutationFn: () => apiClient.post('/inventory/transfer', {
+      productId: xferProduct.productId, ...(xferProduct.variantId ? { variantId: xferProduct.variantId } : {}),
+      sourceLocation: s.id, destinationLocation: xferTo, quantity: Number(xferQty),
+      idempotencyKey: `channels-${s.id}-${Date.now()}` }),
+    onSuccess: () => { toast.success('Stock transferred'); setXferProduct(null); setXferQty('1') }, onError: err })
+  const online = s.posTerminals.filter((t: any) => terminalStatus(t, s.posSessions).label === 'Online').length
+  const secT = (x: string) => <div className="mb-1.5 mt-3.5 text-xs font-extrabold uppercase tracking-[0.06em] text-muted-foreground first:mt-0">{x}</div>
+  const kv = (k: string, v: any) => <div key={k} className="flex justify-between gap-3 border-b py-1.5 text-[13px] last:border-0">
+    <span className="font-semibold text-muted-foreground">{k}</span><span className="text-right font-bold">{v}</span></div>
+  return <Dialog open onOpenChange={v => !v && close()}>
+    <DialogContent className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-[6px] p-0">
+    <div className="flex h-full min-h-0 max-md:flex-col">
+      <aside className="w-[288px] shrink-0 overflow-y-auto border-r bg-muted/30 p-[18px] max-md:w-full max-md:border-b max-md:border-r-0">
+        <div className="flex items-start gap-[11px]">
+          <Avatar name={s.name} logoUrl={s.logoUrl} large />
+          <div className="min-w-0 flex-1">
+            <div className="text-[17px] font-extrabold leading-tight">{s.name}</div>
+            <div className="mt-0.5 break-all text-[12.5px] text-muted-foreground">{[s.city, s.address].filter(Boolean).join(' · ') || '—'}</div>
+          </div>
+        </div>
+        <div className="mt-2.5"><Pill tone={s.isActive ? 'g' : 'r'}>{s.isActive ? 'Open' : 'Closed'}</Pill></div>
+        <div className="mt-3 grid grid-cols-2 gap-1.5">
+          {[['Orders today', s.ordersToday], ['Sales today', `৳${s.salesToday.toLocaleString()}`],
+            ['Staff', s.posStaff.length], ['Terminals online', `${online}/${s.posTerminals.length}`]].map(([k, v]: any) =>
+            <div key={k} className="rounded-[4px] border bg-background px-2.5 py-2">
+              <div className="text-base font-extrabold leading-tight">{v}</div>
+              <div className="text-[11px] font-semibold text-muted-foreground">{k}</div></div>)}
+        </div>
+        <div className="mt-2.5 text-[12.5px] leading-relaxed text-muted-foreground">
+          Phone: <b className="text-foreground">{s.phone ?? '—'}</b><br />
+          Hours: <b className="text-foreground">{s.hours ?? '—'}</b><br />
+          Open sessions: <b className="text-foreground">{s.posSessions.length}</b>
+        </div>
+        {!!s.posTerminals.some((t: any) => t.offlineQueueCount > 0) &&
+          <div className="mt-3 rounded-[4px] bg-amber-500/15 px-[11px] py-[9px] text-[12.5px]">
+            <b>Offline queue</b><br />{s.posTerminals.reduce((a: number, t: any) => a + (t.offlineQueueCount ?? 0), 0)} order(s) waiting to sync</div>}
+      </aside>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex items-center gap-1.5 border-b pl-3.5 pr-2.5">
+          <nav className="flex flex-1 gap-0.5 overflow-x-auto">
+            {tabs.map(t => <button key={t} onClick={() => setTab(t)}
+              className={`h-[42px] whitespace-nowrap border-b-2 px-3.5 text-[13.5px] font-bold ${tab === t ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>{t}</button>)}
+          </nav>
+          <button aria-label="Close showroom window" onClick={close}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground"><X className="h-4 w-4" /></button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        {tab === 'Overview' && <div>
+          {secT('Today')}
+          {kv('Orders today', s.ordersToday)}{kv('Sales today', `৳${s.salesToday.toLocaleString()}`)}
+          {kv('Open sessions', s.posSessions.length)}{kv('Terminals online', `${online}/${s.posTerminals.length}`)}
+          {secT('Showroom')}
+          {kv('City', s.city ?? '—')}{kv('Address', s.address ?? '—')}{kv('Phone', s.phone ?? '—')}{kv('Hours', s.hours ?? '—')}
+          {secT('Stock location')}
+          {kv('Warehouse', `${s.name} (${s.type})`)}
+          {secT('Stock transfer')}
+          <div className="space-y-2">
+            <ProductSkuCombobox selected={xferProduct} onSelect={setXferProduct} warehouseId={s.id} label="Product" placeholder="Search product / SKU…" />
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="min-w-52 flex-1"><Label>To showroom / warehouse</Label>
+                <SearchableSelect placeholder="Select destination"
+                  options={(warehouses ?? []).filter((w: any) => w.id !== s.id).map((w: any) => ({ id: w.id, label: w.name, subLabel: w.type }))}
+                  value={xferTo} onChange={setXferTo} /></div>
+              <div className="w-24"><Label>Qty</Label>
+                <Input type="number" min="1" className="h-9 rounded-[4px]" value={xferQty} onChange={e => setXferQty(e.target.value)} /></div>
+              <Button size="sm" className="h-9 rounded-[4px]" disabled={!xferProduct || !xferTo || Number(xferQty) < 1 || transfer.isPending}
+                onClick={() => transfer.mutate()}>Transfer stock</Button>
+            </div>
+          </div>
+        </div>}
+        {tab === 'Staff' && <div className="space-y-3">
+          {secT(`Staff with access · ${s.posStaff.length}`)}
+          {s.posStaff.map((x: any) => <div key={x.id} className="flex flex-wrap items-center gap-2 border-b py-2 text-sm">
+            <span className="flex-1 font-semibold">{x.user.firstName} {x.user.lastName}</span>
+            {['superadmin', 'admin'].includes(x.user.role) ? <Pill tone="g">Full access</Pill>
+              : x.roles.map((r: PosRole) => <span key={r} className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 text-[11px] font-bold">{POS_ROLE_LABELS[r]}</span>)}
+            <Button size="sm" variant="ghost" className="h-8 rounded-[4px]" onClick={() => channelEntitiesApi.removeStaff(s.id, x.userId).then(invalidate)}>Remove</Button></div>)}
+          {!s.posStaff.length && <p className="text-sm text-muted-foreground">No staff assigned yet.</p>}
+          {secT('Assign staff')}
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-56 flex-1"><Label>Staff</Label><SearchableSelect placeholder="Select staff"
+              options={candidates.map((c: any) => ({ id: c.id, label: `${c.firstName} ${c.lastName}`, subLabel: c.email }))}
+              value={staffId} onChange={setStaffId} /></div>
+            {(Object.keys(POS_ROLE_LABELS) as PosRole[]).map(r =>
+              <Button key={r} size="sm" variant={roles.includes(r) ? 'default' : 'outline'} className="h-8 rounded-[4px]"
+                onClick={() => setRoles(roles.includes(r) ? roles.filter(x => x !== r) : [...roles, r])}>{POS_ROLE_LABELS[r]}</Button>)}
+            <Button size="sm" className="h-8 rounded-[4px]" disabled={!staffId || !roles.length} onClick={() => assign.mutate()}>Assign</Button>
+          </div>
+          {secT('POS roles & permissions')}
+          <RolesMatrix />
+        </div>}
+        {tab === 'Terminals' && <div className="space-y-3">
+          {secT('Sales counters · Terminals')}
+          {s.posTerminals.map((t: any) => { const st = terminalStatus(t, s.posSessions); return (
+            <div key={t.id} className="border-b py-2 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="flex-1 font-semibold">{t.name}</span>
+                <Pill tone={st.tone}>{st.label}</Pill>
+                {!!t.offlineQueueCount && <Pill tone="a">{t.offlineQueueCount} queued</Pill>}
+                <Button size="sm" variant="ghost" className="h-8 rounded-[4px]" onClick={() => channelEntitiesApi.deleteTerminal(s.id, t.id).then(invalidate)}><Trash2 className="h-4 w-4" /></Button>
+              </div>
+              <div className="mt-0.5 text-xs text-muted-foreground">
+                {[t.device, t.shift && `Shift ${t.shift}`,
+                  st.session ? `Cashier: ${staffName(st.session.cashierId)} · since ${new Date(st.session.openedAt).toLocaleTimeString()}` : 'No open session',
+                  t.lastSeenAt ? `Last seen ${new Date(t.lastSeenAt).toLocaleString()}` : 'POS app not paired yet — status appears after first heartbeat',
+                ].filter(Boolean).join(' · ')}
+              </div>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {[['Printer', t.printer], ['Cash drawer', t.cashDrawer], ['Scanner', t.barcodeScanner], ['Card machine', t.cardMachine]]
+                  .map(([k, v]: any) => <span key={k} className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 text-[11px] font-bold">
+                    {k}: {v || 'not set'}</span>)}
+                <span className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 text-[11px] font-bold">Offline selling: {t.offlineSelling ? 'on' : 'off'}</span>
+              </div>
+            </div>) })}
+          {!s.posTerminals.length && <p className="text-sm text-muted-foreground">No counters yet.</p>}
+          {secT('Add counter')}
+          <div className="grid gap-2 sm:grid-cols-3">
+            {[['name', 'Counter name'], ['device', 'Device'], ['printer', 'Receipt printer'], ['cashDrawer', 'Cash drawer'],
+              ['barcodeScanner', 'Barcode scanner'], ['cardMachine', 'Card machine'], ['shift', 'Shift']].map(([k, label]) =>
+              <div key={k}><Label>{label}</Label><Input className="h-9 rounded-[4px]" value={term[k] ?? ''} onChange={e => setTerm({ ...term, [k]: e.target.value })} /></div>)}
+          </div>
+          <Button size="sm" className="h-8 rounded-[4px]" disabled={!term.name} onClick={() => addTerm.mutate()}>Add terminal</Button>
+          <p className="text-xs text-muted-foreground">Any cashier can sit at any counter; sessions track who sold. Online status comes from the POS app heartbeat — never guessed.</p>
+        </div>}
+        {tab === 'Reports' && <div className="space-y-3">
+          <div className="flex flex-wrap items-end gap-2">
+            <div><Label>From</Label><Input type="date" className="h-9 w-40 rounded-[4px]" value={from} onChange={e => setFrom(e.target.value)} /></div>
+            <div><Label>To</Label><Input type="date" className="h-9 w-40 rounded-[4px]" value={to} onChange={e => setTo(e.target.value)} /></div>
+            <div className="min-w-48"><Label>Staff</Label><SearchableSelect placeholder="All staff"
+              options={[{ id: '', label: 'All staff' }, ...candidates.map((c: any) => ({ id: c.id, label: `${c.firstName} ${c.lastName}`, subLabel: c.email }))]}
+              value={repStaff} onChange={setRepStaff} /></div>
+            <div className="min-w-40"><Label>Payment</Label><SearchableSelect placeholder="All payments"
+              options={['', 'cash', 'bkash', 'nagad', 'rocket', 'card', 'bank'].map(v => ({ id: v, label: v || 'All payments' }))}
+              value={repPay} onChange={setRepPay} /></div>
+            <Button size="sm" variant="outline" className="h-9 rounded-[4px]" disabled={!report?.rows.length} onClick={exportCsv}>
+              <Download className="mr-1 h-4 w-4" />Export CSV</Button>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-4">
+            {[['Orders', report?.orders ?? 0], ['Sales', `৳${(report?.sales ?? 0).toLocaleString()}`],
+              ['Avg order', `৳${Math.round(report?.avgOrder ?? 0).toLocaleString()}`],
+              ['Refunds', `৳${(report?.refunds ?? 0).toLocaleString()} (${report?.refundCount ?? 0})`]].map(([k, v]: any) =>
+              <div key={k} className="rounded-[4px] border p-3"><div className="text-xs text-muted-foreground">{k}</div><div className="font-bold">{v}</div></div>)}
+          </div>
+          {!!report?.byDay.length && <div>{secT('By day')}
+            {report.byDay.map(d => <div key={d.date} className="flex justify-between border-b py-1 text-sm">
+              <span>{d.date}</span><span>{d.orders} orders</span><span>৳{d.sales.toLocaleString()}</span></div>)}</div>}
+          {!!report?.byStaff.length && <div>{secT('By staff')}
+            {report.byStaff.map(x => <div key={x.staffId} className="flex justify-between border-b py-1 text-sm">
+              <span>{x.staffId === 'unknown' ? '—' : staffName(x.staffId)}</span><span>{x.orders} orders</span><span>৳{x.sales.toLocaleString()}</span></div>)}</div>}
+          {secT('Day close · Z report')}
+          <div className="flex flex-wrap items-end gap-2">
+            <div><Label>Date</Label><Input type="date" className="h-9 w-40 rounded-[4px]" value={zDate} onChange={e => setZDate(e.target.value)} /></div>
+            <div><Label>Counted cash (optional)</Label><Input type="number" className="h-9 w-40 rounded-[4px]" value={closing} onChange={e => setClosing(e.target.value)} /></div>
+            <Button size="sm" className="h-9 rounded-[4px]" disabled={!z?.openSessions || dayClose.isPending} onClick={() => dayClose.mutate()}>
+              Close day{z?.openSessions ? ` (${z.openSessions} open)` : ''}</Button>
+          </div>
+          {z && <div>
+            {kv('Orders', z.orders)}{kv('Sales', `৳${z.sales.toLocaleString()}`)}
+            {z.byPayment.map(p => kv(`Payment · ${p.method}`, `৳${p.amount.toLocaleString()}`))}
+            {kv('Refunds', `৳${z.refunds.toLocaleString()} (${z.refundCount})`)}
+            {kv('Opening balance', `৳${z.openingBalance.toLocaleString()}`)}
+            {kv('Expected cash', `৳${z.expectedCash.toLocaleString()}`)}
+            {z.sessions.map(x => <div key={x.id} className="flex flex-wrap justify-between gap-2 border-b py-1 text-sm last:border-0">
+              <span>{staffName(x.cashierId)} · {new Date(x.openedAt).toLocaleTimeString()}{x.closedAt ? ` – ${new Date(x.closedAt).toLocaleTimeString()}` : ''}</span>
+              <Pill tone={x.status === 'open' ? 'a' : 'g'}>{x.status}</Pill>
+              <span>expected ৳{(x.expectedBalance ?? x.openingBalance).toLocaleString()}</span></div>)}
+            {!z.sessions.length && <p className="text-sm text-muted-foreground">No POS sessions this day.</p>}
+          </div>}
+        </div>}
+        {tab === 'Orders' && <div>
+          {secT('Showroom orders')}
+          {(report?.rows ?? []).map(r => <div key={r.id} className="flex flex-wrap justify-between gap-2 border-b py-1.5 text-sm last:border-0">
+            <span className="font-semibold">#{r.displayId}</span>
+            <span className="text-muted-foreground">{new Date(r.createdAt).toLocaleString()}</span>
+            <span className="text-muted-foreground">{r.staffId ? staffName(r.staffId) : '—'}</span>
+            <span className="text-muted-foreground">{r.paymentMethods.join(', ') || '—'}</span>
+            <span className="font-bold">৳{r.total.toLocaleString()}</span></div>)}
+          {!report?.rows.length && <p className="text-sm text-muted-foreground">No orders yet.</p>}
+        </div>}
+        {tab === 'Activity' && <div>
+          {secT('Recent POS sessions & events')}
+          {s.posSessions.map((x: any) => <div key={x.id} className="flex gap-2.5 border-b py-[7px] text-sm last:border-0">
+            <i className="mt-1.5 h-[9px] w-[9px] shrink-0 rounded-full bg-emerald-500" />
+            <span><span className="block font-semibold">Session open — {staffName(x.cashierId)}</span>
+            <span className="block text-[11.5px] text-muted-foreground">Since {new Date(x.openedAt).toLocaleString()}{x.terminalId ? '' : ' · counter not recorded'}</span></span></div>)}
+          {s.posTerminals.map((t: any) => { const st = terminalStatus(t, s.posSessions); return (
+            <div key={t.id} className="flex gap-2.5 border-b py-[7px] text-sm last:border-0">
+              <i className={`mt-1.5 h-[9px] w-[9px] shrink-0 rounded-full ${st.label === 'Online' ? 'bg-emerald-500' : st.label === 'Not paired' ? 'bg-muted-foreground' : 'bg-destructive'}`} />
+              <span><span className="block font-semibold">{t.name} — {st.label}</span>
+              <span className="block text-[11.5px] text-muted-foreground">{t.lastSeenAt ? `Last heartbeat ${new Date(t.lastSeenAt).toLocaleString()}` : 'No heartbeat yet'} · queue {t.offlineQueueCount ?? 0}</span></span></div>) })}
+          {!s.posSessions.length && !s.posTerminals.length && <p className="text-sm text-muted-foreground">No activity yet.</p>}
+        </div>}
+        </div>
       </div>
-      <p className="text-xs text-muted-foreground">Owner/Admin get full access. Multiple POS roles can be given together.</p>
-    </div>}
-    {tab === 'Terminals' && <div className="space-y-3">
-      {s.posTerminals.map((t: any) => <div key={t.id} className="flex flex-wrap items-center gap-2 border-b py-2 text-sm">
-        <span className="flex-1 font-medium">{t.name}</span>
-        <span className="text-xs text-muted-foreground">{[t.printer, t.cashDrawer, t.barcodeScanner, t.cardMachine].filter(Boolean).join(' · ')}</span>
-        <Badge variant={t.isActive ? 'default' : 'secondary'}>{t.isActive ? 'Active' : 'Off'}</Badge>
-        <Button size="sm" variant="ghost" onClick={() => channelEntitiesApi.deleteTerminal(s.id, t.id).then(invalidate)}><Trash2 className="h-4 w-4" /></Button></div>)}
-      <div className="grid gap-2 sm:grid-cols-3">
-        {[['name','Counter name'],['device','Device'],['printer','Receipt printer'],['cashDrawer','Cash drawer'],['barcodeScanner','Barcode scanner'],['cardMachine','Card machine'],['shift','Shift']].map(([k, label]) =>
-          <div key={k}><Label>{label}</Label><Input className="h-9 rounded-[4px]" value={term[k] ?? ''} onChange={e => setTerm({ ...term, [k]: e.target.value })} /></div>)}
-      </div>
-      <Button size="sm" className="h-8 rounded-[4px]" disabled={!term.name} onClick={() => addTerm.mutate()}>Add terminal</Button>
-      <p className="text-xs text-muted-foreground">Any cashier can sit at any counter; sessions track who sold.</p>
-    </div>}
-    {tab === 'Reports' && <div className="space-y-3">
-      <div className="flex flex-wrap gap-2">
-        <Input type="date" className="h-9 w-44 rounded-[4px]" value={from} onChange={e => setFrom(e.target.value)} />
-        <Input type="date" className="h-9 w-44 rounded-[4px]" value={to} onChange={e => setTo(e.target.value)} />
-      </div>
-      <div className="grid gap-2 sm:grid-cols-3">
-        {[['Orders', report?.orders ?? 0],['Sales', `৳${(report?.sales ?? 0).toLocaleString()}`],['Avg order', `৳${Math.round(report?.avgOrder ?? 0).toLocaleString()}`]].map(([k, v]: any) =>
-          <div key={k} className="rounded-[4px] border p-3"><div className="text-xs text-muted-foreground">{k}</div><div className="font-medium">{v}</div></div>)}
-      </div>
-      {(report?.rows ?? []).slice(0, 50).map(r => <div key={r.id} className="flex justify-between border-b py-1 text-sm">
-        <span>#{r.displayId}</span><span>{new Date(r.createdAt).toLocaleString()}</span><span>৳{r.total.toLocaleString()}</span></div>)}
-    </div>}
-  </DialogContent></Dialog>
+    </div>
+    </DialogContent>
+  </Dialog>
 }

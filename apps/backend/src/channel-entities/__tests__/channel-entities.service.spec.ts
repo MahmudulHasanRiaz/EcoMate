@@ -17,3 +17,49 @@ describe('ChannelEntitiesService', () => {
     expect(r.roles).toEqual(['POS_CASHIER','POS_SALESMAN']);
   });
 });
+
+describe('showroomReport gaps', () => {
+  it('payment filter, refunds KPI, by-day', async () => {
+    const orderFind = jest.fn(async () => [
+      { id: 'o1', displayId: '1', total: 100, createdAt: new Date('2026-12-01T10:00:00Z'), posSession: { cashierId: 'u1' }, payments: [{ gatewayCode: 'cash', amount: 100 }] },
+      { id: 'o2', displayId: '2', total: 50, createdAt: new Date('2026-12-02T10:00:00Z'), posSession: null, payments: [{ gatewayCode: 'cash', amount: 50 }] },
+    ]);
+    const prisma: any = {
+      warehouse: { findFirst: jest.fn(async () => ({ id: 'w1' })) },
+      order: { findMany: orderFind },
+      refund: { aggregate: jest.fn(async () => ({ _count: 1, _sum: { amount: 20 } })) },
+    };
+    const svc = new ChannelEntitiesService(prisma);
+    const r: any = await svc.showroomReport('w1', undefined, undefined, undefined, 'cash');
+    expect(orderFind.mock.calls[0][0].where.payments).toEqual({ some: { gatewayCode: 'cash', status: 'PAID' } });
+    expect(r.refunds).toBe(20); expect(r.refundCount).toBe(1);
+    expect(r.byDay).toEqual([
+      { date: '2026-12-01', orders: 1, sales: 100 },
+      { date: '2026-12-02', orders: 1, sales: 50 },
+    ]);
+    expect(r.rows[0].paymentMethods).toEqual(['cash']);
+  });
+});
+
+describe('terminal heartbeat + day close', () => {
+  it('heartbeat stamps lastSeenAt and queue', async () => {
+    const prisma: any = { posTerminal: {
+      findFirst: jest.fn(async () => ({ id: 't1', offlineQueueCount: 0 })),
+      update: jest.fn(async (a: any) => a.data) } };
+    const svc = new ChannelEntitiesService(prisma);
+    const r: any = await svc.terminalHeartbeat('w1', 't1', { offlineQueueCount: 3 });
+    expect(r.offlineQueueCount).toBe(3); expect(r.lastSeenAt).toBeInstanceOf(Date);
+  });
+  it('Z report expected cash = opening + cash - refunds', async () => {
+    const prisma: any = {
+      warehouse: { findFirst: jest.fn(async () => ({ id: 'w1' })) },
+      posSession: { findMany: jest.fn(async () => [{ id: 's1', cashierId: 'u1', terminalId: 't1', status: 'open',
+        openingBalance: 1000, closingBalance: null, expectedBalance: null, openedAt: new Date(), closedAt: null }]) },
+      order: { findMany: jest.fn(async () => [{ total: 500, payments: [{ gatewayCode: 'cash', amount: 500 }] }]) },
+      refund: { aggregate: jest.fn(async () => ({ _count: 1, _sum: { amount: 50 } })) },
+    };
+    const svc = new ChannelEntitiesService(prisma);
+    const z: any = await svc.dayCloseReport('w1', '2026-12-04');
+    expect(z.expectedCash).toBe(1450); expect(z.openSessions).toBe(1);
+  });
+});

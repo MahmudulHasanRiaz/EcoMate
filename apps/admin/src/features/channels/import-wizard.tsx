@@ -1015,7 +1015,7 @@ function ReviewStep(props: ReviewStepProps) {
           </p>
 
           {matchedOnPage > 0 && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border p-3 text-sm">
+            <div className="flex flex-wrap items-center gap-2 rounded-[4px] border p-3 text-sm">
               <span>
                 {matchedOnPage} product{matchedOnPage === 1 ? '' : 's'} on this page already exist{matchedOnPage === 1 ? 's' : ''} in EcoMate (matched by SKU or name).
                 Select them to link instead of creating duplicates.
@@ -1027,7 +1027,7 @@ function ReviewStep(props: ReviewStepProps) {
           )}
 
           {props.matchFilter === 'skipped' && props.skips.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border p-3 text-sm">
+            <div className="flex flex-wrap items-center gap-2 rounded-[4px] border p-3 text-sm">
               <span>{props.skips.length} skipped product{props.skips.length === 1 ? '' : 's'} for this store.</span>
               <Button size="sm" variant="outline" onClick={props.onClearSkips}>Clear all skipped</Button>
             </div>
@@ -1282,7 +1282,7 @@ function PreviewStep(props: PreviewStepProps) {
           </div>
 
           {props.failingProblems.length > 0 && (
-            <div className="space-y-2 rounded-md border p-3">
+            <div className="space-y-2 rounded-[4px] border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm font-medium">Problems ({props.failingProblems.length}) — these rows will fail per-item unless fixed</p>
                 {props.failingProblems.some((p) => p.switchableToLink) && (
@@ -1306,7 +1306,7 @@ function PreviewStep(props: PreviewStepProps) {
           )}
 
           {props.flaggedChoices.length > 0 && (
-            <div className="space-y-2 rounded-md border p-3">
+            <div className="space-y-2 rounded-[4px] border p-3">
               <p className="text-sm font-medium">Flagged choices — allowed, but worth a second look</p>
               {props.flaggedChoices.map((p) => (
                 <div key={p.remoteId} className="flex flex-wrap items-center justify-between gap-2 border-b py-1 text-sm last:border-0">
@@ -1469,7 +1469,7 @@ function ConfirmStep(props: ConfirmStepProps) {
       <CardContent className="space-y-5">
         <div className="space-y-2">
           <Label>Publish choice</Label>
-          <div className="flex gap-1 rounded-md border p-0.5">
+          <div className="flex gap-1 rounded-[4px] border p-0.5">
             <Button
               variant={props.publishMode === 'draft' ? 'default' : 'ghost'}
               size="sm"
@@ -1562,7 +1562,7 @@ function ConfirmStep(props: ConfirmStepProps) {
           </span>
         </label>
 
-        <div className="space-y-1 rounded-md border p-3 text-sm text-muted-foreground">
+        <div className="space-y-1 rounded-[4px] border p-3 text-sm text-muted-foreground">
           {props.publishMode === 'draft' ? (
             <p>Draft imports are not assigned — assign them after you publish.</p>
           ) : (
@@ -1946,7 +1946,7 @@ function LinkPickerSheet({
                 <button
                   key={c.productId}
                   type="button"
-                  className="flex w-full flex-col items-start gap-0.5 rounded-md border p-2 text-left text-sm hover:border-primary"
+                  className="flex w-full flex-col items-start gap-0.5 rounded-[4px] border p-2 text-left text-sm hover:border-primary"
                   onClick={() => onPick(c.productId, c.name)}
                 >
                   <span className="font-medium">{c.name}</span>
@@ -1967,7 +1967,7 @@ function LinkPickerSheet({
               <button
                 key={p.id}
                 type="button"
-                className="flex w-full flex-col items-start gap-0.5 rounded-md border p-2 text-left text-sm hover:border-primary"
+                className="flex w-full flex-col items-start gap-0.5 rounded-[4px] border p-2 text-left text-sm hover:border-primary"
                 onClick={() => onPick(p.id, p.name)}
               >
                 <span className="font-medium">{p.name}</span>

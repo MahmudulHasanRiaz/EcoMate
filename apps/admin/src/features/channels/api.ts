@@ -139,6 +139,7 @@ export interface UpdateStorePayload {
   name?: string
   settings?: Record<string, unknown>
   autoSyncEnabled?: boolean
+  logoUrl?: string
   /** P9 additive: persisted into `settings.syncScope` server-side. */
   syncScope?: Partial<SyncScope>
   /** P9 additive: persisted into `settings.initialSyncPolicy` server-side. */

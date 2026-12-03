@@ -16,25 +16,37 @@ export interface PosTerminal {
   id: string; showroomId: string; name: string; device?: string | null; printer?: string | null
   cashDrawer?: string | null; barcodeScanner?: string | null; cardMachine?: string | null
   offlineSelling: boolean; shift?: string | null; isActive: boolean
+  lastSeenAt?: string | null; offlineQueueCount: number
 }
 export interface Showroom {
   id: string; name: string; slug: string; type: string; address?: string | null; city?: string | null
   phone?: string | null; hours?: string | null; logoUrl?: string | null; isActive: boolean
   posStaff: ShowroomStaff[]; posTerminals: PosTerminal[]
-  posSessions: { id: string; cashierId: string; openedAt: string }[]
+  posSessions: { id: string; cashierId: string; openedAt: string; terminalId?: string | null }[]
   ordersToday: number; salesToday: number
 }
 export interface ChannelsOverviewData {
   website: { total: number; connected: number; problems: number }
-  pos: { showrooms: number }; messaging: { entities: number }; phone: { entities: number }
+  pos: { showrooms: number; terminalsOnline: number; terminalsTotal: number; offlineQueue: number }
+  messaging: { entities: number }; phone: { entities: number }
+  attention: { kind: string; id: string; title: string; detail: string; href: string }[]
   ordersToday: { channel: string | null; orders: number; sales: number }[]
 }
 export interface ShowroomReport {
-  orders: number; sales: number; avgOrder: number
-  rows: { id: string; displayId: string; total: number; createdAt: string; staffId: string | null }[]
+  orders: number; sales: number; avgOrder: number; refunds: number; refundCount: number
+  rows: { id: string; displayId: string; total: number; createdAt: string; staffId: string | null; paymentMethods: string[] }[]
   byStaff: { staffId: string; orders: number; sales: number }[]
+  byDay: { date: string; orders: number; sales: number }[]
 }
 
+export interface DayCloseZ {
+  date: string; orders: number; sales: number; refunds: number; refundCount: number
+  byPayment: { method: string; amount: number }[]; openingBalance: number; expectedCash: number
+  openSessions: number
+  sessions: { id: string; cashierId: string; terminalId?: string | null; status: string
+    openingBalance: number; closingBalance: number | null; expectedBalance: number | null
+    openedAt: string; closedAt: string | null }[]
+}
 export const channelEntitiesApi = {
   overview: () => apiClient.get<ChannelsOverviewData>('/sales-channel/overview').then(r => r.data),
   entities: (channel: string) => apiClient.get<ChannelEntity[]>('/sales-channel/entities', { params: { channel } }).then(r => r.data),
@@ -52,4 +64,7 @@ export const channelEntitiesApi = {
   updateTerminal: (id: string, tid: string, p: Partial<PosTerminal>) => apiClient.patch<PosTerminal>(`/sales-channel/pos/showrooms/${id}/terminals/${tid}`, p).then(r => r.data),
   deleteTerminal: (id: string, tid: string) => apiClient.delete(`/sales-channel/pos/showrooms/${id}/terminals/${tid}`).then(r => r.data),
   report: (id: string, params: Record<string, string>) => apiClient.get<ShowroomReport>(`/sales-channel/pos/showrooms/${id}/report`, { params }).then(r => r.data),
+  dayCloseReport: (id: string, date?: string) => apiClient.get<DayCloseZ>(`/sales-channel/pos/showrooms/${id}/day-close`, { params: date ? { date } : {} }).then(r => r.data),
+  dayClose: (id: string, p: { date?: string; closingBalance?: number }) =>
+    apiClient.post<{ closedSessions: number; z: DayCloseZ }>(`/sales-channel/pos/showrooms/${id}/day-close`, p).then(r => r.data),
 }

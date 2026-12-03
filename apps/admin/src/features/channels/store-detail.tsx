@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { History, Play, RefreshCw, Send } from 'lucide-react'
+import { AlertTriangle, Check, ExternalLink, History, Play, RefreshCw, Send, X } from 'lucide-react'
+import { Pill } from './channel-pages'
+import { SafeImage } from '@/components/safe-image'
+import { mediaUrl } from '@/features/media/api'
+import { MediaPicker } from '@/components/media-picker'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -25,6 +29,7 @@ import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { SearchableSelect } from '@/components/ui/searchable-select'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { handleServerError } from '@/lib/handle-server-error'
 import { apiClient } from '@/lib/api-client'
@@ -51,7 +56,7 @@ import { SyncRunDetail } from './sync-center'
 import { StoreReconnectDialog } from './store-reconnect-dialog'
 import { PushToStoreDialog } from './push-to-store-dialog'
 
-const TABS = ['Overview', 'Products', 'Orders', 'Synchronization', 'Settings', 'Activity'] as const
+const TABS = ['Overview', 'Products', 'Orders', 'Sync', 'Activity'] as const
 
 /**
  * Store detail (§11): Overview · Products · Orders · Synchronization ·
@@ -67,7 +72,7 @@ function ImportProductsButton({ storeId, store }: { storeId: string; store: Stor
   if (canImport) {
     return (
       <Link to="/op/channels/stores/$id/import" params={{ id: storeId }}>
-        <Button size="sm" variant="outline">Import products</Button>
+        <Button className="rounded-[4px]" size="sm" variant="outline">Import products</Button>
       </Link>
     )
   }
@@ -81,7 +86,7 @@ function ImportProductsButton({ storeId, store }: { storeId: string; store: Stor
       <Tooltip>
         <TooltipTrigger asChild>
           <span className="inline-flex">
-            <Button size="sm" variant="outline" disabled>Import products</Button>
+            <Button className="rounded-[4px]" size="sm" variant="outline" disabled>Import products</Button>
           </span>
         </TooltipTrigger>
         <TooltipContent>{reason}</TooltipContent>
@@ -96,10 +101,49 @@ function ImportProductsButton({ storeId, store }: { storeId: string; store: Stor
  * (`settings.webhookEnsure`), auto-sync and last sync. Nothing invented —
  * unreported webhooks say so.
  */
+function SecT({ children }: { children: React.ReactNode }) {
+  return <div className="mb-1.5 mt-3.5 text-xs font-extrabold uppercase tracking-[0.06em] text-muted-foreground first:mt-0">{children}</div>
+}
+function Kv({ k, v }: { k: string; v: React.ReactNode }) {
+  return <div className="flex justify-between gap-3 border-b py-1.5 text-[13px] last:border-0">
+    <span className="font-semibold text-muted-foreground">{k}</span><span className="text-right font-bold">{v}</span></div>
+}
+function StoreOverviewSections({ store, health }: { store: StoreResponse; health?: any }) {
+  const hooks = webhookEnsureOf(store.settings)
+  const check = (ok: boolean, title: string, subText: string) => (
+    <div className="flex items-start gap-2.5 py-[7px]">
+      <span className={`mt-px flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${ok ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'}`}>
+        {ok ? <Check className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}</span>
+      <span><span className="block text-[13px] font-bold">{title}</span>
+      <span className="block text-xs text-muted-foreground">{subText}</span></span>
+    </div>)
+  return <div>
+    <SecT>Connection</SecT>
+    <Kv k="Domain" v={store.domainNormalised ?? '—'} />
+    <Kv k="Platform" v={store.kind} />
+    <Kv k="Provider store id" v={store.providerStoreId ?? '—'} />
+    <Kv k="Plugin" v={store.pluginVersion ?? 'not reported'} />
+    <Kv k="Last health check" v={store.lastHealthCheckAt ? new Date(store.lastHealthCheckAt).toLocaleString() : '—'} />
+    <Kv k="Last error" v={store.lastError ?? '—'} />
+    {health && <Kv k="Probe" v={`${health.reason ?? health.state} (${new Date(health.checkedAt).toLocaleString()})`} />}
+    <SecT>Auto-configured</SecT>
+    {check(store.status === 'CONNECTED', 'API access', store.status === 'CONNECTED' ? 'Connected with stored credentials' : `Status: ${store.status}`)}
+    {check(!!hooks && hooks.status === 'ok', 'Webhooks',
+      hooks ? (hooks.status === 'ok' ? `${hooks.topics.length} active` : `Failed${hooks.error ? ` — ${hooks.error}` : ''}`)
+        : 'Not reported yet — run Test connection')}
+    {!!hooks?.topics.length && <div className="mb-0.5 ml-[29px] mt-1 flex flex-wrap gap-[5px]">
+      {hooks.topics.map(topic => <span key={topic} className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 font-mono text-[11px] font-bold text-muted-foreground">{topic}</span>)}
+    </div>}
+    {check(store.autoSyncEnabled, 'Auto-sync', store.autoSyncEnabled ? 'On' : 'Off')}
+    <SecT>Capabilities</SecT>
+    <CapabilityNotice capabilities={store.capabilities} />
+    {!store.capabilities && <p className="text-sm text-muted-foreground">Run Test connection to discover capabilities.</p>}
+  </div>
+}
 function AutoConfiguredCard({ store }: { store: StoreResponse }) {
   const hooks = webhookEnsureOf(store.settings)
   return (
-    <Card>
+    <Card className="rounded-[4px] shadow-none">
       <CardHeader><CardTitle>Auto-configured</CardTitle></CardHeader>
       <CardContent className="space-y-2 text-sm">
         <div className="flex flex-wrap items-center gap-2">
@@ -139,7 +183,7 @@ function AutoConfiguredCard({ store }: { store: StoreResponse }) {
   )
 }
 
-export function ChannelStoreDetail({ embeddedId }: { embeddedId?: string } = {}) {
+export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: string; onClose?: () => void } = {}) {
   const params = useParams({ strict: false }) as { id: string }
   const id = embeddedId ?? params.id
   const navigate = useNavigate()
@@ -150,6 +194,8 @@ export function ChannelStoreDetail({ embeddedId }: { embeddedId?: string } = {})
   const justConnected = !embeddedId && search.justConnected != null
   const [tab, setTab] = useState<(typeof TABS)[number]>(justConnected ? 'Products' : 'Overview')
   const [rotateOpen, setRotateOpen] = useState(false)
+  const [logoPicker, setLogoPicker] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
   const { data: store, isLoading } = useStoreDetail(id)
   const { data: health } = useStoreHealth(id)
 
@@ -181,78 +227,108 @@ export function ChannelStoreDetail({ embeddedId }: { embeddedId?: string } = {})
           <ProfileDropdown />
         </div>
       </Header>)}
+      {embeddedId ? (
+        <div className="flex h-full min-h-0 max-md:flex-col">
+          {isLoading && <EcoMateLoader size="md" />}
+          {store && (<>
+            <aside className="w-[288px] shrink-0 overflow-y-auto border-r bg-muted/30 p-[18px] max-md:w-full max-md:border-b max-md:border-r-0">
+              <div className="flex items-start gap-[11px]">
+                {store.logoUrl
+                  ? <SafeImage src={mediaUrl(store.logoUrl)} alt="" className="h-[46px] w-[46px] shrink-0 rounded-[4px] object-cover" />
+                  : <span className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[4px] bg-primary text-lg font-extrabold text-primary-foreground">{store.name.slice(0,1).toUpperCase()}</span>}
+                <div className="min-w-0 flex-1">
+                  <div className="text-[17px] font-extrabold leading-tight">{store.name}</div>
+                  <div className="mt-0.5 break-all text-[12.5px] text-muted-foreground">{store.domainNormalised ?? '—'}</div>
+                </div>
+                {store.domainNormalised && <a href={`https://${store.domainNormalised}`} target="_blank" rel="noreferrer" title="Visit store"
+                  className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:text-primary">
+                  <ExternalLink className="h-3.5 w-3.5" /></a>}
+              </div>
+              <div className="mt-2.5">
+                <Pill tone={store.status === 'CONNECTED' && store.autoSyncEnabled && store.healthState === 'HEALTHY' ? 'g'
+                  : store.status === 'CONNECTED' && !store.autoSyncEnabled ? 'a' : 'r'}>
+                  {store.status === 'CONNECTED' && !store.autoSyncEnabled ? 'Sync off'
+                    : store.status === 'CONNECTED' ? 'Connected' : String(store.status).split('_').join(' ')}
+                </Pill>
+              </div>
+              <div className="flex gap-3">
+                <button className="py-1 text-xs font-semibold text-primary hover:underline" onClick={() => setLogoPicker(true)}>
+                  {store.logoUrl ? 'Change logo' : 'Add logo'}</button>
+                {!!store.logoUrl && <button className="py-1 text-xs font-semibold text-destructive hover:underline"
+                  onClick={() => storesApi.update(id, { logoUrl: '' }).then(() => queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }))}>Remove logo</button>}
+              </div>
+              <MediaPicker open={logoPicker} onOpenChange={setLogoPicker} multiple={false}
+                selected={store.logoUrl ? [store.logoUrl] : []}
+                onSelect={m => { setLogoPicker(false); storesApi.update(id, { logoUrl: m[0] ?? '' })
+                  .then(() => { queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }); queryClient.invalidateQueries({ queryKey: STORES_KEYS.detail(id) }) }) }} />
+              <div className="mt-3 grid grid-cols-2 gap-1.5">
+                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="text-base font-extrabold leading-tight">{store.healthState}</div><div className="text-[11px] font-semibold text-muted-foreground">Health</div></div>
+                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="text-base font-extrabold leading-tight">{store.autoSyncEnabled ? 'On' : 'Off'}</div><div className="text-[11px] font-semibold text-muted-foreground">Auto-sync</div></div>
+                <div className="col-span-2 rounded-[4px] border bg-background px-2.5 py-2"><div className="text-sm font-extrabold leading-tight">{store.lastSyncAt ? new Date(store.lastSyncAt).toLocaleString() : '—'}</div><div className="text-[11px] font-semibold text-muted-foreground">Last sync</div></div>
+              </div>
+              <div className="mt-2.5 text-[12.5px] leading-relaxed text-muted-foreground">
+                Platform: <b className="text-foreground">{store.kind}</b><br />
+                Provider id: <b className="text-foreground">{store.providerStoreId ?? '—'}</b><br />
+                Plugin: <b className="text-foreground">{store.pluginVersion ?? 'not reported'}</b>
+              </div>
+              {!!store.lastError && <div className="mt-3 rounded-[4px] bg-destructive/10 px-[11px] py-[9px] text-[12.5px] leading-relaxed">
+                <b>Last error</b><br />{store.lastError}</div>}
+              <div className="mt-3.5 flex flex-col gap-1.5">
+                {store.status === 'DISCONNECTED'
+                  ? <Button size="sm" className="h-[38px] w-full rounded-[4px]" onClick={() => setRotateOpen(true)}>Reconnect</Button>
+                  : <Button size="sm" className="h-[38px] w-full rounded-[4px]" onClick={() => setTab('Sync')}>Sync now</Button>}
+                <Button size="sm" variant="outline" className="h-[38px] w-full rounded-[4px]" onClick={handleProbe}>Test connection</Button>
+                {store.status !== 'DISCONNECTED' && <Button size="sm" variant="outline" className="h-[38px] w-full rounded-[4px]" onClick={() => setRotateOpen(true)}>Reconnect</Button>}
+                <Button size="sm" variant="ghost" className="h-[38px] w-full rounded-[4px]" onClick={() => setMoreOpen(!moreOpen)}>More actions</Button>
+                {moreOpen && <div className="flex flex-col gap-1 rounded-[4px] border bg-background p-1.5">
+                  <ImportProductsButton storeId={id} store={store} />
+                  <Button size="sm" variant="ghost" className="h-8 justify-start rounded-[4px]" onClick={() => setRotateOpen(true)}>Rotate credentials</Button>
+                </div>}
+              </div>
+            </aside>
+            <div className="flex min-w-0 flex-1 flex-col">
+              <div className="flex items-center gap-1.5 border-b pl-3.5 pr-2.5">
+                <nav className="flex flex-1 gap-0.5 overflow-x-auto">
+                  {TABS.map(tabName => <button key={tabName} onClick={() => setTab(tabName)}
+                    className={`h-[42px] whitespace-nowrap border-b-2 px-3.5 text-[13.5px] font-bold ${tab === tabName ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>{tabName}</button>)}
+                </nav>
+                {onClose && <button aria-label="Close store window" onClick={onClose}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground"><X className="h-4 w-4" /></button>}
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                {justConnected && store.kind === 'WOOCOMMERCE' && (
+                  <div className="mb-3 flex flex-wrap items-center gap-2 rounded-[4px] border p-3 text-sm">
+                    <span>Store connected. This store has products on WooCommerce that aren&apos;t in EcoMate yet.</span>
+                    <ImportProductsButton storeId={id} store={store} />
+                    <Button size="sm" variant="ghost" className="rounded-[4px]" onClick={dismissCallout}>Dismiss</Button>
+                  </div>)}
+                {tab === 'Overview' && <StoreOverviewSections store={store} health={health} />}
+                {tab === 'Products' && <StoreProductsTab storeId={id} store={store} />}
+                {tab === 'Orders' && <StoreOrdersTab storeId={id} />}
+                {tab === 'Sync' && <StoreSyncTab storeId={id} store={store} />}
+                {tab === 'Activity' && <StoreActivityTab storeId={id} />}
+              </div>
+            </div>
+          </>)}
+        </div>
+      ) : (
       <Main>
         {isLoading && <EcoMateLoader size="md" />}
         {store && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge>{store.kind}</Badge>
-              <Badge>{store.status}</Badge>
-              <Badge variant={healthTone(store.healthState) as never}>{store.healthState}</Badge>
-              <Button variant="outline" size="sm" onClick={handleProbe}>
-                <RefreshCw className="mr-2 h-3 w-3" /> Test Connection
-              </Button>
-            </div>
-            {justConnected && store.kind === 'WOOCOMMERCE' && (
-              <div className="flex flex-wrap items-center gap-2 rounded-md border p-3 text-sm">
-                <span>Store connected. This store has products on WooCommerce that aren&apos;t in EcoMate yet.</span>
-                <ImportProductsButton storeId={id} store={store} />
-                <Button size="sm" variant="ghost" onClick={dismissCallout}>Dismiss</Button>
-              </div>
-            )}
             <div className="flex flex-wrap gap-2">
               {TABS.map((t) => (
-                <Button key={t} variant={tab === t ? 'default' : 'ghost'} size="sm" onClick={() => setTab(t)}>
-                  {t}
-                </Button>
+                <Button key={t} variant={tab === t ? 'default' : 'ghost'} size="sm" className="rounded-[4px]" onClick={() => setTab(t)}>{t}</Button>
               ))}
             </div>
-            {tab === 'Overview' && (
-              <div className="grid gap-4 md:grid-cols-2">
-                <Card>
-                  <CardHeader><CardTitle>Connection</CardTitle></CardHeader>
-                  <CardContent className="space-y-1 text-sm">
-                    <div>Domain: {store.domainNormalised ?? '—'}</div>
-                    <div>Provider store id: {store.providerStoreId ?? '—'}</div>
-                    <div>Plugin: {store.pluginVersion ?? 'not reported'}</div>
-                    <div>Last health check: {store.lastHealthCheckAt ?? '—'}</div>
-                    <div>Last error: {store.lastError ?? '—'}</div>
-                    {health && <div>Probe: {health.reason ?? health.state} ({health.checkedAt})</div>}
-                  </CardContent>
-                </Card>
-                {store.kind !== 'NATIVE' && <AutoConfiguredCard store={store} />}
-                <Card>
-                  <CardHeader><CardTitle>Capabilities</CardTitle></CardHeader>
-                  <CardContent>
-                    <CapabilityNotice capabilities={store.capabilities} />
-                    {!store.capabilities && <p className="text-sm text-muted-foreground">Run Test Connection to discover capabilities.</p>}
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardHeader><CardTitle>Rotate credentials</CardTitle></CardHeader>
-                  <CardContent className="space-y-2">
-                    <p className="text-sm text-muted-foreground">
-                      Replace credentials with the provider-specific form (keeps identity, mappings and history).
-                    </p>
-                    <Button variant="outline" size="sm" onClick={() => setRotateOpen(true)}>Rotate…</Button>
-                  </CardContent>
-                </Card>
-              </div>
-            )}
+            {tab === 'Overview' && <StoreOverviewSections store={store} health={health} />}
             {tab === 'Products' && <StoreProductsTab storeId={id} store={store} />}
             {tab === 'Orders' && <StoreOrdersTab storeId={id} />}
-            {tab === 'Synchronization' && <StoreSyncTab storeId={id} store={store} />}
+            {tab === 'Sync' && <StoreSyncTab storeId={id} store={store} />}
             {tab === 'Activity' && <StoreActivityTab storeId={id} />}
-            {tab === 'Settings' && (
-              <Card>
-                <CardContent className="p-6 text-sm text-muted-foreground">
-                  Settings for this store lands with distribution (P3).
-                </CardContent>
-              </Card>
-            )}
           </div>
         )}
-      </Main>
+      </Main>)}
     </>
   )
 }
@@ -282,6 +358,8 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
   const [debounced, setDebounced] = useState('')
   const [historyProduct, setHistoryProduct] = useState<ProductResponse | null>(null)
   const [pushProduct, setPushProduct] = useState<ProductResponse | null>(null)
+  const [assignOpen, setAssignOpen] = useState(false)
+  const [assignSel, setAssignSel] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
     const t = setTimeout(() => { setDebounced(search); setPage(1) }, 350)
@@ -380,15 +458,15 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       cell: ({ row }) => (
         <div className="flex justify-end gap-2">
           {store.kind !== 'NATIVE' && (
-            <Button size="sm" variant="outline" onClick={() => setPushProduct(row.original)}>
+            <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setPushProduct(row.original)}>
               <Send className="mr-1 h-3 w-3" /> Push
             </Button>
           )}
-          <Button size="sm" variant="outline" onClick={() => setHistoryProduct(row.original)}>
+          <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setHistoryProduct(row.original)}>
             <History className="mr-1 h-3 w-3" /> History
           </Button>
           <Link to="/op/products/$id" params={{ id: row.original.id }}>
-            <Button size="sm" variant="ghost">Open</Button>
+            <Button className="rounded-[4px]" size="sm" variant="ghost">Open</Button>
           </Link>
         </div>
       ),
@@ -415,7 +493,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
 
   return (
     <>
-      <Card>
+      <Card className="rounded-[4px] shadow-none">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
           <div>
             <CardTitle className="text-base">Products on this store</CardTitle>
@@ -424,8 +502,8 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
-            <ImportProductsButton storeId={storeId} store={store} />
-            <Input
+            <Button size="sm" className="h-8 rounded-[4px]" onClick={() => setAssignOpen(true)}>Assign products</Button>
+            <Input className="rounded-[4px]"
               placeholder="Search products…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -469,11 +547,11 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
             </Table>
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+            <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
               Prev
             </Button>
             <span>Page {page} of {totalPages}{isFetching ? ' · refreshing…' : ''}</span>
-            <Button size="sm" variant="outline" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+            <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page = totalPages} onClick={() => setPage((p) => p + 1)}>
               Next
             </Button>
             <SearchableSelect
@@ -501,6 +579,39 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         </SheetContent>
       </Sheet>
 
+      <Dialog open={assignOpen} onOpenChange={setAssignOpen}>
+        <DialogContent className="max-w-[720px] rounded-[6px]">
+          <DialogHeader><DialogTitle>Assign products</DialogTitle></DialogHeader>
+          <p className="text-xs text-muted-foreground">From your EcoMate catalog — assigned products become available on this store. Already-assigned are disabled.</p>
+          <Input placeholder="Search name or SKU…" value={search} onChange={(e) => setSearch(e.target.value)} className="h-9 rounded-[4px]" />
+          <div className="max-h-[46dvh] overflow-y-auto">
+            {products.map(prod => { const cell = cellByProduct.get(prod.id); const already = !!cell?.effective; return (
+              <label key={prod.id} className={`flex min-h-[44px] items-center gap-2.5 border-b px-2 py-2 text-sm last:border-0 ${already ? 'opacity-50' : ''}`}>
+                <input type="checkbox" className="h-4 w-4 shrink-0" disabled={already}
+                  checked={already || !!assignSel[prod.id]}
+                  onChange={e => setAssignSel({ ...assignSel, [prod.id]: e.target.checked })} />
+                <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{prod.name}</span>
+                  <span className="block text-xs text-muted-foreground">{prod.sku ?? '—'}</span></span>
+                {already ? <Pill tone="g">Assigned</Pill> : <Pill tone="n">Not assigned</Pill>}
+              </label>) })}
+            {!products.length && <p className="p-4 text-sm text-muted-foreground">No products match.</p>}
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="flex-1 text-xs text-muted-foreground">Page {page} of {totalPages} · {total} products</span>
+            <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={page <= 1} onClick={() => setPage(page - 1)}>Prev</Button>
+            <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>Next</Button>
+            <Button size="sm" className="h-9 rounded-[4px]" disabled={!Object.values(assignSel).some(Boolean)}
+              onClick={async () => {
+                const ids = Object.keys(assignSel).filter(k => assignSel[k])
+                try { for (const pid of ids) await distributionApi.setAvailability(pid, storeId, true)
+                  toast.success(`${ids.length} product${ids.length > 1 ? 's' : ''} assigned`)
+                  setAssignSel({}); setAssignOpen(false)
+                  queryClient.invalidateQueries({ queryKey: ['distribution', 'availability'] })
+                } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Assign failed') }
+              }}>Assign selected</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <PushToStoreDialog
         product={pushProduct}
         open={pushProduct !== null}
@@ -691,7 +802,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
   })
 
   return (
-    <Card>
+    <Card className="rounded-[4px] shadow-none">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <div>
           <CardTitle className="text-base">Orders from this store</CardTitle>
@@ -699,9 +810,9 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Link to="/op/channels/sync-center">
-            <Button size="sm" variant="ghost">Sync Center</Button>
+            <Button className="rounded-[4px]" size="sm" variant="ghost">Sync Center</Button>
           </Link>
-          <Button size="sm" variant="outline" disabled={syncing} onClick={handleSyncOrders}>
+          <Button className="rounded-[4px]" size="sm" variant="outline" disabled={syncing} onClick={handleSyncOrders}>
             {syncing ? <EcoMateLoader size="sm" className="mr-1" /> : <Play className="mr-1 h-3 w-3" />}
             Sync orders now
           </Button>
@@ -709,12 +820,8 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          <Input
-            placeholder="Search orders…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="h-8 w-52"
-          />
+          <Input placeholder="Search orders…" value={search}
+            onChange={(e) => setSearch(e.target.value)} className="h-8 w-52 rounded-[4px]" />
           <SearchableSelect
             options={statusOptions}
             value={statusFilter}
@@ -758,11 +865,11 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
           </Table>
         )}
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-          <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+          <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
             Prev
           </Button>
           <span>Page {page} of {totalPages}{isFetching ? ' · refreshing…' : ''}</span>
-          <Button size="sm" variant="outline" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+          <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page = totalPages} onClick={() => setPage((p) => p + 1)}>
             Next
           </Button>
         </div>
@@ -873,7 +980,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
       header: () => <div className="text-right">Detail</div>,
       cell: ({ row }) => (
         <div className="text-right">
-          <Button size="sm" variant="outline" onClick={() => setDetailId(row.original.id)}>Detail</Button>
+          <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setDetailId(row.original.id)}>Detail</Button>
         </div>
       ),
     },
@@ -890,7 +997,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
 
   return (
     <>
-      <Card>
+      <Card className="rounded-[4px] shadow-none">
         <CardHeader>
           <CardTitle className="text-base">Synchronization</CardTitle>
           <CardDescription>
@@ -900,36 +1007,36 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap gap-2">
-            <Button
+            <Button className="rounded-[4px]"
               size="sm"
               variant="outline"
               disabled={productRunning || pending === 'PRODUCT'}
-              onClick={handleSyncProducts}
-            >
+              onClick={handleSyncProducts}>
+            
               {(pending === 'PRODUCT' || productRunning) && <EcoMateLoader size="sm" className="mr-1" />}
               Sync products
             </Button>
-            <Button
+            <Button className="rounded-[4px]"
               size="sm"
               variant="outline"
               disabled={ordersRunning || pending === 'ORDERS'}
-              onClick={handleSyncOrders}
-            >
+              onClick={handleSyncOrders}>
+            
               {(pending === 'ORDERS' || ordersRunning) && <EcoMateLoader size="sm" className="mr-1" />}
               Sync orders
             </Button>
-            <Button
+            <Button className="rounded-[4px]"
               size="sm"
               variant="outline"
               disabled={stockRunning || pending === 'STOCK'}
-              onClick={handleSyncStock}
-            >
+              onClick={handleSyncStock}>
+            
               {(pending === 'STOCK' || stockRunning) && <EcoMateLoader size="sm" className="mr-1" />}
               Sync stock only
             </Button>
             <ImportProductsButton storeId={storeId} store={store} />
             <Link to="/op/channels/sync-center">
-              <Button size="sm" variant="ghost">Open Sync Center</Button>
+              <Button className="rounded-[4px]" size="sm" variant="ghost">Open Sync Center</Button>
             </Link>
           </div>
           {isLoading ? (
@@ -1133,7 +1240,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
 
   return (
     <div className="space-y-4">
-      <Card>
+      <Card className="rounded-[4px] shadow-none">
         <CardHeader>
           <CardTitle className="text-base">Issues ({issueRows.length})</CardTitle>
           <CardDescription>Compact current-state rows for this store (read-only here — resolve in Sync Center).</CardDescription>
@@ -1168,7 +1275,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="rounded-[4px] shadow-none">
         <CardHeader>
           <CardTitle className="text-base">Override history ({historyRows.length})</CardTitle>
           <CardDescription>Every Force / Keep action for this store with actor and previous state (BR-04).</CardDescription>
@@ -1203,7 +1310,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="rounded-[4px] shadow-none">
         <CardHeader>
           <CardTitle className="text-base">Recent attempts ({attemptRows.length})</CardTitle>
           <CardDescription>Retry-window attempts for this store (read-only here — retry in Sync Center).</CardDescription>

@@ -860,6 +860,8 @@ model PosSession {
   closingBalance Decimal?         @db.Decimal(10, 2)
   expectedBalance Decimal?         @db.Decimal(10, 2)
   status    PosSessionStatus @default(open)
+  /// Counter/terminal the cashier sat at (any cashier, any counter).
+  terminalId String?
   openedAt  DateTime         @default(now())
   closedAt  DateTime?
   notes     String?
@@ -6636,6 +6638,10 @@ model PosTerminal {
   offlineSelling Boolean   @default(true)
   shift          String?
   isActive       Boolean   @default(true)
+  /// Last heartbeat from the POS app on this terminal; NULL = never paired.
+  lastSeenAt     DateTime?
+  /// Offline orders waiting to sync, as last reported by the POS app.
+  offlineQueueCount Int    @default(0)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   @@index([tenantId, showroomId, isActive])

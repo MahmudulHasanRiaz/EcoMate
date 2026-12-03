@@ -14,7 +14,6 @@
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -26,12 +25,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { EncryptionService } from '../common/utils/encryption';
 import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
-import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { TenantLimitsService } from '../entitlements/tenant-limits.service';
-import {
-  entitlementForStoreKind,
-  type StoreProviderKind,
-} from '@ecomate/shared-types';
 import { ExternalStoreResolver } from '../external-stores/external-store-resolver.service';
 import {
   PlatformBindingClient,
@@ -110,11 +104,6 @@ export class StoresService {
     // @Optional like the rest — specs constructing the service manually
     // (3 args) keep working; without it, failures are log-only.
     @Optional() private readonly syncRuns?: SyncRunService,
-    // Per-provider gating (Boss D1/D10): the provider store feature for
-    // the kind being connected. Trailing @Optional like the rest —
-    // without it the feature check is skipped (specs); in production
-    // TenancyModule is @Global so it is always wired.
-    @Optional() private readonly entitlements?: TenantEntitlementsService,
   ) {}
 
   // ── Reads (never secrets) ──────────────────────────────────────────
@@ -147,43 +136,18 @@ export class StoresService {
 
   /**
    * SaaS §3.4 connect flow: local duplicate check (same tenant → the
-   * 409 reconnect payload) → per-provider feature + limit check (Boss
-   * D1/D10/D16 — the provider's store feature must be granted, and the
-   * provider's own store cap must have room; absent limit = unlimited)
-   * → pre-generated storeId → platform claim (PENDING, the GLOBAL
-   * duplicate guard — RLS cannot see other tenants' rows) → tenant
-   * insert → binding ACTIVE + resolver cache warm. On any failure
-   * after the claim, the claim is released (a PENDING binding also
-   * expires after 10 minutes on the platform).
+   * 409 reconnect payload) → plan limit check (`external_stores`,
+   * absent limit = unlimited) → pre-generated storeId → platform claim
+   * (PENDING, the GLOBAL duplicate guard — RLS cannot see other
+   * tenants' rows) → tenant insert → binding ACTIVE + resolver cache
+   * warm. On any failure after the claim, the claim is released (a
+   * PENDING binding also expires after 10 minutes on the platform).
    * A cross-tenant collision surfaces as a generic 409 with no
    * identifying data (STORE_ALREADY_BOUND).
-   *
-   * The feature + limit checks live HERE (not in a static decorator):
-   * the provider is only known from the request body, so no static
-   * `@RequiresFeature` / `@RequiresLimit` can select the per-provider
-   * key. The controller's static guards cover the umbrella
-   * `admin_stores` (class-level) only.
    */
   async connect(dto: CreateStoreDto, actorId?: string) {
     if (dto.kind === NATIVE_STORE_KIND) {
       throw new BadRequestException('NATIVE is provisioned, never connected (BR-20)');
-    }
-    const entitlement = entitlementForStoreKind(dto.kind);
-    if (!entitlement) {
-      throw new BadRequestException(
-        `Unknown store kind: ${dto.kind}`,
-      );
-    }
-    // D1/D10: a tenant can be granted Woo without Shopify and vice
-    // versa — connecting a provider requires THAT provider's store
-    // feature, never another provider's.
-    if (
-      this.entitlements &&
-      !this.entitlements.canUse(entitlement.featureKey)
-    ) {
-      throw new ForbiddenException(
-        `Your plan does not include ${dto.kind} stores. Upgrade your plan to connect one.`,
-      );
     }
     const domainNormalised = normaliseDomain(dto.domain);
     const fingerprint = identityFingerprint({
@@ -208,11 +172,9 @@ export class StoresService {
       });
     }
 
-    // §5.2 / D16: the PROVIDER's own plan limit BEFORE the platform
-    // claim (a refused connect must not leave a PENDING binding
-    // behind). Absent limit = unlimited. Trial seeds this at 0, so a
-    // trial tenant is refused here (D11).
-    await this.limits?.assertWithinLimit(entitlement.limitKey);
+    // §5.2: plan limit BEFORE the platform claim (a refused connect must
+    // not leave a PENDING binding behind). Absent limit = unlimited.
+    await this.limits?.assertWithinLimit('external_stores');
 
     const tenantId = getTenantContext()?.tenantId;
     const storeId = randomUUID();
@@ -368,6 +330,7 @@ export class StoresService {
           ? { settings: nextSettings as unknown as Prisma.InputJsonValue }
           : {}),
         ...(dto.autoSyncEnabled !== undefined ? { autoSyncEnabled: dto.autoSyncEnabled } : {}),
+        ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl || null } : {}),
       },
     });
     return sanitizeStore(updated);
