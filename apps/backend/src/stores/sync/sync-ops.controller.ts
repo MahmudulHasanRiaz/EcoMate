@@ -345,7 +345,7 @@ export class SyncOpsController {
       include: { variants: true },
     }).catch(() => []);
     const pmap = new Map((products as any[]).map((p) => [p.id, p]));
-    const { readEcoMateFields } = await import('./field-matrix');
+    const { readEcoMateFields } = await import('./field-matrix.js');
     const display = (v: unknown): string | null => {
       if (v === null || v === undefined || v === '') return null;
       const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
