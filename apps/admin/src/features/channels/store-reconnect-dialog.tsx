@@ -49,9 +49,11 @@ function credentialsFor(kind: string, domain: string, key: string, secret: strin
 }
 
 /**
- * Reconnect a DISCONNECTED store with fresh credentials (§8.10: same Store
- * row, identity/mappings/history retained; status returns to PENDING and
- * flips to CONNECTED on the next authenticated probe).
+ * Reconnect a DISCONNECTED store (§8.10: same Store row, identity/mappings/
+ * history retained). Shopify/WooCommerce reconnect one-click via the same
+ * OAuth authorize endpoints as the connect wizard (Boss D5/D18) — the
+ * callback re-auths the existing row; manual credentials stay as a
+ * collapsed fallback. Custom (Bridge) is manual-only.
  */
 export function StoreReconnectDialog({
   store,
@@ -64,13 +66,23 @@ export function StoreReconnectDialog({
   const queryClient = useQueryClient()
   const [key, setKey] = useState('')
   const [secret, setSecret] = useState('')
+  const [manualOpen, setManualOpen] = useState(false)
+  const [oauthLoading, setOauthLoading] = useState(false)
   const copy = copyFor(store?.kind ?? '')
+  const isOAuthKind = store?.kind === 'SHOPIFY' || store?.kind === 'WOOCOMMERCE'
+  const providerLabel = store?.kind === 'SHOPIFY' ? 'Shopify' : 'WooCommerce'
+  const domain = store?.domainNormalised ?? ''
+  const showManual = !isOAuthKind || manualOpen
+
+  const reset = () => {
+    setKey(''); setSecret(''); setManualOpen(false); setOauthLoading(false)
+  }
 
   const reconnectMut = useMutation({
     mutationFn: () =>
       storesApi.reconnect(
         store!.id,
-        credentialsFor(store!.kind, (store as any).domainNormalised ?? '', key.trim(), secret),
+        credentialsFor(store!.kind, domain, key.trim(), secret),
       ),
     onSuccess: () => {
       toast.success('Reconnect started — run Test Connection to verify')
@@ -81,46 +93,108 @@ export function StoreReconnectDialog({
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Reconnect failed'),
   })
 
+  async function handleOAuthReconnect() {
+    if (!store || !domain) return
+    setOauthLoading(true)
+    try {
+      const { authorizeUrl } = await storesApi.oauthAuthorize(
+        store.kind === 'SHOPIFY' ? 'shopify' : 'woocommerce',
+        {
+          shop: domain,
+          storeUrl: `https://${domain}`,
+          name: store.name,
+        },
+      )
+      if (!authorizeUrl) { toast.error('Could not start one-click reconnect'); return }
+      window.open(authorizeUrl, '_self')
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message ?? 'One-click reconnect failed — use manual credentials below')
+    } finally {
+      setOauthLoading(false)
+    }
+  }
+
   return (
-    <Dialog open={store !== null} onOpenChange={(v) => { if (!v) { setKey(''); setSecret(''); onClose() } }}>
-      <DialogContent className="max-w-md">
+    <Dialog open={store !== null} onOpenChange={(v) => { if (!v) { reset(); onClose() } }}>
+      <DialogContent className="max-w-sm">
         <DialogHeader>
           <DialogTitle>Reconnect {store?.name ?? 'store'}</DialogTitle>
         </DialogHeader>
-        <div className="space-y-4">
-          <div className="grid gap-2">
-            <Label htmlFor="re-key">{copy.keyLabel}</Label>
-            <Input
-              id="re-key"
-              type="password"
-              autoComplete="off"
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-              placeholder={copy.keyPlaceholder}
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="re-secret">{copy.secretLabel}</Label>
-            <Input
-              id="re-secret"
-              type="password"
-              autoComplete="off"
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              placeholder={copy.secretPlaceholder}
-            />
-          </div>
-          <p className="text-xs text-muted-foreground">{copy.note}</p>
+        <div className="space-y-3">
+          {isOAuthKind && !manualOpen && (
+            <>
+              <Button
+                className="w-full"
+                onClick={handleOAuthReconnect}
+                disabled={oauthLoading || !domain}
+              >
+                {oauthLoading && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+                Connect with {providerLabel}
+              </Button>
+              {domain && (
+                <p className="text-center text-xs text-muted-foreground">{domain}</p>
+              )}
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="w-full text-muted-foreground"
+                onClick={() => setManualOpen(true)}
+              >
+                Use manual credentials instead
+              </Button>
+            </>
+          )}
+          {showManual && (
+            <div className="space-y-3">
+              <div className="grid gap-1.5">
+                <Label htmlFor="re-key">{copy.keyLabel}</Label>
+                <Input
+                  id="re-key"
+                  type="password"
+                  autoComplete="off"
+                  value={key}
+                  onChange={(e) => setKey(e.target.value)}
+                  placeholder={copy.keyPlaceholder}
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="re-secret">{copy.secretLabel}</Label>
+                <Input
+                  id="re-secret"
+                  type="password"
+                  autoComplete="off"
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                  placeholder={copy.secretPlaceholder}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">{copy.note}</p>
+              {isOAuthKind && (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className="w-full text-muted-foreground"
+                  onClick={() => setManualOpen(false)}
+                >
+                  Use one-click instead
+                </Button>
+              )}
+            </div>
+          )}
         </div>
-        <DialogFooter>
-          <Button
-            onClick={() => reconnectMut.mutate()}
-            disabled={reconnectMut.isPending || !key.trim() || !secret}
-          >
-            {reconnectMut.isPending && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
-            Reconnect
-          </Button>
-        </DialogFooter>
+        {showManual && (
+          <DialogFooter>
+            <Button
+              onClick={() => reconnectMut.mutate()}
+              disabled={reconnectMut.isPending || !key.trim() || (!secret && store?.kind !== 'CUSTOM')}
+            >
+              {reconnectMut.isPending && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+              Reconnect
+            </Button>
+          </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   )
