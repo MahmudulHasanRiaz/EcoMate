@@ -65,7 +65,9 @@ async function openVideoEmbedSection(ui: Awaited<ReturnType<typeof renderLanding
   await userEvent.click(ui.getByRole('button', { name: 'Add Landing Page' }))
   await userEvent.click(ui.getByRole('tab', { name: 'Content' }))
   await userEvent.click(ui.getByRole('button', { name: 'Add Section' }))
-  await userEvent.click(ui.getByRole('button', { name: 'Video Embed' }))
+  // Section choices are menuitems inside the Add Section menu (role='menu'),
+  // not buttons — querying by button role never matches and times out.
+  await userEvent.click(ui.getByRole('menuitem', { name: 'Video Embed' }))
 }
 
 describe('video-embed poster field', () => {
