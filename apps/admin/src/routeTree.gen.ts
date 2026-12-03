@@ -158,7 +158,6 @@ import { Route as AuthenticatedMonSettingsGeneralIndexRouteImport } from './rout
 import { Route as AuthenticatedMonSettingsHomepageIndexRouteImport } from './routes/_authenticated/mon/settings/homepage/index'
 import { Route as AuthenticatedMonSettingsInventoryIndexRouteImport } from './routes/_authenticated/mon/settings/inventory/index'
 import { Route as AuthenticatedMonSettingsMenuIndexRouteImport } from './routes/_authenticated/mon/settings/menu/index'
-import { Route as AuthenticatedMonSettingsMobileIndexRouteImport } from './routes/_authenticated/mon/settings/mobile/index'
 import { Route as AuthenticatedMonSettingsOrderStatusesIndexRouteImport } from './routes/_authenticated/mon/settings/order-statuses/index'
 import { Route as AuthenticatedMonSettingsPlanIndexRouteImport } from './routes/_authenticated/mon/settings/plan/index'
 import { Route as AuthenticatedMonSettingsPriceLabelIndexRouteImport } from './routes/_authenticated/mon/settings/price-label/index'
@@ -1075,12 +1074,6 @@ const AuthenticatedMonSettingsMenuIndexRoute =
     path: '/menu/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
-const AuthenticatedMonSettingsMobileIndexRoute =
-  AuthenticatedMonSettingsMobileIndexRouteImport.update({
-    id: '/mobile/',
-    path: '/mobile/',
-    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
-  } as any)
 const AuthenticatedMonSettingsOrderStatusesIndexRoute =
   AuthenticatedMonSettingsOrderStatusesIndexRouteImport.update({
     id: '/order-statuses/',
@@ -1516,7 +1509,6 @@ export interface FileRoutesByFullPath {
   '/mon/settings/homepage/': typeof AuthenticatedMonSettingsHomepageIndexRoute
   '/mon/settings/inventory/': typeof AuthenticatedMonSettingsInventoryIndexRoute
   '/mon/settings/menu/': typeof AuthenticatedMonSettingsMenuIndexRoute
-  '/mon/settings/mobile/': typeof AuthenticatedMonSettingsMobileIndexRoute
   '/mon/settings/order-statuses/': typeof AuthenticatedMonSettingsOrderStatusesIndexRoute
   '/mon/settings/plan/': typeof AuthenticatedMonSettingsPlanIndexRoute
   '/mon/settings/price-label/': typeof AuthenticatedMonSettingsPriceLabelIndexRoute
@@ -1712,7 +1704,6 @@ export interface FileRoutesByTo {
   '/mon/settings/homepage': typeof AuthenticatedMonSettingsHomepageIndexRoute
   '/mon/settings/inventory': typeof AuthenticatedMonSettingsInventoryIndexRoute
   '/mon/settings/menu': typeof AuthenticatedMonSettingsMenuIndexRoute
-  '/mon/settings/mobile': typeof AuthenticatedMonSettingsMobileIndexRoute
   '/mon/settings/order-statuses': typeof AuthenticatedMonSettingsOrderStatusesIndexRoute
   '/mon/settings/plan': typeof AuthenticatedMonSettingsPlanIndexRoute
   '/mon/settings/price-label': typeof AuthenticatedMonSettingsPriceLabelIndexRoute
@@ -1911,7 +1902,6 @@ export interface FileRoutesById {
   '/_authenticated/mon/settings/homepage/': typeof AuthenticatedMonSettingsHomepageIndexRoute
   '/_authenticated/mon/settings/inventory/': typeof AuthenticatedMonSettingsInventoryIndexRoute
   '/_authenticated/mon/settings/menu/': typeof AuthenticatedMonSettingsMenuIndexRoute
-  '/_authenticated/mon/settings/mobile/': typeof AuthenticatedMonSettingsMobileIndexRoute
   '/_authenticated/mon/settings/order-statuses/': typeof AuthenticatedMonSettingsOrderStatusesIndexRoute
   '/_authenticated/mon/settings/plan/': typeof AuthenticatedMonSettingsPlanIndexRoute
   '/_authenticated/mon/settings/price-label/': typeof AuthenticatedMonSettingsPriceLabelIndexRoute
@@ -2110,7 +2100,6 @@ export interface FileRouteTypes {
     | '/mon/settings/homepage/'
     | '/mon/settings/inventory/'
     | '/mon/settings/menu/'
-    | '/mon/settings/mobile/'
     | '/mon/settings/order-statuses/'
     | '/mon/settings/plan/'
     | '/mon/settings/price-label/'
@@ -2302,7 +2291,6 @@ export interface FileRouteTypes {
     | '/mon/settings/homepage'
     | '/mon/settings/inventory'
     | '/mon/settings/menu'
-    | '/mon/settings/mobile'
     | '/mon/settings/order-statuses'
     | '/mon/settings/plan'
     | '/mon/settings/price-label'
@@ -2496,7 +2484,6 @@ export interface FileRouteTypes {
     | '/_authenticated/mon/settings/homepage/'
     | '/_authenticated/mon/settings/inventory/'
     | '/_authenticated/mon/settings/menu/'
-    | '/_authenticated/mon/settings/mobile/'
     | '/_authenticated/mon/settings/order-statuses/'
     | '/_authenticated/mon/settings/plan/'
     | '/_authenticated/mon/settings/price-label/'
@@ -3592,13 +3579,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMonSettingsMenuIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
-    '/_authenticated/mon/settings/mobile/': {
-      id: '/_authenticated/mon/settings/mobile/'
-      path: '/mobile'
-      fullPath: '/mon/settings/mobile/'
-      preLoaderRoute: typeof AuthenticatedMonSettingsMobileIndexRouteImport
-      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
-    }
     '/_authenticated/mon/settings/order-statuses/': {
       id: '/_authenticated/mon/settings/order-statuses/'
       path: '/order-statuses'
@@ -3936,7 +3916,6 @@ interface AuthenticatedMonSettingsRouteRouteChildren {
   AuthenticatedMonSettingsHomepageIndexRoute: typeof AuthenticatedMonSettingsHomepageIndexRoute
   AuthenticatedMonSettingsInventoryIndexRoute: typeof AuthenticatedMonSettingsInventoryIndexRoute
   AuthenticatedMonSettingsMenuIndexRoute: typeof AuthenticatedMonSettingsMenuIndexRoute
-  AuthenticatedMonSettingsMobileIndexRoute: typeof AuthenticatedMonSettingsMobileIndexRoute
   AuthenticatedMonSettingsOrderStatusesIndexRoute: typeof AuthenticatedMonSettingsOrderStatusesIndexRoute
   AuthenticatedMonSettingsPlanIndexRoute: typeof AuthenticatedMonSettingsPlanIndexRoute
   AuthenticatedMonSettingsPriceLabelIndexRoute: typeof AuthenticatedMonSettingsPriceLabelIndexRoute
@@ -3975,8 +3954,6 @@ const AuthenticatedMonSettingsRouteRouteChildren: AuthenticatedMonSettingsRouteR
       AuthenticatedMonSettingsInventoryIndexRoute,
     AuthenticatedMonSettingsMenuIndexRoute:
       AuthenticatedMonSettingsMenuIndexRoute,
-    AuthenticatedMonSettingsMobileIndexRoute:
-      AuthenticatedMonSettingsMobileIndexRoute,
     AuthenticatedMonSettingsOrderStatusesIndexRoute:
       AuthenticatedMonSettingsOrderStatusesIndexRoute,
     AuthenticatedMonSettingsPlanIndexRoute:

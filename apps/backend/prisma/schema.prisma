@@ -4109,29 +4109,6 @@ model ComboComponentPhysicalReservationAllocation {
   @@index([tenantId, reservationId])
 }
 
-model MobileBuild {
-  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
-  id        String   @id @default(uuid())
-  app       String // storefront | admin | pos
-  platform  String // android | ios
-  status    String   @default("queued") // queued | running | uploading | completed | failed | cancelled
-  versionName String   @default("1.0.0")
-  versionCode Int      @default(1)
-  artifactPath String?
-  buildLogUrl String?
-  triggeredBy String?
-  triggeredById String?
-  clientDomain String?
-  packageId String?
-  errorMessage String?
-  metadata  Json?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([tenantId, app])
-  @@index([tenantId, status])
-  @@index([tenantId, createdAt])
-}
 
 model BackupJob {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid

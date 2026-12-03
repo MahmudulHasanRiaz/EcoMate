@@ -151,10 +151,7 @@ export const FEATURES: Record<string, FeatureFlag> = {
   admin_activity_logs: { key: 'admin_activity_logs', enabled: true },
   admin_help_center: { key: 'admin_help_center', enabled: true },
 
-  // ── O: Infrastructure (9) ──
-  mobile_distribution: { key: 'mobile_distribution', enabled: true, dependencies: ['storefront'] },
-  mobile_distribution_admin: { key: 'mobile_distribution_admin', enabled: true, dependencies: ['mobile_distribution'] },
-  mobile_distribution_pos: { key: 'mobile_distribution_pos', enabled: true, dependencies: ['mobile_distribution'] },
+  // ── O: Infrastructure (6) ──
   image_resize_proxy: { key: 'image_resize_proxy', enabled: true },
   pos_system: { key: 'pos_system', enabled: true, dependencies: ['admin_products'] },
   smtp_server: { key: 'smtp_server', enabled: true },

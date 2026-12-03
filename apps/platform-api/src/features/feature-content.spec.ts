@@ -6,17 +6,17 @@ import {
 } from './feature-content';
 
 describe('feature-content', () => {
-  it('covers every catalogue key exactly once (96 features)', () => {
+  it('covers every catalogue key exactly once (93 features)', () => {
     const catalogueKeys = Object.keys(FEATURES).sort();
     const contentKeys = Object.keys(FEATURE_CONTENT).sort();
     expect(contentKeys).toEqual(catalogueKeys);
-    expect(contentKeys).toHaveLength(96);
+    expect(contentKeys).toHaveLength(93);
   });
 
-  it('classifies 67 initial / 29 add-on', () => {
+  it('classifies 67 initial / 26 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
     expect(kinds.filter((k) => k === 'initial')).toHaveLength(67);
-    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(29);
+    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(26);
   });
 
   it('classifies the six backend-gated admin keys as initial (fix #3)', () => {
@@ -59,7 +59,7 @@ describe('feature-content', () => {
     }
   });
 
-  it('classifies the Boss §0 add-on batch as add-on (21 keys) + the 8 External Stores keys', () => {
+  it('classifies the Boss §0 add-on batch as add-on (18 keys) + the 8 External Stores keys', () => {
     expect(ADD_ON_BATCH.sort()).toEqual(
       [
         'storefront',
@@ -78,9 +78,6 @@ describe('feature-content', () => {
         's3_storage',
         'db_backup',
         'pos_system',
-        'mobile_distribution',
-        'mobile_distribution_admin',
-        'mobile_distribution_pos',
         'custom_domain',
         'smtp_server',
         // Phase 9 (Boss D1): the eight External Stores keys — the

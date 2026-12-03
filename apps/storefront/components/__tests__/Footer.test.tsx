@@ -35,13 +35,9 @@ const setUserAgent = (ua: string) => {
 };
 
 /**
- * The mobile-download row used to resolve navigator.userAgent while rendering.
- * The server has no navigator, so it emitted the "open on your phone" hint
- * while an Android phone emitted a Google Play anchor on its first render.
- * React discarded the server tree and Next.js surfaced the mismatch as a
- * hydration overlay. These tests pin the fix: the very first client render must
- * match the server's HTML exactly, and the platform-specific link may only
- * appear afterwards.
+ * App-store links render only from tenant-configured store URLs (the
+ * Capacitor mobile-download fallback was removed 2026-12-04). Nothing
+ * reads navigator, so server and client HTML always match.
  */
 describe('Footer hydration safety', () => {
   const ANDROID_UA =
@@ -61,10 +57,8 @@ describe('Footer hydration safety', () => {
   it('server renders no platform-specific store link', () => {
     const html = renderToString(<Footer config={CONFIG} />);
 
-    expect(html).not.toContain('/mobile-download/storefront/android');
-    expect(html).not.toContain('/mobile-download/storefront/ios');
-    // The placeholder both sides render identically before mount.
-    expect(html).toContain('Open on your phone to install the app');
+    expect(html).not.toContain('mobile-download');
+    expect(html).not.toContain('Download App on Mobile');
   });
 
   it('never reads the user agent during render', () => {
@@ -96,33 +90,12 @@ describe('Footer hydration safety', () => {
     }
   });
 
-  it('renders the Android store link, not the desktop hint, after mount', async () => {
+  it('renders no app links when no store URL is configured', async () => {
     renderFooter();
     await act(async () => {});
 
-    expect(screen.getByText('Get it on')).toBeTruthy();
-    const link = screen.getByText('Get it on').closest('a');
-    expect(link?.getAttribute('href')).toContain('/mobile-download/storefront/android');
-    // The placeholder is replaced, so it cannot be left behind as a duplicate.
-    expect(screen.queryByText('Open on your phone to install the app')).toBeNull();
-  });
-
-  it('keeps the generic hint on desktop', async () => {
-    setUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/120 Safari/537.36');
-    renderFooter();
-
-    await act(async () => {});
-    expect(screen.getByText('Open on your phone to install the app')).toBeTruthy();
     expect(screen.queryByText('Get it on')).toBeNull();
-  });
-
-  it('links the iOS store after mount on an iPhone', async () => {
-    setUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/604.1');
-    renderFooter();
-
-    await act(async () => {});
-    const link = screen.getByText('Get it on').closest('a');
-    expect(link?.getAttribute('href')).toContain('/mobile-download/storefront/ios');
+    expect(screen.queryByText('Download App on Mobile :')).toBeNull();
   });
 
   it('prefers an admin-configured store URL over the platform fallback', async () => {

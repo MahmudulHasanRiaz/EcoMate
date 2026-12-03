@@ -100,7 +100,7 @@ it.
       **Git-managed** from this repo, file `docker-compose.yml`, ref
       `refs/heads/staging` (§1.1).
 - [ ] Persistent volumes will be created by the stack (`postgres-data`,
-      `uploads-data`, `backup-data`, `redis-data`, `mobile-builds-data`,
+      `uploads-data`, `backup-data`, `redis-data`,
       `license-data`, `platform-exports-data`, `platform-media-data`,
       `caddy-data`, `caddy-config`). `caddy-data` must persist — losing it
       forces re-issuance of every tenant cert (Let's Encrypt rate limits).

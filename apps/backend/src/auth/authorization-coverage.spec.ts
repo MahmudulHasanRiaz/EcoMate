@@ -66,12 +66,6 @@ const HANDLERS_WITHOUT_AUTHORIZATION: Record<string, string> = {
   'AuthController.me': 'own profile',
   'AuthController.updateProfile': 'own profile',
   'AuthController.changePassword': 'own password',
-  // Guarded by MobileBuilderCallbackGuard: a timing-safe shared-secret
-  // token (X-Callback-Token vs MOBILE_BUILDER_CALLBACK_TOKEN), fail-closed
-  // when the env var is unset. Role/permission metadata does not apply to
-  // machine-to-machine callbacks.
-  'MobileBuilderController.receiveArtifact': 'callback-token guard',
-  'MobileBuilderController.receiveArtifactFromGitHub': 'callback-token guard',
 };
 
 interface HandlerInfo {

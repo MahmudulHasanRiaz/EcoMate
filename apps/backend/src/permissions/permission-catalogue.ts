@@ -215,7 +215,6 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
     extras: [{ verb: 'run_import', label: 'Run Imports' }] },
   { key: 'security', label: 'Security', group: 'SETTINGS', crud: false,
     extras: [{ verb: 'view_security_dashboard', label: 'View Security Dashboard' }] },
-  { key: 'mobile_builder', label: 'Mobile Builder', group: 'SETTINGS', crud: true },
 ];
 
 export interface CatalogueEntry {

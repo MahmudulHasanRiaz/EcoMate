@@ -28,8 +28,6 @@ import { SystemSettingsModule } from './system-settings/system-settings.module';
 import { SmtpSettingsModule } from './smtp-settings/smtp-settings.module';
 import { TenantDomainsModule } from './tenant-domains/tenant-domains.module';
 import { TenantSubscriptionModule } from './tenant-subscription/tenant-subscription.module';
-import { MobileDownloadModule } from './mobile-download/mobile-download.module';
-import { MobileBuilderModule } from './mobile-builder/mobile-builder.module';
 import { MediaModule } from './media/media.module';
 import { CustomersModule } from './customers/customers.module';
 import { CustomerCreditModule } from './customer-credit/customer-credit.module';
@@ -161,8 +159,6 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     SmtpSettingsModule,
     TenantDomainsModule,
     TenantSubscriptionModule,
-    MobileDownloadModule,
-    MobileBuilderModule,
     MediaModule,
     CustomersModule,
     CustomerCreditModule,

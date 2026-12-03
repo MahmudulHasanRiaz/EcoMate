@@ -25,15 +25,14 @@ volumes:
   uploads-data:
   backup-data:
   redis-data:
-  mobile-builds-data:
   # App downloads mirrored from the public EcoMate-Downloads repo by
   # downloads-sync; served publicly at /downloads/* (media-static +
   # Caddy landing-host route). Boss rule 2026-12-03: people download
   # from OUR server domain, never directly from GitHub.
   downloads-data:
   # Holds the generated encryption key for the license, attendance device
-  # credentials and marketing OAuth tokens. Separate from uploads, backups and
-  # mobile builds so nothing else in the container can read it. Losing this
+  # credentials and marketing OAuth tokens. Separate from uploads and backups
+  # so nothing else in the container can read it. Losing this
   # volume makes that data permanently unreadable.
   license-data:
   # Per-tenant JSON exports (platform-api TENANT_EXPORT_DIR). Exports are
@@ -133,7 +132,6 @@ services:
     volumes:
       - uploads-data:/app/uploads
       - backup-data:/app/backup-storage
-      - mobile-builds-data:/app/mobile-builds
       - license-data:/app/app-data
     # &backend-env: the `worker` service merges this whole env block
     # (WORKER_MODE overridden to `worker`). One source of truth — a flag
@@ -332,12 +330,6 @@ services:
       # Tracking-store retention sweep (90d PII anonymisation / 30d terminal
       # outbox purge / 2y archive). Only the literal 'false' disables it.
       RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
-      # Mobile Build (optional — only if client has mobile license)
-      MOBILE_BUILDER_GITHUB_TOKEN: ${MOBILE_BUILDER_GITHUB_TOKEN:-}
-      MOBILE_BUILDER_CALLBACK_TOKEN: ${MOBILE_BUILDER_CALLBACK_TOKEN:-}
-      MOBILE_BUILDER_REPO: ${MOBILE_BUILDER_REPO:-EcoMate-Mobile-Builder}
-      GITHUB_REPOSITORY_OWNER: ${GITHUB_REPOSITORY_OWNER:-mahmudulhasanriaz}
-      MOBILE_BUILD_DIR: ${MOBILE_BUILD_DIR:-./mobile-builds}
       # Observability (Phase 8): structured JSON logging level.
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # Sentry DSN (Phase 8). Empty = disabled (no account, no spend).

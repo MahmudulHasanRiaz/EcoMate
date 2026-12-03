@@ -29,7 +29,7 @@
  * from any other client that can reach GET /cache-purge/version.
  *
  * Dependencies are injectable so tests never touch a real network or
- * storage (same pattern as lib/sw-update.ts).
+ * storage (same pattern as lib/sw-cleanup.ts).
  */
 
 import { apiClient } from '@/lib/api-client'

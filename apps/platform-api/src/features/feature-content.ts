@@ -682,30 +682,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No help center management; help articles cannot be created or edited.',
   },
 
-  // ── O: Infrastructure (9) ──
-  mobile_distribution: {
-    kind: ADD_ON,
-    category: 'O: Infrastructure',
-    scope:
-      "Mobile app distribution: build and distribute the store's mobile app to customers.",
-    withoutAccess:
-      'No mobile app builds; customers can only shop on the website.',
-  },
-  mobile_distribution_admin: {
-    kind: ADD_ON,
-    category: 'O: Infrastructure',
-    scope: 'Mobile admin app distribution: the staff admin app for phones.',
-    withoutAccess:
-      'No mobile admin app; staff can only use the admin panel on the web.',
-  },
-  mobile_distribution_pos: {
-    kind: ADD_ON,
-    category: 'O: Infrastructure',
-    scope:
-      'Mobile POS app distribution: the point-of-sale app for phones and tablets.',
-    withoutAccess:
-      'No mobile POS app; POS can only run on the web.',
-  },
+  // ── O: Infrastructure (6) ──
   image_resize_proxy: {
     kind: ADD_ON,
     category: 'O: Infrastructure',
@@ -1031,30 +1008,6 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     sortOrder: 72,
     // Not enforced in code yet — private until the gate is wired.
     isPublic: false,
-  },
-  {
-    slug: 'mobile-distribution',
-    name: 'Mobile App',
-    description: "Build and distribute the store's customer mobile app.",
-    price: 499,
-    features: ['mobile_distribution'],
-    sortOrder: 80,
-  },
-  {
-    slug: 'mobile-distribution-admin',
-    name: 'Mobile Admin App',
-    description: 'The staff admin app for phones.',
-    price: 199,
-    features: ['mobile_distribution_admin'],
-    sortOrder: 81,
-  },
-  {
-    slug: 'mobile-distribution-pos',
-    name: 'Mobile POS App',
-    description: 'The point-of-sale app for phones and tablets.',
-    price: 199,
-    features: ['mobile_distribution_pos'],
-    sortOrder: 82,
   },
   // Per-provider store rows (Boss D1/D2/D16): each provider is its own
   // add-on, independently grantable with its own store limit. Prices
