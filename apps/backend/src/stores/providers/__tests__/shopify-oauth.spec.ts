@@ -2,7 +2,8 @@
  * Shopify one-click OAuth (Boss D5) — provider-level vectors.
  *
  * - `exchangeAuthorizationCode` posts ONLY client_id + client_secret +
- *   code (Shopify takes no grant_type/redirect_uri on this exchange).
+ *   code + expiring=1 (Shopify takes no grant_type/redirect_uri on
+ *   this exchange).
  * - An `invalid_grant` exchange is PERMANENT (stale/replayed code).
  * - A store holding `oauthAccessToken` serves it directly: the
  *   client-credentials token endpoint is NEVER called for it, and the
@@ -41,7 +42,7 @@ function oauthStore() {
 }
 
 describe('Shopify authorization-code exchange (D5)', () => {
-  it('posts ONLY client_id + client_secret + code, returns the offline token', async () => {
+  it('posts ONLY client_id + client_secret + code + expiring=1, returns the offline token', async () => {
     const mock = new MockFetch();
     mockShopifyTokenEndpoint(mock, { accessToken: OAUTH_TOKEN });
     const shopify = new ShopifyProvider(mock.fetch);
@@ -58,7 +59,9 @@ describe('Shopify authorization-code exchange (D5)', () => {
       'client_id',
       'client_secret',
       'code',
+      'expiring',
     ]);
+    expect(params.get('expiring')).toBe('1');
     expect(params.get('code')).toBe('oauth-code-123');
     expect(params.get('client_id')).toBe('test-client-id-fake');
     expect(params.get('client_secret')).toBe('test-client-secret-fake');
