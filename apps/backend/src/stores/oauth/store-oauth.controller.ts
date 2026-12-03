@@ -28,7 +28,7 @@
  * public callbacks (same reason StoreInstallController carries no
  * `@Roles` at all).
  */
-import { Body, Controller, Get, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query, Res } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -83,6 +83,12 @@ export class StoreOAuthController {
       .send(oauthSuccessHtml(result.storeName, shop));
   }
 
+  // WooCommerce wc-auth accepts ONLY 200 from the consumer-data
+  // callback: any other status (Nest's POST default 201 included)
+  // makes Woo show "unable to send the consumer data" AND revoke the
+  // just-generated key — so the keys we stored test as auth_error
+  // and the store stays PENDING (live 2026-12-03).
+  @HttpCode(HttpStatus.OK)
   @RateLimitPolicy('api')
   @Post('woocommerce/callback')
   @Public()
