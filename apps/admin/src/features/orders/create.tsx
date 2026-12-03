@@ -167,8 +167,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
   // string state (customerCityId etc.), so courier ids — numbers from the
   // courier API — must be coerced to strings or a picked city/zone would
   // never display as selected.
-  const cityOptions = useMemo(() => {
-    // Channel entities from Sales Channels lists (optional stays optional).
+  // Channel entities from Sales Channels lists (optional stays optional).
   const { data: channelEntities } = useQuery({
     queryKey: ['sales-channel', 'entities', channel],
     queryFn: () => channel === 'MESSAGING' || channel === 'PHONE_CALL'
@@ -179,7 +178,8 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
     staleTime: 5 * 60_000,
   })
 
-  // Defense in depth: a non-array value must render an empty list, never
+  const cityOptions = useMemo(() => {
+    // Defense in depth: a non-array value must render an empty list, never
     // throw `(oe || []).map is not a function` and white-screen the page.
     return (Array.isArray(cities) ? cities : []).map((c: any) => ({
       id: String(c.id),
@@ -2378,7 +2378,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                       Channel Entity <span className='text-muted-foreground/70 font-normal'>(optional)</span>
                     </Label>
                     <SearchableSelect
-                      options={(channelEntities ?? []).map(e => ({ id: e.name, label: e.name }))}
+                      options={(channelEntities ?? []).map((e: { name: string }) => ({ id: e.name, label: e.name }))}
                       value={channelEntity}
                       onChange={setChannelEntity}
                       placeholder={channel === 'WEBSITE' ? 'Select store (optional)' : channel === 'MESSAGING' ? 'Select page or account (optional)' : 'Select call center (optional)'}

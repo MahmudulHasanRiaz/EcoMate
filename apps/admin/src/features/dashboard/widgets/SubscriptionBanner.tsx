@@ -60,7 +60,7 @@ export function SubscriptionBanner() {
             ? 'Access is limited while the subscription is not active. Renew to restore full access.'
             : 'Renew now so your store keeps running without interruption.'}{' '}
           <Link
-            to='/mon/subscription'
+            to='/mon/settings/subscription/'
             search={{ tab: 'renew' }}
             className='font-semibold underline underline-offset-2'
           >

@@ -21,7 +21,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 
 const isProblem = (s: StoreResponse) => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled
 const problemLabel = (s: StoreResponse) =>
-  s.status === 'DISCONNECTED' ? 'Disconnected' : s.status !== 'CONNECTED' ? s.status.replaceAll('_', ' ')
+  s.status === 'DISCONNECTED' ? 'Disconnected' : s.status !== 'CONNECTED' ? String(s.status).replaceAll('_', ' ')
   : !s.autoSyncEnabled ? 'Sync off' : s.healthState === 'ERROR' ? 'Sync error' : 'Needs attention'
 
 export function ChannelsStores() {

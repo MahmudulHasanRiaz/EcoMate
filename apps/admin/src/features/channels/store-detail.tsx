@@ -147,7 +147,7 @@ export function ChannelStoreDetail({ embeddedId }: { embeddedId?: string } = {})
   // One-time post-connect offer (§1.2): the connect wizard lands here with
   // ?justConnected=1; the Products tab opens with the import callout.
   const search = useSearch({ strict: false }) as { justConnected?: unknown }
-  const justConnected = embeddedId ? undefined : search.justConnected
+  const justConnected = !embeddedId && search.justConnected != null
   const [tab, setTab] = useState<(typeof TABS)[number]>(justConnected ? 'Products' : 'Overview')
   const [rotateOpen, setRotateOpen] = useState(false)
   const { data: store, isLoading } = useStoreDetail(id)
