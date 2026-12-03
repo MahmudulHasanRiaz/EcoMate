@@ -25,7 +25,7 @@ dependencies:
 
   # Networking / storage
   http: ^1.2.0
-  flutter_secure_storage: ^9.0.0
+  flutter_secure_storage: ^10.0.0
   path_provider: ^2.1.0
 
   # Brand mark (SVG master from brand/01_Main-Icon)
@@ -50,6 +50,12 @@ dev_dependencies:
   build_runner: ^2.4.0
   mocktail: ^1.0.0
   bloc_test: ^10.0.0
+
+# permission_handler_android <14 sets its Android namespace only
+# conditionally, which AGP 9 does not pick up (CI: "namespace not
+# specified"). v14 declares the namespace unconditionally.
+dependency_overrides:
+  permission_handler_android: ^14.0.0
 
 flutter:
   uses-material-design: true
