@@ -52,16 +52,16 @@ describe('StoreReconnectDialog — one-click primary, manual fallback', () => {
   it('Shopify: Connect with Shopify primary, manual fields collapsed', async () => {
     const { getByRole, getByText } = await renderDialog(store('SHOPIFY', 'test-shop.myshopify.com'))
     await expect.element(getByRole('button', { name: 'Connect with Shopify' })).toBeInTheDocument()
-    await expect.element(getByText('Client ID', { exact: true })).not.toBeInTheDocument()
+    await expect.element(getByText('Client ID *', { exact: true })).not.toBeInTheDocument()
     await userEvent.click(getByRole('button', { name: 'Use manual credentials instead' }))
-    await expect.element(getByText('Client ID', { exact: true })).toBeInTheDocument()
-    await expect.element(getByText('Client Secret', { exact: true })).toBeInTheDocument()
+    await expect.element(getByText('Client ID *', { exact: true })).toBeInTheDocument()
+    await expect.element(getByText('Client Secret *', { exact: true })).toBeInTheDocument()
     await expect
       .element(getByRole('button', { name: 'Connect with Shopify' }))
       .not.toBeInTheDocument()
     await userEvent.click(getByRole('button', { name: 'Use one-click instead' }))
     await expect.element(getByRole('button', { name: 'Connect with Shopify' })).toBeInTheDocument()
-    await expect.element(getByText('Client ID', { exact: true })).not.toBeInTheDocument()
+    await expect.element(getByText('Client ID *', { exact: true })).not.toBeInTheDocument()
   })
 
   it('Shopify one-click opens the backend authorize URL for the existing shop', async () => {
@@ -82,7 +82,7 @@ describe('StoreReconnectDialog — one-click primary, manual fallback', () => {
 
   it('WooCommerce one-click sends https store URL from the normalised domain', async () => {
     const { getByRole, getByText } = await renderDialog(store('WOOCOMMERCE', 'shop.example.com'))
-    await expect.element(getByText('Consumer key', { exact: true })).not.toBeInTheDocument()
+    await expect.element(getByText('Consumer key *', { exact: true })).not.toBeInTheDocument()
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
     const authorizeUrl = 'https://shop.example.com/wc-auth/v1/authorize?app_name=EcoMate'
     ;(apiClient.get as any).mockResolvedValueOnce({ data: { authorizeUrl } })
@@ -99,7 +99,7 @@ describe('StoreReconnectDialog — one-click primary, manual fallback', () => {
 
   it('Custom: manual only, no one-click button', async () => {
     const { getByRole, getByText } = await renderDialog(store('CUSTOM', 'bridge.example.com'))
-    await expect.element(getByText('Bridge key', { exact: true })).toBeInTheDocument()
+    await expect.element(getByText('Bridge key *', { exact: true })).toBeInTheDocument()
     await expect
       .element(getByRole('button', { name: /Connect with/ }))
       .not.toBeInTheDocument()
