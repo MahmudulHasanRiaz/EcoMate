@@ -193,6 +193,7 @@ model UserProfile {
   convertedLeads CheckoutLead[]      @relation("CheckoutLeadConvertedBy")
   referrals Referral[]
   posSessions PosSession[]
+  posShowroomStaff PosShowroomStaff[]
   employmentHistory EmploymentHistory[] @relation("EmploymentChangedBy")
   weeklyOffsCreated WeeklyOff[]         @relation("WeeklyOffCreatedBy")
   shiftAssignmentsCreated ShiftAssignment[]   @relation("ShiftAssignmentCreatedBy")
@@ -3651,6 +3652,8 @@ model Warehouse {
   country   String        @default("Bangladesh")
   phone     String?
   email     String?
+  logoUrl   String?
+  hours     String?
   isActive  Boolean       @default(true)
   createdAt DateTime      @default(now())
   updatedAt DateTime      @updatedAt
@@ -3661,6 +3664,8 @@ model Warehouse {
   zones     Zone[]
   binLocations BinLocation[]
   posSessions PosSession[]
+  posStaff    PosShowroomStaff[]
+  posTerminals PosTerminal[]
   physicalInventories PhysicalInventory[]
   physicalLedgers PhysicalInventoryLedger[]
   physicalReservations PhysicalReservation[]
@@ -6083,6 +6088,7 @@ model Store {
   id                String         @id @default(uuid())
   kind              StoreKind
   name              String
+  logoUrl           String?
   domainNormalised  String?
   identityFingerprint String?      @unique
   providerStoreId   String?
@@ -6325,61 +6331,6 @@ model SyncAttempt {
   @@index([tenantId, createdAt])
 }
 
-/// SWU daily counters (pricing 2A — v2.1 §2.1 V2-S1, add. 1 §1.7.3).
-///
-/// One row per tenant per Dhaka day, holding the raw SWU counters for
-/// that day. The billable SWU for a window is computed from these rows
-/// with the shared SWU_WEIGHTS (base + per-miss tiers, CPU-time
-/// numeraire). Counters are INCREMENTED, never overwritten: the
-/// in-memory aggregator flushes deltas and the storefront proxy
-/// flushes render batches, so concurrent writers must add, not set.
-/// `date` is the Dhaka calendar day (@db.Date). Rows are append-only
-/// metering history — never updated except by counter increments, and
-/// retention follows the same 30-day purge as SyncRun rows (a window
-/// reaching further back undercounts; monthly billing windows are
-/// exact). No rate lives here: the rate card (phase 2) prices SWU.
-model SwuDailyCounter {
-  tenantId   String   @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
-  id         String   @id @default(uuid())
-  date       DateTime @db.Date
-  renders    Int      @default(0)
-  missHeavy  Int      @default(0)
-  missMedium Int      @default(0)
-  missLight  Int      @default(0)
-  apiCalls   Int      @default(0)
-  enumUnits  Int      @default(0)
-  updatedAt  DateTime @updatedAt
-
-  @@unique([tenantId, date])
-  @@index([tenantId, date])
-}
-
-/// Daily storage gauge — the period meter for U4 (v2.1 §4.5a).
-///
-/// `storage_mb` as a point-in-time count cannot bill a period: a tenant
-/// who stores 100 GB for one day and 1 GB for the rest must not pay for
-/// 100 GB all month, nor for 1 GB. The meter is GB-month = the AVERAGE of
-/// daily gauges over the billing window, so one row per tenant per Dhaka
-/// day, written by the daily `storage-gauge` job (00:05 Dhaka, records the
-/// completed day). `bytes` is BigInt: the sum of `Media.size` over a large
-/// tenant can exceed Int32 (2 GiB).
-///
-/// A gauge row is a measurement, not a balance: re-recording the same day
-/// overwrites it (upsert), so a re-run after a fix corrects history
-/// instead of double-counting. Days with no gauge are disclosed, never
-/// silently treated as zero (see `StorageGaugeService.getStorageGbMonths`).
-model StorageDailyGauge {
-  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
-
-  id        String   @id @default(uuid())
-  date      DateTime @db.Date
-  bytes     BigInt   @default(0)
-  updatedAt DateTime @updatedAt
-
-  @@unique([tenantId, date])
-  @@index([tenantId, date])
-}
-
 /// Compact current-state row per broken object (BR-19: OPEN rows persist as
 /// state, never as retained attempt history).
 model StoreSyncIssue {
@@ -6602,4 +6553,61 @@ model StoreOrderStatusMap {
 
   @@unique([storeId, externalStatus])
   @@index([tenantId, storeId])
+}
+
+// Sales Channels redesign (2026-12-03): tenant entities for Messaging /
+// Phone Call, POS showroom staff roles + terminals. Showroom = Warehouse
+// type=showroom (single stock location, no duplication).
+model SalesChannelEntity {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id        String   @id @default(uuid())
+  channel   String
+  platform  String?
+  name      String
+  username  String?
+  link      String?
+  phone     String?
+  address   String?  @db.Text
+  note      String?  @db.Text
+  logoUrl   String?
+  icon      String?
+  isActive  Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([tenantId, channel, isActive, sortOrder])
+}
+
+model PosShowroomStaff {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id         String    @id @default(uuid())
+  showroomId String
+  showroom   Warehouse @relation(fields: [showroomId], references: [id], onDelete: Cascade)
+  userId     String
+  user       UserProfile @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roles      String[]  @default([])
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  @@unique([showroomId, userId])
+  @@index([tenantId, showroomId])
+  @@index([tenantId, userId])
+}
+
+model PosTerminal {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id             String    @id @default(uuid())
+  showroomId     String
+  showroom       Warehouse @relation(fields: [showroomId], references: [id], onDelete: Cascade)
+  name           String
+  device         String?
+  printer        String?
+  cashDrawer     String?
+  barcodeScanner String?
+  cardMachine    String?
+  offlineSelling Boolean   @default(true)
+  shift          String?
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  @@index([tenantId, showroomId, isActive])
 }

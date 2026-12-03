@@ -53,6 +53,7 @@ import { ImportModule } from './import/import.module';
 import { SizeChartsModule } from './size-charts/size-charts.module';
 import { CmsPagesModule } from './cms-pages/cms-pages.module';
 import { StoreLocationsModule } from './store-locations/store-locations.module';
+import { ChannelEntitiesModule } from './channel-entities/channel-entities.module';
 import { TagsModule } from './tags/tags.module';
 import { ReviewsModule } from './reviews/reviews.module';
 import { ImagesModule } from './images/images.module';
@@ -185,6 +186,7 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     SizeChartsModule,
     CmsPagesModule,
     StoreLocationsModule,
+    ChannelEntitiesModule,
     TagsModule,
     ReviewsModule,
     ImagesModule,
