@@ -162,7 +162,7 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
         asChild
         isActive={isActive}
         tooltip={item.title}
-        className="nav-item h-[30px] px-2 text-[12.5px] font-medium rounded-md gap-2"
+        className="nav-item min-h-[30px] h-auto py-1 px-2 text-[12.5px] font-medium rounded-md gap-2"
       >
         {isExternal ? (
           <a
@@ -177,7 +177,7 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
                 <item.icon className="size-3.5" />
               </span>
             )}
-            <span className="truncate flex-1 font-medium leading-none" title={item.title}>
+            <span className="min-w-0 flex-1 whitespace-normal break-words font-medium leading-tight" title={item.title}>
               {item.title}
             </span>
             {item.badge && <NavBadge>{item.badge}</NavBadge>}
@@ -194,7 +194,7 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
                 <item.icon className="size-3.5" />
               </span>
             )}
-            <span className="truncate flex-1 font-medium leading-none" title={item.title}>
+            <span className="min-w-0 flex-1 whitespace-normal break-words font-medium leading-tight" title={item.title}>
               {item.title}
             </span>
             {item.badge && <NavBadge>{item.badge}</NavBadge>}
@@ -238,14 +238,14 @@ function SidebarMenuCollapsible({
             isActive={isActive}
             aria-expanded={open}
             aria-controls={contentId}
-            className="nav-item h-[30px] px-2 text-[12.5px] font-medium rounded-md gap-2"
+            className="nav-item min-h-[30px] h-auto py-1 px-2 text-[12.5px] font-medium rounded-md gap-2"
           >
             {item.icon && (
               <span className="nav-chip" aria-hidden>
                 <item.icon className="size-3.5" />
               </span>
             )}
-            <span className="truncate flex-1 font-medium leading-none" title={item.title}>
+            <span className="min-w-0 flex-1 whitespace-normal break-words font-medium leading-tight" title={item.title}>
               {item.title}
             </span>
             {item.badge && <NavBadge>{item.badge}</NavBadge>}
@@ -261,7 +261,7 @@ function SidebarMenuCollapsible({
                   <SidebarMenuSubButton
                     asChild
                     isActive={isSubActive}
-                    className="nav-sub-item h-[26px] px-2 text-[12px] font-medium rounded-md gap-2"
+                    className="nav-sub-item min-h-[26px] h-auto py-1 px-2 text-[12px] font-medium rounded-md gap-2"
                   >
                     <Link to={subItem.url} aria-current={isSubActive ? 'page' : undefined} onClick={() => setOpenMobile(false)} className="flex w-full items-center gap-2">
                       {subItem.icon && (
@@ -269,7 +269,7 @@ function SidebarMenuCollapsible({
                           <subItem.icon className="size-3" />
                         </span>
                       )}
-                      <span className="truncate flex-1 font-medium leading-none" title={subItem.title}>
+                      <span className="min-w-0 flex-1 whitespace-normal break-words font-medium leading-tight" title={subItem.title}>
                         {subItem.title}
                       </span>
                       {subItem.badge && <NavBadge>{subItem.badge}</NavBadge>}
@@ -309,7 +309,7 @@ function SidebarMenuCollapsedDropdown({
                 <item.icon className="size-3.5" />
               </span>
             )}
-            <span className="truncate flex-1 font-medium leading-none" title={item.title}>
+            <span className="min-w-0 flex-1 whitespace-normal break-words font-medium leading-tight" title={item.title}>
               {item.title}
             </span>
             {item.badge && <NavBadge>{item.badge}</NavBadge>}
@@ -344,7 +344,7 @@ function SidebarMenuCollapsedDropdown({
                         <sub.icon className="size-3" />
                       </span>
                     )}
-                    <span className="max-w-52 truncate flex-1">{sub.title}</span>
+                    <span className="min-w-0 flex-1 whitespace-normal break-words" title={sub.title}>{sub.title}</span>
                     {sub.badge && (
                       <span className="ms-auto text-[10px] bg-primary/10 text-primary px-1.5 py-0.5 rounded-full font-semibold">
                         {sub.badge}

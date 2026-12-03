@@ -181,7 +181,7 @@ export function PublishToStoresStep({
               />
             </div>
             <Button size="sm" className="rounded rounded-[4px]" disabled={!skuInput.trim() || skuSaving} onClick={handleSaveSku}>
-              {skuSaving && <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" />}
+              {skuSaving && <EcoMateLoader size="sm" className="mr-1 text-current" />}
               Save SKU
             </Button>
           </div>

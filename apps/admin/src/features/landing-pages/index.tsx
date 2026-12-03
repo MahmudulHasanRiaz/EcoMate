@@ -986,7 +986,7 @@ export function LandingPages() {
             <div className='flex gap-2 ms-auto'>
               <Button variant='outline' onClick={() => { setFormOpen(false); reset(); }}>Cancel</Button>
               <Button onClick={handleSave} disabled={!title || !slug || isPending}>
-                {isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" /> : null}
+                {isPending ? <EcoMateLoader size="sm" className="text-current mr-1" /> : null}
                 {editRow ? 'Save' : 'Create'}
               </Button>
             </div>

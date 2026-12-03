@@ -345,7 +345,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           {!manual && (provider === 'SHOPIFY' || provider === 'WOOCOMMERCE') && (
             <div className="space-y-2 rounded-[4px] border p-3">
               <Button className="rounded-[4px]" onClick={handleOAuthConnect} disabled={oauthLoading || !canOAuth}>
-                {oauthLoading && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+                {oauthLoading && <EcoMateLoader size="sm" className="mr-2 text-current" />}
                 Connect with {provider === 'SHOPIFY' ? 'Shopify' : 'WooCommerce'}
               </Button>
               <p className="text-xs text-muted-foreground">
@@ -403,7 +403,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
                 Existing store values stay as the starting point.
               </div>
               <Button className="rounded-[4px]" onClick={handleSaveAndComplete} disabled={completing}>
-                {completing && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+                {completing && <EcoMateLoader size="sm" className="mr-2 text-current" />}
                 Save &amp; Complete
               </Button>
             </div>
@@ -413,12 +413,12 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           <DialogFooter>
             {!createdId ? (
               <Button className="rounded-[4px]" onClick={handleCreate} disabled={saving || !canCreate}>
-                {saving && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+                {saving && <EcoMateLoader size="sm" className="mr-2 text-current" />}
                 Create store
               </Button>
             ) : (
               <Button className="rounded-[4px]" onClick={handleProbe} disabled={probing}>
-                {probing && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+                {probing && <EcoMateLoader size="sm" className="mr-2 text-current" />}
                 Test connection
               </Button>
             )}

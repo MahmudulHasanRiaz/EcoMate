@@ -128,7 +128,7 @@ export function StoreReconnectDialog({
                 onClick={handleOAuthReconnect}
                 disabled={oauthLoading || !domain}
               >
-                {oauthLoading && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+                {oauthLoading && <EcoMateLoader size="sm" className="mr-2 text-current" />}
                 Connect with {providerLabel}
               </Button>
               {domain && (
@@ -190,7 +190,7 @@ export function StoreReconnectDialog({
               onClick={() => reconnectMut.mutate()}
               disabled={reconnectMut.isPending || !key.trim() || (!secret && store?.kind !== 'CUSTOM')}
             >
-              {reconnectMut.isPending && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+              {reconnectMut.isPending && <EcoMateLoader size="sm" className="mr-2 text-current" />}
               {mode === 'rotate' ? 'Rotate credentials' : 'Reconnect'}
             </Button>
           </DialogFooter>

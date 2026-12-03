@@ -144,10 +144,10 @@ export function NavUser(_props: NavUserProps) {
                     needed up to 4 lines inside the button's fixed height
                     (base h-8 + overflow-hidden), clipping text top/bottom. */}
                 <div className='grid min-w-0 flex-1 text-start text-xs leading-[1.35]'>
-                  <span title={displayName} className='truncate font-semibold text-ink text-[11.5px]'>
+                  <span title={displayName} className='min-w-0 whitespace-normal break-words font-semibold text-ink text-[11.5px] leading-tight'>
                     {displayName}
                   </span>
-                  <span title={subtitle} className='truncate text-[10px] text-ink-muted font-medium'>
+                  <span title={subtitle} className='min-w-0 truncate text-[10px] text-ink-muted font-medium'>
                     {subtitle}
                   </span>
                 </div>

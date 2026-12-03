@@ -12,9 +12,13 @@ import { usePublicBranding } from '@/features/auth/use-public-branding'
  * The accent drives primary, the focus ring and the sidebar active state
  * through CSS variables on :root, so portals (dialogs, dropdowns) follow
  * too. Semantic colours (destructive / success / warning / info) are never
- * touched. Every derived tone mixes the brand toward the theme foreground,
- * which darkens it on light themes and lightens it on dark themes, keeping
- * brand text and CTAs readable in both.
+ * touched. Every derived tone mixes the brand toward the theme ink
+ * (--ink in theme.css; there is NO --foreground token — mixing toward an
+ * undefined variable made --primary invalid and primary CTAs rendered
+ * transparent with white text). Primary itself is the solid brand colour
+ * with a contrast-picked black/white foreground (always WCAG AA, both
+ * themes, any brand colour incl. near-white / near-black); ink/ring tones
+ * mix toward the ink so brand text darkens on light, lightens on dark.
  */
 export const FALLBACK_BRAND = '#1446CB'
 
@@ -39,14 +43,53 @@ export function brandLuminance(brand: string): number {
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
 }
 
+type Rgb = [number, number, number]
+
+function hexToRgb(hex: string): Rgb {
+  const h =
+    hex.length === 4
+      ? hex.slice(1).split('').map((c) => c + c).join('')
+      : hex.slice(1)
+  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)) as Rgb
+}
+
+function rgbLuminance([r, g, b]: Rgb): number {
+  const lin = (c: number) => {
+    const v = c / 255
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+function contrastRatio(a: Rgb, b: Rgb): number {
+  const [hi, lo] = [rgbLuminance(a), rgbLuminance(b)].sort((x, y) => y - x)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+/**
+ * On-brand foreground for the SOLID brand primary. Black or white,
+ * whichever contrasts more — for any colour the better of the two is
+ * always >= ~4.58:1 (WCAG AA), in both themes, because the primary
+ * background itself does not change per theme. (A per-theme mixed
+ * primary cannot guarantee that for mid-luminance brands.)
+ */
+export function onBrandForeground(brand: string): string {
+  const rgb = hexToRgb(resolveBrand(brand))
+  return contrastRatio([0, 0, 0], rgb) >= contrastRatio([0xff, 0xff, 0xff], rgb)
+    ? '#000000'
+    : '#ffffff'
+}
+
 /** The CSS variables the brand accent owns. Nothing semantic is listed. */
 export function brandAccentVars(raw: string | null | undefined): Record<string, string> {
   const brand = resolveBrand(raw)
-  const onBrand = brandLuminance(brand) > 0.35 ? '#111111' : '#ffffff'
-  const primary = `color-mix(in srgb, ${brand} 84%, var(--foreground))`
-  const ink = `color-mix(in srgb, ${brand} 62%, var(--foreground))`
+  const onBrand = onBrandForeground(brand)
+  // Solid brand: identical in light/dark, so the contrast-picked
+  // foreground above is guaranteed readable in both.
+  const primary = brand
+  const ink = `color-mix(in srgb, ${brand} 62%, var(--ink))`
   const soft = `color-mix(in srgb, ${brand} 12%, transparent)`
-  const ring = `color-mix(in srgb, ${brand} 75%, var(--foreground))`
+  const ring = `color-mix(in srgb, ${brand} 75%, var(--ink))`
   return {
     '--brand-accent': brand,
     '--primary': primary,

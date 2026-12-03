@@ -1586,7 +1586,7 @@ function ConfirmStep(props: ConfirmStepProps) {
         <div className="flex justify-between">
           <Button className="rounded-[4px]" variant="outline" onClick={props.onBack} disabled={props.submitting}>Back</Button>
           <Button className="rounded-[4px]" onClick={props.onConfirm} disabled={confirmDisabled}>
-            {props.submitting && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+            {props.submitting && <EcoMateLoader size="sm" className="mr-2 text-current" />}
             {n > 0
               ? `Import ${n} product${n === 1 ? '' : 's'}`
               : `Save ${props.summary.willSkip} skipped product${props.summary.willSkip === 1 ? '' : 's'}`}

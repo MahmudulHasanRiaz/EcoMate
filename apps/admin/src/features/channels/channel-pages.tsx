@@ -22,6 +22,8 @@ import { SearchableSelect } from '@/components/ui/searchable-select'
 import { channelEntitiesApi, POS_ROLE_LABELS, type ChannelEntity, type PosRole, type Showroom } from './entities-api'
 import { useStores } from './hooks'
 import { usePublicBranding } from '@/features/auth/use-public-branding'
+import { brandAccentVars } from '@/components/layout/brand-accent'
+import { Skeleton } from '@/components/ui/skeleton'
 
 const PLATFORMS = ['facebook','instagram','whatsapp','tiktok','telegram','threads']
 export const PLATFORM_LABELS: Record<string,string> = { facebook:'Facebook', instagram:'Instagram', whatsapp:'WhatsApp', tiktok:'TikTok', telegram:'Telegram', threads:'Threads' }
@@ -67,21 +69,14 @@ export const humanize = (v?: string | null) => {
  * useChannelBrandStyle() directly. */
 export function useChannelBrandStyle(): CSSProperties {
   const { branding } = usePublicBranding()
-  const raw = branding?.colors.primary?.trim()
-  const brand = raw && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw) ? raw : '#1446CB'
-  const hex = brand.length === 4 ? brand.slice(1).split('').map(c => c + c).join('') : brand.slice(1)
-  const [r, g, b] = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
-  const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
-  const luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+  const vars = brandAccentVars(branding?.colors.primary)
   return {
-    '--channels-brand': brand,
-    // Mix toward the theme foreground: darkens on light, lightens on dark,
-    // keeping brand text/CTAs readable in both themes.
-    '--primary': `color-mix(in srgb, ${brand} 84%, var(--foreground))`,
-    '--primary-foreground': luminance > 0.35 ? '#111111' : '#ffffff',
-    '--ring': brand,
-    '--accent': `color-mix(in srgb, ${brand} 12%, transparent)`,
-    '--accent-foreground': `color-mix(in srgb, ${brand} 62%, var(--foreground))`,
+    '--channels-brand': vars['--brand-accent'],
+    '--primary': vars['--primary'],
+    '--primary-foreground': vars['--primary-foreground'],
+    '--ring': vars['--ring'],
+    '--accent': vars['--accent'],
+    '--accent-foreground': vars['--accent-foreground'],
   } as CSSProperties
 }
 export function ChannelsBrandScope({ children }: { children: ReactNode }) {
@@ -90,6 +85,8 @@ export function ChannelsBrandScope({ children }: { children: ReactNode }) {
 }
 const plural=(n:number,one:string,many=one+'s')=>`${n} ${n===1?one:many}`
 const err = (e: any) => toast.error(e?.response?.data?.message ?? 'Failed')
+/** Loading placeholder for a count — never a false transient 0. */
+const CountSkeleton = () => <Skeleton className="inline-block h-3.5 w-6 align-middle" aria-label="Loading" />
 function Shell({ title, icon, children }: any) {
   return (<ChannelsBrandScope><Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary">{icon}</span><h1 className="font-semibold">{title}</h1></div>
     <div className="ml-auto flex items-center gap-2"><ThemeSwitch /><ProfileDropdown /></div></Header>
@@ -125,7 +122,7 @@ function LogoField({ label, value, onChange }: { label: string; value?: string |
 }
 
 export function ChannelsOverviewPage() {
-  const { data } = useQuery({ queryKey: ['channels-overview'], queryFn: channelEntitiesApi.overview })
+  const { data, isLoading } = useQuery({ queryKey: ['channels-overview'], queryFn: channelEntitiesApi.overview })
   const { data: stores } = useStores()
   const ordersFor = (keys: string[]) => (data?.ordersToday ?? [])
     .filter(o => keys.includes(String(o.channel ?? '').toUpperCase())).reduce((a, o) => a + o.orders, 0)
@@ -181,10 +178,10 @@ export function ChannelsOverviewPage() {
   const totalOrders = (data?.ordersToday ?? []).reduce((a, o) => a + o.orders, 0)
   return <Shell title="Sales Channels" icon={<Store className="h-5 w-5" />}>
     <div className="mb-3 flex flex-wrap gap-3 text-[13px] text-muted-foreground">
-      <span><b className="text-foreground">{cards.length}</b> channel types</span><span><b className="text-foreground">{cards.reduce((a, c) => a + c.count, 0)}</b> total</span>
-      <span><b className="text-foreground">{totalOrders}</b> {totalOrders===1?'order':'orders'} today</span>
+      <span><b className="text-foreground">{cards.length}</b> channel types</span><span>{isLoading ? <CountSkeleton /> : <b className="text-foreground">{cards.reduce((a, c) => a + c.count, 0)}</b>} total</span>
+      <span>{isLoading ? <CountSkeleton /> : <b className="text-foreground">{totalOrders}</b>} {totalOrders===1?'order':'orders'} today</span>
       <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-destructive" />
-        <b className="text-foreground">{data?.attention.length ?? 0}</b> {(data?.attention.length ?? 0)===1?'needs':'need'} attention</span>
+        {isLoading ? <CountSkeleton /> : <b className="text-foreground">{data?.attention.length ?? 0}</b>} {(data?.attention.length ?? 0)===1?'needs':'need'} attention</span>
     </div>
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {cards.map(c => <Link key={c.code} to={c.to as any} className="block h-full min-w-0">
@@ -193,11 +190,11 @@ export function ChannelsOverviewPage() {
             <span className="flex h-9 w-9 items-center justify-center rounded-[4px] bg-primary/10 text-primary">{c.icon}</span>
             <span className="text-[10.5px] font-extrabold tracking-wider text-muted-foreground">{c.code}</span></div>
           <div className="mt-2.5 font-bold">{c.title}</div>
-          <div className="text-2xl font-extrabold">{c.count} <span className="text-[13px] font-semibold text-muted-foreground">{c.label}</span></div>
-          <div className="min-w-0 break-words text-xs leading-snug text-muted-foreground">{c.sub}</div>
+          <div className="text-2xl font-extrabold">{isLoading ? <Skeleton className="inline-block h-6 w-10 align-middle" aria-label="Loading" /> : c.count} <span className="text-[13px] font-semibold text-muted-foreground">{c.label}</span></div>
+          <div className="min-w-0 break-words text-xs leading-snug text-muted-foreground">{isLoading ? <Skeleton className="h-3 w-32" aria-label="Loading" /> : c.sub}</div>
           <div className="mt-2 min-w-0 space-y-0.5 border-t pt-2 text-xs leading-snug">
-            <span className="block min-w-0 break-words text-muted-foreground">{`${c.orders} ${c.orders===1?'order':'orders'} today`}</span>
-            <span className="block min-w-0 break-words [&>*]:break-words">{c.foot}</span></div>
+            <span className="block min-w-0 break-words text-muted-foreground">{isLoading ? <Skeleton className="h-3 w-24" aria-label="Loading" /> : `${c.orders} ${c.orders===1?'order':'orders'} today`}</span>
+            <span className="block min-w-0 break-words [&>*]:break-words">{isLoading ? <Skeleton className="h-3 w-28" aria-label="Loading" /> : c.foot}</span></div>
         </CardContent></Card></Link>)}
     </div>
     <div className="mt-3 grid gap-3 xl:grid-cols-2">
@@ -212,13 +209,13 @@ export function ChannelsOverviewPage() {
             {!!a.detail && <span className="block min-w-0 break-words text-xs leading-snug text-muted-foreground">{cleanChannelText(a.detail.replace(/^(Last heartbeat) (\d{2})\/(\d{2})\/(\d{4}),? (\d{2}:\d{2}:\d{2})/, (_m, label, dd, mm, yyyy, time) => `${label} ${fmtDateTime(`${yyyy}-${mm}-${dd}T${time}+06:00`)}`))}</span>}</span>
           <Link to={a.href as any}><Button size="sm" variant="ghost" className="h-8 rounded-[4px]">{a.kind === 'store' ? 'Open store' : 'View terminal'}</Button></Link>
         </div>)}
-        {!data?.attention.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">All clear — nothing needs attention.</p>}
+        {isLoading ? <div className="space-y-2 p-4" aria-label="Loading"><Skeleton className="h-4 w-2/3" /><Skeleton className="h-4 w-1/2" /></div> : !data?.attention.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">All clear — nothing needs attention.</p>}
       </CardContent></Card>
       <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
         <div className="border-b px-3 py-2"><h2 className="text-[13px] font-extrabold">Recent orders by channel</h2></div>
         {(data?.ordersToday ?? []).map(o => <div key={o.channel ?? 'none'} className="flex justify-between border-b px-3 py-2 text-sm last:border-0">
           <span className="font-semibold">{{WEBSITE:'Website',POS:'Point of Sale',MESSAGING:'Messaging',PHONE_CALL:'Phone Call',CALL:'Phone Call',FACEBOOK:'Facebook',INSTAGRAM:'Instagram',WHATSAPP:'WhatsApp',TIKTOK:'TikTok',MESSENGER:'Messenger',THREADS:'Threads'}[String(o.channel??'').toUpperCase()] ?? humanize(o.channel)}</span><span>{o.orders} {o.orders===1?'order':'orders'} · ৳{o.sales.toLocaleString()}</span></div>)}
-        {!data?.ordersToday?.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">No orders today yet.</p>}
+        {isLoading ? <div className="space-y-2 p-4" aria-label="Loading"><Skeleton className="h-4 w-2/3" /><Skeleton className="h-4 w-1/2" /></div> : !data?.ordersToday?.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">No orders today yet.</p>}
       </CardContent></Card>
     </div>
   </Shell>
@@ -230,7 +227,7 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
   const [edit, setEdit] = useState<ChannelEntity | null>(null)
   const [form, setForm] = useState<any>({ platform: channel==='MESSAGING' ? 'facebook' : undefined, isActive:true })
   const [deleteTarget,setDeleteTarget]=useState<ChannelEntity|null>(null)
-  const { data } = useQuery({ queryKey: ['channel-entities', channel], queryFn: () => channelEntitiesApi.entities(channel) })
+  const { data, isLoading } = useQuery({ queryKey: ['channel-entities', channel], queryFn: () => channelEntitiesApi.entities(channel) })
   const save = useMutation({
     mutationFn: () => { const payload={platform:channel==='MESSAGING'?form.platform:undefined,name:form.name,username:form.username,link:form.link,phone:form.phone,address:form.address,note:form.note,logoUrl:form.logoUrl,isActive:form.isActive}; return edit ? channelEntitiesApi.updateEntity(edit.id, payload) : channelEntitiesApi.createEntity({ ...payload, channel }) },
     onSuccess: () => { toast.success('Saved'); setOpen(false); setEdit(null); qc.invalidateQueries({ queryKey: ['channel-entities', channel] }) }, onError: err })
@@ -241,9 +238,9 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
   const valid = !!form.name?.trim() && (isMsg ? (form.platform==='whatsapp' ? !!form.phone?.trim() : !!(form.username?.trim()||form.link?.trim())) : !!form.phone?.trim())
   return <Shell title={isMsg ? 'Messaging' : 'Phone Call'} icon={isMsg ? <MessageCircle className="h-5 w-5" /> : <Phone className="h-5 w-5" />}>
     <div className="mb-3 flex flex-wrap gap-3 text-[13px] text-muted-foreground">
-      <span><b className="text-foreground">{data?.length ?? 0}</b> {isMsg?'accounts':'call centers'}</span>
-      <span><b className="text-foreground">{(data??[]).filter(e=>e.isActive).length}</b> active</span>
-      <span><b className="text-foreground">{(data??[]).filter(e=>!e.isActive).length}</b> paused</span>
+      <span>{isLoading ? <CountSkeleton /> : <b className="text-foreground">{data?.length ?? 0}</b>} {isMsg?'accounts':'call centers'}</span>
+      <span>{isLoading ? <CountSkeleton /> : <b className="text-foreground">{(data??[]).filter(e=>e.isActive).length}</b>} active</span>
+      <span>{isLoading ? <CountSkeleton /> : <b className="text-foreground">{(data??[]).filter(e=>!e.isActive).length}</b>} paused</span>
     </div>
     <div className="mb-3 flex gap-2">
       <div className="relative flex-1"><Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -253,7 +250,8 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
     </div>
     <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
       <div className="flex items-center gap-2 border-b px-3 py-2"><h2 className="text-[13px] font-extrabold">{isMsg ? 'Accounts' : 'Call centers'}</h2>
-        <span className="text-xs font-semibold text-muted-foreground">{rows.length}</span></div>
+        <span className="text-xs font-semibold text-muted-foreground">{isLoading ? <CountSkeleton /> : rows.length}</span></div>
+      {isLoading && <div className="space-y-2 p-4" aria-label="Loading"><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-full" /></div>}
       {rows.map(e => <div key={e.id} className="flex min-h-[52px] items-center gap-2.5 border-b px-3 py-2 last:border-0 hover:bg-muted/40">
         <Avatar name={e.name} logoUrl={e.logoUrl} />
         <div className="min-w-0 flex-1"><div className="flex items-center gap-1 font-medium">{e.name}
@@ -263,7 +261,7 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
         <Button size="sm" variant="outline" className="h-8 rounded-[4px]" onClick={() => { setEdit(e); setForm(e); setOpen(true) }}>Edit</Button>
         <Button size="sm" variant="ghost" className="rounded-[4px] h-8" onClick={() => setDeleteTarget(e)}><Trash2 className="h-4 w-4" /></Button>
       </div>)}
-      {!rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No ${isMsg ? 'accounts' : 'call centers'} match “${q}”.` : `No ${isMsg ? 'accounts' : 'call centers'} yet.`}</p>}
+      {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No ${isMsg ? 'accounts' : 'call centers'} match “${q}”.` : `No ${isMsg ? 'accounts' : 'call centers'} yet.`}</p>}
     </CardContent></Card>
     <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="rounded-[6px]">
       <DialogHeader><DialogTitle>{edit ? 'Edit' : 'Add'} {isMsg ? 'account' : 'call center'}</DialogTitle></DialogHeader>
@@ -290,7 +288,7 @@ export function PosPage() {
   const qc = useQueryClient(); const [q, setQ] = useState(''); const [open, setOpen] = useState(false)
   const [sel, setSel] = useState<Showroom | null>(null); const [tab, setTab] = useState('Overview')
   const [form, setForm] = useState<any>({}); const [stockMode, setStockMode] = useState('new')
-  const { data } = useQuery({ queryKey: ['pos-showrooms'], queryFn: channelEntitiesApi.showrooms })
+  const { data, isLoading } = useQuery({ queryKey: ['pos-showrooms'], queryFn: channelEntitiesApi.showrooms })
   const { data: warehouses } = useQuery({ queryKey: ['pos-warehouses'], queryFn: channelEntitiesApi.warehouses })
   const { data: candidates } = useQuery({ queryKey: ['pos-candidates'], queryFn: channelEntitiesApi.staffCandidates })
   const invalidate = () => qc.invalidateQueries({ queryKey: ['pos-showrooms'] })
@@ -300,9 +298,9 @@ export function PosPage() {
   const rows = (data ?? []).filter(s => s.name.toLowerCase().includes(q.toLowerCase()))
   return <Shell title="Point of Sale" icon={<Store className="h-5 w-5" />}>
     <div className="mb-3 flex flex-wrap gap-3 text-[13px] text-muted-foreground">
-      <span><b className="text-foreground">{data?.length ?? 0}</b> {(data?.length ?? 0)===1?'showroom':'showrooms'}</span>
-      <span><b className="text-foreground">{(data??[]).filter(x=>(x as any).isOpenNow ?? x.isActive).length}</b> open</span>
-      <span><b className="text-foreground">{(data??[]).reduce((a,x)=>a+x.ordersToday,0)}</b> orders today</span>
+      <span>{isLoading ? <CountSkeleton /> : <b className="text-foreground">{data?.length ?? 0}</b>} {(data?.length ?? 0)===1?'showroom':'showrooms'}</span>
+      <span>{isLoading ? <CountSkeleton /> : <b className="text-foreground">{(data??[]).filter(x=>(x as any).isOpenNow ?? x.isActive).length}</b>} open</span>
+      <span>{isLoading ? <CountSkeleton /> : <b className="text-foreground">{(data??[]).reduce((a,x)=>a+x.ordersToday,0)}</b>} orders today</span>
     </div>
     <div className="mb-3 flex gap-2">
       <div className="relative flex-1"><Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -311,7 +309,8 @@ export function PosPage() {
     </div>
     <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
       <div className="flex items-center gap-2 border-b px-3 py-2"><h2 className="text-[13px] font-extrabold">Showrooms</h2>
-        <span className="text-xs font-semibold text-muted-foreground">{rows.length}</span></div>
+        <span className="text-xs font-semibold text-muted-foreground">{isLoading ? <CountSkeleton /> : rows.length}</span></div>
+      {isLoading && <div className="space-y-2 p-4" aria-label="Loading"><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-full" /></div>}
       {rows.map(s => <button key={s.id} onClick={() => { setSel(s); setTab('Overview') }} className="flex min-h-[52px] w-full items-center gap-2.5 border-b px-3 py-2 text-left last:border-0 hover:bg-muted/40">
         <Avatar name={s.name} logoUrl={s.logoUrl} />
         <span className="min-w-0 flex-1"><span className="block truncate font-medium">{s.name}</span>
@@ -319,7 +318,7 @@ export function PosPage() {
         <span className="hidden shrink-0 whitespace-nowrap text-xs text-muted-foreground md:block">{s.ordersToday} {s.ordersToday===1?'order':'orders'} today · {s.posStaff.length} staff · {s.posTerminals.filter(t => t.isActive).length} {s.posTerminals.filter(t => t.isActive).length===1?'terminal':'terminals'}</span>
         <Pill tone={((s as any).isOpenNow ?? s.isActive) ? 'g' : 'r'}>{((s as any).isOpenNow ?? s.isActive) ? 'Open' : 'Closed'}</Pill>
       </button>)}
-      {!rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No showrooms match “${q}”.` : 'No showrooms yet.'}</p>}
+      {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No showrooms match “${q}”.` : 'No showrooms yet.'}</p>}
     </CardContent></Card>
 
     <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="rounded-[6px]">
