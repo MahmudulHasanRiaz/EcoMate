@@ -258,6 +258,41 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
     }
   }
 
+  const manualBlock = (
+    <div className="space-y-3 rounded-[4px] border p-3">
+      <div className="grid gap-2">
+        <Label htmlFor="store-key">{authCopy.keyLabel} *</Label>
+        <Input
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          name="ecomate-store-key"
+          className="h-9 rounded-[4px]"
+          id="store-key"
+          value={consumerKey}
+          onChange={(e) => setConsumerKey(e.target.value)}
+          placeholder={authCopy.keyPlaceholder}
+        />
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="store-secret">{authCopy.secretLabel}{provider === 'CUSTOM' ? '' : ' *'}</Label>
+        <Input
+          type="password"
+          autoComplete="new-password"
+          autoCapitalize="none"
+          spellCheck={false}
+          name="ecomate-store-secret"
+          className="h-9 rounded-[4px]"
+          id="store-secret"
+          value={consumerSecret}
+          onChange={(e) => setConsumerSecret(e.target.value)}
+          placeholder={authCopy.secretPlaceholder}
+        />
+      </div>
+      <p className="text-xs text-muted-foreground">{authCopy.note}</p>
+    </div>
+  )
+
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) reset(); onOpenChange(v) }}>
       <DialogContent className="max-w-lg rounded-[6px]">
@@ -307,7 +342,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
             <Label htmlFor="store-domain">{authCopy.domainLabel} *</Label>
             <Input autoComplete="off" autoCapitalize="none" spellCheck={false} inputMode="url" name="ecomate-store-domain" aria-invalid={!!domain && !domainValid} className="h-9 rounded-[4px]" id="store-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder={authCopy.domainPlaceholder} />
           </div>
-          {(provider === 'SHOPIFY' || provider === 'WOOCOMMERCE') && (
+          {!manual && (provider === 'SHOPIFY' || provider === 'WOOCOMMERCE') && (
             <div className="space-y-2 rounded-[4px] border p-3">
               <Button className="rounded-[4px]" onClick={handleOAuthConnect} disabled={oauthLoading || !canOAuth}>
                 {oauthLoading && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
@@ -319,7 +354,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
             </div>
           )}
 
-          {(provider === 'CUSTOM' || manual) ? <>{manual_block}
+          {(provider === 'CUSTOM' || manual) ? <>{manualBlock}
             {provider !== 'CUSTOM' && <button type="button" className="text-left text-xs font-semibold text-primary" onClick={() => setManual(false)}>Use one-click instead</button>}</>
           : <button type="button" className="text-left text-xs font-semibold text-primary" onClick={() => setManual(true)}>Use manual credentials instead</button>}
           {probe && (
@@ -374,19 +409,21 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
             </div>
           )}
         </div>
-        <DialogFooter>
-          {!createdId && manual || provider==='CUSTOM' && !createdId ? (
-            <Button className="rounded-[4px]" onClick={handleCreate} disabled={saving || !canCreate}>
-              {saving && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
-              Create store
-            </Button>
-          ) : (
-            <Button className="rounded-[4px]" onClick={handleProbe} disabled={probing}>
-              {probing && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
-              Test connection
-            </Button>
-          )}
-        </DialogFooter>
+        {(createdId || manual || provider === 'CUSTOM') && (
+          <DialogFooter>
+            {!createdId ? (
+              <Button className="rounded-[4px]" onClick={handleCreate} disabled={saving || !canCreate}>
+                {saving && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+                Create store
+              </Button>
+            ) : (
+              <Button className="rounded-[4px]" onClick={handleProbe} disabled={probing}>
+                {probing && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
+                Test connection
+              </Button>
+            )}
+          </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   )
