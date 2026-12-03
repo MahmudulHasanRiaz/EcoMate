@@ -44,7 +44,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query'
 
 function EffectiveBadge({ effective }: { effective: boolean }) {
-  return effective ? <Badge variant='default'>Available</Badge> : <Badge variant='secondary'>Off</Badge>
+  return effective ? <Badge className="rounded-[2px]" variant='default'>Available</Badge> : <Badge className="rounded-[2px]" variant='secondary'>Off</Badge>
 }
 
 /**
@@ -79,7 +79,7 @@ export function ProductAvailability() {
     {
       accessorKey: 'kind',
       header: 'Type',
-      cell: ({ row }) => <Badge variant='outline'>{row.original.kind}</Badge>,
+      cell: ({ row }) => <Badge className="rounded-[2px]" variant='outline'>{row.original.kind}</Badge>,
     },
     {
       id: 'source',
@@ -95,7 +95,7 @@ export function ProductAvailability() {
         row.original.overrideAvailable === null ? (
           <span className='text-sm text-muted-foreground'>—</span>
         ) : (
-          <Badge variant={row.original.overrideAvailable ? 'default' : 'secondary'}>
+          <Badge className="rounded-[2px]" variant={row.original.overrideAvailable ? 'default' : 'secondary'}>
             {row.original.overrideAvailable ? 'ON' : 'OFF'}
           </Badge>
         ),
@@ -107,7 +107,7 @@ export function ProductAvailability() {
         row.original.ruleAvailable === null ? (
           <span className='text-sm text-muted-foreground'>—</span>
         ) : (
-          <Badge variant={row.original.ruleAvailable ? 'default' : 'secondary'}>
+          <Badge className="rounded-[2px]" variant={row.original.ruleAvailable ? 'default' : 'secondary'}>
             {row.original.ruleAvailable ? 'ON' : 'OFF'}
           </Badge>
         ),
@@ -125,7 +125,7 @@ export function ProductAvailability() {
           <div className='text-right text-xs text-muted-foreground'>Global only</div>
         ) : (
           <div className='text-right'>
-            <Button variant='outline' size='sm' onClick={() => setEditRow(row.original)}>
+            <Button className="rounded-[4px]" variant='outline' size='sm' onClick={() => setEditRow(row.original)}>
               <Pencil className='mr-1 h-3 w-3' /> Override
             </Button>
           </div>
@@ -213,22 +213,19 @@ export function ProductAvailability() {
         </div>
       </Header>
       <Main>
-        <Card>
+        <Card className="rounded-[4px] shadow-none">
           <CardHeader>
             <CardTitle className='text-base'>Product</CardTitle>
-            <CardDescription>
-              Pick a product to resolve per-store availability. Final = global (active + published) AND
-              (manual override ?? category rule ?? default off). The native website follows global only (BR-20).
-            </CardDescription>
+
           </CardHeader>
           <CardContent className='space-y-2'>
-            <Input
+            <Input className="rounded-[4px] h-9"
               placeholder='Search products…'
               value={productId ? productName : search}
               onChange={(e) => { setProductId(null); setSearch(e.target.value) }}
             />
             {!productId && search.trim() !== '' && (
-              <div className='rounded-md border'>
+              <div className='rounded-[4px] border'>
                 {searching && <div className='p-3 text-sm text-muted-foreground'>Searching…</div>}
                 {(products?.data ?? []).map((p) => (
                   <button
@@ -263,10 +260,10 @@ export function ProductAvailability() {
                 </CardDescription>
               </div>
               <div className='flex gap-2'>
-                <Button variant='outline' size='sm' onClick={() => setBulkAction('all_on')}>
+                <Button className="rounded-[4px]" variant='outline' size='sm' onClick={() => setBulkAction('all_on')}>
                   Available on all stores
                 </Button>
-                <Button variant='destructive' size='sm' onClick={() => setBulkAction('all_off')}>
+                <Button className="rounded-[4px]" variant='destructive' size='sm' onClick={() => setBulkAction('all_off')}>
                   Disable on all stores
                 </Button>
               </div>
@@ -277,7 +274,7 @@ export function ProductAvailability() {
                   <EcoMateLoader size='sm' /> Loading availability…
                 </div>
               ) : (
-                <Table>
+                <Table className="min-w-[640px]">
                   <TableHeader>
                     {table.getHeaderGroups().map((hg) => (
                       <TableRow key={hg.id}>
@@ -318,7 +315,7 @@ export function ProductAvailability() {
       </Main>
 
       <Sheet open={editRow !== null} onOpenChange={(v) => { if (!v) setEditRow(null) }}>
-        <SheetContent>
+        <SheetContent className="rounded-none">
           <SheetHeader>
             <SheetTitle>Store override</SheetTitle>
             <SheetDescription>
@@ -327,11 +324,11 @@ export function ProductAvailability() {
             </SheetDescription>
           </SheetHeader>
           <div className='mt-4 flex flex-col gap-2'>
-            <Button disabled={setMut.isPending} onClick={() => saveOverride(true)}>Available ON</Button>
-            <Button disabled={setMut.isPending} variant='secondary' onClick={() => saveOverride(false)}>
+            <Button className="rounded-[4px]" disabled={setMut.isPending} onClick={() => saveOverride(true)}>Available ON</Button>
+            <Button className="rounded-[4px]" disabled={setMut.isPending} variant='secondary' onClick={() => saveOverride(false)}>
               Available OFF
             </Button>
-            <Button disabled={setMut.isPending} variant='ghost' onClick={() => saveOverride(null)}>
+            <Button className="rounded-[4px]" disabled={setMut.isPending} variant='ghost' onClick={() => saveOverride(null)}>
               Clear override (use rule)
             </Button>
           </div>
@@ -354,7 +351,7 @@ export function ProductAvailability() {
         handleConfirm={runBulk}
       >
         {bulkAction === 'all_off' && (
-          <Input
+          <Input className="rounded-[4px] h-9"
             placeholder={DISABLE_ALL_CONFIRM_TEXT}
             value={disableConfirm}
             onChange={(e) => setDisableConfirm(e.target.value)}

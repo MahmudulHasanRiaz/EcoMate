@@ -10,7 +10,7 @@ import { toast } from 'sonner'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import {
@@ -96,7 +96,7 @@ export function AvailabilityRules() {
       accessorKey: 'available',
       header: 'Available',
       cell: ({ row }) => (
-        <Badge variant={row.original.available ? 'default' : 'secondary'}>
+        <Badge className="rounded-[2px]" variant={row.original.available ? 'default' : 'secondary'}>
           {row.original.available ? 'ON' : 'OFF'}
         </Badge>
       ),
@@ -115,7 +115,7 @@ export function AvailabilityRules() {
       header: () => <div className='text-right'>Actions</div>,
       cell: ({ row }) => (
         <div className='text-right'>
-          <Button
+          <Button className="rounded-[4px]"
             variant='outline'
             size='sm'
             onClick={() =>
@@ -167,17 +167,14 @@ export function AvailabilityRules() {
     <div className='space-y-6'>
       <div>
         <h2 className='text-lg font-semibold'>Store Availability Rules</h2>
-        <p className='text-sm text-muted-foreground'>
-          Category-level defaults per external store. A manual product override still beats these rules;
-          with no rule the store default is off. The native website never reads rules (BR-20).
-        </p>
+        <p className='text-sm text-muted-foreground'>Category defaults per store.</p>
       </div>
 
-      <Card>
+      <Card className="rounded-[4px] shadow-none">
         <CardHeader className='flex flex-row items-center justify-between'>
           <div>
             <CardTitle className='text-base'>Rules</CardTitle>
-            <CardDescription>Filtered by store on the server (?storeId=).</CardDescription>
+            
           </div>
           <div className='flex gap-2'>
             <Select value={effectiveStoreId} onValueChange={setStoreId}>
@@ -192,7 +189,7 @@ export function AvailabilityRules() {
                 ))}
               </SelectContent>
             </Select>
-            <Button
+            <Button className="rounded-[4px]"
               size='sm'
               disabled={!effectiveStoreId}
               onClick={() => setEditor({ mode: 'create', categoryId: '', available: true, inheritFromParent: false })}
@@ -207,7 +204,7 @@ export function AvailabilityRules() {
               <EcoMateLoader size='sm' /> Loading rules…
             </div>
           ) : (
-            <Table>
+            <Table className="min-w-[640px]">
               <TableHeader>
                 {table.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -240,7 +237,7 @@ export function AvailabilityRules() {
       </Card>
 
       <Sheet open={editor !== null} onOpenChange={(v) => { if (!v) setEditor(null) }}>
-        <SheetContent>
+        <SheetContent className="rounded-none">
           <SheetHeader>
             <SheetTitle>{editor?.mode === 'create' ? 'New rule' : 'Edit rule'}</SheetTitle>
             <SheetDescription>
@@ -252,7 +249,7 @@ export function AvailabilityRules() {
           <div className='mt-4 flex flex-col gap-4'>
             {editor?.mode === 'create' && (
               <Select value={editor.categoryId} onValueChange={(v) => setEditor({ ...editor, categoryId: v })}>
-                <SelectTrigger>
+                <SelectTrigger className="h-9 rounded-[4px]">
                   <SelectValue placeholder='Select category' />
                 </SelectTrigger>
                 <SelectContent>
@@ -281,7 +278,7 @@ export function AvailabilityRules() {
                 onCheckedChange={(v) => editor && setEditor({ ...editor, inheritFromParent: v })}
               />
             </div>
-            <Button disabled={upsertMut.isPending || (editor?.mode === 'create' && !editor?.categoryId)} onClick={save}>
+            <Button className="rounded-[4px]" disabled={upsertMut.isPending || (editor?.mode === 'create' && !editor?.categoryId)} onClick={save}>
               Save rule
             </Button>
           </div>

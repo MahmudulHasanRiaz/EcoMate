@@ -116,7 +116,7 @@ export function StoreReconnectDialog({
 
   return (
     <Dialog open={store !== null} onOpenChange={(v) => { if (!v) { reset(); onClose() } }}>
-      <DialogContent className="max-w-sm">
+      <DialogContent className="max-w-sm rounded-[6px]">
         <DialogHeader>
           <DialogTitle>Reconnect {store?.name ?? 'store'}</DialogTitle>
         </DialogHeader>
@@ -124,7 +124,7 @@ export function StoreReconnectDialog({
           {isOAuthKind && !manualOpen && (
             <>
               <Button
-                className="w-full"
+                className="w-full rounded-[4px]"
                 onClick={handleOAuthReconnect}
                 disabled={oauthLoading || !domain}
               >
@@ -138,7 +138,7 @@ export function StoreReconnectDialog({
                 type="button"
                 variant="link"
                 size="sm"
-                className="w-full text-muted-foreground"
+                className="w-full text-muted-foreground rounded-[4px]"
                 onClick={() => setManualOpen(true)}
               >
                 Use manual credentials instead
@@ -149,7 +149,7 @@ export function StoreReconnectDialog({
             <div className="space-y-3">
               <div className="grid gap-1.5">
                 <Label htmlFor="re-key">{copy.keyLabel}</Label>
-                <Input
+                <Input className="h-9 rounded-[4px]"
                   id="re-key"
                   type="password"
                   autoComplete="off"
@@ -160,7 +160,7 @@ export function StoreReconnectDialog({
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="re-secret">{copy.secretLabel}</Label>
-                <Input
+                <Input className="h-9 rounded-[4px]"
                   id="re-secret"
                   type="password"
                   autoComplete="off"
@@ -175,7 +175,7 @@ export function StoreReconnectDialog({
                   type="button"
                   variant="link"
                   size="sm"
-                  className="w-full text-muted-foreground"
+                  className="w-full text-muted-foreground rounded-[4px]"
                   onClick={() => setManualOpen(false)}
                 >
                   Use one-click instead
@@ -186,7 +186,7 @@ export function StoreReconnectDialog({
         </div>
         {showManual && (
           <DialogFooter>
-            <Button
+            <Button className="rounded-[4px]"
               onClick={() => reconnectMut.mutate()}
               disabled={reconnectMut.isPending || !key.trim() || (!secret && store?.kind !== 'CUSTOM')}
             >

@@ -122,8 +122,6 @@ export function ChannelsOverviewPage() {
         {!data?.ordersToday?.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">No orders today yet.</p>}
       </CardContent></Card>
     </div>
-    <p className="mt-3 rounded-[4px] bg-muted/50 px-3 py-2.5 text-[12.5px] text-muted-foreground">
-      Every order can carry the channel it came from — a website store, a showroom, a chat account or a call center, picked by name when the order is created. The channel stays optional: orders without one work exactly as before.</p>
   </Shell>
 }
 
@@ -160,13 +158,10 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
       </div>)}
       {!rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">No {isMsg ? 'accounts' : 'call centers'} match.</p>}
     </CardContent></Card>
-    <p className="mt-3 rounded-[4px] bg-muted/50 px-3 py-2.5 text-[12.5px] text-muted-foreground">
-      {isMsg ? 'Chat accounts appear by name in the channel picker when an order is created — picking one stays optional.'
-        : 'Call centers are selectable by name when an order is created — picking one stays optional.'}</p>
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="rounded-[6px]">
       <DialogHeader><DialogTitle>{edit ? 'Edit' : 'Add'} {isMsg ? 'account' : 'call center'}</DialogTitle></DialogHeader>
       <div className="space-y-3">
-        {isMsg && <div><Label>Platform</Label><SearchableSelect options={PLATFORMS.map(p => ({ id: p, label: p }))}
+        {isMsg && <div><Label>Platform</Label><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" options={PLATFORMS.map(p => ({ id: p, label: p }))}
           value={form.platform} onChange={v => setForm({ ...form, platform: v })} /></div>}
         {[['name','Name'], ...(isMsg ? [['username','Username'],['link','Link'],['phone','Number']] : [['phone','Phone number'],['address','Address'],['note','Note']])].map(([k, label]) =>
           <div key={k}><Label>{label}</Label><Input className="h-9 rounded-[4px]" value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value })} /></div>)}
@@ -208,8 +203,6 @@ export function PosPage() {
       </button>)}
       {!rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">No showrooms match.</p>}
     </CardContent></Card>
-    <p className="mt-3 rounded-[4px] bg-muted/50 px-3 py-2.5 text-[12.5px] text-muted-foreground">
-      Showrooms appear by name in the channel picker when an order is created — picking one stays optional.</p>
 
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="rounded-[6px]">
       <DialogHeader><DialogTitle>Add showroom</DialogTitle></DialogHeader>
@@ -220,7 +213,7 @@ export function PosPage() {
         <div><Label>Stock location</Label>
           <div className="flex gap-2">{[['new','New warehouse'],['existing','Existing warehouse']].map(([v, l]) =>
             <Button key={v} size="sm" variant={stockMode === v ? 'default' : 'outline'} className="h-8 rounded-[4px]" onClick={() => setStockMode(v)}>{l}</Button>)}</div>
-          {stockMode === 'existing' && <div className="mt-2"><SearchableSelect placeholder="Select warehouse"
+          {stockMode === 'existing' && <div className="mt-2"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" placeholder="Select warehouse"
             options={(warehouses ?? []).map(w => ({ id: w.id, label: w.name, subLabel: w.type }))}
             value={form.warehouseId} onChange={v => setForm({ ...form, warehouseId: v })} /></div>}
         </div>
@@ -256,7 +249,6 @@ function RolesMatrix() {
           ? <Check className="mx-auto h-4 w-4 text-emerald-600" /> : <Minus className="mx-auto h-4 w-4 text-muted-foreground" />}</td>)}
       </tr>)}
     </tbody></table>
-    <p className="px-3 py-2 text-xs text-muted-foreground">Owner/Admin always have full access. Cashier discount needs manager approval.</p>
   </div>
 }
 function terminalStatus(t: any, sessions: any[]) {
@@ -328,10 +320,11 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
               <div className="text-base font-extrabold leading-tight">{v}</div>
               <div className="text-[11px] font-semibold text-muted-foreground">{k}</div></div>)}
         </div>
-        <div className="mt-2.5 text-[12.5px] leading-relaxed text-muted-foreground">
-          Phone: <b className="text-foreground">{s.phone ?? '—'}</b><br />
-          Hours: <b className="text-foreground">{s.hours ?? '—'}</b><br />
-          Open sessions: <b className="text-foreground">{s.posSessions.length}</b>
+        <div className="mt-2.5 rounded-[4px] border bg-background px-2.5 py-1">
+          {[['Phone', s.phone ?? '—'], ['Hours', s.hours ?? '—'], ['Open sessions', s.posSessions.length]].map(([k, v]: any) =>
+            <div key={k} className="flex items-baseline justify-between gap-3 border-b py-1.5 text-[12.5px] last:border-0">
+              <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
+              <span className="min-w-0 break-words text-right font-bold">{v}</span></div>)}
         </div>
         {!!s.posTerminals.some((t: any) => t.offlineQueueCount > 0) &&
           <div className="mt-3 rounded-[4px] bg-amber-500/15 px-[11px] py-[9px] text-[12.5px]">
@@ -360,7 +353,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
             <ProductSkuCombobox selected={xferProduct} onSelect={setXferProduct} warehouseId={s.id} label="Product" placeholder="Search product / SKU…" />
             <div className="flex flex-wrap items-end gap-2">
               <div className="min-w-52 flex-1"><Label>To showroom / warehouse</Label>
-                <SearchableSelect placeholder="Select destination"
+                <SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" placeholder="Select destination"
                   options={(warehouses ?? []).filter((w: any) => w.id !== s.id).map((w: any) => ({ id: w.id, label: w.name, subLabel: w.type }))}
                   value={xferTo} onChange={setXferTo} /></div>
               <div className="w-24"><Label>Qty</Label>
@@ -380,7 +373,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
           {!s.posStaff.length && <p className="text-sm text-muted-foreground">No staff assigned yet.</p>}
           {secT('Assign staff')}
           <div className="flex flex-wrap items-end gap-2">
-            <div className="min-w-56 flex-1"><Label>Staff</Label><SearchableSelect placeholder="Select staff"
+            <div className="min-w-56 flex-1"><Label>Staff</Label><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" placeholder="Select staff"
               options={candidates.map((c: any) => ({ id: c.id, label: `${c.firstName} ${c.lastName}`, subLabel: c.email }))}
               value={staffId} onChange={setStaffId} /></div>
             {(Object.keys(POS_ROLE_LABELS) as PosRole[]).map(r =>
@@ -422,16 +415,15 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
               <div key={k}><Label>{label}</Label><Input className="h-9 rounded-[4px]" value={term[k] ?? ''} onChange={e => setTerm({ ...term, [k]: e.target.value })} /></div>)}
           </div>
           <Button size="sm" className="h-8 rounded-[4px]" disabled={!term.name} onClick={() => addTerm.mutate()}>Add terminal</Button>
-          <p className="text-xs text-muted-foreground">Any cashier can sit at any counter; sessions track who sold. Online status comes from the POS app heartbeat — never guessed.</p>
         </div>}
         {tab === 'Reports' && <div className="space-y-3">
           <div className="flex flex-wrap items-end gap-2">
             <div><Label>From</Label><Input type="date" className="h-9 w-40 rounded-[4px]" value={from} onChange={e => setFrom(e.target.value)} /></div>
             <div><Label>To</Label><Input type="date" className="h-9 w-40 rounded-[4px]" value={to} onChange={e => setTo(e.target.value)} /></div>
-            <div className="min-w-48"><Label>Staff</Label><SearchableSelect placeholder="All staff"
+            <div className="min-w-48"><Label>Staff</Label><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" placeholder="All staff"
               options={[{ id: '', label: 'All staff' }, ...candidates.map((c: any) => ({ id: c.id, label: `${c.firstName} ${c.lastName}`, subLabel: c.email }))]}
               value={repStaff} onChange={setRepStaff} /></div>
-            <div className="min-w-40"><Label>Payment</Label><SearchableSelect placeholder="All payments"
+            <div className="min-w-40"><Label>Payment</Label><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" placeholder="All payments"
               options={['', 'cash', 'bkash', 'nagad', 'rocket', 'card', 'bank'].map(v => ({ id: v, label: v || 'All payments' }))}
               value={repPay} onChange={setRepPay} /></div>
             <Button size="sm" variant="outline" className="h-9 rounded-[4px]" disabled={!report?.rows.length} onClick={exportCsv}>

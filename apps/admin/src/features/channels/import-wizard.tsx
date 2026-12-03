@@ -383,21 +383,21 @@ export function ChannelStoreImport() {
           </ol>
 
           {store && !isWoo && (
-            <Card>
+            <Card className="rounded-[4px] shadow-none">
               <CardContent className="space-y-2 p-6 text-sm">
                 <p className="font-medium">Product import is available for WooCommerce stores in v1.</p>
                 <p className="text-muted-foreground">
                   {store.name} is a {store.kind} store. Shopify and Custom imports are planned for a later release.
                 </p>
                 <Link to="/op/channels/stores/$id" params={{ id: storeId }}>
-                  <Button size="sm" variant="outline">Back to store</Button>
+                  <Button className="rounded-[4px]" size="sm" variant="outline">Back to store</Button>
                 </Link>
               </CardContent>
             </Card>
           )}
 
           {store && isWoo && !canImport && (
-            <Card>
+            <Card className="rounded-[4px] shadow-none">
               <CardContent className="space-y-2 p-6 text-sm">
                 <p className="font-medium">{importScopeOff || importPushOnly
                   ? 'Product import is off for this store.' : 'This store is not connected.'}</p>
@@ -409,14 +409,14 @@ export function ChannelStoreImport() {
                       : 'Import needs a healthy connection (status CONNECTED). Reconnect the store first — Test Connection lives on the store detail page.'}
                 </p>
                 <Link to="/op/channels/stores/$id" params={{ id: storeId }}>
-                  <Button size="sm" variant="outline">Back to store</Button>
+                  <Button className="rounded-[4px]" size="sm" variant="outline">Back to store</Button>
                 </Link>
               </CardContent>
             </Card>
           )}
 
           {fetching && step === 'review' && (
-            <Card>
+            <Card className="rounded-[4px] shadow-none">
               <CardContent className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
                 <EcoMateLoader size="sm" />
                 Fetching products from {store?.name ?? 'the store'}{store?.domainNormalised ? ` (${store.domainNormalised})` : ''}…
@@ -426,7 +426,7 @@ export function ChannelStoreImport() {
           )}
 
           {isWoo && canImport && catalogQuery.isError && step === 'review' && (
-            <Card>
+            <Card className="rounded-[4px] shadow-none">
               <CardContent className="space-y-3 p-6 text-sm">
                 <p className="font-medium">Could not fetch the catalog from {store?.name ?? 'the store'}.</p>
                 <p className="text-muted-foreground">
@@ -434,9 +434,9 @@ export function ChannelStoreImport() {
                     ?? 'The store did not respond. Check the connection and try again.'}
                 </p>
                 <div className="flex gap-2">
-                  <Button size="sm" onClick={() => void catalogQuery.refetch()}>Retry</Button>
+                  <Button className="rounded-[4px]" size="sm" onClick={() => void catalogQuery.refetch()}>Retry</Button>
                   <Link to="/op/channels/stores/$id" params={{ id: storeId }}>
-                    <Button size="sm" variant="outline">Back to store</Button>
+                    <Button className="rounded-[4px]" size="sm" variant="outline">Back to store</Button>
                   </Link>
                 </div>
               </CardContent>
@@ -444,12 +444,12 @@ export function ChannelStoreImport() {
           )}
 
           {isWoo && canImport && !fetching && !catalogQuery.isError && catalogQuery.data && showEmptyCatalog && step === 'review' && (
-            <Card>
+            <Card className="rounded-[4px] shadow-none">
               <CardContent className="space-y-3 p-6 text-sm">
                 <p className="font-medium">This store has no products yet.</p>
                 <p className="text-muted-foreground">There is nothing to import — the remote catalog is empty.</p>
                 <Link to="/op/channels/stores/$id" params={{ id: storeId }}>
-                  <Button size="sm" variant="outline">Back to store</Button>
+                  <Button className="rounded-[4px]" size="sm" variant="outline">Back to store</Button>
                 </Link>
               </CardContent>
             </Card>
@@ -622,7 +622,7 @@ export function ChannelStoreImport() {
         />
 
         <div className="pt-2">
-          <Button variant="ghost" size="sm" onClick={() => navigate({ to: '/op/channels/stores/$id', params: { id: storeId } })}>
+          <Button className="rounded-[4px]" variant="ghost" size="sm" onClick={() => navigate({ to: '/op/channels/stores/$id', params: { id: storeId } })}>
             Back to store
           </Button>
         </div>
@@ -762,7 +762,7 @@ function ReviewStep(props: ReviewStepProps) {
     {
       id: 'select',
       header: () => (
-        <Checkbox
+        <Checkbox className="rounded-[2px]"
           checked={pageAllSelected ? true : pageSomeSelected ? 'indeterminate' : false}
           onCheckedChange={(v) => togglePageSelection(v === true)}
           aria-label="Select all on this page"
@@ -772,7 +772,7 @@ function ReviewStep(props: ReviewStepProps) {
         const r = row.original
         const disabled = isRowDisabled(r) || r.skipped === true
         return (
-          <Checkbox
+          <Checkbox className="rounded-[2px]"
             checked={decisions.get(r.remoteId)?.selected ?? false}
             disabled={disabled}
             onCheckedChange={(v) => props.setDecision(r.remoteId, { selected: v === true })}
@@ -797,11 +797,11 @@ function ReviewStep(props: ReviewStepProps) {
           <div className="max-w-56">
             <div className="font-medium">{r.name}</div>
             <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-              <Badge variant="secondary">{r.type}</Badge>
+              <Badge className="rounded-[2px]" variant="secondary">{r.type}</Badge>
               <span className="font-mono text-[11px]">#{r.remoteId}</span>
               {r.type === 'variable' && r.variantCount != null && <span>{r.variantCount} variants</span>}
-              {r.isNew && <Badge variant="info">New</Badge>}
-              {r.unsupportedType && <Badge variant="secondary">Not supported</Badge>}
+              {r.isNew && <Badge className="rounded-[2px]" variant="info">New</Badge>}
+              {r.unsupportedType && <Badge className="rounded-[2px]" variant="secondary">Not supported</Badge>}
             </div>
           </div>
         )
@@ -849,7 +849,7 @@ function ReviewStep(props: ReviewStepProps) {
         if (r.manageStock && r.stockQuantity != null) {
           return (
             <div className="text-sm">
-              <Badge variant={r.stockQuantity > 0 ? 'success' : 'secondary'}>
+              <Badge className="rounded-[2px]" variant={r.stockQuantity > 0 ? 'success' : 'secondary'}>
                 {r.stockStatus === 'outofstock' || r.stockQuantity <= 0 ? 'Out of stock' : 'In stock'}
               </Badge>
               <div className="mt-0.5 text-xs text-muted-foreground">{r.stockQuantity} in stock</div>
@@ -857,7 +857,7 @@ function ReviewStep(props: ReviewStepProps) {
           )
         }
         return (
-          <Badge variant={r.stockStatus === 'outofstock' ? 'secondary' : 'success'}>
+          <Badge className="rounded-[2px]" variant={r.stockStatus === 'outofstock' ? 'secondary' : 'success'}>
             {r.stockStatus === 'outofstock' ? 'Out of stock' : r.stockStatus === 'onbackorder' ? 'On backorder' : 'In stock'}
           </Badge>
         )
@@ -878,7 +878,7 @@ function ReviewStep(props: ReviewStepProps) {
       cell: ({ row }) => {
         const s = row.original.status
         return (
-          <Badge variant={s === 'publish' ? 'success' : s === 'draft' ? 'secondary' : 'outline'}>
+          <Badge className="rounded-[2px]" variant={s === 'publish' ? 'success' : s === 'draft' ? 'secondary' : 'outline'}>
             {s === 'publish' ? 'Published' : s === 'draft' ? 'Draft' : s === 'private' ? 'Private' : s}
           </Badge>
         )
@@ -892,7 +892,7 @@ function ReviewStep(props: ReviewStepProps) {
         if (r.alreadyLinked) {
           return (
             <div className="text-xs">
-              <Badge variant="secondary">Already linked</Badge>
+              <Badge className="rounded-[2px]" variant="secondary">Already linked</Badge>
               {r.linkedProductId && (
                 <Link to="/op/products/$id" params={{ id: r.linkedProductId }} className="mt-1 block underline-offset-4 hover:underline">
                   {r.linkedProductName ?? 'View product'}
@@ -904,7 +904,7 @@ function ReviewStep(props: ReviewStepProps) {
         if (r.skipped) {
           return (
             <div className="text-xs">
-              <Badge variant="secondary">Skipped</Badge>
+              <Badge className="rounded-[2px]" variant="secondary">Skipped</Badge>
               {r.skipNote && <div className="mt-1 text-muted-foreground">{r.skipNote}</div>}
               {r.skippedAt && <div className="text-muted-foreground">{new Date(r.skippedAt).toLocaleDateString()}</div>}
             </div>
@@ -913,7 +913,7 @@ function ReviewStep(props: ReviewStepProps) {
         if (r.match) {
           return (
             <div className="text-xs">
-              <Badge variant={r.match.kind === 'SKU' ? 'default' : 'outline'}>
+              <Badge className="rounded-[2px]" variant={r.match.kind === 'SKU' ? 'default' : 'outline'}>
                 {r.match.kind === 'SKU' ? 'SKU match' : 'Possible match'}
               </Badge>
               <Link to="/op/products/$id" params={{ id: r.match.productId }} className="mt-1 block underline-offset-4 hover:underline">
@@ -923,7 +923,7 @@ function ReviewStep(props: ReviewStepProps) {
             </div>
           )
         }
-        return <Badge variant="outline">New</Badge>
+        return <Badge className="rounded-[2px]" variant="outline">New</Badge>
       },
     },
     {
@@ -935,8 +935,8 @@ function ReviewStep(props: ReviewStepProps) {
         if (r.skipped) {
           return (
             <div className="flex flex-col gap-1">
-              <Button size="sm" variant="outline" onClick={() => props.onUnskip(r.remoteId)}>Unskip</Button>
-              <Button size="sm" variant="ghost" onClick={() => props.onOpenLinkPicker(r.remoteId)}>Link</Button>
+              <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => props.onUnskip(r.remoteId)}>Unskip</Button>
+              <Button className="rounded-[4px]" size="sm" variant="ghost" onClick={() => props.onOpenLinkPicker(r.remoteId)}>Link</Button>
             </div>
           )
         }
@@ -966,7 +966,7 @@ function ReviewStep(props: ReviewStepProps) {
 
   return (
     <>
-      <Card>
+      <Card className="rounded-[4px] shadow-none">
         <CardHeader>
           <CardTitle className="text-base">Review &amp; select</CardTitle>
           <CardDescription>
@@ -982,10 +982,10 @@ function ReviewStep(props: ReviewStepProps) {
               placeholder="Search by name or SKU…"
               value={props.search}
               onChange={(e) => props.onSearchChange(e.target.value)}
-              className="h-8 w-52"
+              className="h-8 w-52 rounded-[4px]"
             />
             {categoryOptions.length > 1 && (
-              <SearchableSelect
+              <SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none"
                 options={categoryOptions}
                 value={props.categoryFilter}
                 onChange={props.onCategoryChange}
@@ -993,21 +993,21 @@ function ReviewStep(props: ReviewStepProps) {
                 className="w-48"
               />
             )}
-            <SearchableSelect
+            <SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none"
               options={STATUS_FILTER_OPTIONS}
               value={props.statusFilter}
               onChange={props.onStatusChange}
               placeholder="Status"
               className="w-40"
             />
-            <SearchableSelect
+            <SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none"
               options={STOCK_FILTER_OPTIONS}
               value={props.stockFilter}
               onChange={props.onStockChange}
               placeholder="Stock"
               className="w-40"
             />
-            <SearchableSelect
+            <SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none"
               options={[...MATCH_FILTER_OPTIONS]}
               value={props.matchFilter}
               onChange={(v) => props.onMatchChange(v as ImportMatchFilter)}
@@ -1015,7 +1015,7 @@ function ReviewStep(props: ReviewStepProps) {
               className="w-52"
             />
             {hasActiveFilters && (
-              <Button size="sm" variant="ghost" onClick={resetFilters}>Reset</Button>
+              <Button className="rounded-[4px]" size="sm" variant="ghost" onClick={resetFilters}>Reset</Button>
             )}
           </div>
           <p className="text-xs text-muted-foreground">
@@ -1029,7 +1029,7 @@ function ReviewStep(props: ReviewStepProps) {
                 {matchedOnPage} product{matchedOnPage === 1 ? '' : 's'} on this page already exist{matchedOnPage === 1 ? 's' : ''} in EcoMate (matched by SKU or name).
                 Select them to link instead of creating duplicates.
               </span>
-              <Button size="sm" variant="outline" disabled={props.bulkFetching} onClick={() => props.onBulkSelectAll('matched')}>
+              <Button className="rounded-[4px]" size="sm" variant="outline" disabled={props.bulkFetching} onClick={() => props.onBulkSelectAll('matched')}>
                 Select all matched
               </Button>
             </div>
@@ -1038,12 +1038,12 @@ function ReviewStep(props: ReviewStepProps) {
           {props.matchFilter === 'skipped' && props.skips.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 rounded-[4px] border p-3 text-sm">
               <span>{props.skips.length} skipped product{props.skips.length === 1 ? '' : 's'} for this store.</span>
-              <Button size="sm" variant="outline" onClick={props.onClearSkips}>Clear all skipped</Button>
+              <Button className="rounded-[4px]" size="sm" variant="outline" onClick={props.onClearSkips}>Clear all skipped</Button>
             </div>
           )}
 
           <div className="overflow-x-auto">
-            <Table>
+            <Table className="min-w-[720px]">
               <TableHeader>
                 {table.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -1074,14 +1074,14 @@ function ReviewStep(props: ReviewStepProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <Button size="sm" variant="outline" disabled={props.page <= 1} onClick={() => props.onPageChange(props.page - 1)}>
+            <Button className="rounded-[4px]" size="sm" variant="outline" disabled={props.page <= 1} onClick={() => props.onPageChange(props.page - 1)}>
               Prev
             </Button>
             <span>Page {props.page} of {props.totalPages}{props.isFetching ? ' · refreshing…' : ''}</span>
-            <Button size="sm" variant="outline" disabled={props.page >= props.totalPages} onClick={() => props.onPageChange(props.page + 1)}>
+            <Button className="rounded-[4px]" size="sm" variant="outline" disabled={props.page >= props.totalPages} onClick={() => props.onPageChange(props.page + 1)}>
               Next
             </Button>
-            <SearchableSelect
+            <SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none"
               options={PAGE_SIZE_OPTIONS}
               value={String(props.perPage)}
               onChange={(v) => props.onPerPageChange(Number(v) || 10)}
@@ -1094,7 +1094,7 @@ function ReviewStep(props: ReviewStepProps) {
             <p className="text-sm text-muted-foreground" aria-live="polite">
               {props.summary.selected} selected · {props.summary.willCreate} will be created · {props.summary.willLink} will be linked · {props.summary.willSkip} skipped
             </p>
-            <Button onClick={props.onNext} disabled={props.summary.selected === 0}>
+            <Button className="rounded-[4px]" onClick={props.onNext} disabled={props.summary.selected === 0}>
               Review import →
             </Button>
           </div>
@@ -1106,17 +1106,17 @@ function ReviewStep(props: ReviewStepProps) {
           <span className="inline-flex items-center rounded-full border border-primary/20 bg-primary/15 px-2.5 py-0.5 text-xs font-bold whitespace-nowrap text-primary">
             {props.summary.selected} selected
           </span>
-          <Button size="sm" variant="outline" disabled={props.bulkFetching} onClick={() => props.onBulkSelectAll('unmatched')}>
+          <Button className="rounded-[4px]" size="sm" variant="outline" disabled={props.bulkFetching} onClick={() => props.onBulkSelectAll('unmatched')}>
             {props.bulkFetching && <EcoMateLoader size="sm" className="mr-1" />}
             Select all unmatched
           </Button>
-          <Button size="sm" variant="outline" disabled={props.bulkFetching} onClick={() => props.onBulkSelectAll('matched')}>
+          <Button className="rounded-[4px]" size="sm" variant="outline" disabled={props.bulkFetching} onClick={() => props.onBulkSelectAll('matched')}>
             Select all matched
           </Button>
-          <Button size="sm" variant="outline" onClick={clearSelection}>Clear selection</Button>
-          <Button size="sm" variant="outline" onClick={markSelectedSkipped}>Mark selected as skipped</Button>
+          <Button className="rounded-[4px]" size="sm" variant="outline" onClick={clearSelection}>Clear selection</Button>
+          <Button className="rounded-[4px]" size="sm" variant="outline" onClick={markSelectedSkipped}>Mark selected as skipped</Button>
           <Select value={bulkDecision} onValueChange={(v) => { setBulkDecision(v); applyBulkDecision(v as 'create' | 'link' | 'skip') }}>
-            <SelectTrigger className="h-8 w-48" aria-label="Set decision for selected">
+            <SelectTrigger className="h-8 w-48 rounded-[4px]" aria-label="Set decision for selected">
               <SelectValue placeholder="Set decision for selected" />
             </SelectTrigger>
             <SelectContent>
@@ -1164,7 +1164,7 @@ function DecisionSelect({
         } else if (v === 'link-pick') onOpenLinkPicker()
       }}
     >
-      <SelectTrigger className="h-8 w-52" aria-label={`Decision for ${row.name}`}>
+      <SelectTrigger className="h-8 w-52 rounded-[4px]" aria-label={`Decision for ${row.name}`}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -1268,7 +1268,7 @@ function PreviewStep(props: PreviewStepProps) {
 
   return (
     <div className="space-y-4">
-      <Card>
+      <Card className="rounded-[4px] shadow-none">
         <CardHeader>
           <CardTitle className="text-base">Preview — what will happen</CardTitle>
           <CardDescription>
@@ -1281,7 +1281,7 @@ function PreviewStep(props: PreviewStepProps) {
         <CardContent className="space-y-4">
           <div className="grid grid-cols-2 gap-2 text-center md:grid-cols-4">
             {counts.map(([label, n]) => (
-              <Card key={label}>
+              <Card className="rounded-[4px] shadow-none" key={label}>
                 <CardContent className="pt-3">
                   <div className="text-xl font-semibold">{n}</div>
                   <div className="text-xs text-muted-foreground">{label}</div>
@@ -1295,7 +1295,7 @@ function PreviewStep(props: PreviewStepProps) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm font-medium">Problems ({props.failingProblems.length}) — these rows will fail per-item unless fixed</p>
                 {props.failingProblems.some((p) => p.switchableToLink) && (
-                  <Button size="sm" variant="outline" onClick={switchAllToLink}>
+                  <Button className="rounded-[4px]" size="sm" variant="outline" onClick={switchAllToLink}>
                     Switch all switchable to Link
                   </Button>
                 )}
@@ -1304,7 +1304,7 @@ function PreviewStep(props: PreviewStepProps) {
                 <div key={p.remoteId} className="flex flex-wrap items-center justify-between gap-2 border-b py-1 text-sm last:border-0">
                   <span>{p.message}</span>
                   {p.switchableToLink && (
-                    <Button size="sm" variant="ghost" onClick={() => switchOneToLink(p.remoteId)}>Switch to Link</Button>
+                    <Button className="rounded-[4px]" size="sm" variant="ghost" onClick={() => switchOneToLink(p.remoteId)}>Switch to Link</Button>
                   )}
                   {!p.switchableToLink && (
                     <span className="text-xs text-muted-foreground">Rename the variant SKU in WooCommerce and retry.</span>
@@ -1320,7 +1320,7 @@ function PreviewStep(props: PreviewStepProps) {
               {props.flaggedChoices.map((p) => (
                 <div key={p.remoteId} className="flex flex-wrap items-center justify-between gap-2 border-b py-1 text-sm last:border-0">
                   <span>{p.message}</span>
-                  <Button size="sm" variant="ghost" onClick={() => switchOneToLink(p.remoteId)}>Switch to Link</Button>
+                  <Button className="rounded-[4px]" size="sm" variant="ghost" onClick={() => switchOneToLink(p.remoteId)}>Switch to Link</Button>
                 </div>
               ))}
             </div>
@@ -1333,7 +1333,7 @@ function PreviewStep(props: PreviewStepProps) {
               return (
                 <details key={row.remoteId} className="border-b py-1 text-sm last:border-0">
                   <summary className="cursor-pointer">
-                    <Badge variant="outline" className="mr-2">
+                    <Badge variant="outline" className="mr-2 rounded-[2px]">
                       {d.action === 'create' ? 'Create' : d.action === 'link' ? 'Link' : 'Skip'}
                     </Badge>
                     {row.name}
@@ -1378,7 +1378,7 @@ function PreviewStep(props: PreviewStepProps) {
                         <Input
                           placeholder="Skip note (optional)…"
                           defaultValue={d.note ?? ''}
-                          className="h-8 w-64"
+                          className="h-8 w-64 rounded-[4px]"
                           onBlur={(e) => props.setDecision(row.remoteId, { note: e.target.value || undefined })}
                         />
                       </div>
@@ -1394,13 +1394,13 @@ function PreviewStep(props: PreviewStepProps) {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="rounded-[4px] shadow-none">
         <CardHeader>
           <CardTitle className="text-base">What travels from WooCommerce</CardTitle>
           <CardDescription>The fixed field mapping — shown once so there are no surprises.</CardDescription>
         </CardHeader>
         <CardContent>
-          <Table>
+          <Table className="min-w-[720px]">
             <TableHeader>
               <TableRow>
                 <TableHead>WooCommerce field</TableHead>
@@ -1416,7 +1416,7 @@ function PreviewStep(props: PreviewStepProps) {
                   <TableCell className="text-sm">{r.ecomate}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">{r.rule}</TableCell>
                   <TableCell>
-                    {r.imported ? <Badge variant="success">Yes</Badge> : <Badge variant="secondary">Not imported</Badge>}
+                    {r.imported ? <Badge className="rounded-[2px]" variant="success">Yes</Badge> : <Badge className="rounded-[2px]" variant="secondary">Not imported</Badge>}
                   </TableCell>
                 </TableRow>
               ))}
@@ -1426,8 +1426,8 @@ function PreviewStep(props: PreviewStepProps) {
       </Card>
 
       <div className="flex justify-between">
-        <Button variant="outline" onClick={props.onBack}>Back</Button>
-        <Button onClick={props.onNext} disabled={selectedRows.length === 0}>Continue →</Button>
+        <Button className="rounded-[4px]" variant="outline" onClick={props.onBack}>Back</Button>
+        <Button className="rounded-[4px]" onClick={props.onNext} disabled={selectedRows.length === 0}>Continue →</Button>
       </div>
     </div>
   )
@@ -1466,7 +1466,7 @@ function ConfirmStep(props: ConfirmStepProps) {
     || (props.categoryMode === 'assign_one' && !props.categoryId)
 
   return (
-    <Card>
+    <Card className="rounded-[4px] shadow-none">
       <CardHeader>
         <CardTitle className="text-base">Confirm import</CardTitle>
         <CardDescription>
@@ -1482,7 +1482,7 @@ function ConfirmStep(props: ConfirmStepProps) {
             <Button
               variant={props.publishMode === 'draft' ? 'default' : 'ghost'}
               size="sm"
-              className="h-7 text-xs"
+              className="h-7 text-xs rounded-[4px]"
               onClick={() => props.onPublishModeChange('draft')}
             >
               Import as Drafts (recommended)
@@ -1490,7 +1490,7 @@ function ConfirmStep(props: ConfirmStepProps) {
             <Button
               variant={props.publishMode === 'active' ? 'default' : 'ghost'}
               size="sm"
-              className="h-7 text-xs"
+              className="h-7 text-xs rounded-[4px]"
               onClick={() => props.onPublishModeChange('active')}
             >
               Publish immediately
@@ -1530,7 +1530,7 @@ function ConfirmStep(props: ConfirmStepProps) {
             </label>
             {props.categoryMode === 'assign_one' && (
               <div className="pl-6">
-                <SearchableSelect
+                <SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none"
                   options={categoryOptions}
                   value={props.categoryId}
                   onChange={(v) => props.onCategoryIdChange(v || undefined)}
@@ -1552,7 +1552,7 @@ function ConfirmStep(props: ConfirmStepProps) {
         </div>
 
         <label className="flex cursor-pointer items-start gap-2 text-sm">
-          <Checkbox checked={props.stockTick} onCheckedChange={(v) => props.onStockTickChange(v === true)} className="mt-0.5" />
+          <Checkbox checked={props.stockTick} onCheckedChange={(v) => props.onStockTickChange(v === true)} className="mt-0.5 rounded-[2px]" />
           <span>
             <span className="font-medium">Bring stock levels</span>
             <span className="block text-xs text-muted-foreground">
@@ -1562,7 +1562,7 @@ function ConfirmStep(props: ConfirmStepProps) {
         </label>
 
         <label className="flex cursor-pointer items-start gap-2 text-sm">
-          <Checkbox checked={props.skipImages} onCheckedChange={(v) => props.onSkipImagesChange(v === true)} className="mt-0.5" />
+          <Checkbox checked={props.skipImages} onCheckedChange={(v) => props.onSkipImagesChange(v === true)} className="mt-0.5 rounded-[2px]" />
           <span>
             <span className="font-medium">Skip images</span>
             <span className="block text-xs text-muted-foreground">
@@ -1583,8 +1583,8 @@ function ConfirmStep(props: ConfirmStepProps) {
         </div>
 
         <div className="flex justify-between">
-          <Button variant="outline" onClick={props.onBack} disabled={props.submitting}>Back</Button>
-          <Button onClick={props.onConfirm} disabled={confirmDisabled}>
+          <Button className="rounded-[4px]" variant="outline" onClick={props.onBack} disabled={props.submitting}>Back</Button>
+          <Button className="rounded-[4px]" onClick={props.onConfirm} disabled={confirmDisabled}>
             {props.submitting && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
             {n > 0
               ? `Import ${n} product${n === 1 ? '' : 's'}`
@@ -1615,7 +1615,7 @@ function ImportingStep({
 }) {
   const progress = importRunProgress(run)
   return (
-    <Card>
+    <Card className="rounded-[4px] shadow-none">
       <CardContent className="flex flex-col items-center gap-4 p-8">
         <EcoMateLoader size="lg" />
         <div className="w-full max-w-md text-center">
@@ -1642,11 +1642,11 @@ function ImportingStep({
             or on the store&apos;s Synchronization tab.
           </p>
           <div className="mt-4 flex justify-center gap-2">
-            <Button size="sm" variant="outline" disabled={cancelling} onClick={onCancel}>
+            <Button className="rounded-[4px]" size="sm" variant="outline" disabled={cancelling} onClick={onCancel}>
               {cancelling ? 'Cancelling…' : 'Cancel import'}
             </Button>
             <Link to="/op/channels/stores/$id" params={{ id: storeId }}>
-              <Button size="sm" variant="ghost">Back to store</Button>
+              <Button className="rounded-[4px]" size="sm" variant="ghost">Back to store</Button>
             </Link>
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
@@ -1705,7 +1705,7 @@ function ResultStep(props: ResultStepProps) {
   return (
     <div className="space-y-4">
       {done === 0 && (
-        <Card>
+        <Card className="rounded-[4px] shadow-none">
           <CardContent className="p-6 text-sm">
             <p className="font-medium">Nothing to import.</p>
             <p className="text-muted-foreground">
@@ -1718,20 +1718,20 @@ function ResultStep(props: ResultStepProps) {
         </Card>
       )}
 
-      <Card>
+      <Card className="rounded-[4px] shadow-none">
         <CardHeader>
           <CardTitle className="text-base">
             Import {run.status === 'SUCCESS' ? 'complete' : run.status === 'PARTIAL' ? 'complete with failures' : run.status === 'CANCELLED' ? 'cancelled' : 'failed'}
           </CardTitle>
           <CardDescription>
             {props.store?.name ?? 'Store'} · run {run.id} ·{' '}
-            <Badge variant={runStatusTone(run.status) as never}>{run.status}</Badge>
+            <Badge className="rounded-[2px]" variant={runStatusTone(run.status) as never}>{run.status}</Badge>
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {([['Created', run.createdCount], ['Linked', run.updatedCount], ['Skipped', run.skippedCount], ['Failed', run.failedCount]] as const).map(([label, n]) => (
-              <Card key={label}>
+              <Card className="rounded-[4px] shadow-none" key={label}>
                 <CardContent className="p-4">
                   <p className="text-2xl font-bold">{n}</p>
                   <p className="text-xs text-muted-foreground">{label}</p>
@@ -1743,22 +1743,22 @@ function ResultStep(props: ResultStepProps) {
           {summary && (
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               {summary.categoriesCreated != null && (
-                <Card><CardContent className="p-4"><p className="text-2xl font-bold">{summary.categoriesCreated}</p><p className="text-xs text-muted-foreground">Categories created</p></CardContent></Card>
+                <Card className="rounded-[4px] shadow-none"><CardContent className="p-4"><p className="text-2xl font-bold">{summary.categoriesCreated}</p><p className="text-xs text-muted-foreground">Categories created</p></CardContent></Card>
               )}
               {summary.categoriesReused != null && (
-                <Card><CardContent className="p-4"><p className="text-2xl font-bold">{summary.categoriesReused}</p><p className="text-xs text-muted-foreground">Categories reused</p></CardContent></Card>
+                <Card className="rounded-[4px] shadow-none"><CardContent className="p-4"><p className="text-2xl font-bold">{summary.categoriesReused}</p><p className="text-xs text-muted-foreground">Categories reused</p></CardContent></Card>
               )}
               {summary.variantsImported != null && (
-                <Card><CardContent className="p-4"><p className="text-2xl font-bold">{summary.variantsImported}</p><p className="text-xs text-muted-foreground">Variants imported</p></CardContent></Card>
+                <Card className="rounded-[4px] shadow-none"><CardContent className="p-4"><p className="text-2xl font-bold">{summary.variantsImported}</p><p className="text-xs text-muted-foreground">Variants imported</p></CardContent></Card>
               )}
               {summary.imagesDownloaded != null && (
-                <Card><CardContent className="p-4"><p className="text-2xl font-bold">{summary.imagesDownloaded}</p><p className="text-xs text-muted-foreground">Images downloaded</p></CardContent></Card>
+                <Card className="rounded-[4px] shadow-none"><CardContent className="p-4"><p className="text-2xl font-bold">{summary.imagesDownloaded}</p><p className="text-xs text-muted-foreground">Images downloaded</p></CardContent></Card>
               )}
               {summary.imagesPending != null && summary.imagesPending > 0 && (
-                <Card><CardContent className="p-4"><p className="text-2xl font-bold">{summary.imagesPending}</p><p className="text-xs text-muted-foreground">Images still downloading</p></CardContent></Card>
+                <Card className="rounded-[4px] shadow-none"><CardContent className="p-4"><p className="text-2xl font-bold">{summary.imagesPending}</p><p className="text-xs text-muted-foreground">Images still downloading</p></CardContent></Card>
               )}
               {summary.imagesFailed != null && summary.imagesFailed > 0 && (
-                <Card><CardContent className="p-4"><p className="text-2xl font-bold">{summary.imagesFailed}</p><p className="text-xs text-muted-foreground">Images failed</p></CardContent></Card>
+                <Card className="rounded-[4px] shadow-none"><CardContent className="p-4"><p className="text-2xl font-bold">{summary.imagesFailed}</p><p className="text-xs text-muted-foreground">Images failed</p></CardContent></Card>
               )}
             </div>
           )}
@@ -1785,7 +1785,7 @@ function ResultStep(props: ResultStepProps) {
       </Card>
 
       {failedItems.length > 0 && (
-        <Card>
+        <Card className="rounded-[4px] shadow-none">
           <CardHeader className="cursor-pointer" onClick={() => setShowErrors(!showErrors)}>
             <CardTitle className="flex items-center gap-2 text-base">
               Error log ({failedItems.length})
@@ -1815,17 +1815,17 @@ function ResultStep(props: ResultStepProps) {
                         <tr key={item.id} className="border-b last:border-0">
                           <td className="p-3">{row?.name ?? item.externalObjectId ?? item.objectType}</td>
                           <td className="p-3 font-mono text-xs">{row?.sku ?? '—'}</td>
-                          <td className="p-3"><Badge variant="outline" className="text-xs">{parsed.code ?? 'FAILED'}</Badge></td>
+                          <td className="p-3"><Badge variant="outline" className="text-xs rounded-[2px]">{parsed.code ?? 'FAILED'}</Badge></td>
                           <td className="max-w-xs p-3 text-xs text-muted-foreground" title={fix}>{message}</td>
                           <td className="p-3">
                             <div className="flex flex-col gap-1">
                               {canSwitchToLink && item.externalObjectId && (
-                                <Button size="sm" variant="outline" onClick={() => props.onFixAsLink(item.externalObjectId!)}>
+                                <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => props.onFixAsLink(item.externalObjectId!)}>
                                   Switch to Link and retry
                                 </Button>
                               )}
                               {item.externalObjectId && (
-                                <Button size="sm" variant="ghost" disabled={createSkipMut.isPending} onClick={() => handleSkipRow(item)}>
+                                <Button className="rounded-[4px]" size="sm" variant="ghost" disabled={createSkipMut.isPending} onClick={() => handleSkipRow(item)}>
                                   Skip this product
                                 </Button>
                               )}
@@ -1843,7 +1843,7 @@ function ResultStep(props: ResultStepProps) {
       )}
 
       {skippedItems.length > 0 && (
-        <Card>
+        <Card className="rounded-[4px] shadow-none">
           <CardHeader>
             <CardTitle className="text-base">Skipped ({skippedItems.length})</CardTitle>
             <CardDescription>Why each product was skipped — skipped is never a mystery number.</CardDescription>
@@ -1854,7 +1854,7 @@ function ResultStep(props: ResultStepProps) {
               const row = rowFor(item)
               return (
                 <div key={item.id} className="flex flex-wrap items-center gap-2 border-b py-1 text-sm last:border-0">
-                  <Badge variant="outline">{parsed.code ?? 'SKIPPED'}</Badge>
+                  <Badge className="rounded-[2px]" variant="outline">{parsed.code ?? 'SKIPPED'}</Badge>
                   <span>{row?.name ?? item.externalObjectId ?? item.objectType}</span>
                   <span className="text-xs text-muted-foreground">
                     {parsed.kind === 'SKIPPED_DECISION' && 'Skipped by your decision — remembered for this store.'}
@@ -1873,25 +1873,25 @@ function ResultStep(props: ResultStepProps) {
       <div className="flex flex-wrap gap-2">
         {target.kind === 'product' && (
           <Link to="/op/products/$id" params={{ id: target.productId }}>
-            <Button>View imported product</Button>
+            <Button className="rounded-[4px]">View imported product</Button>
           </Link>
         )}
         {target.kind === 'drafts' && (
           <Link to="/op/products" search={{ status: 'draft' }}>
-            <Button>View imported products</Button>
+            <Button className="rounded-[4px]">View imported products</Button>
           </Link>
         )}
         {target.kind === 'products' && (
           <Link to="/op/products">
-            <Button>View imported products</Button>
+            <Button className="rounded-[4px]">View imported products</Button>
           </Link>
         )}
         <Link to="/op/channels/sync-center">
-          <Button variant="outline">View in Sync Center</Button>
+          <Button className="rounded-[4px]" variant="outline">View in Sync Center</Button>
         </Link>
-        <Button variant="outline" onClick={props.onImportMore}>Import more</Button>
+        <Button className="rounded-[4px]" variant="outline" onClick={props.onImportMore}>Import more</Button>
         <Link to="/op/channels/stores/$id" params={{ id: props.storeId }}>
-          <Button variant="ghost">Back to store</Button>
+          <Button className="rounded-[4px]" variant="ghost">Back to store</Button>
         </Link>
       </div>
     </div>
@@ -1933,7 +1933,7 @@ function LinkPickerSheet({
 
   return (
     <Sheet open={remoteId !== null} onOpenChange={(v) => { if (!v) onClose() }}>
-      <SheetContent className="w-full sm:max-w-xl">
+      <SheetContent className="w-full sm:max-w-xl rounded-none">
         <SheetHeader>
           <SheetTitle>Link to an EcoMate product</SheetTitle>
           <SheetDescription>
@@ -1946,7 +1946,7 @@ function LinkPickerSheet({
             placeholder="Search EcoMate products by name or SKU…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="h-8"
+            className="h-8 rounded-[4px]"
           />
           {candidates.length > 0 && (
             <div className="space-y-1">

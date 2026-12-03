@@ -157,14 +157,14 @@ function AutoConfiguredCard({ store }: { store: StoreResponse }) {
       <CardContent className="space-y-2 text-sm">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-muted-foreground">API access</span>
-          <Badge variant={store.status === 'CONNECTED' ? 'default' : 'secondary'}>{store.status}</Badge>
-          <Badge variant={healthTone(store.healthState) as never}>{store.healthState}</Badge>
+          <Badge className="rounded-[2px]" variant={store.status === 'CONNECTED' ? 'default' : 'secondary'}>{store.status}</Badge>
+          <Badge className="rounded-[2px]" variant={healthTone(store.healthState) as never}>{store.healthState}</Badge>
         </div>
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-muted-foreground">Webhooks</span>
             {hooks ? (
-              <Badge variant={hooks.status === 'ok' ? 'default' : 'destructive'}>
+              <Badge className="rounded-[2px]" variant={hooks.status === 'ok' ? 'default' : 'destructive'}>
                 {hooks.status === 'ok' ? `${hooks.topics.length} active` : 'failed'}
               </Badge>
             ) : (
@@ -174,7 +174,7 @@ function AutoConfiguredCard({ store }: { store: StoreResponse }) {
           {hooks && hooks.topics.length > 0 && (
             <div className="flex flex-wrap gap-1">
               {hooks.topics.map((t) => (
-                <Badge key={t} variant="outline" className="font-normal">{t}</Badge>
+                <Badge key={t} variant="outline" className="font-normal rounded-[2px]">{t}</Badge>
               ))}
             </div>
           )}
@@ -253,18 +253,17 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                   className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:text-primary">
                   <ExternalLink className="h-3.5 w-3.5" /></a>}
               </div>
-              <div className="mt-2.5">
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
                 <Pill tone={store.status === 'CONNECTED' && store.autoSyncEnabled && store.healthState === 'HEALTHY' ? 'g'
                   : store.status === 'CONNECTED' && !store.autoSyncEnabled ? 'a' : 'r'}>
                   {store.status === 'CONNECTED' && !store.autoSyncEnabled ? 'Sync off'
                     : store.status === 'CONNECTED' ? 'Connected' : String(store.status).split('_').join(' ')}
                 </Pill>
-              </div>
-              <div className="flex gap-3">
-                <button className="py-1 text-xs font-semibold text-primary hover:underline" onClick={() => setLogoPicker(true)}>
+                <span className="flex-1" />
+                <button className="h-8 rounded-[4px] border bg-background px-2.5 text-xs font-bold hover:border-primary hover:text-primary" onClick={() => setLogoPicker(true)}>
                   {store.logoUrl ? 'Change logo' : 'Add logo'}</button>
-                {!!store.logoUrl && <button className="py-1 text-xs font-semibold text-destructive hover:underline"
-                  onClick={() => storesApi.update(id, { logoUrl: '' }).then(() => queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }))}>Remove logo</button>}
+                {!!store.logoUrl && <button className="h-8 rounded-[4px] border bg-background px-2.5 text-xs font-bold text-destructive hover:border-destructive"
+                  onClick={() => storesApi.update(id, { logoUrl: '' }).then(() => queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }))}>Remove</button>}
               </div>
               <MediaPicker open={logoPicker} onOpenChange={setLogoPicker} multiple={false}
                 selected={store.logoUrl ? [store.logoUrl] : []}
@@ -275,20 +274,22 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                 <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="text-base font-extrabold leading-tight">{store.autoSyncEnabled ? 'On' : 'Off'}</div><div className="text-[11px] font-semibold text-muted-foreground">Auto-sync</div></div>
                 <div className="col-span-2 rounded-[4px] border bg-background px-2.5 py-2"><div className="text-sm font-extrabold leading-tight">{store.lastSyncAt ? new Date(store.lastSyncAt).toLocaleString() : '—'}</div><div className="text-[11px] font-semibold text-muted-foreground">Last sync</div></div>
               </div>
-              <div className="mt-2.5 text-[12.5px] leading-relaxed text-muted-foreground">
-                Platform: <b className="text-foreground">{store.kind}</b><br />
-                Provider id: <b className="break-all text-foreground">{store.providerStoreId ?? '—'}</b><br />
-                Plugin: <b className="text-foreground">{store.pluginVersion ?? 'not reported'}</b>
+              <div className="mt-2.5 rounded-[4px] border bg-background px-2.5 py-1">
+                {[['Platform', store.kind], ['Provider id', store.providerStoreId ?? '—'],
+                  ['Plugin', store.pluginVersion ?? 'not reported']].map(([k, v]) =>
+                  <div key={k} className="flex items-baseline justify-between gap-3 border-b py-1.5 text-[12.5px] last:border-0">
+                    <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
+                    <span className="min-w-0 break-all text-right font-bold">{v}</span></div>)}
               </div>
               {!!store.lastError && <div className="mt-3 rounded-[4px] bg-destructive/10 px-[11px] py-[9px] text-[12.5px] leading-relaxed">
                 <b>Last error</b><br />{store.lastError}</div>}
               <div className="mt-3.5 flex flex-col gap-1.5">
                 {store.status === 'DISCONNECTED'
-                  ? <Button size="sm" className="h-[38px] w-full rounded-[4px]" onClick={() => setRotateOpen(true)}>Reconnect</Button>
-                  : <Button size="sm" className="h-[38px] w-full rounded-[4px]" onClick={() => setTab('Sync')}>Sync now</Button>}
-                <Button size="sm" variant="outline" className="h-[38px] w-full rounded-[4px]" onClick={handleProbe}>Test connection</Button>
-                {store.status !== 'DISCONNECTED' && <Button size="sm" variant="outline" className="h-[38px] w-full rounded-[4px]" onClick={() => setRotateOpen(true)}>Reconnect</Button>}
-                <Button size="sm" variant="ghost" className="h-[38px] w-full rounded-[4px]" onClick={() => setMoreOpen(!moreOpen)}>More actions</Button>
+                  ? <Button size="sm" className="h-9 w-full rounded-[4px]" onClick={() => setRotateOpen(true)}>Reconnect</Button>
+                  : <Button size="sm" className="h-9 w-full rounded-[4px]" onClick={() => setTab('Sync')}>Sync now</Button>}
+                <Button size="sm" variant="outline" className="h-9 w-full rounded-[4px]" onClick={handleProbe}>Test connection</Button>
+                {store.status !== 'DISCONNECTED' && <Button size="sm" variant="outline" className="h-9 w-full rounded-[4px]" onClick={() => setRotateOpen(true)}>Reconnect</Button>}
+                <Button size="sm" variant="ghost" className="h-9 w-full rounded-[4px]" onClick={() => setMoreOpen(!moreOpen)}>More actions</Button>
                 {moreOpen && <div className="flex flex-col gap-1 rounded-[4px] border bg-background p-1.5">
                   <ImportProductsButton storeId={id} store={store} />
                   <Button size="sm" variant="ghost" className="h-8 justify-start rounded-[4px]" onClick={() => setRotateOpen(true)}>Rotate credentials</Button>
@@ -364,7 +365,7 @@ function SyncChips({ value, onChange, counts }: { value: string; onChange: (v: s
   return <div className="flex flex-wrap gap-1.5">{[['all','All',total],['synced','Synced',counts.synced],
     ['failed','Failed',counts.failed],['pending','Pending',counts.pending]].map(([id,label,n]) =>
     <Button key={id as string} size="sm" variant={value === id ? 'default' : 'outline'}
-      className="h-[30px] rounded-[4px] px-3" onClick={() => onChange(id as string)}>{label}
+      className="h-9 rounded-[4px] px-3" onClick={() => onChange(id as string)}>{label}
       <span className="ml-1 rounded-full bg-muted px-1.5 text-[11px] font-extrabold text-foreground">{n}</span></Button>)}</div>
 }
 function BulkBar({ count, failed, onPush, onRetry, onClear, busy }: any) {
@@ -494,8 +495,8 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         const cell = cellByProduct.get(row.original.id)
         if (cell?.loading) return <span className="text-xs text-muted-foreground">…</span>
         return cell?.globalActive
-          ? <Badge variant="success" asChild={false}>Active</Badge>
-          : <Badge variant="secondary">Off</Badge>
+          ? <Badge className="rounded-[2px]" variant="success" asChild={false}>Active</Badge>
+          : <Badge className="rounded-[2px]" variant="secondary">Off</Badge>
       },
     },
     {
@@ -507,8 +508,8 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         return (
           <div className="flex flex-col gap-1">
             {cell?.effective
-              ? <Badge variant="success">Available</Badge>
-              : <Badge variant="secondary">Off</Badge>}
+              ? <Badge className="rounded-[2px]" variant="success">Available</Badge>
+              : <Badge className="rounded-[2px]" variant="secondary">Off</Badge>}
             <span className="whitespace-normal text-xs text-muted-foreground">{cell?.source ?? '—'}</span>
           </div>
         )
@@ -582,7 +583,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
             <SyncChips value={chip} onChange={(v) => { setChip(v); setPage(1) }}
               counts={counts} />
             <span className="flex-1" />
-            <div className="w-40"><SearchableSelect value={sort} onChange={(v) => { setSort(v); setPage(1) }} options={[
+            <div className="w-40"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={sort} onChange={(v) => { setSort(v); setPage(1) }} options={[
               { id: 'name', label: 'Name A–Z' }, { id: 'sku', label: 'SKU A–Z' }]} /></div>
           </div>
           <BulkBar count={Object.values(sel).filter(Boolean).length} busy={bulkBusy}
@@ -642,7 +643,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
             <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
               Next
             </Button>
-            <div className="w-32 shrink-0"><SearchableSelect
+            <div className="w-32 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none"
               options={[
                 { id: '10', label: '10 / page' },
                 { id: '25', label: '25 / page' },
@@ -657,7 +658,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       </Card>
 
       <Sheet open={historyProduct !== null} onOpenChange={(v) => { if (!v) setHistoryProduct(null) }}>
-        <SheetContent className="w-full sm:max-w-xl">
+        <SheetContent className="w-full sm:max-w-xl rounded-none">
           <SheetHeader>
             <SheetTitle>Sync history — {historyProduct?.name ?? ''}</SheetTitle>
             <SheetDescription>Store mapping, field ownership and recent sync items (read-only).</SheetDescription>
@@ -733,7 +734,7 @@ function ProductHistoryBody({ storeId, productId }: { storeId: string; productId
         {(payload.states ?? []).length === 0 && <p className="text-muted-foreground">No field states recorded.</p>}
         {(payload.states ?? []).slice(0, 50).map((s, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2 border-b py-1 last:border-0">
-            <Badge variant="outline">{s.ownership}</Badge>
+            <Badge className="rounded-[2px]" variant="outline">{s.ownership}</Badge>
             <span className="font-mono text-xs">{s.field}</span>
             <span className="text-xs text-muted-foreground">
               {s.evidence ?? ''}{s.lastPushedAt ? ` · pushed ${new Date(s.lastPushedAt).toLocaleString()}` : ''}
@@ -747,7 +748,7 @@ function ProductHistoryBody({ storeId, productId }: { storeId: string; productId
         {(payload.items ?? []).slice(0, 50).map((item) => (
           <details key={item.id} className="border-b py-1 text-sm last:border-0">
             <summary className="cursor-pointer">
-              <Badge variant="outline" className="mr-2">{item.status}</Badge>
+              <Badge variant="outline" className="mr-2 rounded-[2px]">{item.status}</Badge>
               {item.objectType}{item.field ? ` · ${item.field}` : ''}
             </summary>
             <p className="mt-1 text-muted-foreground">{item.reason ?? '—'}</p>
@@ -897,7 +898,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
       id: 'status',
       header: 'Status',
       cell: ({ row }) => (
-        <Badge style={{ backgroundColor: row.original.status?.color || '#6B7280', color: '#fff' }}>
+        <Badge className="rounded-[2px]" style={{ backgroundColor: row.original.status?.color || '#6B7280', color: '#fff' }}>
           {row.original.status?.name ?? '—'}
         </Badge>
       ),
@@ -953,10 +954,10 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             onChange={(e) => setSearch(e.target.value)} className="h-8 w-44 min-w-0 rounded-[4px]" />
           <SyncChips value={chip} onChange={(v) => { setChip(v); setPage(1); setSel({}) }}
             counts={syncStates?.orderCounts ?? { synced: 0, failed: 0, pending: 0 }} />
-          <div className="w-40"><SearchableSelect value={sort} onChange={setSort} options={[
+          <div className="w-40"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={sort} onChange={setSort} options={[
             { id: 'newest', label: 'Newest first' }, { id: 'oldest', label: 'Oldest first' },
             { id: 'total', label: 'Highest total' }]} /></div>
-          <div className="w-44 shrink-0"><SearchableSelect
+          <div className="w-44 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none"
             options={statusOptions}
             value={statusFilter}
             onChange={(v) => { setStatusFilter(v || 'all'); setPage(1) }}
@@ -1054,7 +1055,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
           <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
             Next
           </Button>
-          <div className="w-32 shrink-0"><SearchableSelect options={[{ id: '10', label: '10 / page' }, { id: '25', label: '25 / page' },
+          <div className="w-32 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" options={[{ id: '10', label: '10 / page' }, { id: '25', label: '25 / page' },
             { id: '50', label: '50 / page' }]} value={String(perPage)}
             onChange={(v) => { setPerPage(Number(v) || 10); setPage(1) }} /></div>
         </div>
@@ -1179,7 +1180,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
     {
       accessorKey: 'status',
       header: 'Status',
-      cell: ({ row }) => <Badge variant={runStatusTone(row.original.status) as never}>{row.original.status}</Badge>,
+      cell: ({ row }) => <Badge className="rounded-[2px]" variant={runStatusTone(row.original.status) as never}>{row.original.status}</Badge>,
     },
     {
       accessorKey: 'scope',
@@ -1311,17 +1312,23 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
               </TableBody>
             </Table>
           )}
-          {list.filter((r) => r.status === 'FAILED' || r.status === 'PARTIAL').map((run) => (
-            <p key={run.id} className="break-words text-sm text-muted-foreground">
-              <Badge variant={runStatusTone(run.status) as never} className="mr-2">{run.status}</Badge>
-              {failureSummary(run).sentence}
-            </p>
-          ))}
+          {list.filter((r) => r.status === 'FAILED' || r.status === 'PARTIAL').length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-extrabold uppercase tracking-[0.06em] text-muted-foreground">Needs attention</div>
+              {list.filter((r) => r.status === 'FAILED' || r.status === 'PARTIAL').map((run) => (
+                <div key={run.id} className="flex flex-wrap items-center gap-2 rounded-[4px] border border-destructive/40 bg-destructive/5 px-2.5 py-2">
+                  <Badge variant={runStatusTone(run.status) as never} className="rounded-[2px] shrink-0">{run.status}</Badge>
+                  <span className="min-w-0 flex-1 break-words text-[13px] font-medium">{failureSummary(run).sentence}</span>
+                  <Button size="sm" variant="outline" className="h-8 shrink-0 rounded-[4px]" onClick={() => setDetailId(run.id)}>Detail</Button>
+                </div>
+              ))}
+            </div>
+          )}
         </CardContent>
       </Card>
 
       <Sheet open={!!detailId} onOpenChange={(open) => { if (!open) setDetailId(null) }}>
-        <SheetContent className="w-full sm:max-w-xl">
+        <SheetContent className="w-full sm:max-w-xl rounded-none">
           <SheetHeader><SheetTitle>Sync run detail</SheetTitle></SheetHeader>
           {detailId && <SyncRunDetail runId={detailId} />}
         </SheetContent>
@@ -1348,7 +1355,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
     {
       accessorKey: 'code',
       header: 'Code',
-      cell: ({ row }) => <Badge variant="outline" className="whitespace-normal break-all text-left">{row.original.code}</Badge>,
+      cell: ({ row }) => <Badge variant="outline" className="whitespace-normal break-all text-left rounded-[2px]">{row.original.code}</Badge>,
     },
     {
       accessorKey: 'message',
@@ -1356,7 +1363,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       cell: ({ row }) => (
         <div className="min-w-0 whitespace-normal text-sm">
           <div className="break-words leading-snug">{row.original.message}</div>
-          {row.original.field && <Badge variant="secondary" className="mt-1 whitespace-normal break-all text-left">{row.original.field}</Badge>}
+          {row.original.field && <Badge variant="secondary" className="mt-1 whitespace-normal break-all text-left rounded-[2px]">{row.original.field}</Badge>}
         </div>
       ),
     },
@@ -1368,7 +1375,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
     {
       accessorKey: 'status',
       header: 'Status',
-      cell: ({ row }) => <Badge variant="outline">{row.original.status}</Badge>,
+      cell: ({ row }) => <Badge className="rounded-[2px]" variant="outline">{row.original.status}</Badge>,
     },
     {
       accessorKey: 'lastSeenAt',
@@ -1383,7 +1390,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
     {
       accessorKey: 'status',
       header: 'Status',
-      cell: ({ row }) => <Badge variant="outline">{row.original.status}</Badge>,
+      cell: ({ row }) => <Badge className="rounded-[2px]" variant="outline">{row.original.status}</Badge>,
     },
     {
       id: 'what',
@@ -1416,7 +1423,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         accessorKey: 'status',
         header: 'Status',
         cell: ({ row }) => (
-          <Badge variant={row.original.status === 'FAILED' || row.original.status === 'DEAD' ? 'destructive' : 'outline'}>
+          <Badge className="rounded-[2px]" variant={row.original.status === 'FAILED' || row.original.status === 'DEAD' ? 'destructive' : 'outline'}>
             {row.original.status}
           </Badge>
         ),

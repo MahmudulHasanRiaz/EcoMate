@@ -89,7 +89,7 @@ export function ChannelsStores() {
           <span>{external.length} stores total</span>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <div className="w-40"><SearchableSelect value={scope} onChange={setScope}
+          <div className="w-40 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={scope} onChange={setScope}
             options={[{ id: 'PRODUCT', label: 'Products' }, { id: 'ORDERS', label: 'Orders' }]} /></div>
           <Button variant="outline" className="h-9 rounded-[4px]" disabled={syncAll.isPending}
             onClick={() => syncAll.mutate(scope as 'PRODUCT' | 'ORDERS', {
@@ -108,7 +108,7 @@ export function ChannelsStores() {
       <div className="mb-2.5 flex flex-wrap items-center gap-2">
         <div className="flex rounded-[4px] border bg-background p-0.5">
           {(['stores', 'issues'] as const).map(v => <Button key={v} size="sm" variant={view === v ? 'default' : 'ghost'}
-            className="h-[30px] rounded-[3px] px-3 capitalize" onClick={() => setView(v)}>{v}
+            className="h-[30px] rounded-[2px] px-3 capitalize rounded-[4px]" onClick={() => setView(v)}>{v}
             {v === 'issues' && !!issues?.length && <span className="ml-1 rounded-full bg-destructive px-1.5 text-[11px] font-extrabold text-white">{issues.length}</span>}
           </Button>)}
         </div>
@@ -116,7 +116,7 @@ export function ChannelsStores() {
           <Input className="h-9 rounded-[4px] pl-8" placeholder="Search stores…" value={q} onChange={e => setQ(e.target.value)} /></div>
         <div className="flex flex-wrap gap-1.5">
           {['All', 'Problems', 'Connected', 'Disconnected'].map(f =>
-            <Button key={f} size="sm" variant={filter === f ? 'default' : 'outline'} className="h-[34px] rounded-[4px] px-3"
+            <Button key={f} size="sm" variant={filter === f ? 'default' : 'outline'} className="h-9 rounded-[4px] px-3"
               onClick={() => setFilter(f)}>{f}<span className="ml-1 rounded-full bg-muted px-1.5 text-[11px] font-extrabold text-foreground">{counts[f]}</span></Button>)}
         </div>
       </div>
@@ -125,7 +125,7 @@ export function ChannelsStores() {
           <h2 className="text-[13px] font-extrabold">Stores</h2>
           <span className="text-xs font-semibold text-muted-foreground">{rows.length} of {external.length} stores</span>
           <span className="flex-1" />
-          <div className="w-44"><SearchableSelect value={sort} onChange={setSort} options={[
+          <div className="w-44 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={sort} onChange={setSort} options={[
             { id: 'problems', label: 'Problems first' }, { id: 'name', label: 'Name A–Z' }, { id: 'orders', label: 'Most orders today' }, { id: 'sync', label: 'Last sync' }]} /></div>
         </div>
         {isLoading && <p className="p-4 text-sm text-muted-foreground">Loading…</p>}
@@ -139,7 +139,7 @@ export function ChannelsStores() {
               <span className="flex items-center gap-1.5 truncate text-sm font-bold">{store.name}
                 {store.domainNormalised && <a href={`https://${store.domainNormalised}`} target="_blank" rel="noreferrer" title="Visit store"
                   onClick={e => e.stopPropagation()}
-                  className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[3px] text-muted-foreground hover:bg-primary/10 hover:text-primary">
+                  className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] text-muted-foreground hover:bg-primary/10 hover:text-primary">
                   <ExternalLink className="h-3.5 w-3.5" /></a>}
               </span>
               <span className="block truncate text-xs text-muted-foreground">{store.domainNormalised ?? '—'} · {providerLabel(store.kind)}</span>

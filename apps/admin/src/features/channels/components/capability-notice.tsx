@@ -12,7 +12,7 @@ export function CapabilityNotice({ capabilities }: { capabilities: ProviderCapab
   return (
     <div className="space-y-2">
       {rows.map((row) => (
-        <div key={row} className="flex items-start gap-2 rounded-md border p-3 text-sm text-muted-foreground">
+        <div key={row} className="flex items-start gap-2 rounded-[4px] border p-3 text-sm text-muted-foreground">
           <Info className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{row}</span>
         </div>

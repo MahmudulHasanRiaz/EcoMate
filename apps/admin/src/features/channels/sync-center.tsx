@@ -95,14 +95,14 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
         </div>
         <div className="ml-auto flex items-center gap-2">
           <div className="flex items-center gap-1 rounded-[4px] border p-0.5" role="group" aria-label="Sync-all scope">
-            <Button
+            <Button className="rounded-[4px]"
               size="sm"
               variant={syncAllScope === 'PRODUCT' ? 'default' : 'ghost'}
               onClick={() => setSyncAllScope('PRODUCT')}
             >
               Products
             </Button>
-            <Button
+            <Button className="rounded-[4px]"
               size="sm"
               variant={syncAllScope === 'ORDERS' ? 'default' : 'ghost'}
               onClick={() => setSyncAllScope('ORDERS')}
@@ -110,7 +110,7 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
               Orders
             </Button>
           </div>
-          <Button size="sm" onClick={() => onSyncAll(syncAllScope)} disabled={syncAllMut.isPending}>
+          <Button className="rounded-[4px]" size="sm" onClick={() => onSyncAll(syncAllScope)} disabled={syncAllMut.isPending}>
             <Play className="mr-1 h-4 w-4" /> Sync all stores
           </Button>
           <ThemeSwitch />
@@ -119,40 +119,40 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
       </Header>)}
       <Main>
         <Tabs value={tab} onValueChange={setTab}>
-          <TabsList className="flex-wrap">
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="history">History</TabsTrigger>
-            <TabsTrigger value="product">Product Sync</TabsTrigger>
-            <TabsTrigger value="retry">Failed &amp; Retry</TabsTrigger>
-            <TabsTrigger value="webhook-failures">Failed deliveries</TabsTrigger>
-            <TabsTrigger value="issues">Issues{(issues?.length ?? 0) > 0 ? ` (${issues?.length})` : ''}</TabsTrigger>
-            <TabsTrigger value="overrides">Overrides{(overrides?.length ?? 0) > 0 ? ` (${overrides?.length})` : ''}</TabsTrigger>
-            <TabsTrigger value="audit">Audit</TabsTrigger>
+          <TabsList className="h-auto flex-wrap justify-start rounded-[4px]">
+            <TabsTrigger className="rounded-[2px]" value="overview">Overview</TabsTrigger>
+            <TabsTrigger className="rounded-[2px]" value="history">History</TabsTrigger>
+            <TabsTrigger className="rounded-[2px]" value="product">Product Sync</TabsTrigger>
+            <TabsTrigger className="rounded-[2px]" value="retry">Failed &amp; Retry</TabsTrigger>
+            <TabsTrigger className="rounded-[2px]" value="webhook-failures">Failed deliveries</TabsTrigger>
+            <TabsTrigger className="rounded-[2px]" value="issues">Issues{(issues?.length ?? 0) > 0 ? ` (${issues?.length})` : ''}</TabsTrigger>
+            <TabsTrigger className="rounded-[2px]" value="overrides">Overrides{(overrides?.length ?? 0) > 0 ? ` (${overrides?.length})` : ''}</TabsTrigger>
+            <TabsTrigger className="rounded-[2px]" value="audit">Audit</TabsTrigger>
           </TabsList>
 
           <TabsContent value="overview">
             <div className="grid gap-4 md:grid-cols-3">
-              <Card>
+              <Card className="rounded-[4px] shadow-none">
                 <CardHeader><CardTitle className="text-base">Active runs</CardTitle></CardHeader>
                 <CardContent className="text-2xl font-semibold">
                   {(runs ?? []).filter((r) => r.status === 'RUNNING').length}
                 </CardContent>
               </Card>
-              <Card>
+              <Card className="rounded-[4px] shadow-none">
                 <CardHeader><CardTitle className="text-base">Open issues</CardTitle></CardHeader>
                 <CardContent className="text-2xl font-semibold">{issues?.length ?? 0}</CardContent>
               </Card>
-              <Card>
+              <Card className="rounded-[4px] shadow-none">
                 <CardHeader><CardTitle className="text-base">Pending overrides</CardTitle></CardHeader>
                 <CardContent className="text-2xl font-semibold">{overrides?.length ?? 0}</CardContent>
               </Card>
             </div>
             <StoreHealthGrid />
             <RetentionCard />
-            <Card className="mt-4">
+            <Card className="mt-4 rounded-[4px] shadow-none">
               <CardHeader>
                 <CardTitle className="text-base">Capability notices</CardTitle>
-                <CardDescription>Informational rows — consequences, never failures.</CardDescription>
+                
               </CardHeader>
               <CardContent className="space-y-2">
                 {(stores ?? []).flatMap((s) =>
@@ -167,14 +167,14 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
           </TabsContent>
 
           <TabsContent value="history">
-            <Card>
+            <Card className="rounded-[4px] shadow-none">
               <CardContent className="space-y-2 pt-4">
                 {(runs ?? []).map((run) => {
                   const failed = run.status === 'FAILED' || run.status === 'PARTIAL'
                   const summary = failed ? failureSummary(run, storeName(run.storeId)) : null
                   return (
                     <div key={run.id} className="flex flex-wrap items-center gap-2 border-b py-2 last:border-0">
-                      <Badge variant={runStatusTone(run.status) as never}>{run.status}</Badge>
+                      <Badge className="rounded-[2px]" variant={runStatusTone(run.status) as never}>{run.status}</Badge>
                       <span className="text-sm">{storeName(run.storeId)}</span>
                       <span className="text-sm text-muted-foreground">{run.scope}</span>
                       <span className="text-sm text-muted-foreground">{run.triggerType}</span>
@@ -187,7 +187,7 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
                         </span>
                       )}
                       {summary && <span className="w-full text-sm">{summary.sentence} </span>}
-                      <Button size="sm" variant="outline" onClick={() => setDetailId(run.id)}>Detail</Button>
+                      <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setDetailId(run.id)}>Detail</Button>
                     </div>
                   )
                 })}
@@ -197,14 +197,14 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
           </TabsContent>
 
           <TabsContent value="product">
-            <Card>
+            <Card className="rounded-[4px] shadow-none">
               <CardHeader><CardTitle className="text-base">Product sync per store</CardTitle></CardHeader>
               <CardContent className="space-y-2">
                 {(stores ?? []).filter((s) => s.kind !== 'NATIVE').map((s) => (
                   <div key={s.id} className="flex items-center gap-2 border-b py-2 last:border-0">
                     <span className="text-sm font-medium">{s.name}</span>
                     <span className="text-sm text-muted-foreground">last sync {s.lastSyncAt ?? '—'}</span>
-                    <Button
+                    <Button className="rounded-[4px]"
                       size="sm"
                       variant="outline"
                       onClick={() =>
@@ -231,7 +231,7 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
           </TabsContent>
 
           <TabsContent value="issues">
-            <Card>
+            <Card className="rounded-[4px] shadow-none">
               <CardContent className="space-y-2 pt-4">
                 {Object.entries((issues ?? []).reduce<Record<string, typeof issues>>((acc, issue) => {
                   const k = issue.code; (acc[k] = acc[k] ?? []).push(issue); return acc
@@ -259,7 +259,7 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
         </Tabs>
 
         <Sheet open={!!detailId} onOpenChange={(open) => { if (!open) setDetailId(null) }}>
-          <SheetContent className="w-full sm:max-w-xl">
+          <SheetContent className="w-full sm:max-w-xl rounded-none">
             <SheetHeader><SheetTitle>Sync run detail</SheetTitle></SheetHeader>
             {detailId && <SyncRunDetail runId={detailId} />}
           </SheetContent>
@@ -273,15 +273,15 @@ function StoreHealthGrid() {
   const { data: grid } = useStoreHealthGrid()
   if (!grid || grid.length === 0) return null
   return (
-    <Card className="mt-4">
+    <Card className="mt-4 rounded-[4px] shadow-none">
       <CardHeader>
         <CardTitle className="text-base">Store health</CardTitle>
-        <CardDescription>Probe state, open issues and active runs per store (§12).</CardDescription>
+        
       </CardHeader>
       <CardContent className="space-y-2">
         {grid.map((row) => (
           <div key={row.storeId} className="flex flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0">
-            <Badge variant={row.healthState === 'HEALTHY' ? 'success' as never : row.healthState === 'ERROR' ? 'destructive' : 'warning' as never}>
+            <Badge className="rounded-[2px]" variant={row.healthState === 'HEALTHY' ? 'success' as never : row.healthState === 'ERROR' ? 'destructive' : 'warning' as never}>
               {row.healthState}
             </Badge>
             <span className="font-medium">{row.name}</span>
@@ -303,7 +303,7 @@ function RetentionCard() {
   const purgeMut = useTriggerRetentionPurge()
   if (!status) return null
   return (
-    <Card className="mt-4">
+    <Card className="mt-4 rounded-[4px] shadow-none">
       <CardHeader>
         <CardTitle className="text-base">Retention (BR-19)</CardTitle>
         <CardDescription>
@@ -316,7 +316,7 @@ function RetentionCard() {
         <span className="text-muted-foreground">
           Last purge: {status.lastPurgeRun ? `${status.lastPurgeRun.status} · ${new Date(status.lastPurgeRun.startedAt).toLocaleString()}` : '—'}
         </span>
-        <Button
+        <Button className="rounded-[4px]"
           size="sm"
           variant="outline"
           disabled={purgeMut.isPending}
@@ -355,10 +355,10 @@ function FailedRetry({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <Card>
+    <Card className="rounded-[4px] shadow-none">
       <CardContent className="space-y-3 pt-4">
         <div className="flex flex-wrap gap-2">
-          <Button
+          <Button className="rounded-[4px]"
             size="sm"
             variant="outline"
             disabled={selected.length === 0 || retrySel.isPending}
@@ -371,7 +371,7 @@ function FailedRetry({ onDone }: { onDone: () => void }) {
           >
             Retry selected ({selected.length})
           </Button>
-          <Button
+          <Button className="rounded-[4px]"
             size="sm"
             variant="outline"
             disabled={eligible.length === 0 || retryAll.isPending}
@@ -392,7 +392,7 @@ function FailedRetry({ onDone }: { onDone: () => void }) {
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
-          <Button
+          <Button className="rounded-[4px]"
             size="sm"
             variant="ghost"
             disabled={selected.length === 0 || ignoreMut.isPending}
@@ -412,10 +412,10 @@ function FailedRetry({ onDone }: { onDone: () => void }) {
           return (
             <div key={a.id} className="flex flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0">
               <input type="checkbox" checked={selected.includes(a.id)} onChange={() => toggle(a.id)} aria-label={`select ${a.id}`} />
-              <Badge variant={a.status === 'FAILED' || a.status === 'DEAD' ? 'destructive' : 'outline'}>{a.status}</Badge>
+              <Badge className="rounded-[2px]" variant={a.status === 'FAILED' || a.status === 'DEAD' ? 'destructive' : 'outline'}>{a.status}</Badge>
               <span className="text-muted-foreground">{a.objectType} · {a.objectKey.slice(0, 48)}</span>
               {a.errorCategory && <span className="text-xs text-muted-foreground">{a.errorCategory}</span>}
-              <Button
+              <Button className="rounded-[4px]"
                 size="sm"
                 variant="outline"
                 disabled={!ok || retryOne.isPending}
@@ -475,11 +475,11 @@ function WebhookFailures() {
   const meta = data?.meta
 
   return (
-    <Card>
+    <Card className="rounded-[4px] shadow-none">
       <CardContent className="space-y-3 pt-4">
         <div className="flex flex-wrap items-center gap-2">
           <select
-            className="rounded border px-2 py-1 text-sm"
+            className="rounded border px-2 py-1 text-sm h-9 rounded-[4px]"
             value={effectiveStoreId}
             onChange={(e) => {
               setStoreId(e.target.value)
@@ -494,7 +494,7 @@ function WebhookFailures() {
             ))}
           </select>
           <select
-            className="rounded border px-2 py-1 text-sm"
+            className="rounded border px-2 py-1 text-sm h-9 rounded-[4px]"
             value={status}
             onChange={(e) => {
               setStatus(e.target.value)
@@ -507,7 +507,7 @@ function WebhookFailures() {
             <option value="IGNORED">Ignored</option>
             <option value="ALL">All</option>
           </select>
-          <Button size="sm" variant="outline" onClick={() => void refetch()}>
+          <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => void refetch()}>
             Refresh
           </Button>
         </div>
@@ -517,7 +517,7 @@ function WebhookFailures() {
             const replayable = isWebhookFailureReplayableUi(f)
             return (
               <div key={f.id} className="flex flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0">
-                <Badge
+                <Badge className="rounded-[2px]"
                   variant={
                     f.status === 'OPEN' ? 'destructive' : f.status === 'RESOLVED' ? ('success' as never) : 'outline'
                   }
@@ -533,7 +533,7 @@ function WebhookFailures() {
                 <span className="text-xs text-muted-foreground">
                   last seen {new Date(f.lastSeenAt).toLocaleString()}
                 </span>
-                <Button
+                <Button className="rounded-[4px]"
                   size="sm"
                   variant="outline"
                   disabled={!replayable || replayMut.isPending}
@@ -555,7 +555,7 @@ function WebhookFailures() {
                   Retry
                 </Button>
                 {f.status === 'OPEN' && (
-                  <Button
+                  <Button className="rounded-[4px]"
                     size="sm"
                     variant="ghost"
                     disabled={ignoreMut.isPending}
@@ -580,13 +580,13 @@ function WebhookFailures() {
         )}
         {meta && meta.totalPages > 1 && (
           <div className="flex items-center gap-2 text-sm">
-            <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+            <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
               Previous
             </Button>
             <span className="text-muted-foreground">
               Page {meta.page} of {meta.totalPages} ({meta.total} total)
             </span>
-            <Button
+            <Button className="rounded-[4px]"
               size="sm"
               variant="outline"
               disabled={page >= meta.totalPages}
@@ -618,8 +618,8 @@ function IssueRow({ issue }: { issue: { id: string; code: string; message: strin
   return (
     <div className="border-b py-2 last:border-0">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="outline">{issue.code}</Badge>
-        {issue.field && <Badge variant="secondary">{issue.field}</Badge>}
+        <Badge className="rounded-[2px]" variant="outline">{issue.code}</Badge>
+        {issue.field && <Badge className="rounded-[2px]" variant="secondary">{issue.field}</Badge>}
         <span className="text-sm">{issue.message}</span>
         <span className="text-sm text-muted-foreground">×{issue.occurrences}</span>
       </div>
@@ -630,10 +630,10 @@ function IssueRow({ issue }: { issue: { id: string; code: string; message: strin
           value={note}
           onChange={(e) => setNote(e.target.value)}
         />
-        <Button size="sm" variant="outline" disabled={mut.isPending} onClick={() => act(false)}>
+        <Button className="rounded-[4px]" size="sm" variant="outline" disabled={mut.isPending} onClick={() => act(false)}>
           Resolve with note
         </Button>
-        <Button size="sm" variant="ghost" disabled={mut.isPending} onClick={() => act(true)}>
+        <Button className="rounded-[4px]" size="sm" variant="ghost" disabled={mut.isPending} onClick={() => act(true)}>
           Ignore with note
         </Button>
       </div>
@@ -644,16 +644,16 @@ function IssueRow({ issue }: { issue: { id: string; code: string; message: strin
 function OverrideAudit() {
   const { data: rows } = useOverridesHistory()
   return (
-    <Card>
+    <Card className="rounded-[4px] shadow-none">
       <CardHeader>
         <CardTitle className="text-base">Override audit history</CardTitle>
-        <CardDescription>Every Force EcoMate Value / Keep External Value with actor and previous state (BR-04).</CardDescription>
+        
       </CardHeader>
       <CardContent className="space-y-1">
         {(rows ?? []).map((row) => (
           <details key={row.id} className="border-b py-1 text-sm last:border-0">
             <summary className="cursor-pointer">
-              <Badge variant="outline" className="mr-2">{row.status}</Badge>
+              <Badge variant="outline" className="mr-2 rounded-[2px]">{row.status}</Badge>
               {row.field ?? row.objectType} · {row.createdAt ? new Date(row.createdAt).toLocaleString() : '—'}
             </summary>
             <p className="mt-1 break-words text-muted-foreground">{row.reason ?? '—'}</p>
@@ -673,9 +673,9 @@ export function SyncRunDetail({ runId }: { runId: string }) {
   return (
     <div className="space-y-3 pt-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant={runStatusTone(run.status) as never}>{run.status}</Badge>
+        <Badge className="rounded-[2px]" variant={runStatusTone(run.status) as never}>{run.status}</Badge>
         <span className="text-sm">{run.scope} · {run.triggerType}</span>
-        {run.provider && <Badge variant="secondary">{run.provider}</Badge>}
+        {run.provider && <Badge className="rounded-[2px]" variant="secondary">{run.provider}</Badge>}
       </div>
       {widened && (
         <p className="text-sm text-muted-foreground">
@@ -685,18 +685,18 @@ export function SyncRunDetail({ runId }: { runId: string }) {
       {run.correlationId && (
         <p className="break-all text-xs text-muted-foreground">correlation {run.correlationId}</p>
       )}
-      <div className="grid grid-cols-4 gap-2 text-center">
+      <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
         {((run.scope === 'PRODUCT_IMPORT'
           ? [['Created', run.createdCount], ['Linked', run.updatedCount], ['Skipped', run.skippedCount], ['Failed', run.failedCount]]
           : [['Created', run.createdCount], ['Updated', run.updatedCount], ['Skipped', run.skippedCount], ['Failed', run.failedCount]]) as [string, number][]).map(([label, n]) => (
-          <Card key={label}><CardContent className="pt-3"><div className="text-xl font-semibold">{n}</div><div className="text-xs text-muted-foreground">{label}</div></CardContent></Card>
+          <Card className="rounded-[4px] shadow-none" key={label}><CardContent className="pt-3"><div className="text-xl font-semibold">{n}</div><div className="text-xs text-muted-foreground">{label}</div></CardContent></Card>
         ))}
       </div>
       <div className="space-y-1">
         {(run.items ?? []).map((item) => (
           <details key={item.id} className="border-b py-1 text-sm last:border-0">
             <summary className="cursor-pointer">
-              <Badge variant="outline" className="mr-2">{item.status}</Badge>
+              <Badge variant="outline" className="mr-2 rounded-[2px]">{item.status}</Badge>
               {item.objectType}{item.field ? ` · ${item.field}` : ''}
             </summary>
             {/* Item reasons surface verbatim — EMPTY_SWEEP renders as the

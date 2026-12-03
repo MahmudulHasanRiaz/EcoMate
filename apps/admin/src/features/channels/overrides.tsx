@@ -37,14 +37,14 @@ export function SyncOverrides({ storeId }: { storeId?: string }) {
 
   return (
     <>
-      <Card>
+      <Card className="rounded-[4px] shadow-none">
         <CardContent className="space-y-2 pt-4">
           {(rows ?? []).map((row) => (
             <div key={row.id} className="border-b py-2 last:border-0">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant={row.ownership === 'CONFLICT' ? 'destructive' : 'outline'}>{row.ownership}</Badge>
+                <Badge className="rounded-[2px]" variant={row.ownership === 'CONFLICT' ? 'destructive' : 'outline'}>{row.ownership}</Badge>
                 <span className="text-sm font-medium">{row.field}</span>
-                <Badge variant="secondary">{row.evidence === 'PLUGIN' ? 'plugin evidence' : 'inferred evidence'}</Badge>
+                <Badge className="rounded-[2px]" variant="secondary">{row.evidence === 'PLUGIN' ? 'plugin evidence' : 'inferred evidence'}</Badge>
                 <span className="text-xs text-muted-foreground">product {row.productId.slice(0, 8)}…</span>
               </div>
               <div className="mt-1 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
@@ -53,10 +53,10 @@ export function SyncOverrides({ storeId }: { storeId?: string }) {
                 <span>Last pushed: {row.lastPushedAt ? new Date(row.lastPushedAt).toLocaleString() : '—'}</span>
               </div>
               <div className="mt-2 flex gap-2">
-                <Button size="sm" variant="outline" onClick={() => setConfirm({ storeId: row.storeId, productId: row.productId, field: row.field, mode: 'reset' })}>
+                <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setConfirm({ storeId: row.storeId, productId: row.productId, field: row.field, mode: 'reset' })}>
                   Force EcoMate Value
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => setConfirm({ storeId: row.storeId, productId: row.productId, field: row.field, mode: 'keep' })}>
+                <Button className="rounded-[4px]" size="sm" variant="ghost" onClick={() => setConfirm({ storeId: row.storeId, productId: row.productId, field: row.field, mode: 'keep' })}>
                   Keep External Value
                 </Button>
               </div>
@@ -67,7 +67,7 @@ export function SyncOverrides({ storeId }: { storeId?: string }) {
       </Card>
       {(rows ?? []).length > 0 && (
         <Button
-          className="mt-3"
+          className="mt-3 rounded-[4px]"
           variant="outline"
           size="sm"
           disabled={retryMut.isPending}

@@ -259,7 +259,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) reset(); onOpenChange(v) }}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-w-lg rounded-[6px]">
         <DialogHeader>
           <DialogTitle>Connect a store</DialogTitle>
         </DialogHeader>
@@ -287,7 +287,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
             <Label>Provider</Label>
             <div className="flex gap-2">
               {PROVIDERS.map((p) => (
-                <Button
+                <Button className="rounded-[4px]"
                   key={p.slug}
                   type="button"
                   variant={provider === p.slug ? 'default' : 'outline'}
@@ -300,20 +300,20 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           </div>
           <div className="grid gap-2">
             <Label htmlFor="store-name">Store name</Label>
-            <Input id="store-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Dhaka flagship store" />
+            <Input className="h-9 rounded-[4px]" id="store-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Dhaka flagship store" />
           </div>
           <div className="grid gap-2">
             <Label htmlFor="store-domain">{authCopy.domainLabel}</Label>
-            <Input id="store-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder={authCopy.domainPlaceholder} />
+            <Input className="h-9 rounded-[4px]" id="store-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder={authCopy.domainPlaceholder} />
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div className="grid gap-2">
               <Label htmlFor="store-key">{authCopy.keyLabel}</Label>
-              <Input id="store-key" type="password" value={consumerKey} onChange={(e) => setConsumerKey(e.target.value)} autoComplete="off" placeholder={authCopy.keyPlaceholder} />
+              <Input className="h-9 rounded-[4px]" id="store-key" type="password" value={consumerKey} onChange={(e) => setConsumerKey(e.target.value)} autoComplete="off" placeholder={authCopy.keyPlaceholder} />
             </div>
             <div className="grid gap-2">
               <Label htmlFor="store-secret">{authCopy.secretLabel}</Label>
-              <Input id="store-secret" type="password" value={consumerSecret} onChange={(e) => setConsumerSecret(e.target.value)} autoComplete="off" placeholder={authCopy.secretPlaceholder} />
+              <Input className="h-9 rounded-[4px]" id="store-secret" type="password" value={consumerSecret} onChange={(e) => setConsumerSecret(e.target.value)} autoComplete="off" placeholder={authCopy.secretPlaceholder} />
             </div>
           </div>
           <p className="text-xs text-muted-foreground">
@@ -322,7 +322,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
 
           {(provider === 'SHOPIFY' || provider === 'WOOCOMMERCE') && (
             <div className="space-y-2 rounded-[4px] border p-3">
-              <Button onClick={handleOAuthConnect} disabled={oauthLoading || !name.trim() || !domain.trim()}>
+              <Button className="rounded-[4px]" onClick={handleOAuthConnect} disabled={oauthLoading || !name.trim() || !domain.trim()}>
                 {oauthLoading && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
                 Connect with {provider === 'SHOPIFY' ? 'Shopify' : 'WooCommerce'}
               </Button>
@@ -335,14 +335,14 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           {probe && (
             <div className="space-y-2 rounded-[4px] border p-3">
               <div className="flex flex-wrap gap-2">
-                <Badge variant={probe.reachable ? 'default' : 'destructive'}>reachable: {String(probe.reachable)}</Badge>
-                <Badge variant={probe.authenticated ? 'default' : 'destructive'}>auth: {String(probe.authenticated)}</Badge>
-                <Badge variant={probe.permissionsOk ? 'default' : 'secondary'}>permissions: {String(probe.permissionsOk)}</Badge>
+                <Badge className="rounded-[2px]" variant={probe.reachable ? 'default' : 'destructive'}>reachable: {String(probe.reachable)}</Badge>
+                <Badge className="rounded-[2px]" variant={probe.authenticated ? 'default' : 'destructive'}>auth: {String(probe.authenticated)}</Badge>
+                <Badge className="rounded-[2px]" variant={probe.permissionsOk ? 'default' : 'secondary'}>permissions: {String(probe.permissionsOk)}</Badge>
                 {probe.mediaReachable !== undefined && (
-                  <Badge variant={probe.mediaReachable ? 'default' : 'secondary'}>media: {String(probe.mediaReachable)}</Badge>
+                  <Badge className="rounded-[2px]" variant={probe.mediaReachable ? 'default' : 'secondary'}>media: {String(probe.mediaReachable)}</Badge>
                 )}
                 {probe.webhooksOk === false && (
-                  <Badge variant="secondary">webhooks: list failed — check app scopes</Badge>
+                  <Badge className="rounded-[2px]" variant="secondary">webhooks: list failed — check app scopes</Badge>
                 )}
               </div>
               <div className="text-xs text-muted-foreground">
@@ -359,9 +359,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           )}
 
           <div className="rounded-[4px] border p-3 text-xs text-muted-foreground">
-            Initial sync policy: <span className="font-medium">adopt_existing</span> (default, BR-05) —
-            products already on the store keep their values as the baseline; EcoMate never
-            overwrites them on first contact.
+            Initial sync: <span className="font-medium">adopt existing</span> — store values stay the baseline.
           </div>
 
           {probe?.authenticated && createdId && (
@@ -376,7 +374,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
                   ] as const
                 ).map(([key, label]) => (
                   <label key={key} className="flex cursor-pointer items-center gap-2 text-sm">
-                    <Checkbox
+                    <Checkbox className="rounded-[2px]"
                       checked={scope[key]}
                       onCheckedChange={(v) => setScope((s) => ({ ...s, [key]: v === true }))}
                     />
@@ -385,10 +383,9 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
                 ))}
               </div>
               <div className="text-xs text-muted-foreground">
-                Initial sync policy: <span className="font-medium">{INITIAL_SYNC_POLICY}</span> (fixed, BR-05) —
-                pre-existing store values stay the baseline on first contact.
+                Initial sync: <span className="font-medium">adopt existing</span>
               </div>
-              <Button onClick={handleSaveAndComplete} disabled={completing}>
+              <Button className="rounded-[4px]" onClick={handleSaveAndComplete} disabled={completing}>
                 {completing && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
                 Save &amp; Complete
               </Button>
@@ -397,12 +394,12 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
         </div>
         <DialogFooter>
           {!createdId ? (
-            <Button onClick={handleCreate} disabled={saving}>
+            <Button className="rounded-[4px]" onClick={handleCreate} disabled={saving}>
               {saving && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
               Create store
             </Button>
           ) : (
-            <Button onClick={handleProbe} disabled={probing}>
+            <Button className="rounded-[4px]" onClick={handleProbe} disabled={probing}>
               {probing && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
               Test connection
             </Button>

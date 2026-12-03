@@ -189,7 +189,7 @@ export function PushToStoreDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="max-w-lg rounded-[4px]">
+      <DialogContent className="max-w-lg rounded-[4px] rounded-[6px]">
         <DialogHeader>
           <DialogTitle>Push to store</DialogTitle>
           <DialogDescription>
@@ -270,7 +270,7 @@ export function PushToStoreDialog({
                             }`}
                           >
                             <span className="flex-1 truncate font-medium">{store.name}</span>
-                            <Badge variant="outline" className="rounded text-[10px]">{store.kind}</Badge>
+                            <Badge variant="outline" className="rounded text-[10px] rounded-[2px]">{store.kind}</Badge>
                             {selected && <Check className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />}
                           </button>
                         )
@@ -292,12 +292,12 @@ export function PushToStoreDialog({
                   <div className="space-y-2 rounded border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300">
                     <p>{pushBlockedReason}</p>
                     {onEditProduct ? (
-                      <Button size="sm" variant="outline" className="rounded" onClick={() => onEditProduct(product)}>
+                      <Button size="sm" variant="outline" className="rounded rounded-[4px]" onClick={() => onEditProduct(product)}>
                         Edit product
                       </Button>
                     ) : (
                       <Link to="/op/products/$id" params={{ id: product.id }}>
-                        <Button size="sm" variant="outline" className="rounded">Edit product</Button>
+                        <Button size="sm" variant="outline" className="rounded rounded-[4px]">Edit product</Button>
                       </Link>
                     )}
                   </div>
@@ -322,7 +322,7 @@ export function PushToStoreDialog({
                 ) : (
                   <>
                     <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant={runStatusTone(run.status) as never}>{run.status}</Badge>
+                      <Badge className="rounded-[2px]" variant={runStatusTone(run.status) as never}>{run.status}</Badge>
                       <span>{pushCountsSummary(run)}</span>
                     </div>
                     {run.status === 'FAILED' && (
@@ -352,9 +352,9 @@ export function PushToStoreDialog({
         <DialogFooter>
           {phase === 'pick' && (
             <>
-              <Button variant="outline" className="rounded" onClick={() => handleClose(false)}>Cancel</Button>
+              <Button variant="outline" className="rounded rounded-[4px]" onClick={() => handleClose(false)}>Cancel</Button>
               <Button
-                className="rounded"
+                className="rounded rounded-[4px]"
                 disabled={!selectedStoreId || !sku || pushable.length === 0}
                 onClick={handlePush}
               >
@@ -363,10 +363,10 @@ export function PushToStoreDialog({
             </>
           )}
           {phase === 'pushing' && (
-            <Button variant="outline" className="rounded" onClick={() => handleClose(false)}>Close</Button>
+            <Button variant="outline" className="rounded rounded-[4px]" onClick={() => handleClose(false)}>Close</Button>
           )}
           {phase === 'done' && (
-            <Button className="rounded" onClick={() => handleClose(false)}>Done</Button>
+            <Button className="rounded rounded-[4px]" onClick={() => handleClose(false)}>Done</Button>
           )}
         </DialogFooter>
       </DialogContent>

@@ -177,10 +177,10 @@ export function PublishToStoresStep({
                 value={skuInput}
                 onChange={(e) => setSkuInput(e.target.value)}
                 placeholder="PRD-001"
-                className="rounded bg-background"
+                className="rounded bg-background rounded-[4px]"
               />
             </div>
-            <Button size="sm" className="rounded" disabled={!skuInput.trim() || skuSaving} onClick={handleSaveSku}>
+            <Button size="sm" className="rounded rounded-[4px]" disabled={!skuInput.trim() || skuSaving} onClick={handleSaveSku}>
               {skuSaving && <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" />}
               Save SKU
             </Button>
@@ -209,14 +209,14 @@ export function PublishToStoresStep({
               return (
                 <div key={store.id} className="rounded border border-border px-3 py-2">
                   <label className={`flex items-center gap-2 text-sm ${disabled ? 'opacity-60' : 'cursor-pointer'}`}>
-                    <Checkbox
+                    <Checkbox className="rounded-[2px]"
                       checked={isChecked}
                       disabled={disabled}
                       onCheckedChange={(v) => toggleStore(store.id, !!v)}
                       aria-label={`Push to ${store.name}`}
                     />
                     <span className="flex-1 truncate font-medium">{store.name}</span>
-                    <Badge variant="outline" className="rounded text-[10px]">{store.kind}</Badge>
+                    <Badge variant="outline" className="rounded text-[10px] rounded-[2px]">{store.kind}</Badge>
                     {isChecked && phase === 'pick' && <Check className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />}
                   </label>
                   {isChecked && probe?.state === 'loading' && (
@@ -233,7 +233,7 @@ export function PublishToStoresStep({
                         <span className="text-destructive">{result.error}</span>
                       ) : result.run ? (
                         <>
-                          <Badge variant={runStatusTone(result.run.status) as never}>{result.run.status}</Badge>
+                          <Badge className="rounded-[2px]" variant={runStatusTone(result.run.status) as never}>{result.run.status}</Badge>
                           <span className="text-muted-foreground">{pushCountsSummary(result.run)}</span>
                         </>
                       ) : result.timedOut ? (
@@ -260,11 +260,11 @@ export function PublishToStoresStep({
       <div className="flex items-center justify-end gap-2 border-t pt-4">
         {phase === 'pick' && (
           <>
-            <Button variant="ghost" className="rounded" onClick={handleClose}>
+            <Button variant="ghost" className="rounded rounded-[4px]" onClick={handleClose}>
               Not now
             </Button>
             <Button
-              className="rounded"
+              className="rounded rounded-[4px]"
               disabled={checkedStores.length === 0 || !sku}
               onClick={handlePush}
             >
@@ -274,12 +274,12 @@ export function PublishToStoresStep({
           </>
         )}
         {phase === 'pushing' && (
-          <Button variant="outline" className="rounded" onClick={handleClose}>
+          <Button variant="outline" className="rounded rounded-[4px]" onClick={handleClose}>
             Close
           </Button>
         )}
         {phase === 'done' && (
-          <Button className="rounded" onClick={handleClose}>
+          <Button className="rounded rounded-[4px]" onClick={handleClose}>
             Done
           </Button>
         )}
