@@ -77,6 +77,7 @@ import { StoreOrderScheduler } from './orders/store-order-scheduler';
 import { StoreOrdersController } from './orders/store-orders.controller';
 import { StoreWebhookService } from './webhooks/store-webhook.service';
 import { StoreOAuthService } from './oauth/store-oauth.service';
+import { ShopifyOAuthAppClient } from './oauth/shopify-oauth-app.client';
 import { StoreOAuthController } from './oauth/store-oauth.controller';
 import { StoreWebhooksController } from './webhooks/store-webhooks.controller';
 import { WebhookFailuresService } from './webhooks/webhook-failures.service';
@@ -197,6 +198,7 @@ export const RECONCILE_QUEUE_DEFAULTS = {
     StoreOrderScheduler,
     StoreWebhookService,
     StoreOAuthService,
+    ShopifyOAuthAppClient,
     WebhookFailuresService,
     StoreWebhookHealthService,
     WebhookHealService,

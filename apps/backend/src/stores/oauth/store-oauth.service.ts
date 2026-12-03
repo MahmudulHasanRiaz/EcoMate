@@ -50,7 +50,6 @@ import {
   SHOPIFY_OAUTH_SCOPES,
   WOOCOMMERCE_OAUTH_SCOPE,
   resolveOAuthStateSecret,
-  resolveShopifyOAuthApp,
   shopifyOAuthRedirectUri,
   signOAuthState,
   verifyOAuthState,
@@ -58,6 +57,7 @@ import {
   wooCommerceOAuthReturnUrl,
   type OAuthStatePayload,
 } from './store-oauth-state';
+import { ShopifyOAuthAppClient } from './shopify-oauth-app.client';
 
 export interface OAuthConnectResult {
   storeId: string;
@@ -97,6 +97,11 @@ export class StoreOAuthService {
     // Without them the per-provider checks are skipped (specs only).
     @Optional() private readonly entitlements?: TenantEntitlementsService,
     @Optional() private readonly limits?: TenantLimitsService,
+    // Console-configured Shopify app credentials (env fallback during
+    // migration). Optional so specs constructing manually keep
+    // working — they get a real client, which resolves from env when
+    // platform-api is unconfigured.
+    @Optional() private readonly shopifyApp: ShopifyOAuthAppClient = new ShopifyOAuthAppClient(),
   ) {}
 
   // ── Shopify authorize ─────────────────────────────────────────────
@@ -108,7 +113,7 @@ export class StoreOAuthService {
    * the callback + connect() re-enforce both before any row is written.
    */
   async shopifyAuthorizeUrl(shop: string, name?: string): Promise<{ authorizeUrl: string }> {
-    const app = resolveShopifyOAuthApp();
+    const app = await this.shopifyApp.resolveApp();
     const domain = normaliseDomain(shop);
     if (!domain) throw new BadRequestException('A shop domain is required (e.g. my-shop.myshopify.com)');
     const tenantId = getTenantContext()?.tenantId;
@@ -144,7 +149,7 @@ export class StoreOAuthService {
   ): Promise<OAuthConnectResult> {
     const first = (v: string | string[] | undefined): string =>
       Array.isArray(v) ? v[0] ?? '' : v ?? '';
-    const app = resolveShopifyOAuthApp();
+    const app = await this.shopifyApp.resolveApp();
     const state = verifyOAuthState(first(query['state']), resolveOAuthStateSecret());
     if (!state || state.provider !== 'shopify') {
       throw new UnauthorizedException('Unauthorized');

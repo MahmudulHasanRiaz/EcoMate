@@ -38,6 +38,13 @@ import {
   type OAuthSettings,
   type OAuthSettingsPublic,
 } from './oauth-settings';
+import {
+  DEFAULT_SHOPIFY_OAUTH_SETTINGS,
+  SHOPIFY_OAUTH_SETTING_KEY,
+  isShopifyOAuthConfigured,
+  type ShopifyOAuthSettings,
+  type ShopifyOAuthSettingsPublic,
+} from './shopify-oauth-settings';
 import { LeadStatus } from '../generated/prisma/client';
 import {
   DEFAULT_ORGANIZATION_LIMIT,
@@ -231,6 +238,8 @@ export interface AllSettings {
   adTracking: AdTrackingSettingsPublic;
   /** Platform OAuth providers (Google/GitHub/Facebook) — the `oauth` row. */
   oauth: OAuthSettingsPublic;
+  /** Shopify OAuth app (one-click store connect) — the `shopify_oauth` row. */
+  shopifyOAuth: ShopifyOAuthSettingsPublic;
   /** Max organizations per user (D12) — the `organization_limit` row. */
   organizationLimit: { limit: number; source: 'setting' | 'default' };
   /** Billing enforcement settings (2C) — the `billing_settings` row. */
@@ -432,6 +441,18 @@ export class SettingsService implements OnModuleInit {
     github: { ...DEFAULT_OAUTH_SETTINGS.github },
     facebook: { ...DEFAULT_OAUTH_SETTINGS.facebook },
   };
+  /**
+   * Stored Shopify OAuth app config (decrypted clientSecret held in
+   * memory, same posture as the OAuth provider secrets). The tenant
+   * backend reads it through GET /internal/settings/shopify-oauth.
+   * `shopifyOAuthStored` distinguishes "no console row yet" (backend
+   * may fall back to the legacy env vars during migration) from a
+   * saved-but-disabled row (authoritative: one-click connect off).
+   */
+  private shopifyOAuth: ShopifyOAuthSettings = {
+    ...DEFAULT_SHOPIFY_OAUTH_SETTINGS,
+  };
+  private shopifyOAuthStored = false;
   private adTracking: AdTrackingSettingsInternal = defaultAdTracking();
   /**
    * Organization limit (D12) — cached like every other setting (loaded
@@ -477,6 +498,7 @@ export class SettingsService implements OnModuleInit {
       smsGateway: this.getSmsGatewayPublic(),
       saasSms: this.getSaasSms(),
       oauth: this.getOAuthPublic(),
+      shopifyOAuth: this.getShopifyOAuthPublic(),
       adTracking: this.getAdTracking(),
       organizationLimit: this.getOrganizationLimit(),
       billing: this.getBillingSettings(),
@@ -666,6 +688,29 @@ export class SettingsService implements OnModuleInit {
         : '';
     }
     return { providers, redirectUris };
+  }
+
+  /**
+   * Full stored Shopify OAuth config (INCLUDING the decrypted
+   * clientSecret) for the tenant backend
+   * (GET /internal/settings/shopify-oauth). Never expose via a
+   * console API — the controller uses getShopifyOAuthPublic().
+   * `stored` is false while no console row exists, which is the
+   * backend's signal to fall back to the legacy env vars.
+   */
+  getShopifyOAuth(): ShopifyOAuthSettings & { stored: boolean } {
+    return { ...this.shopifyOAuth, stored: this.shopifyOAuthStored };
+  }
+
+  /** Public Shopify OAuth view: the secret never leaves this service. */
+  getShopifyOAuthPublic(): ShopifyOAuthSettingsPublic {
+    const cfg = this.shopifyOAuth;
+    return {
+      enabled: cfg.enabled,
+      hasClientId: Boolean(cfg.clientId?.trim()),
+      hasClientSecret: Boolean(cfg.clientSecret?.trim()),
+      configured: isShopifyOAuthConfigured(cfg),
+    };
   }
 
   /**
@@ -1206,6 +1251,59 @@ export class SettingsService implements OnModuleInit {
     return this.getOAuthPublic();
   }
 
+  /**
+   * Update the stored Shopify OAuth app config. Omitted fields keep
+   * their stored value; an explicit empty string clears the field
+   * (secret included); `enabled` omitted keeps its stored value. The
+   * clientSecret is re-encrypted at rest by store(); the cache is
+   * reloaded (decrypted) afterwards. Returns the public view (never
+   * the secret). The tenant backend picks the change up within its
+   * 60 s config cache — no restart needed.
+   */
+  async updateShopifyOAuth(
+    input: Partial<ShopifyOAuthSettings>,
+  ): Promise<ShopifyOAuthSettingsPublic> {
+    const stored = await this.readShopifyOAuthStored();
+    const current: Partial<ShopifyOAuthSettings> = isRecord(stored)
+      ? (stored as Partial<ShopifyOAuthSettings>)
+      : {};
+    const pick = (
+      next: string | null | undefined,
+      prev: unknown,
+    ): string | null => {
+      if (next === undefined || next === null) {
+        const kept = asString(prev as string);
+        return kept || null;
+      }
+      const trimmed = next.trim();
+      return trimmed || null;
+    };
+    const clientId = pick(input.clientId, current.clientId);
+    const clientSecret = pick(input.clientSecret, current.clientSecret);
+    if (clientId !== null && clientId.length > 512) {
+      throw new BadRequestException(
+        'shopify clientId must be at most 512 characters',
+      );
+    }
+    if (clientSecret !== null && clientSecret.length > 512) {
+      throw new BadRequestException(
+        'shopify clientSecret must be at most 512 characters',
+      );
+    }
+    const next: ShopifyOAuthSettings = {
+      enabled:
+        input.enabled !== undefined
+          ? input.enabled
+          : asBoolean(current.enabled, false),
+      clientId,
+      clientSecret,
+    };
+    await this.store(SHOPIFY_OAUTH_SETTING_KEY, next);
+    await this.loadShopifyOAuth();
+    this.logger.log('Shopify OAuth settings updated');
+    return this.getShopifyOAuthPublic();
+  }
+
   /** Mirror of updateSaasSmtp for the SMS rate rules (unit PER_SMS|PER_1000). */
   async updateSaasSms(input: {
     unit?: string;
@@ -1480,6 +1578,7 @@ export class SettingsService implements OnModuleInit {
     await this.loadSaasSmtp();
     await this.loadSmsGateway();
     await this.loadOAuth();
+    await this.loadShopifyOAuth();
     await this.loadSaasSms();
     await this.loadAdTracking();
     const organizationLimit = await this.readStored(
@@ -1579,6 +1678,27 @@ export class SettingsService implements OnModuleInit {
       };
     }
     this.oauth = next;
+  }
+
+  /**
+   * Shopify OAuth setting: the stored PlatformSetting, defensively
+   * parsed (a malformed row falls back to disabled, never crashing
+   * the boot). The clientSecret arrives decrypted via
+   * readShopifyOAuthStored.
+   */
+  private async loadShopifyOAuth(): Promise<void> {
+    const stored = await this.readShopifyOAuthStored();
+    if (!isRecord(stored)) {
+      this.shopifyOAuth = { ...DEFAULT_SHOPIFY_OAUTH_SETTINGS };
+      this.shopifyOAuthStored = false;
+      return;
+    }
+    this.shopifyOAuthStored = true;
+    this.shopifyOAuth = {
+      enabled: asBoolean(stored.enabled, false),
+      clientId: asString(stored.clientId) || null,
+      clientSecret: asString(stored.clientSecret) || null,
+    };
   }
 
   /**
@@ -1923,6 +2043,47 @@ export class SettingsService implements OnModuleInit {
     return next;
   }
 
+  /**
+   * Read the stored shopify_oauth setting with `clientSecret`
+   * decrypted when it is ciphertext (same pattern as
+   * readSmsGatewayStored). A legacy PLAINTEXT secret is lazily
+   * migrated; an undecryptable secret fails closed — the row reads
+   * as disabled/unconfigured and the operator gets a loud log line,
+   * never a silent plaintext fallback.
+   */
+  private async readShopifyOAuthStored(): Promise<unknown> {
+    const stored = await this.readStored(SHOPIFY_OAUTH_SETTING_KEY);
+    if (!isRecord(stored) || !asString(stored.clientSecret)) return stored;
+    const secret = asString(stored.clientSecret);
+    if (EncryptionService.isEncrypted(secret)) {
+      try {
+        return { ...stored, clientSecret: this.encryption.decrypt(secret) };
+      } catch (err) {
+        this.logger.error(
+          `Stored Shopify OAuth clientSecret cannot be decrypted (APP_ENCRYPTION_KEY missing or rotated); Shopify one-click connect is disabled until the secret is re-entered: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        return { ...stored, clientSecret: undefined, enabled: false };
+      }
+    }
+    if (this.encryption.isConfigured()) {
+      try {
+        await this.store(SHOPIFY_OAUTH_SETTING_KEY, stored);
+        this.logger.log(
+          'Migrated a legacy plaintext Shopify OAuth clientSecret to encrypted storage',
+        );
+      } catch (err) {
+        this.logger.warn(
+          `Shopify OAuth clientSecret re-encryption failed; using the plaintext row this boot: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+    return stored;
+  }
+
   private async store(key: string, value: unknown): Promise<void> {
     // The SMTP password is encrypted at rest (AES-256-GCM); every other
     // setting is stored as-is. An already-encrypted value is left alone.
@@ -1971,6 +2132,13 @@ export class SettingsService implements OnModuleInit {
             : cfg;
       }
       value = next;
+    }
+    // Shopify OAuth client secret, encrypted the same way.
+    if (key === SHOPIFY_OAUTH_SETTING_KEY && isRecord(value)) {
+      const secret = asString(value.clientSecret);
+      if (secret && !EncryptionService.isEncrypted(secret)) {
+        value = { ...value, clientSecret: this.encryption.encrypt(secret) };
+      }
     }
     await this.prisma.platformSetting.upsert({
       where: { key },

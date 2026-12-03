@@ -410,6 +410,19 @@ export class InternalController {
     return this.settings.getOAuth();
   }
 
+  /**
+   * Shopify OAuth app config for the tenant backend (one-click store
+   * connect). Returns the FULL stored config INCLUDING the decrypted
+   * clientSecret plus `stored` (false while no console row exists —
+   * the backend then falls back to its legacy env vars). Behind the
+   * InternalServiceGuard like settings/oauth; never expose to the
+   * console — the console uses GET /settings/shopify-oauth.
+   */
+  @Get('settings/shopify-oauth')
+  async shopifyOAuthSettings() {
+    return this.settings.getShopifyOAuth();
+  }
+
   /** Active payment methods, for the tenant billing page (via the backend). */
   @Get('payment-methods')
   async paymentMethods() {

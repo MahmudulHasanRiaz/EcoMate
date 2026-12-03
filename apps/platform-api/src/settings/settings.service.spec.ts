@@ -930,4 +930,96 @@ describe('SettingsService', () => {
     });
   });
   });
+  describe('SettingsService — Shopify OAuth app settings', () => {
+    it('defaults to disabled/not-stored with no row', async () => {
+      const { service } = buildService();
+      await service.onModuleInit();
+      expect(service.getShopifyOAuth()).toEqual({
+        enabled: false,
+        clientId: null,
+        clientSecret: null,
+        stored: false,
+      });
+      expect(service.getShopifyOAuthPublic()).toEqual({
+        enabled: false,
+        hasClientId: false,
+        hasClientSecret: false,
+        configured: false,
+      });
+    });
+
+    it('stores the clientSecret encrypted and never exposes it publicly', async () => {
+      const { service, stored } = buildService();
+      await service.onModuleInit();
+      const pub = await service.updateShopifyOAuth({
+        enabled: true,
+        clientId: 'shop-id',
+        clientSecret: 'shop-secret',
+      });
+      expect(pub).toEqual({
+        enabled: true,
+        hasClientId: true,
+        hasClientSecret: true,
+        configured: true,
+      });
+      expect('clientSecret' in pub).toBe(false);
+      expect('clientId' in pub).toBe(false);
+      const raw = (stored.shopify_oauth as any).clientSecret as string;
+      expect(raw).not.toBe('shop-secret');
+      expect(EncryptionService.isEncrypted(raw)).toBe(true);
+      // Reload decrypts (roundtrip): internal view has the plaintext.
+      expect(service.getShopifyOAuth()).toEqual({
+        enabled: true,
+        clientId: 'shop-id',
+        clientSecret: 'shop-secret',
+        stored: true,
+      });
+    });
+
+    it('keeps omitted fields, clears on explicit empty string', async () => {
+      const { service } = buildService();
+      await service.onModuleInit();
+      await service.updateShopifyOAuth({
+        enabled: true,
+        clientId: 'shop-id',
+        clientSecret: 'shop-secret',
+      });
+      await service.updateShopifyOAuth({ enabled: false });
+      expect(service.getShopifyOAuth()).toMatchObject({
+        enabled: false,
+        clientId: 'shop-id',
+        stored: true,
+      });
+      await service.updateShopifyOAuth({ clientId: '', clientSecret: '' });
+      expect(service.getShopifyOAuth()).toEqual({
+        enabled: false,
+        clientId: null,
+        clientSecret: null,
+        stored: true,
+      });
+      expect(service.getShopifyOAuthPublic().configured).toBe(false);
+    });
+
+    it('fails closed when the stored secret cannot be decrypted', async () => {
+      const enc = new EncryptionService();
+      const ciphertext = enc.encrypt('shop-secret');
+      process.env.APP_ENCRYPTION_KEY = OTHER_KEY;
+      const { service } = buildService({
+        shopify_oauth: {
+          enabled: true,
+          clientId: 'shop-id',
+          clientSecret: ciphertext,
+        },
+      });
+      await service.onModuleInit();
+      expect(service.getShopifyOAuth()).toEqual({
+        enabled: false,
+        clientId: 'shop-id',
+        clientSecret: null,
+        stored: true,
+      });
+      expect(service.getShopifyOAuthPublic().configured).toBe(false);
+    });
+  });
+
 });

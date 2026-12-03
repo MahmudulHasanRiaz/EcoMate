@@ -52,9 +52,15 @@ export function OAuthSection({
   const { api, session } = useAuth();
   const isSuperadmin = session?.user.role === 'SUPERADMIN';
   const [form, setForm] = useState<OAuthForm>(emptyForm);
+  const [shopifyForm, setShopifyForm] = useState<ProviderForm>({
+    enabled: false,
+    clientId: '',
+    clientSecret: '',
+  });
   const [busy, setBusy] = useState(false);
 
   const oauth: OAuthSettingsPublic | undefined = settings?.oauth;
+  const shopify = settings?.shopifyOAuth;
 
   useEffect(() => {
     if (!oauth) return;
@@ -71,6 +77,15 @@ export function OAuthSection({
       return next;
     });
   }, [oauth]);
+
+  useEffect(() => {
+    if (!shopify) return;
+    setShopifyForm({
+      enabled: shopify.enabled,
+      clientId: '',
+      clientSecret: '',
+    });
+  }, [shopify]);
 
   if (!oauth) return null;
 
@@ -110,6 +125,39 @@ export function OAuthSection({
       });
       onSaved(
         'OAuth settings saved. Restart the auth service for the change to take effect.',
+      );
+    } catch (err) {
+      onError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveShopify(clear = false) {
+    if (!isSuperadmin || !shopify) return;
+    setBusy(true);
+    onError('');
+    try {
+      const body: Record<string, unknown> = clear
+        ? { enabled: false, clientId: '', clientSecret: '' }
+        : { enabled: shopifyForm.enabled };
+      if (!clear && shopifyForm.clientId.trim())
+        body.clientId = shopifyForm.clientId.trim();
+      if (!clear && shopifyForm.clientSecret.trim())
+        body.clientSecret = shopifyForm.clientSecret.trim();
+      await api('/settings/shopify-oauth', {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }).then((r) => readJson(r));
+      setShopifyForm((current) => ({
+        ...current,
+        clientId: '',
+        clientSecret: '',
+      }));
+      onSaved(
+        clear
+          ? 'Shopify app credentials cleared. One-click Shopify connect is off.'
+          : 'Shopify app settings saved.',
       );
     } catch (err) {
       onError(errorMessage(err));
@@ -226,6 +274,105 @@ export function OAuthSection({
           </div>
         );
       })}
+      {shopify ? (
+        <div>
+          <div className="section-divider" aria-hidden="true" />
+          <div className="card-head">
+            <div>
+              <h3 className="subsection-title">Shopify</h3>
+            </div>
+            <span
+              className={`badge badge--${shopify.configured ? 'accent' : 'neutral'}`}
+            >
+              {shopify.configured ? 'Configured' : 'Not configured'}
+            </span>
+          </div>
+          <p className="muted-note">
+            The shared Shopify app tenants connect their stores with —
+            one platform configuration. Tenants only approve on Shopify;
+            they never enter these credentials.
+          </p>
+          <div className="domain-flags">
+            <label>
+              <input
+                type="checkbox"
+                checked={shopifyForm.enabled}
+                onChange={(event) =>
+                  setShopifyForm((current) => ({
+                    ...current,
+                    enabled: event.target.checked,
+                  }))
+                }
+                disabled={!isSuperadmin}
+              />
+              Enable Shopify one-click connect
+            </label>
+          </div>
+          <div className="domain-config-grid">
+            <label className="inline-field">
+              <span>Client ID</span>
+              <input
+                value={shopifyForm.clientId}
+                onChange={(event) =>
+                  setShopifyForm((current) => ({
+                    ...current,
+                    clientId: event.target.value,
+                  }))
+                }
+                placeholder={
+                  shopify.hasClientId
+                    ? 'Saved — leave blank to keep it'
+                    : 'Paste the Shopify client ID'
+                }
+                aria-label="Shopify client ID"
+                autoComplete="off"
+                disabled={!isSuperadmin}
+              />
+            </label>
+            <label className="inline-field">
+              <span>Client secret</span>
+              <input
+                type="password"
+                value={shopifyForm.clientSecret}
+                onChange={(event) =>
+                  setShopifyForm((current) => ({
+                    ...current,
+                    clientSecret: event.target.value,
+                  }))
+                }
+                placeholder={
+                  shopify.hasClientSecret
+                    ? 'Saved — leave blank to keep it'
+                    : 'Paste the Shopify client secret'
+                }
+                aria-label="Shopify client secret"
+                autoComplete="new-password"
+                disabled={!isSuperadmin}
+              />
+            </label>
+          </div>
+          <div className="progress-actions">
+            <button
+              type="button"
+              className="button button--accent"
+              onClick={() => void saveShopify()}
+              disabled={busy || !isSuperadmin}
+            >
+              {busy ? 'Saving…' : 'Save Shopify settings'}
+            </button>
+            {shopify.hasClientId || shopify.hasClientSecret ? (
+              <button
+                type="button"
+                className="button"
+                onClick={() => void saveShopify(true)}
+                disabled={busy || !isSuperadmin}
+              >
+                Clear credentials
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       <p className="muted-note">
         If the same provider is also configured by environment variables
         on the auth service, those values take precedence over the ones

@@ -27,6 +27,7 @@ import { UpdateLandingSettingsDto } from './dto/update-landing-settings.dto';
 import { UpdateMaintenanceSettingsDto } from './dto/update-maintenance-settings.dto';
 import { UpdateOrganizationLimitSettingsDto } from './dto/update-organization-limit-settings.dto';
 import { UpdateOAuthSettingsDto } from './dto/update-oauth-settings.dto';
+import { UpdateShopifyOAuthSettingsDto } from './dto/update-shopify-oauth-settings.dto';
 import { UpdateSaasSmsSettingsDto } from './dto/update-saas-sms-settings.dto';
 import { UpdateSaasSmtpSettingsDto } from './dto/update-saas-smtp-settings.dto';
 import { UpdateSmsGatewaySettingsDto } from './dto/update-sms-gateway-settings.dto';
@@ -332,6 +333,38 @@ export class SettingsController {
       action: 'settings.oauth.update',
       entity: 'PlatformSetting',
       entityId: 'oauth',
+      before,
+      after: next,
+    });
+    return next;
+  }
+
+  @Get('shopify-oauth')
+  @Roles(...READ_ROLES)
+  getShopifyOAuth() {
+    return this.settings.getShopifyOAuthPublic();
+  }
+
+  /**
+   * Shopify OAuth app credentials (one-click store connect). The
+   * audit record carries the public view only — the clientSecret
+   * never appears in before/after. The tenant backend reads the
+   * stored row through the internal endpoint (60 s cache), so a
+   * change here needs no restart.
+   */
+  @Patch('shopify-oauth')
+  @Roles('SUPERADMIN')
+  async updateShopifyOAuth(
+    @Body() dto: UpdateShopifyOAuthSettingsDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    const before = this.settings.getShopifyOAuthPublic();
+    const next = await this.settings.updateShopifyOAuth(dto);
+    await this.audit.record({
+      actorId: user?.id,
+      action: 'settings.shopify-oauth.update',
+      entity: 'PlatformSetting',
+      entityId: 'shopify_oauth',
       before,
       after: next,
     });

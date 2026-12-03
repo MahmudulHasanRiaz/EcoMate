@@ -902,6 +902,18 @@ export interface OAuthSettingsPublic {
   };
 }
 
+/**
+ * Shopify OAuth app, public view. Secrets are NEVER in this shape —
+ * `hasClientId` / `hasClientSecret` say whether one is stored.
+ * `configured` is true when enabled AND both credentials are stored.
+ */
+export interface ShopifyOAuthSettingsPublic {
+  enabled: boolean;
+  hasClientId: boolean;
+  hasClientSecret: boolean;
+  configured: boolean;
+}
+
 export interface SaasSmsSettings {
   unit: 'PER_SMS' | 'PER_1000';
   /** BDT per unit. null = SaaS SMS not priced yet → top-ups disabled. */
@@ -940,6 +952,8 @@ export interface PlatformSettings {
    * renders nothing until it arrives, like organizationLimit below.
    */
   oauth?: OAuthSettingsPublic;
+  /** Shopify OAuth app (one-click store connect). Optional like oauth. */
+  shopifyOAuth?: ShopifyOAuthSettingsPublic;
   /** Per-platform ad tracking config (CMS batch 2, item 21). */
   adTracking: AdTrackingSettings;
   /**

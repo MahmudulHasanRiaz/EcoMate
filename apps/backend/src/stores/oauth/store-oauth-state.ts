@@ -13,8 +13,10 @@
  *
  * Shopify app credentials are the EcoMate Partner Dashboard app's
  * (custom install link distribution — no App Store review for a
- * per-store signed link). They are deploy config, never per-tenant
- * data: SHOPIFY_OAUTH_CLIENT_ID / SHOPIFY_OAUTH_CLIENT_SECRET.
+ * per-store signed link). They are platform config set in the
+ * console (Settings → OAuth → Shopify), never per-tenant data; see
+ * shopify-oauth-app.client.ts for resolution + the legacy env
+ * fallback.
  * The redirect URI registered in the Shopify app is
  * `{PUBLIC_API_BASE_URL}/api/stores/oauth/shopify/callback`.
  */

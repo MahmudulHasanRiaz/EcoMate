@@ -158,8 +158,13 @@ Names only — values live in Portainer, never in git. Grouped by purpose:
   `store_order_push_enabled`, `store_reconcile_enabled`,
   `store_stock_audit_enabled`.
 
-**Not env:** OAuth providers (Google/GitHub/Facebook), SMTP, and the SMS
-gateway are configured **from the console UI**. A feature that is not
+**Not env:** OAuth providers (Google/GitHub/Facebook), the Shopify OAuth
+app (one-click store connect; console Settings → OAuth → Shopify, secret
+encrypted at rest in the `shopify_oauth` platform setting), SMTP, and the
+SMS gateway are configured **from the console UI**. The legacy
+`SHOPIFY_OAUTH_CLIENT_ID` / `SHOPIFY_OAUTH_CLIENT_SECRET` stack env vars
+are only a migration fallback while no console row exists — once the
+Shopify app is saved in the console, remove them from the stack env. A feature that is not
 configured yet is still built — it hides at runtime until configured;
 never skip building it and never hardcode a provider value in env/compose.
 
