@@ -5899,6 +5899,35 @@ model UsageCounter {
   @@index([tenantId, metric, periodStart])
 }
 
+model StorageDailyGauge {
+  id        String   @id @default(uuid())
+  tenantId  String   @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  date      DateTime @db.Date
+  bytes     BigInt   @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, date])
+  @@index([tenantId, date])
+}
+
+model SwuDailyCounter {
+  id         String   @id @default(uuid())
+  tenantId   String   @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  date       DateTime @db.Date
+  renders    Int      @default(0)
+  missHeavy  Int      @default(0)
+  missMedium Int      @default(0)
+  missLight  Int      @default(0)
+  apiCalls   Int      @default(0)
+  enumUnits  Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([tenantId, date])
+  @@index([tenantId, date])
+}
+
 model TenantEntitlementCache {
   tenantId   String   @id @map("tenant_id") @db.Uuid
   snapshot   Json
