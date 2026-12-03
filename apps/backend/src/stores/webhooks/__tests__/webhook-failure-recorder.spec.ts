@@ -20,6 +20,12 @@ describe('buildSkipDeliveryKey', () => {
     expect(
       buildSkipDeliveryKey('store-1', 'ORDER_SYNC_SCOPE_DISABLED', new Date('2026-11-23T10:00:00Z')),
     ).toBe('skip:store-1:ORDER_SYNC_SCOPE_DISABLED:2026-11-23');
+    expect(
+      buildSkipDeliveryKey('store-1', 'PRODUCT_SYNC_SCOPE_DISABLED', new Date('2026-11-23T10:00:00Z')),
+    ).toBe('skip:store-1:PRODUCT_SYNC_SCOPE_DISABLED:2026-11-23');
+    expect(
+      buildSkipDeliveryKey('store-1', 'PRODUCT_SYNC_DIRECTION_DISABLED', new Date('2026-11-23T10:00:00Z')),
+    ).toBe('skip:store-1:PRODUCT_SYNC_DIRECTION_DISABLED:2026-11-23');
   });
 
   it('defaults the bucket to today (UTC date)', () => {

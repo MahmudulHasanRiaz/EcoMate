@@ -30,10 +30,12 @@
  * reconcile the constraint, not this call site.
  */
 import { Logger } from '@nestjs/common';
+import type { OrderSyncSkipReason, ProductSyncSkipReason } from '../store-sync-scope';
 
 const logger = new Logger('WebhookFailureRecorder');
 
-export type WebhookSkipReason = 'AUTO_SYNC_DISABLED' | 'ORDER_SYNC_SCOPE_DISABLED' | 'ORDER_SYNC_DIRECTION_DISABLED';
+/** Every gating reason a webhook can be visibly skipped for (orders + products). */
+export type WebhookSkipReason = OrderSyncSkipReason | ProductSyncSkipReason;
 
 export interface WebhookSkipInput {
   tenantId?: string | null;
