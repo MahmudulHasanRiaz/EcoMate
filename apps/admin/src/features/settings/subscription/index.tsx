@@ -37,7 +37,7 @@ export function SubscriptionSettings({
   initialTab = 'overview',
 }: SubscriptionSettingsProps) {
   const queryClient = useQueryClient()
-  const navigate = useNavigate({ from: '/mon/settings/subscription/' })
+  const navigate = useNavigate({ from: '/mon/subscription' })
   const [tab, setTab] = useState<SubscriptionTab>(initialTab)
   const role = useAuthStore((s) => s.auth.user?.role)
   const canManage = canManageSubscription(role)

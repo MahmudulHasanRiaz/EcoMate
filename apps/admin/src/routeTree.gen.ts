@@ -35,6 +35,7 @@ import { Route as AuthenticatedHrShiftsRouteImport } from './routes/_authenticat
 import { Route as AuthenticatedMonIndexRouteImport } from './routes/_authenticated/mon/index'
 import { Route as AuthenticatedMonBlockingSettingsRouteImport } from './routes/_authenticated/mon/blocking-settings'
 import { Route as AuthenticatedMonOverviewRouteImport } from './routes/_authenticated/mon/overview'
+import { Route as AuthenticatedMonSubscriptionRouteImport } from './routes/_authenticated/mon/subscription'
 import { Route as AuthenticatedMonSettingsRouteRouteImport } from './routes/_authenticated/mon/settings/route'
 import { Route as AuthenticatedOpIndexRouteImport } from './routes/_authenticated/op/index'
 import { Route as AuthenticatedOpMyProfileRouteImport } from './routes/_authenticated/op/my-profile'
@@ -339,6 +340,12 @@ const AuthenticatedMonOverviewRoute =
   AuthenticatedMonOverviewRouteImport.update({
     id: '/mon/overview',
     path: '/mon/overview',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedMonSubscriptionRoute =
+  AuthenticatedMonSubscriptionRouteImport.update({
+    id: '/mon/subscription',
+    path: '/mon/subscription',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedMonSettingsRouteRoute =
@@ -1379,6 +1386,7 @@ export interface FileRoutesByFullPath {
   '/hr/shifts': typeof AuthenticatedHrShiftsRoute
   '/mon/blocking-settings': typeof AuthenticatedMonBlockingSettingsRoute
   '/mon/overview': typeof AuthenticatedMonOverviewRoute
+  '/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
   '/op/my-profile': typeof AuthenticatedOpMyProfileRoute
   '/op/overview': typeof AuthenticatedOpOverviewRoute
   '/mon/': typeof AuthenticatedMonIndexRoute
@@ -1575,6 +1583,7 @@ export interface FileRoutesByTo {
   '/hr/shifts': typeof AuthenticatedHrShiftsRoute
   '/mon/blocking-settings': typeof AuthenticatedMonBlockingSettingsRoute
   '/mon/overview': typeof AuthenticatedMonOverviewRoute
+  '/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
   '/op/my-profile': typeof AuthenticatedOpMyProfileRoute
   '/op/overview': typeof AuthenticatedOpOverviewRoute
   '/mon': typeof AuthenticatedMonIndexRoute
@@ -1772,6 +1781,7 @@ export interface FileRoutesById {
   '/_authenticated/hr/shifts': typeof AuthenticatedHrShiftsRoute
   '/_authenticated/mon/blocking-settings': typeof AuthenticatedMonBlockingSettingsRoute
   '/_authenticated/mon/overview': typeof AuthenticatedMonOverviewRoute
+  '/_authenticated/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
   '/_authenticated/op/my-profile': typeof AuthenticatedOpMyProfileRoute
   '/_authenticated/op/overview': typeof AuthenticatedOpOverviewRoute
   '/_authenticated/mon/': typeof AuthenticatedMonIndexRoute
@@ -1970,6 +1980,7 @@ export interface FileRouteTypes {
     | '/hr/shifts'
     | '/mon/blocking-settings'
     | '/mon/overview'
+    | '/mon/subscription'
     | '/op/my-profile'
     | '/op/overview'
     | '/mon/'
@@ -2162,6 +2173,7 @@ export interface FileRouteTypes {
     | '/hr/shifts'
     | '/mon/blocking-settings'
     | '/mon/overview'
+    | '/mon/subscription'
     | '/op/my-profile'
     | '/op/overview'
     | '/mon'
@@ -2354,6 +2366,7 @@ export interface FileRouteTypes {
     | '/_authenticated/hr/shifts'
     | '/_authenticated/mon/blocking-settings'
     | '/_authenticated/mon/overview'
+    | '/_authenticated/mon/subscription'
     | '/_authenticated/op/my-profile'
     | '/_authenticated/op/overview'
     | '/_authenticated/mon/'
@@ -2716,6 +2729,13 @@ declare module '@tanstack/react-router' {
       path: '/mon/overview'
       fullPath: '/mon/overview'
       preLoaderRoute: typeof AuthenticatedMonOverviewRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/mon/subscription': {
+      id: '/_authenticated/mon/subscription'
+      path: '/mon/subscription'
+      fullPath: '/mon/subscription'
+      preLoaderRoute: typeof AuthenticatedMonSubscriptionRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/mon/settings': {
@@ -4074,6 +4094,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedHrShiftsRoute: typeof AuthenticatedHrShiftsRoute
   AuthenticatedMonBlockingSettingsRoute: typeof AuthenticatedMonBlockingSettingsRoute
   AuthenticatedMonOverviewRoute: typeof AuthenticatedMonOverviewRoute
+  AuthenticatedMonSubscriptionRoute: typeof AuthenticatedMonSubscriptionRoute
   AuthenticatedOpMyProfileRoute: typeof AuthenticatedOpMyProfileRoute
   AuthenticatedOpOverviewRoute: typeof AuthenticatedOpOverviewRoute
   AuthenticatedMonIndexRoute: typeof AuthenticatedMonIndexRoute
@@ -4230,6 +4251,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedHrShiftsRoute: AuthenticatedHrShiftsRoute,
   AuthenticatedMonBlockingSettingsRoute: AuthenticatedMonBlockingSettingsRoute,
   AuthenticatedMonOverviewRoute: AuthenticatedMonOverviewRoute,
+  AuthenticatedMonSubscriptionRoute: AuthenticatedMonSubscriptionRoute,
   AuthenticatedOpMyProfileRoute: AuthenticatedOpMyProfileRoute,
   AuthenticatedOpOverviewRoute: AuthenticatedOpOverviewRoute,
   AuthenticatedMonIndexRoute: AuthenticatedMonIndexRoute,

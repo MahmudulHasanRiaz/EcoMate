@@ -167,17 +167,6 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
   // string state (customerCityId etc.), so courier ids — numbers from the
   // courier API — must be coerced to strings or a picked city/zone would
   // never display as selected.
-  // Channel entities from Sales Channels lists (optional stays optional).
-  const { data: channelEntities } = useQuery({
-    queryKey: ['sales-channel', 'entities', channel],
-    queryFn: () => channel === 'MESSAGING' || channel === 'PHONE_CALL'
-      ? apiClient.get<{ name: string }[]>('/sales-channel/entities', { params: { channel } }).then(r => r.data)
-      : channel === 'WEBSITE'
-        ? apiClient.get<{ name: string }[]>('/stores').then(r => r.data)
-        : Promise.resolve([] as { name: string }[]),
-    staleTime: 5 * 60_000,
-  })
-
   const cityOptions = useMemo(() => {
     // Defense in depth: a non-array value must render an empty list, never
     // throw `(oe || []).map is not a function` and white-screen the page.
@@ -226,6 +215,18 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
   // so a new platform appears without a client change.
   const [channel, setChannel] = useState<ChannelV2>('MESSAGING')
   const [channelEntity, setChannelEntity] = useState('')
+
+  // Channel entities from Sales Channels lists (optional stays optional).
+  const { data: channelEntities } = useQuery({
+    queryKey: ['sales-channel', 'entities', channel],
+    queryFn: () => channel === 'MESSAGING' || channel === 'PHONE_CALL'
+      ? apiClient.get<{ name: string }[]>('/sales-channel/entities', { params: { channel } }).then(r => r.data)
+      : channel === 'WEBSITE'
+        ? apiClient.get<{ name: string }[]>('/stores').then(r => r.data)
+        : Promise.resolve([] as { name: string }[]),
+    staleTime: 5 * 60_000,
+  })
+
   const [sourceSlug, setSourceSlug] = useState('facebook')
   const [acquisitionType, setAcquisitionType] = useState<AcquisitionType | ''>('')
 

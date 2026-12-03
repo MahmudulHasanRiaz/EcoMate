@@ -49,7 +49,7 @@ export function SubscriptionStatus(_props: WidgetProps) {
       icon={<Gauge className='h-4 w-4' />}
       action={
         <Button asChild variant='outline' size='sm'>
-          <Link to='/mon/settings/subscription/' search={{ tab: 'renew' }}>
+          <Link to='/mon/subscription' search={{ tab: 'renew' }}>
             Renew
           </Link>
         </Button>
@@ -83,7 +83,7 @@ export function SubscriptionStatus(_props: WidgetProps) {
           </p>
         ) : null}
         <Button asChild variant='link' size='sm' className='h-auto p-0'>
-          <Link to='/mon/settings/subscription/'>View subscription</Link>
+          <Link to='/mon/subscription'>View subscription</Link>
         </Button>
       </div>
     </WidgetShell>
