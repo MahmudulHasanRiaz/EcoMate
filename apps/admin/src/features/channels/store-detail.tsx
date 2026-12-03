@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { AlertTriangle, Check, ExternalLink, History, Play, RefreshCw, Send, X } from 'lucide-react'
-import { Pill } from './channel-pages'
+import { Pill, fmtDateTime, humanize } from './channel-pages'
 import { SafeImage } from '@/components/safe-image'
 import { mediaUrl } from '@/features/media/api'
 import { MediaPicker } from '@/components/media-picker'
@@ -54,6 +54,8 @@ import {
 } from './sync-hooks'
 import { SyncRunDetail } from './sync-center'
 import { StoreReconnectDialog } from './store-reconnect-dialog'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { PushToStoreDialog } from './push-to-store-dialog'
 
 const TABS = ['Overview', 'Products', 'Orders', 'Sync', 'Activity'] as const
@@ -99,6 +101,7 @@ function ImportProductsButton({ storeId, store }: { storeId: string; store: Stor
         </TooltipTrigger>
         <TooltipContent>{reason}</TooltipContent>
       </Tooltip>
+      <span className="ml-2 max-w-64 text-xs text-muted-foreground">{reason}</span>
     </TooltipProvider>
   )
 }
@@ -128,15 +131,11 @@ function StoreOverviewSections({ store, health }: { store: StoreResponse; health
     </div>)
   return <div>
     <SecT>Connection</SecT>
-    <Kv k="Domain" v={store.domainNormalised ?? '—'} />
-    <Kv k="Platform" v={store.kind} />
-    <Kv k="Provider store id" v={store.providerStoreId ?? '—'} />
-    <Kv k="Plugin" v={store.pluginVersion ?? 'not reported'} />
-    <Kv k="Last health check" v={store.lastHealthCheckAt ? new Date(store.lastHealthCheckAt).toLocaleString() : '—'} />
-    <Kv k="Last error" v={store.lastError ?? '—'} />
-    {health && <Kv k="Probe" v={`${health.reason ?? health.state} (${new Date(health.checkedAt).toLocaleString()})`} />}
+    <Kv k="Open issues" v={store.openIssues ?? 0} />
+    <Kv k="Last health check" v={fmtDateTime(store.lastHealthCheckAt)} />
+    {health && <Kv k="Probe" v={`${humanize(health.reason ?? health.state)} (${fmtDateTime(health.checkedAt)})`} />}
     <SecT>Auto-configured</SecT>
-    {check(store.status === 'CONNECTED', 'API access', store.status === 'CONNECTED' ? 'Connected with stored credentials' : `Status: ${store.status}`)}
+    {check(store.status === 'CONNECTED', 'API access', store.status === 'CONNECTED' ? 'Connected with stored credentials' : `Status: ${humanize(store.status)}`)}
     {check(!!hooks && hooks.status === 'ok', 'Webhooks',
       hooks ? (hooks.status === 'ok' ? `${hooks.topics.length} active` : `Failed${hooks.error ? ` — ${hooks.error}` : ''}`)
         : 'Not reported yet — run Test connection')}
@@ -144,54 +143,9 @@ function StoreOverviewSections({ store, health }: { store: StoreResponse; health
       {hooks.topics.map(topic => <span key={topic} className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 font-mono text-[11px] font-bold text-muted-foreground">{topic}</span>)}
     </div>}
     {check(store.autoSyncEnabled, 'Auto-sync', store.autoSyncEnabled ? 'On' : 'Off')}
-    <SecT>Capabilities</SecT>
-    <CapabilityNotice capabilities={store.capabilities} />
-    {!store.capabilities && <p className="text-sm text-muted-foreground">Run Test connection to discover capabilities.</p>}
+    {!!store.capabilities && <><SecT>Capabilities</SecT><CapabilityNotice capabilities={store.capabilities} /></>}
   </div>
 }
-function AutoConfiguredCard({ store }: { store: StoreResponse }) {
-  const hooks = webhookEnsureOf(store.settings)
-  return (
-    <Card className="rounded-[4px] shadow-none">
-      <CardHeader><CardTitle>Auto-configured</CardTitle></CardHeader>
-      <CardContent className="space-y-2 text-sm">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-muted-foreground">API access</span>
-          <Badge className="rounded-[2px]" variant={store.status === 'CONNECTED' ? 'default' : 'secondary'}>{store.status}</Badge>
-          <Badge className="rounded-[2px]" variant={healthTone(store.healthState) as never}>{store.healthState}</Badge>
-        </div>
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-muted-foreground">Webhooks</span>
-            {hooks ? (
-              <Badge className="rounded-[2px]" variant={hooks.status === 'ok' ? 'default' : 'destructive'}>
-                {hooks.status === 'ok' ? `${hooks.topics.length} active` : 'failed'}
-              </Badge>
-            ) : (
-              <span>not reported yet — run Test Connection</span>
-            )}
-          </div>
-          {hooks && hooks.topics.length > 0 && (
-            <div className="flex flex-wrap gap-1">
-              {hooks.topics.map((t) => (
-                <Badge key={t} variant="outline" className="font-normal rounded-[2px]">{t}</Badge>
-              ))}
-            </div>
-          )}
-          {hooks?.status === 'failed' && hooks.error && (
-            <p className="text-xs text-muted-foreground">{hooks.error}</p>
-          )}
-        </div>
-        <div>
-          <span className="text-muted-foreground">Auto-sync</span>{' '}
-          {store.autoSyncEnabled ? 'on' : 'off'}
-          <span className="text-muted-foreground"> · Last sync</span> {store.lastSyncAt ?? '—'}
-        </div>
-      </CardContent>
-    </Card>
-  )
-}
-
 export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: string; onClose?: () => void } = {}) {
   const params = useParams({ strict: false }) as { id: string }
   const id = embeddedId ?? params.id
@@ -203,6 +157,8 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
   const justConnected = !embeddedId && search.justConnected != null
   const [tab, setTab] = useState<(typeof TABS)[number]>(justConnected ? 'Products' : 'Overview')
   const [rotateOpen, setRotateOpen] = useState(false)
+  const [dialogMode, setDialogMode] = useState<'reconnect'|'rotate'>('reconnect')
+  const [disconnectOpen, setDisconnectOpen] = useState(false)
   const [logoPicker, setLogoPicker] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const { data: store, isLoading } = useStoreDetail(id)
@@ -225,10 +181,13 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
 
   return (
     <>
-      <StoreReconnectDialog
+      <StoreReconnectDialog mode={dialogMode}
         store={rotateOpen && store ? store : null}
         onClose={() => setRotateOpen(false)}
       />
+      {store && <ConfirmDialog open={disconnectOpen} onOpenChange={setDisconnectOpen} destructive
+        title={`Disconnect ${store.name}?`} desc={`${store.domainNormalised ?? store.name} will stop syncing. Identity, mappings, orders and history are retained for reconnect.`}
+        confirmText="Disconnect" handleConfirm={() => storesApi.disconnect(id).then(() => { toast.success(`${store.name} disconnected`); setDisconnectOpen(false); queryClient.invalidateQueries({queryKey:STORES_KEYS.all}); onClose?.() }).catch(handleServerError)} />}
       {!embeddedId && (<Header fixed>
         <h1 className="font-semibold">{store?.name ?? 'Store'}</h1>
         <div className="ml-auto flex items-center gap-2">
@@ -270,12 +229,12 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                 onSelect={m => { setLogoPicker(false); storesApi.update(id, { logoUrl: m[0] ?? '' })
                   .then(() => { queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }); queryClient.invalidateQueries({ queryKey: STORES_KEYS.detail(id) }) }) }} />
               <div className="mt-3 grid grid-cols-2 gap-1.5">
-                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="text-base font-extrabold leading-tight">{store.healthState}</div><div className="text-[11px] font-semibold text-muted-foreground">Health</div></div>
+                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="text-base font-extrabold leading-tight">{(store.openIssues??0)>0 ? `${store.openIssues} open issues` : humanize(store.healthState)}</div><div className="text-[11px] font-semibold text-muted-foreground">Health</div></div>
                 <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="text-base font-extrabold leading-tight">{store.autoSyncEnabled ? 'On' : 'Off'}</div><div className="text-[11px] font-semibold text-muted-foreground">Auto-sync</div></div>
-                <div className="col-span-2 rounded-[4px] border bg-background px-2.5 py-2"><div className="text-sm font-extrabold leading-tight">{store.lastSyncAt ? new Date(store.lastSyncAt).toLocaleString() : '—'}</div><div className="text-[11px] font-semibold text-muted-foreground">Last sync</div></div>
+                <div className="col-span-2 rounded-[4px] border bg-background px-2.5 py-2"><div className="text-sm font-extrabold leading-tight">{fmtDateTime(store.lastSyncAt)}</div><div className="text-[11px] font-semibold text-muted-foreground">Last sync</div></div>
               </div>
               <div className="mt-2.5 rounded-[4px] border bg-background px-2.5 py-1">
-                {[['Platform', store.kind], ['Provider id', store.providerStoreId ?? '—'],
+                {[['Platform', store.kind==='WOOCOMMERCE'?'WooCommerce':store.kind==='SHOPIFY'?'Shopify':'Custom'], ['Provider id', store.providerStoreId ?? '—'],
                   ['Plugin', store.pluginVersion ?? 'not reported']].map(([k, v]) =>
                   <div key={k} className="flex items-baseline justify-between gap-3 border-b py-1.5 text-[12.5px] last:border-0">
                     <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
@@ -285,15 +244,18 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                 <b>Last error</b><br />{store.lastError}</div>}
               <div className="mt-3.5 flex flex-col gap-1.5">
                 {store.status === 'DISCONNECTED'
-                  ? <Button size="sm" className="h-9 w-full rounded-[4px]" onClick={() => setRotateOpen(true)}>Reconnect</Button>
+                  ? <Button size="sm" className="h-9 w-full rounded-[4px]" onClick={() => {setDialogMode('reconnect');setRotateOpen(true)}}>Reconnect</Button>
                   : <Button size="sm" className="h-9 w-full rounded-[4px]" onClick={() => setTab('Sync')}>Sync now</Button>}
                 <Button size="sm" variant="outline" className="h-9 w-full rounded-[4px]" onClick={handleProbe}>Test connection</Button>
-                {store.status !== 'DISCONNECTED' && <Button size="sm" variant="outline" className="h-9 w-full rounded-[4px]" onClick={() => setRotateOpen(true)}>Reconnect</Button>}
-                <Button size="sm" variant="ghost" className="h-9 w-full rounded-[4px]" onClick={() => setMoreOpen(!moreOpen)}>More actions</Button>
-                {moreOpen && <div className="flex flex-col gap-1 rounded-[4px] border bg-background p-1.5">
-                  <ImportProductsButton storeId={id} store={store} />
-                  <Button size="sm" variant="ghost" className="h-8 justify-start rounded-[4px]" onClick={() => setRotateOpen(true)}>Rotate credentials</Button>
-                </div>}
+                {store.status !== 'DISCONNECTED' && <Button size="sm" variant="outline" className="h-9 w-full rounded-[4px]" onClick={() => {setDialogMode('reconnect');setRotateOpen(true)}}>Reconnect</Button>}
+                <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
+                  <DropdownMenuTrigger asChild><Button size="sm" variant="ghost" className="h-9 w-full rounded-[4px]" aria-expanded={moreOpen}>More actions</Button></DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-56 rounded-[4px]">
+                    <DropdownMenuItem asChild><span className="w-full"><ImportProductsButton storeId={id} store={store} /></span></DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => {setDialogMode('rotate');setRotateOpen(true)}}>Rotate credentials</DropdownMenuItem>
+                    {store.status !== 'DISCONNECTED' && <DropdownMenuItem className="text-destructive" onSelect={() => setDisconnectOpen(true)}>Disconnect store</DropdownMenuItem>}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             </aside>
             <div className="flex min-w-0 flex-1 flex-col">
@@ -359,11 +321,11 @@ interface ProductAvailabilityCell {
   loading: boolean
 }
 
-function SyncChips({ value, onChange, counts }: { value: string; onChange: (v: string) => void;
-  counts: { synced: number; failed: number; pending: number } }) {
-  const total = counts.synced + counts.failed + counts.pending
-  return <div className="flex flex-wrap gap-1.5">{[['all','All',total],['synced','Synced',counts.synced],
-    ['failed','Failed',counts.failed],['pending','Pending',counts.pending]].map(([id,label,n]) =>
+function SyncChips({ value, onChange, counts, labels }: { value: string; onChange: (v: string) => void;
+  counts: { synced: number; failed: number; pending: number }; labels?: Record<string,string> }) {
+  const total = labels ? counts.synced : counts.synced + counts.failed + counts.pending
+  return <div className="flex flex-wrap gap-1.5">{[['all',labels?.all??'All',total],['synced',labels?.synced??'Synced',counts.synced],
+    ['failed',labels?.failed??'Failed',counts.failed],['pending',labels?.pending??'Pending',counts.pending]].map(([id,label,n]) =>
     <Button key={id as string} size="sm" variant={value === id ? 'default' : 'outline'}
       className="h-9 rounded-[4px] px-3" onClick={() => onChange(id as string)}>{label}
       <span className="ml-1 rounded-full bg-muted px-1.5 text-[11px] font-extrabold text-foreground">{n}</span></Button>)}</div>
@@ -474,7 +436,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         <Link
           to="/op/products/$id"
           params={{ id: row.original.id }}
-          className="block truncate font-medium underline-offset-4 hover:underline"
+          className="block whitespace-normal break-words font-medium underline-offset-4 hover:underline"
           title={row.original.name}
         >
           {row.original.name}
@@ -485,7 +447,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       accessorKey: 'sku',
       header: 'SKU',
       cell: ({ row }) => (
-        <span className="block truncate font-mono text-xs text-muted-foreground">{row.original.sku ?? '—'}</span>
+        <span title={row.original.sku ?? undefined} className="block truncate font-mono text-xs text-muted-foreground">{row.original.sku ?? '—'}</span>
       ),
     },
     {
@@ -524,7 +486,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       id: 'actions',
       header: () => <div className="text-right">Actions</div>,
       cell: ({ row }) => (
-        <div className="flex flex-wrap justify-end gap-1.5">
+        <div className="flex flex-nowrap justify-end gap-1.5">
           {store.kind !== 'NATIVE' && (
             <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setPushProduct(row.original as unknown as ProductResponse)}>
               <Send className="mr-1 h-3 w-3" /> Push
@@ -534,7 +496,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
             <History className="mr-1 h-3 w-3" /> History
           </Button>
           <Link to="/op/products/$id" params={{ id: row.original.id }}>
-            <Button className="rounded-[4px]" size="sm" variant="ghost">Open</Button>
+            <Button className="rounded-[4px]" size="sm" variant="outline">Open</Button>
           </Link>
         </div>
       ),
@@ -571,7 +533,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Button size="sm" className="h-8 shrink-0 whitespace-nowrap rounded-[4px]" onClick={() => setAssignOpen(true)}>Assign products</Button>
-            <Input placeholder="Search products…"
+            <Input type="search" name="store-products-search" autoComplete="off" placeholder="Search products…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="h-8 w-44 min-w-0 rounded-[4px]"
@@ -603,10 +565,10 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
               } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Retry failed') }
               finally { setBulkBusy(false) } }} />
           {isLoading ? <SkeletonRows /> : (
-            <Table className="min-w-[780px] table-fixed">
-              <colgroup><col style={{ width: 36 }} /><col /><col style={{ width: 128 }} />
-                <col style={{ width: 82 }} /><col style={{ width: 132 }} />
-                <col style={{ width: 196 }} /><col style={{ width: 204 }} /></colgroup>
+            <Table className="min-w-[820px] table-fixed">
+              <colgroup><col style={{ width: 36 }} /><col style={{ width: 240 }} /><col style={{ width: 110 }} />
+                <col style={{ width: 76 }} /><col style={{ width: 112 }} />
+                <col style={{ width: 150 }} /><col style={{ width: 220 }} /></colgroup>
               <TableHeader>
                 {table.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -661,18 +623,17 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         <SheetContent className="w-full sm:max-w-xl rounded-none">
           <SheetHeader>
             <SheetTitle>Sync history — {historyProduct?.name ?? ''}</SheetTitle>
-            <SheetDescription>Store mapping, field ownership and recent sync items (read-only).</SheetDescription>
+            <SheetDescription>Mapping and recent sync activity.</SheetDescription>
           </SheetHeader>
           {historyProduct && <ProductHistoryBody storeId={storeId} productId={historyProduct.id} />}
         </SheetContent>
       </Sheet>
 
       <Dialog open={assignOpen} onOpenChange={setAssignOpen}>
-        <DialogContent className="max-w-[720px] rounded-[6px]">
+        <DialogContent className="flex max-h-[90dvh] max-w-[720px] flex-col rounded-[6px]">
           <DialogHeader><DialogTitle>Assign products</DialogTitle></DialogHeader>
-          <p className="text-xs text-muted-foreground">From your EcoMate catalog — assigned products become available on this store. Already-assigned are disabled.</p>
-          <Input placeholder="Search name or SKU…" value={assignSearch} onChange={(e) => { setAssignSearch(e.target.value); setAssignPage(1) }} className="h-9 rounded-[4px]" />
-          <div className="max-h-[46dvh] overflow-y-auto">
+          <Input type="search" name="assign-products-search" autoComplete="off" placeholder="Search name or SKU…" value={assignSearch} onChange={(e) => { setAssignSearch(e.target.value); setAssignPage(1) }} className="h-9 rounded-[4px]" />
+          <div className="min-h-0 flex-1 overflow-y-auto">
             {catalogProducts.map(prod => { const cell = cellByProduct.get(prod.id); const already = !!cell?.effective; return (
               <label key={prod.id} className={`flex min-h-[44px] items-center gap-2.5 border-b px-2 py-2 text-sm last:border-0 ${already ? 'opacity-50' : ''}`}>
                 <input type="checkbox" className="h-4 w-4 shrink-0" disabled={already}
@@ -684,8 +645,8 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
               </label>) })}
             {!catalogProducts.length && <p className="p-4 text-sm text-muted-foreground">No products match.</p>}
           </div>
-          <div className="flex items-center gap-2">
-            <span className="flex-1 text-xs text-muted-foreground">Page {assignPage} of {catalogTotalPages} · {catalogTotal} products</span>
+          <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+            <span className="min-w-40 flex-1 text-xs text-muted-foreground">Page {assignPage} of {catalogTotalPages} · {catalogTotal} products</span>
             <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={assignPage <= 1} onClick={() => setAssignPage(assignPage - 1)}>Prev</Button>
             <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={assignPage >= catalogTotalPages} onClick={() => setAssignPage(assignPage + 1)}>Next</Button>
             <Button size="sm" className="h-9 rounded-[4px]" disabled={!Object.values(assignSel).some(Boolean)}
@@ -723,21 +684,21 @@ function ProductHistoryBody({ storeId, productId }: { storeId: string; productId
   return (
     <div className="space-y-3 pt-4 text-sm">
       <div>
-        <span className="font-medium">External id: </span>
+        <span className="font-medium">Store product ID: </span>
         <span className="font-mono text-xs">{payload.mapping?.externalId ?? '—'}</span>
       </div>
       {payload.mapping?.externalUrl && (
         <div className="break-all text-xs text-muted-foreground">{payload.mapping.externalUrl}</div>
       )}
       <div>
-        <div className="mb-1 font-medium">Field states ({(payload.states ?? []).length})</div>
+        <div className="mb-1 font-medium">Fields ({(payload.states ?? []).length})</div>
         {(payload.states ?? []).length === 0 && <p className="text-muted-foreground">No field states recorded.</p>}
         {(payload.states ?? []).slice(0, 50).map((s, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2 border-b py-1 last:border-0">
-            <Badge className="rounded-[2px]" variant="outline">{s.ownership}</Badge>
-            <span className="font-mono text-xs">{s.field}</span>
+            <Badge className="rounded-[2px]" variant="outline">{humanize(s.ownership)}</Badge>
+            <span className="text-xs">{humanize(s.field)}</span>
             <span className="text-xs text-muted-foreground">
-              {s.evidence ?? ''}{s.lastPushedAt ? ` · pushed ${new Date(s.lastPushedAt).toLocaleString()}` : ''}
+              {s.evidence ?? ''}{s.lastPushedAt ? ` · pushed ${fmtDateTime(s.lastPushedAt)}` : ''}
             </span>
           </div>
         ))}
@@ -749,7 +710,7 @@ function ProductHistoryBody({ storeId, productId }: { storeId: string; productId
           <details key={item.id} className="border-b py-1 text-sm last:border-0">
             <summary className="cursor-pointer">
               <Badge variant="outline" className="mr-2 rounded-[2px]">{item.status}</Badge>
-              {item.objectType}{item.field ? ` · ${item.field}` : ''}
+              {humanize(item.objectType)}{item.field ? ` · ${humanize(item.field)}` : ''}
             </summary>
             <p className="mt-1 text-muted-foreground">{item.reason ?? '—'}</p>
           </details>
@@ -869,7 +830,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             {row.original.displayId}
           </Link>
           {row.original.externalOrderId && (
-            <div className="truncate font-mono text-[11px] text-muted-foreground">ext: {row.original.externalOrderId}</div>
+            <div className="truncate font-mono text-[11px] text-muted-foreground">Store order {row.original.externalOrderId}</div>
           )}
         </div>
       ),
@@ -879,11 +840,12 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
       header: 'Customer',
       cell: ({ row }) => {
         const o = row.original
-        const name = o.customer ? `${o.customer.firstName} ${o.customer.lastName}`.trim() : (o.guestName ?? '—')
-        const phone = o.customer?.phoneNumber ?? o.guestPhone ?? ''
+        const c:any = o.customer
+        const name = c?.name || [c?.firstName,c?.lastName].filter(Boolean).join(' ') || (o as any).guestName || (o as any).customerName || 'Not provided by store'
+        const phone = c?.phoneNumber || c?.phone || (o as any).guestPhone || ''
         return (
           <div className="text-sm">
-            <div className="truncate font-medium">{name || '—'}</div>
+            <div className="truncate font-medium">{name}</div>
             {phone && <div className="text-xs text-muted-foreground">{phone}</div>}
           </div>
         )
@@ -909,7 +871,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
       accessorKey: 'createdAt',
       header: 'Placed',
       cell: ({ row }) => (
-        <span className="text-xs text-muted-foreground">{new Date(row.original.createdAt).toLocaleString()}</span>
+        <span className="text-xs text-muted-foreground">{fmtDateTime(row.original.createdAt)}</span>
       ),
     },
   ], [sel, visibleOrders])
@@ -936,7 +898,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-5">
         <div className="min-w-0">
           <CardTitle className="text-base">Orders from this store</CardTitle>
-          <CardDescription>{total} order{total === 1 ? '' : 's'} from this store</CardDescription>
+          <CardDescription>{syncStates?.orderCounts.synced ?? total} ingested orders · {syncStates?.orderCounts.failed ?? 0} failed deliveries</CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Link to="/op/channels/sync-center">
@@ -950,10 +912,10 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          <Input placeholder="Search orders…" value={search}
+          <Input type="search" name="store-orders-search" autoComplete="off" placeholder="Search orders…" value={search}
             onChange={(e) => setSearch(e.target.value)} className="h-8 w-44 min-w-0 rounded-[4px]" />
           <SyncChips value={chip} onChange={(v) => { setChip(v); setPage(1); setSel({}) }}
-            counts={syncStates?.orderCounts ?? { synced: 0, failed: 0, pending: 0 }} />
+            labels={{all:'All orders',synced:'Ingested',failed:'Failed deliveries',pending:'Sync pending'}} counts={syncStates?.orderCounts ?? { synced: 0, failed: 0, pending: 0 }} />
           <div className="w-40"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={sort} onChange={setSort} options={[
             { id: 'newest', label: 'Newest first' }, { id: 'oldest', label: 'Oldest first' },
             { id: 'total', label: 'Highest total' }]} /></div>
@@ -992,14 +954,14 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
                     checked={!!sel[row.id]}
                     onChange={e => setSel({ ...sel, [row.id]: e.target.checked })} /></TableCell>
                   <TableCell>
-                    <div className="truncate font-medium">{row.externalOrderId ? `ext: ${row.externalOrderId}` : (row.topic ?? row.objectKey ?? '—')}</div>
+                    <div className="truncate font-medium">{row.externalOrderId ? `Store order ${row.externalOrderId}` : humanize(row.topic ?? 'Order delivery')}</div>
                     <div className="font-mono text-[11px] text-muted-foreground">
-                      {row.topic ?? ''}{row.occurrences && row.occurrences > 1 ? ` · ${row.occurrences}×` : ''}
+                      {row.topic ? humanize(row.topic) : ''}{row.occurrences && row.occurrences > 1 ? ` · ${row.occurrences}×` : ''}
                       {row.attemptNo ? `attempt ${row.attemptNo}` : ''}</div>
                   </TableCell>
-                  <TableCell className="whitespace-normal"><span className="break-words text-[12px] font-semibold leading-snug text-destructive">{row.reason}</span></TableCell>
-                  <TableCell><Pill tone={row.kind === 'failed' ? 'r' : 'a'}>{row.kind === 'failed' ? 'Failed' : 'Pending'}</Pill></TableCell>
-                  <TableCell><span className="text-xs text-muted-foreground">{new Date(row.lastSeenAt).toLocaleString()}</span></TableCell>
+                  <TableCell className="whitespace-normal"><span className="break-words text-[12px] font-semibold leading-snug text-destructive">{humanize(row.reason)}</span></TableCell>
+                  <TableCell><Pill tone={row.kind === 'failed' ? 'r' : 'a'}>{row.kind === 'failed' ? 'Failed' : 'Sync pending'}</Pill></TableCell>
+                  <TableCell><span className="text-xs text-muted-foreground">{fmtDateTime(row.lastSeenAt)}</span></TableCell>
                   <TableCell><div className="flex justify-end">
                     <Button size="sm" variant="outline" className="h-8 rounded-[4px]"
                       disabled={!row.retryable || retryingId === row.id}
@@ -1121,6 +1083,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
   const { data: runs, isLoading } = useStoreSyncRuns(storeId)
   const [detailId, setDetailId] = useState<string | null>(null)
   const [pending, setPending] = useState<'PRODUCT' | 'ORDERS' | 'STOCK' | null>(null)
+  const [runPage,setRunPage]=useState(1)
 
   const list = useMemo(() => runs ?? [], [runs])
   const productRunning = list.some((r) => r.status === 'RUNNING' && (r.scope === 'PRODUCT' || r.scope === 'PUBLISH'))
@@ -1180,23 +1143,23 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
     {
       accessorKey: 'status',
       header: 'Status',
-      cell: ({ row }) => <Badge className="rounded-[2px]" variant={runStatusTone(row.original.status) as never}>{row.original.status}</Badge>,
+      cell: ({ row }) => <Badge className="whitespace-nowrap rounded-[2px]" variant={runStatusTone(row.original.status) as never}>{humanize(row.original.status)}</Badge>,
     },
     {
       accessorKey: 'scope',
       header: 'Scope',
-      cell: ({ row }) => <span className="text-sm">{row.original.scope}</span>,
+      cell: ({ row }) => <span className="text-sm">{humanize(row.original.scope)}</span>,
     },
     {
       accessorKey: 'triggerType',
       header: 'Trigger',
-      cell: ({ row }) => <span className="text-sm text-muted-foreground">{row.original.triggerType}</span>,
+      cell: ({ row }) => <span className="text-sm text-muted-foreground">{humanize(row.original.triggerType)}</span>,
     },
     {
       accessorKey: 'startedAt',
       header: 'Started',
       cell: ({ row }) => (
-        <span className="text-xs text-muted-foreground">{new Date(row.original.startedAt).toLocaleString()}</span>
+        <span className="text-xs text-muted-foreground">{fmtDateTime(row.original.startedAt)}</span>
       ),
     },
     {
@@ -1216,7 +1179,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
   ], [])
 
   const table = useReactTable({
-    data: list,
+    data: list.slice((runPage-1)*25,runPage*25),
     columns,
     // Server-backed facet: the store filter is a server query (?storeId=);
     // the run list for one store is complete, rendered as a single page.
@@ -1263,7 +1226,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
             </Button>
             <ImportProductsButton storeId={storeId} store={store} />
             <Link to="/op/channels/sync-center">
-              <Button className="rounded-[4px]" size="sm" variant="ghost">Open Sync Center</Button>
+              <Button className="rounded-[4px]" size="sm" variant="outline">Open Sync Center</Button>
             </Link>
           </div>
           {isLoading ? (
@@ -1312,12 +1275,16 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
               </TableBody>
             </Table>
           )}
+          {list.length > 25 && <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Button size="sm" variant="outline" className="rounded-[4px]" disabled={runPage<=1} onClick={()=>setRunPage(runPage-1)}>Prev</Button>
+            <span>Page {runPage} of {Math.ceil(list.length/25)} · {list.length} runs</span>
+            <Button size="sm" variant="outline" className="rounded-[4px]" disabled={runPage>=Math.ceil(list.length/25)} onClick={()=>setRunPage(runPage+1)}>Next</Button></div>}
           {list.filter((r) => r.status === 'FAILED' || r.status === 'PARTIAL').length > 0 && (
             <div className="space-y-1.5">
               <div className="text-xs font-extrabold uppercase tracking-[0.06em] text-muted-foreground">Needs attention</div>
               {list.filter((r) => r.status === 'FAILED' || r.status === 'PARTIAL').map((run) => (
                 <div key={run.id} className="flex flex-wrap items-center gap-2 rounded-[4px] border border-destructive/40 bg-destructive/5 px-2.5 py-2">
-                  <Badge variant={runStatusTone(run.status) as never} className="rounded-[2px] shrink-0">{run.status}</Badge>
+                  <Badge variant={runStatusTone(run.status) as never} className="rounded-[2px] shrink-0">{humanize(run.status)}</Badge>
                   <span className="min-w-0 flex-1 break-words text-[13px] font-medium">{failureSummary(run).sentence}</span>
                   <Button size="sm" variant="outline" className="h-8 shrink-0 rounded-[4px]" onClick={() => setDetailId(run.id)}>Detail</Button>
                 </div>
@@ -1354,16 +1321,16 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
   const issueColumns = useMemo<ColumnDef<SyncIssueResponse>[]>(() => [
     {
       accessorKey: 'code',
-      header: 'Code',
-      cell: ({ row }) => <Badge variant="outline" className="whitespace-normal break-all text-left rounded-[2px]">{row.original.code}</Badge>,
+      header: 'Issue',
+      cell: ({ row }) => <Badge variant="outline" className="whitespace-nowrap text-left rounded-[2px]">{humanize(row.original.code)}</Badge>,
     },
     {
       accessorKey: 'message',
       header: 'Message',
       cell: ({ row }) => (
         <div className="min-w-0 whitespace-normal text-sm">
-          <div className="break-words leading-snug">{row.original.message}</div>
-          {row.original.field && <Badge variant="secondary" className="mt-1 whitespace-normal break-all text-left rounded-[2px]">{row.original.field}</Badge>}
+          <div className="break-words leading-snug">{humanize(row.original.message.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi,'').replace(/\b[0-9a-f]{32,}\b/gi,''))}</div>
+          {row.original.field && <Badge variant="secondary" className="mt-1 whitespace-normal break-all text-left rounded-[2px]">{humanize(row.original.field)}</Badge>}
         </div>
       ),
     },
@@ -1375,13 +1342,13 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
     {
       accessorKey: 'status',
       header: 'Status',
-      cell: ({ row }) => <Badge className="rounded-[2px]" variant="outline">{row.original.status}</Badge>,
+      cell: ({ row }) => <Badge className="whitespace-nowrap rounded-[2px]" variant="outline">{humanize(row.original.status)}</Badge>,
     },
     {
       accessorKey: 'lastSeenAt',
       header: 'Last seen',
       cell: ({ row }) => (
-        <span className="text-xs text-muted-foreground">{new Date(row.original.lastSeenAt).toLocaleString()}</span>
+        <span className="text-xs text-muted-foreground">{fmtDateTime(row.original.lastSeenAt)}</span>
       ),
     },
   ], [])
@@ -1390,13 +1357,13 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
     {
       accessorKey: 'status',
       header: 'Status',
-      cell: ({ row }) => <Badge className="rounded-[2px]" variant="outline">{row.original.status}</Badge>,
+      cell: ({ row }) => <Badge className="whitespace-nowrap rounded-[2px]" variant="outline">{humanize(row.original.status)}</Badge>,
     },
     {
       id: 'what',
       header: 'Field',
       cell: ({ row }) => (
-        <span className="whitespace-normal break-words text-sm">{row.original.field ?? row.original.objectType}</span>
+        <span className="whitespace-normal break-words text-sm">{humanize(row.original.field ?? row.original.objectType)}</span>
       ),
     },
     {
@@ -1404,7 +1371,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       header: 'Recorded',
       cell: ({ row }) => (
         <span className="text-xs text-muted-foreground">
-          {row.original.createdAt ? new Date(row.original.createdAt).toLocaleString() : '—'}
+          {row.original.createdAt ? fmtDateTime(row.original.createdAt) : '—'}
         </span>
       ),
     },
@@ -1412,7 +1379,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       accessorKey: 'reason',
       header: 'Reason',
       cell: ({ row }) => (
-        <span className="block truncate text-xs text-muted-foreground">{row.original.reason ?? '—'}</span>
+        <span className="block truncate text-xs text-muted-foreground">{humanize(row.original.reason)}</span>
       ),
     },
   ], [])
@@ -1424,7 +1391,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         header: 'Status',
         cell: ({ row }) => (
           <Badge className="rounded-[2px]" variant={row.original.status === 'FAILED' || row.original.status === 'DEAD' ? 'destructive' : 'outline'}>
-            {row.original.status}
+            {humanize(row.original.status)}
           </Badge>
         ),
       },
@@ -1432,8 +1399,8 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         id: 'object',
         header: 'Object',
         cell: ({ row }) => (
-          <span className="whitespace-normal break-all text-sm text-muted-foreground">
-            {row.original.objectType} · {row.original.objectKey.slice(0, 48)}
+          <span className="whitespace-normal break-words text-sm text-muted-foreground">
+            {(row.original as any).productName ?? humanize(row.original.objectType)}{(row.original as any).productSku ? ` · ${(row.original as any).productSku}` : ''}
           </span>
         ),
       },
@@ -1441,14 +1408,14 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         accessorKey: 'errorCategory',
         header: 'Error',
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground">{row.original.errorCategory ?? '—'}</span>
+          <span className="text-xs text-muted-foreground">{humanize(row.original.errorCategory)}</span>
         ),
       },
       {
         accessorKey: 'createdAt',
         header: 'Created',
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground">{new Date(row.original.createdAt).toLocaleString()}</span>
+          <span className="text-xs text-muted-foreground">{fmtDateTime(row.original.createdAt)}</span>
         ),
       },
     ],

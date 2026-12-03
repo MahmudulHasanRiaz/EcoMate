@@ -3,7 +3,7 @@ describe('ChannelEntitiesService', () => {
   it('slugify showroom name', () => { expect(slugify('Dhaka Flagship!')).toBe('dhaka-flagship'); });
   it('rejects unknown messaging platform', async () => {
     const svc = new ChannelEntitiesService({} as any);
-    await expect(svc.createEntity({ channel: 'MESSAGING', platform: 'myspace', name: 'X' })).rejects.toThrow('Unknown messaging platform');
+    await expect(svc.createEntity({ channel: 'MESSAGING', platform: 'myspace', name: 'X' })).rejects.toThrow('Select a messaging platform');
   });
   it('assignStaff dedupes roles', async () => {
     const upsert = jest.fn(async (a: any) => a.create);
@@ -61,5 +61,21 @@ describe('terminal heartbeat + day close', () => {
     const svc = new ChannelEntitiesService(prisma);
     const z: any = await svc.dayCloseReport('w1', '2026-12-04');
     expect(z.expectedCash).toBe(1450); expect(z.openSessions).toBe(1);
+  });
+});
+
+describe('audit validation + showroom close', () => {
+  it('requires WhatsApp phone and phone-call phone', async () => {
+    const svc = new ChannelEntitiesService({} as any);
+    await expect(svc.createEntity({ channel: 'MESSAGING', platform: 'whatsapp', name: 'WA' })).rejects.toThrow('WhatsApp number is required');
+    await expect(svc.createEntity({ channel: 'PHONE_CALL', name: 'Desk' })).rejects.toThrow('Phone number is required');
+  });
+  it('closes showroom with staff instead of deleting history', async () => {
+    const update = jest.fn(async (a:any)=>({id:'w1',...a.data}));
+    const prisma:any={ warehouse:{findFirst:jest.fn(async()=>({id:'w1',name:'Main'})),update},
+      posSession:{count:jest.fn(async()=>0)}, posShowroomStaff:{count:jest.fn(async()=>1)}, posTerminal:{count:jest.fn(async()=>0)} };
+    const svc=new ChannelEntitiesService(prisma);
+    await expect(svc.removeShowroom('w1')).resolves.toMatchObject({closed:true});
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({data:{isActive:false}}));
   });
 });

@@ -26,7 +26,8 @@ export interface Showroom {
   ordersToday: number; salesToday: number
 }
 export interface ChannelsOverviewData {
-  website: { total: number; connected: number; problems: number }
+  website: { total: number; connected: number; problems: number; openIssues?: number }
+  landing?: { total: number; published: number; draft: number }
   pos: { showrooms: number; openNow?: number; terminalsOnline: number; terminalsTotal: number; offlineQueue: number }
   messaging: { entities: number; active?: number; paused?: number }; phone: { entities: number; active?: number; paused?: number }
   attention: { kind: string; id: string; title: string; detail: string; href: string }[]
@@ -57,6 +58,7 @@ export const channelEntitiesApi = {
   warehouses: () => apiClient.get<{ id: string; name: string; type: string; city?: string | null }[]>('/sales-channel/pos/warehouses').then(r => r.data),
   createShowroom: (p: Record<string, unknown>) => apiClient.post<Showroom>('/sales-channel/pos/showrooms', p).then(r => r.data),
   updateShowroom: (id: string, p: Record<string, unknown>) => apiClient.patch<Showroom>(`/sales-channel/pos/showrooms/${id}`, p).then(r => r.data),
+  deleteShowroom: (id: string) => apiClient.delete(`/sales-channel/pos/showrooms/${id}`).then(r => r.data),
   staffCandidates: () => apiClient.get<StaffUser[]>('/sales-channel/pos/staff-candidates').then(r => r.data),
   assignStaff: (id: string, userId: string, roles: PosRole[]) => apiClient.put(`/sales-channel/pos/showrooms/${id}/staff`, { userId, roles }).then(r => r.data),
   removeStaff: (id: string, userId: string) => apiClient.delete(`/sales-channel/pos/showrooms/${id}/staff/${userId}`).then(r => r.data),

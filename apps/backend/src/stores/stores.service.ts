@@ -142,14 +142,18 @@ export class StoresService {
     if (!stores.length) return stores;
     const ids = stores.map((s) => s.id);
     const start = new Date(); start.setHours(0, 0, 0, 0);
-    const [orders, assignments, runs] = await Promise.all([
+    const [orders, assignments, runs, issues] = await Promise.all([
       (this.prisma.order?.groupBy?.bind(this.prisma.order) ?? (async () => []))({ by: ['storeId'], where: { storeId: { in: ids }, createdAt: { gte: start } }, _count: true }),
       (this.prisma.productStoreAssignment?.groupBy?.bind(this.prisma.productStoreAssignment) ?? (async () => []))({ by: ['storeId'], where: { storeId: { in: ids }, available: true }, _count: true }),
       (this.prisma.syncRun?.findMany?.bind(this.prisma.syncRun) ?? (async () => []))({ where: { storeId: { in: ids } }, orderBy: { startedAt: 'desc' },
-        select: { storeId: true, status: true, startedAt: true }, take: ids.length * 14 }),
+        select: { storeId: true, status: true, startedAt: true, finishedAt: true }, take: ids.length * 14 }),
+      (this.prisma.storeSyncIssue?.groupBy?.bind(this.prisma.storeSyncIssue) ?? (async () => []))({ by: ['storeId'], where: { storeId: { in: ids }, status: 'OPEN' }, _count: true }),
     ]);
     const oMap = new Map(orders.map((o: any) => [o.storeId, o._count]));
     const pMap = new Map(assignments.map((a: any) => [a.storeId, a._count]));
+    const issueMap = new Map((issues as any[]).map((x) => [x.storeId, x._count]));
+    const lastRun = new Map<string, any>();
+    for (const r of runs as any[]) if (!lastRun.has(r.storeId)) lastRun.set(r.storeId, r.finishedAt ?? r.startedAt);
     const dots = new Map<string, string[]>();
     for (const r of runs as any[]) {
       const arr = dots.get(r.storeId) ?? [];
@@ -160,6 +164,8 @@ export class StoresService {
       ordersToday: oMap.get(s.id) ?? 0,
       productsCount: pMap.get(s.id) ?? 0,
       healthDots: (dots.get(s.id) ?? []).slice().reverse(),
+      openIssues: issueMap.get(s.id) ?? 0,
+      lastSyncAt: s.lastSyncAt ?? lastRun.get(s.id) ?? null,
     }));
   }
 

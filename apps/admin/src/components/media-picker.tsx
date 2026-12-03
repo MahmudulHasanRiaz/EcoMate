@@ -258,17 +258,13 @@ export function MediaPicker({
       <DialogContent className='max-w-5xl max-h-[90vh] flex flex-col'>
         <DialogHeader>
           <DialogTitle>Media Library</DialogTitle>
-          <p className='text-sm text-muted-foreground'>
-            Drag &amp; drop files, paste from clipboard, or import from a URL — everything lands in your
-            library first.
-          </p>
         </DialogHeader>
 
         <div className='flex flex-wrap items-center gap-2 mb-3'>
           <div className='relative flex-1 min-w-[220px]'>
             <Search className='absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground' />
             <Input
-              placeholder='Search files...'
+              type='search' name='media-search' autoComplete='off' placeholder='Search files…'
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className='pl-8'
@@ -278,7 +274,7 @@ export function MediaPicker({
             <div className='relative flex-1'>
               <Link2 className='absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground' />
               <Input
-                placeholder='Import from URL (https://...)'
+                type='url' inputMode='url' name='media-import-url' autoComplete='off' placeholder='Paste image URL…'
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -366,6 +362,8 @@ export function MediaPicker({
               ))}
               {allMedia.map((m: MediaResponse) => {
                 const isSel = localSelected.includes(m.url)
+                const broken = (m as any).processingStatus === 'FAILED'
+                const processing = (m as any).processingStatus === 'PROCESSING'
                 return (
                   <div
                     key={m.id}
@@ -374,25 +372,27 @@ export function MediaPicker({
                         ? 'border-primary ring-2 ring-primary/30'
                         : 'border-transparent hover:border-primary/50'
                     }`}
-                    onClick={() => toggle(m.url)}
+                    onClick={() => !broken && !processing && toggle(m.url)}
                   >
                     {m.mimeType.startsWith('image/') ? (
                       <SafeImage
                         src={mediaUrl(m.url)}
                         alt={m.alt || m.filename}
                         className='w-full h-full object-cover'
+                        variant='thumbnail' derivativeManifest={(m as any).derivativeManifest} blurUrl={(m as any).blurUrl}
                       />
                     ) : (
                       <div className='w-full h-full flex items-center justify-center'>
                         <Film className='h-6 w-6 text-muted-foreground' />
                       </div>
                     )}
+                    {(broken || processing) && <div className='absolute top-1 left-1 rounded-[2px] bg-destructive px-1.5 py-0.5 text-[10px] font-bold text-white'>{broken ? 'Broken' : 'Processing'}</div>}
                     {isSel && (
                       <div className='absolute top-1 right-1 bg-primary rounded-full p-0.5'>
                         <Check className='h-3 w-3 text-primary-foreground' />
                       </div>
                     )}
-                    <div className='absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1.5 py-1 text-[10px] text-white truncate opacity-0 group-hover:opacity-100 transition-opacity'>
+                    <div className='absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1.5 py-1 text-[10px] text-white truncate opacity-100'>
                       {m.filename}
                     </div>
                   </div>
@@ -430,7 +430,7 @@ export function MediaPicker({
             <Button variant='outline' onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button onClick={handleConfirm}>Use {multiple ? `(${localSelected.length})` : ''}</Button>
+            <Button disabled={!localSelected.length} onClick={handleConfirm}>Use selected{multiple ? ` (${localSelected.length})` : ''}</Button>
           </div>
         </div>
       </DialogContent>

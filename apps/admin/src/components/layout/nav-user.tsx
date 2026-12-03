@@ -119,7 +119,7 @@ export function NavUser(_props: NavUserProps) {
             <DropdownMenuTrigger asChild>
               <SidebarMenuButton
                 size='default'
-                className='w-full h-9 gap-2 px-2 py-1 transition-all duration-150 border border-border/60 hover:bg-surface-raised rounded-md shadow-2xs data-[state=open]:bg-surface-raised'
+                className='min-h-9 w-full gap-2 px-2 py-1 transition-all duration-150 border border-border/60 hover:bg-surface-raised rounded-md shadow-2xs data-[state=open]:bg-surface-raised'
               >
                 <div
                   className={employee ? 'cursor-pointer hover:opacity-85 transition-opacity' : ''}
@@ -140,10 +140,10 @@ export function NavUser(_props: NavUserProps) {
                   </Avatar>
                 </div>
                 <div className='grid flex-1 text-start text-xs leading-tight'>
-                  <span className='truncate font-semibold text-ink text-[11.5px]'>
+                  <span title={displayName} className='line-clamp-2 break-words font-semibold text-ink text-[11.5px]'>
                     {displayName}
                   </span>
-                  <span className='truncate text-[10px] text-ink-muted font-medium'>
+                  <span title={subtitle} className='line-clamp-2 break-words text-[10px] text-ink-muted font-medium'>
                     {subtitle}
                   </span>
                 </div>

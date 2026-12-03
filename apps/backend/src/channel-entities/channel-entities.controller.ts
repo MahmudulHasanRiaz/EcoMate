@@ -18,6 +18,7 @@ export class ChannelEntitiesController {
   @Get('pos/showrooms') showrooms() { return this.svc.listShowrooms(); }
   @Post('pos/showrooms') createShowroom(@Body() dto: CreateShowroomDto) { return this.svc.createShowroom(dto); }
   @Patch('pos/showrooms/:id') updateShowroom(@Param('id') id: string, @Body() dto: UpdateShowroomDto) { return this.svc.updateShowroom(id, dto); }
+  @Delete('pos/showrooms/:id') removeShowroom(@Param('id') id: string) { return this.svc.removeShowroom(id); }
   @Get('pos/warehouses') warehouses() { return this.svc.listWarehouses(); }
   @Get('pos/staff-candidates') candidates() { return this.svc.staffCandidates(); }
   @Put('pos/showrooms/:id/staff') assign(@Param('id') id: string, @Body() dto: AssignStaffDto) { return this.svc.assignStaff(id, dto); }

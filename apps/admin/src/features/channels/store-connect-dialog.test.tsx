@@ -36,36 +36,38 @@ async function renderDialog() {
  */
 describe('StoreConnectDialog — per-provider auth step', () => {
   it('defaults to WooCommerce: store URL + consumer key/secret', async () => {
-    const { getByText } = await renderDialog()
-    await expect.element(getByText('Store URL', { exact: true })).toBeInTheDocument()
-    await expect.element(getByText('Consumer key', { exact: true })).toBeInTheDocument()
-    await expect.element(getByText('Consumer secret', { exact: true })).toBeInTheDocument()
+    const { getByRole, getByText } = await renderDialog()
+    await expect.element(getByText(/Store URL/)).toBeInTheDocument()
+    await userEvent.click(getByRole('button', { name: 'Use manual credentials instead' }))
+    await expect.element(getByText(/Consumer key/)).toBeInTheDocument()
+    await expect.element(getByText(/Consumer secret/)).toBeInTheDocument()
     await expect.element(getByText('Connect a store', { exact: true })).toBeInTheDocument()
   })
 
   it('switches to Shopify fields: shop domain + Client ID + Client Secret', async () => {
     const { getByRole, getByText } = await renderDialog()
     await userEvent.click(getByRole('button', { name: 'Shopify' }))
-    await expect.element(getByText('Shop domain', { exact: true })).toBeInTheDocument()
-    await expect.element(getByText('Client ID', { exact: true })).toBeInTheDocument()
-    await expect.element(getByText('Client Secret', { exact: true })).toBeInTheDocument()
-    await expect.element(getByText('Store URL', { exact: true })).not.toBeInTheDocument()
-    await expect.element(getByText('Consumer key', { exact: true })).not.toBeInTheDocument()
+    await expect.element(getByText(/Shop domain/)).toBeInTheDocument()
+    await userEvent.click(getByRole('button', { name: 'Use manual credentials instead' }))
+    await expect.element(getByText(/Client ID/)).toBeInTheDocument()
+    await expect.element(getByText(/Client Secret/)).toBeInTheDocument()
+    await expect.element(getByText(/Store URL/)).not.toBeInTheDocument()
+    await expect.element(getByText(/Consumer key/)).not.toBeInTheDocument()
   })
 
   it('switches to Custom bridge fields: endpoint + bridge key + optional webhook secret', async () => {
     const { getByRole, getByText } = await renderDialog()
     await userEvent.click(getByRole('button', { name: 'Custom (Bridge v1)' }))
-    await expect.element(getByText('Bridge endpoint URL', { exact: true })).toBeInTheDocument()
-    await expect.element(getByText('Bridge key', { exact: true })).toBeInTheDocument()
+    await expect.element(getByText(/Bridge endpoint URL/)).toBeInTheDocument()
+    await expect.element(getByText(/Bridge key/)).toBeInTheDocument()
     await expect.element(getByText('Webhook secret (optional)', { exact: true })).toBeInTheDocument()
-    await expect.element(getByText('Store URL', { exact: true })).not.toBeInTheDocument()
-    await expect.element(getByText('Client ID', { exact: true })).not.toBeInTheDocument()
+    await expect.element(getByText(/Store URL/)).not.toBeInTheDocument()
+    await expect.element(getByText(/Client ID/)).not.toBeInTheDocument()
   })
 
   it('shows the canonical P9 wizard steps', async () => {
     const { getByText } = await renderDialog()
-    for (const step of ['Select Platform', 'Provider Auth', 'Verify', 'Sync Configuration', 'Complete']) {
+    for (const step of ['Details', 'Verify', 'Sync']) {
       await expect.element(getByText(step, { exact: true })).toBeInTheDocument()
     }
   })
@@ -73,7 +75,8 @@ describe('StoreConnectDialog — per-provider auth step', () => {
   it('D6: Shopify stock copy says capped pushes, never monitor-only', async () => {
     const { getByRole, getByText } = await renderDialog()
     await userEvent.click(getByRole('button', { name: 'Shopify' }))
-    await expect.element(getByText(/capped quantities/)).toBeInTheDocument()
+    await userEvent.click(getByRole('button', { name: 'Use manual credentials instead' }))
+    await expect.element(getByText(/capped/)).toBeInTheDocument()
     await expect.element(getByText(/monitor-only/)).not.toBeInTheDocument()
   })
 
@@ -85,8 +88,8 @@ describe('StoreConnectDialog — per-provider auth step', () => {
     ;(apiClient.get as any).mockResolvedValueOnce({
       data: { authorizeUrl },
     })
-    await userEvent.fill(getByRole('textbox', { name: 'Store name' }), 'Test Shop')
-    await userEvent.fill(getByRole('textbox', { name: 'Shop domain' }), 'test-shop.myshopify.com')
+    await userEvent.fill(getByRole('textbox', { name: /Store name/ }), 'Test Shop')
+    await userEvent.fill(getByRole('textbox', { name: /Shop domain/ }), 'test-shop.myshopify.com')
     await userEvent.click(getByRole('button', { name: 'Connect with Shopify' }))
     expect(apiClient.get).toHaveBeenCalledWith(
       '/stores/oauth/shopify/authorize',
@@ -105,8 +108,8 @@ describe('StoreConnectDialog — per-provider auth step', () => {
     ;(apiClient.get as any).mockResolvedValueOnce({
       data: { authorizeUrl },
     })
-    await userEvent.fill(getByRole('textbox', { name: 'Store name' }), 'Example Shop')
-    await userEvent.fill(getByRole('textbox', { name: 'Store URL' }), 'https://shop.example.com')
+    await userEvent.fill(getByRole('textbox', { name: /Store name/ }), 'Example Shop')
+    await userEvent.fill(getByRole('textbox', { name: /Store URL/ }), 'https://shop.example.com')
     await userEvent.click(getByRole('button', { name: 'Connect with WooCommerce' }))
     expect(apiClient.get).toHaveBeenCalledWith(
       '/stores/oauth/woocommerce/authorize',

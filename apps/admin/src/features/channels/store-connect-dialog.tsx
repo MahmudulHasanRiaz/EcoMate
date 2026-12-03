@@ -22,13 +22,7 @@ const PROVIDERS = [
 ] as const
 
 /** P9 canonical wizard steps (§11): the dialog never skips or reorders these. */
-const WIZARD_STEPS = [
-  'Select Platform',
-  'Provider Auth',
-  'Verify',
-  'Sync Configuration',
-  'Complete',
-] as const
+const WIZARD_STEPS = ['Details', 'Verify', 'Sync'] as const
 
 interface Props {
   open: boolean
@@ -79,11 +73,12 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
   const [scope, setScope] = useState<SyncScope>({ ...DEFAULT_SYNC_SCOPE })
   const [completing, setCompleting] = useState(false)
   const [completed, setCompleted] = useState(false)
+  const [manual, setManual] = useState(false)
 
   const reset = () => {
     setName(''); setDomain(''); setConsumerKey(''); setConsumerSecret('')
     setProbe(null); setCreatedId(null); setSavedCredentials(null)
-    setScope({ ...DEFAULT_SYNC_SCOPE }); setCompleting(false); setCompleted(false)
+    setScope({ ...DEFAULT_SYNC_SCOPE }); setCompleting(false); setCompleted(false); setManual(false)
   }
 
   /**
@@ -115,7 +110,13 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
   }
 
   /** Canonical step index: pre-create covers Select Platform + Provider Auth. */
-  const stepIndex = completed ? 4 : probe?.authenticated ? 3 : createdId ? 2 : 1
+  const stepIndex = completed || probe?.authenticated ? 2 : createdId ? 1 : 0
+  const domainValid = provider === 'SHOPIFY'
+    ? /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/i.test(domain.trim().replace(/^https?:\/\//,'').replace(/\/$/,''))
+    : /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(domain.trim())
+  const manualValid = !!consumerKey.trim() && (provider === 'CUSTOM' || !!consumerSecret.trim())
+  const canCreate = !!name.trim() && domainValid && manualValid
+  const canOAuth = !!name.trim() && domainValid
 
   const credentials = () => {
     if (provider === 'SHOPIFY') {
@@ -141,10 +142,10 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           domainLabel: 'Shop domain',
           domainPlaceholder: 'my-shop.myshopify.com',
           keyLabel: 'Client ID',
-          keyPlaceholder: 'Client ID from the Dev Dashboard app',
+          keyPlaceholder: 'Paste client ID',
           secretLabel: 'Client Secret',
-          secretPlaceholder: 'Client secret (also signs webhooks)',
-          note: 'Client Credentials Grant: the app and the store must share a Dev Dashboard org. Webhook HMAC uses the client secret. Stock on Shopify is pushed as capped quantities (P13 projection, threshold 5) with read-back verification — EcoMate writes inventory levels.',
+          secretPlaceholder: 'Paste client secret',
+          note: 'Manual Shopify connect needs an app in the same Dev Dashboard organization. Stock quantities are capped and verified after each push.',
         }
       : provider === 'CUSTOM'
         ? {
@@ -154,20 +155,20 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
             keyPlaceholder: 'Bearer key from the bridge manifest',
             secretLabel: 'Webhook secret (optional)',
             secretPlaceholder: 'Shared HMAC secret',
-            note: 'The bridge reports its capabilities via manifest (P10); status-only stock is the tested default path.',
+            note: 'The bridge reports what it supports when EcoMate tests the connection.',
           }
         : {
             domainLabel: 'Store URL',
             domainPlaceholder: 'https://shop.example.com',
             keyLabel: 'Consumer key',
-            keyPlaceholder: '',
+            keyPlaceholder: 'ck_…',
             secretLabel: 'Consumer secret',
-            secretPlaceholder: '',
+            secretPlaceholder: 'cs_…',
             note: 'Credentials are encrypted at rest and write-only — they are never returned by any read.',
           }
 
   async function handleCreate() {
-    if (!name.trim()) { toast.error('Store name is required'); return }
+    if (!canCreate) { toast.error('Enter a valid store name, domain and manual credentials'); return }
     setSaving(true)
     try {
       const creds = consumerKey ? credentials() : undefined
@@ -291,7 +292,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
                   key={p.slug}
                   type="button"
                   variant={provider === p.slug ? 'default' : 'outline'}
-                  onClick={() => setProvider(p.slug)}
+                  disabled={!!createdId} onClick={() => { setProvider(p.slug); setManual(p.slug==='CUSTOM') }}
                 >
                   {p.label}
                 </Button>
@@ -299,55 +300,40 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
             </div>
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="store-name">Store name</Label>
-            <Input className="h-9 rounded-[4px]" id="store-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Dhaka flagship store" />
+            <Label htmlFor="store-name">Store name *</Label>
+            <Input autoComplete="off" name="ecomate-store-name" className="h-9 rounded-[4px]" id="store-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Dhaka flagship store" />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="store-domain">{authCopy.domainLabel}</Label>
-            <Input className="h-9 rounded-[4px]" id="store-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder={authCopy.domainPlaceholder} />
+            <Label htmlFor="store-domain">{authCopy.domainLabel} *</Label>
+            <Input autoComplete="off" autoCapitalize="none" spellCheck={false} inputMode="url" name="ecomate-store-domain" aria-invalid={!!domain && !domainValid} className="h-9 rounded-[4px]" id="store-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder={authCopy.domainPlaceholder} />
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <div className="grid gap-2">
-              <Label htmlFor="store-key">{authCopy.keyLabel}</Label>
-              <Input className="h-9 rounded-[4px]" id="store-key" type="password" value={consumerKey} onChange={(e) => setConsumerKey(e.target.value)} autoComplete="off" placeholder={authCopy.keyPlaceholder} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="store-secret">{authCopy.secretLabel}</Label>
-              <Input className="h-9 rounded-[4px]" id="store-secret" type="password" value={consumerSecret} onChange={(e) => setConsumerSecret(e.target.value)} autoComplete="off" placeholder={authCopy.secretPlaceholder} />
-            </div>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {authCopy.note}
-          </p>
-
           {(provider === 'SHOPIFY' || provider === 'WOOCOMMERCE') && (
             <div className="space-y-2 rounded-[4px] border p-3">
-              <Button className="rounded-[4px]" onClick={handleOAuthConnect} disabled={oauthLoading || !name.trim() || !domain.trim()}>
+              <Button className="rounded-[4px]" onClick={handleOAuthConnect} disabled={oauthLoading || !canOAuth}>
                 {oauthLoading && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
                 Connect with {provider === 'SHOPIFY' ? 'Shopify' : 'WooCommerce'}
               </Button>
               <p className="text-xs text-muted-foreground">
-                One-click connect — approve on {provider === 'SHOPIFY' ? 'Shopify' : 'WooCommerce'}, no keys to copy. Manual connect below stays available.
+                Approve on {provider === 'SHOPIFY' ? 'Shopify' : 'WooCommerce'} — no keys to copy.
               </p>
             </div>
           )}
 
+          {(provider === 'CUSTOM' || manual) ? <>{manual_block}
+            {provider !== 'CUSTOM' && <button type="button" className="text-left text-xs font-semibold text-primary" onClick={() => setManual(false)}>Use one-click instead</button>}</>
+          : <button type="button" className="text-left text-xs font-semibold text-primary" onClick={() => setManual(true)}>Use manual credentials instead</button>}
           {probe && (
             <div className="space-y-2 rounded-[4px] border p-3">
               <div className="flex flex-wrap gap-2">
-                <Badge className="rounded-[2px]" variant={probe.reachable ? 'default' : 'destructive'}>reachable: {String(probe.reachable)}</Badge>
-                <Badge className="rounded-[2px]" variant={probe.authenticated ? 'default' : 'destructive'}>auth: {String(probe.authenticated)}</Badge>
-                <Badge className="rounded-[2px]" variant={probe.permissionsOk ? 'default' : 'secondary'}>permissions: {String(probe.permissionsOk)}</Badge>
+                <Badge className="rounded-[2px]" variant={probe.reachable ? 'default' : 'destructive'}>{probe.reachable ? 'Store reachable' : 'Store not reachable'}</Badge>
+                <Badge className="rounded-[2px]" variant={probe.authenticated ? 'default' : 'destructive'}>{probe.authenticated ? 'Signed in' : 'Sign-in failed'}</Badge>
+                <Badge className="rounded-[2px]" variant={probe.permissionsOk ? 'default' : 'secondary'}>{probe.permissionsOk ? 'Permissions OK' : 'Permissions missing'}</Badge>
                 {probe.mediaReachable !== undefined && (
-                  <Badge className="rounded-[2px]" variant={probe.mediaReachable ? 'default' : 'secondary'}>media: {String(probe.mediaReachable)}</Badge>
+                  <Badge className="rounded-[2px]" variant={probe.mediaReachable ? 'default' : 'secondary'}>{probe.mediaReachable ? 'Media reachable' : 'Media not reachable'}</Badge>
                 )}
                 {probe.webhooksOk === false && (
-                  <Badge className="rounded-[2px]" variant="secondary">webhooks: list failed — check app scopes</Badge>
+                  <Badge className="rounded-[2px]" variant="secondary">Webhooks need attention</Badge>
                 )}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                Stock fidelity: <span className="font-medium">{probe.capabilities.stockStatusFidelity}</span>
-                {' · '}contact-check exposure: <span className="font-medium">{String(probe.capabilities.contactCheckExposure)}</span>
               </div>
               {probe.webhooksOk === false && (
                 <div className="text-xs text-muted-foreground">
@@ -357,10 +343,6 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
               <CapabilityNotice capabilities={probe.capabilities} />
             </div>
           )}
-
-          <div className="rounded-[4px] border p-3 text-xs text-muted-foreground">
-            Initial sync: <span className="font-medium">adopt existing</span> — store values stay the baseline.
-          </div>
 
           {probe?.authenticated && createdId && (
             <div className="space-y-3 rounded-[4px] border p-3">
@@ -383,7 +365,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
                 ))}
               </div>
               <div className="text-xs text-muted-foreground">
-                Initial sync: <span className="font-medium">adopt existing</span>
+                Existing store values stay as the starting point.
               </div>
               <Button className="rounded-[4px]" onClick={handleSaveAndComplete} disabled={completing}>
                 {completing && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
@@ -393,8 +375,8 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           )}
         </div>
         <DialogFooter>
-          {!createdId ? (
-            <Button className="rounded-[4px]" onClick={handleCreate} disabled={saving}>
+          {!createdId && manual || provider==='CUSTOM' && !createdId ? (
+            <Button className="rounded-[4px]" onClick={handleCreate} disabled={saving || !canCreate}>
               {saving && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
               Create store
             </Button>

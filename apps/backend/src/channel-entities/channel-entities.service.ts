@@ -25,12 +25,23 @@ export class ChannelEntitiesService {
     });
   }
   async createEntity(dto: CreateEntityDto) {
-    if (dto.channel === 'MESSAGING' && dto.platform && !(MESSAGING_PLATFORMS as readonly string[]).includes(dto.platform))
-      throw new BadRequestException('Unknown messaging platform');
+    if (!dto.name?.trim()) throw new BadRequestException('Name is required');
+    if (dto.channel === 'MESSAGING') {
+      if (!dto.platform || !(MESSAGING_PLATFORMS as readonly string[]).includes(dto.platform))
+        throw new BadRequestException('Select a messaging platform');
+      if (dto.platform === 'whatsapp' ? !dto.phone?.trim() : !dto.username?.trim() && !dto.link?.trim())
+        throw new BadRequestException(dto.platform === 'whatsapp' ? 'WhatsApp number is required' : 'Username or profile link is required');
+    }
+    if (dto.channel === 'PHONE_CALL' && !dto.phone?.trim()) throw new BadRequestException('Phone number is required');
     return this.prisma.salesChannelEntity.create({ data: clean(dto, ['channel','platform','name','username','link','phone','address','note','logoUrl','icon','isActive']) });
   }
   async updateEntity(id: string, dto: UpdateEntityDto) {
-    await this.mustEntity(id);
+    const current = await this.mustEntity(id);
+    const merged = { ...current, ...dto };
+    if (!merged.name?.trim()) throw new BadRequestException('Name is required');
+    if (merged.channel === 'PHONE_CALL' && !merged.phone?.trim()) throw new BadRequestException('Phone number is required');
+    if (merged.channel === 'MESSAGING' && merged.platform === 'whatsapp' && !merged.phone?.trim())
+      throw new BadRequestException('WhatsApp number is required');
     return this.prisma.salesChannelEntity.update({ where: { id }, data: clean(dto, ['platform','name','username','link','phone','address','note','logoUrl','icon','isActive']) });
   }
   async removeEntity(id: string) {
@@ -81,6 +92,21 @@ export class ChannelEntitiesService {
   async updateShowroom(id: string, dto: UpdateShowroomDto) {
     await this.mustShowroom(id);
     return this.prisma.warehouse.update({ where: { id }, data: clean(dto, ['name','address','city','phone','hours','logoUrl','isActive']) });
+  }
+  async removeShowroom(id: string) {
+    const w = await this.mustShowroom(id);
+    const [staff, terminals, sessions] = await Promise.all([
+      this.prisma.posShowroomStaff.count({ where: { showroomId: id } }),
+      this.prisma.posTerminal.count({ where: { showroomId: id } }),
+      this.prisma.posSession.count({ where: { showroomId: id, status: 'open' } }),
+    ]);
+    if (sessions > 0) throw new BadRequestException('Close open POS sessions before deleting this showroom');
+    if (staff || terminals) {
+      await this.prisma.warehouse.update({ where: { id }, data: { isActive: false } });
+      return { message: 'Showroom closed', closed: true, name: w.name };
+    }
+    await this.prisma.warehouse.update({ where: { id }, data: { type: 'warehouse', isActive: false } });
+    return { message: 'Showroom deleted', closed: false, name: w.name };
   }
   private async mustShowroom(id: string) {
     const w = await this.prisma.warehouse.findFirst({ where: { id, type: 'showroom' } });
@@ -223,7 +249,7 @@ export class ChannelEntitiesService {
   }
   async overview() {
     const start = new Date(); start.setHours(0, 0, 0, 0);
-    const [stores, showroomRows, messagingRows, phoneRows, ordersToday, terminals] = await Promise.all([
+    const [stores, showroomRows, messagingRows, phoneRows, ordersToday, terminals, landingRows, openIssues] = await Promise.all([
       this.prisma.store.findMany({ where: { kind: { not: 'NATIVE' } },
         select: { id: true, name: true, status: true, healthState: true, autoSyncEnabled: true, lastError: true } }),
       this.prisma.warehouse.findMany({ where: { type: 'showroom', isActive: true },
@@ -234,7 +260,10 @@ export class ChannelEntitiesService {
       this.prisma.posTerminal.findMany({ where: { isActive: true },
         select: { id: true, name: true, showroomId: true, lastSeenAt: true, offlineQueueCount: true,
           showroom: { select: { name: true } } } }),
+      this.prisma.landingPage.findMany({ select: { isActive: true, isDraft: true } }).catch(() => []),
+      this.prisma.storeSyncIssue.groupBy({ by: ['storeId'], where: { status: 'OPEN' }, _count: true }).catch(() => []),
     ]);
+    const issueMap = new Map((openIssues as any[]).map((x) => [x.storeId, x._count]));
     const onlineCutoff = Date.now() - 5 * 60000;
     const isOnline = (x: { lastSeenAt: Date | null }) => !!x.lastSeenAt && x.lastSeenAt.getTime() >= onlineCutoff;
     const showrooms = showroomRows.length;
@@ -255,19 +284,23 @@ export class ChannelEntitiesService {
       const range = parseHours(w.hours);
       if (range) return range.to > range.from ? nowMin >= range.from && nowMin < range.to
         : nowMin >= range.from || nowMin < range.to;
-      return terminals.some((t: any) => t.showroomId === w.id && isOnline(t));
+      // No stated hours: an active showroom is open (matches POS page).
+      return true;
     }).length;
     return {
       website: { total: stores.length, connected: stores.filter(s => s.status === 'CONNECTED').length,
-        problems: stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED').length },
+        openIssues: [...issueMap.values()].reduce((a, b) => a + b, 0),
+        problems: stores.filter(s => s.status !== 'CONNECTED' || !s.autoSyncEnabled || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || (issueMap.get(s.id) ?? 0) > 0).length },
+      landing: { total: landingRows.length, published: landingRows.filter((x: any) => x.isActive && !x.isDraft).length,
+        draft: landingRows.filter((x: any) => x.isDraft || !x.isActive).length },
       pos: { showrooms, openNow, terminalsOnline: terminals.filter(isOnline).length, terminalsTotal: terminals.length,
         offlineQueue: terminals.reduce((a, x) => a + x.offlineQueueCount, 0) },
       messaging: { entities: messagingRows.length, active: messaging, paused: messagingRows.length - messaging },
       phone: { entities: phoneRows.length, active: phone, paused: phoneRows.length - phone },
       attention: [
-        ...stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || !s.autoSyncEnabled)
-          .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${s.status !== 'CONNECTED' ? s.status : !s.autoSyncEnabled ? 'Sync off' : 'Sync error'}`,
-            detail: s.lastError ?? '', href: '/op/channels/website' })),
+        ...stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || !s.autoSyncEnabled || (issueMap.get(s.id) ?? 0) > 0)
+          .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${(issueMap.get(s.id) ?? 0) > 0 ? `${issueMap.get(s.id)} open issue${issueMap.get(s.id) === 1 ? '' : 's'}` : s.status !== 'CONNECTED' ? 'Disconnected' : !s.autoSyncEnabled ? 'Sync off' : 'Sync error'}`,
+            detail: s.lastError ?? '', href: '/op/channels/website?view=issues' })),
         ...terminals.filter(x => x.lastSeenAt && !isOnline(x))
           .map(x => ({ kind: 'terminal', id: x.id, title: `${x.name} offline — ${x.showroom.name}`,
             detail: `Last heartbeat ${x.lastSeenAt!.toISOString()}${x.offlineQueueCount ? ` · ${x.offlineQueueCount} in offline queue` : ''}`,

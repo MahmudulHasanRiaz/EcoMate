@@ -6,7 +6,7 @@ import {
   Megaphone, UserPlus, UserCog, DollarSign, BookOpen, Store, ShieldAlert,
   Target, Plug, Wallet, BarChart3, CreditCard, CalendarDays,
   CalendarCheck, LifeBuoy, ScanLine, KeyRound, Clock, TrendingUp, Briefcase,
-  MapPin, MailOpen,
+  MapPin, MailOpen, Globe, MonitorSmartphone, MessageCircle, Phone,
 } from 'lucide-react'
 import { type SidebarData, type HueName, type NavItem } from '../types'
 import { getPosUrl } from '@/lib/utils'
@@ -117,13 +117,13 @@ export const sidebarData: SidebarData = {
           title: 'Sales Channels', icon: Store, feature: 'admin_stores',
           items: [
             { title: 'Overview', url: '/op/channels', icon: LayoutDashboard },
-            { title: 'Website', url: '/op/channels/website', icon: Store },
-            { title: 'Point of Sale', url: '/op/channels/pos', icon: Store },
-            { title: 'Messaging', url: '/op/channels/messaging', icon: Store },
-            { title: 'Phone Call', url: '/op/channels/phone', icon: Store },
+            { title: 'Website', url: '/op/channels/website', icon: Globe },
+            { title: 'Point of Sale', url: '/op/channels/pos', icon: MonitorSmartphone },
+            { title: 'Messaging', url: '/op/channels/messaging', icon: MessageCircle },
+            { title: 'Phone Call', url: '/op/channels/phone', icon: Phone },
+            { title: 'Landing Pages', url: '/op/landing-pages', icon: FileText, feature: 'admin_landing_pages' },
           ],
         }, 'Growth', 'violet'),
-        inSection({ title: 'Landing Pages', url: '/op/landing-pages', icon: FileText, feature: 'admin_landing_pages' }, 'Growth', 'violet'),
         // ── Finance ──
         inSection({
           title: 'Expenses', icon: Receipt, feature: 'admin_expenses',

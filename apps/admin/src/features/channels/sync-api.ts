@@ -27,6 +27,7 @@ export interface SyncRunResponse {
   totalCount: number
   startedAt: string
   finishedAt?: string | null
+  storeName?: string; storeKind?: string
 }
 
 export interface SyncRunItemResponse {
@@ -56,6 +57,7 @@ export interface SyncIssueResponse {
   firstSeenAt: string
   lastSeenAt: string
   resolveNote?: string | null
+  storeName?: string; productName?: string; productSku?: string
 }
 
 export interface SyncAttemptResponse {
@@ -72,6 +74,7 @@ export interface SyncAttemptResponse {
   errorMessage?: string | null
   nextRetryAt?: string | null
   createdAt: string
+  storeName?: string; productName?: string; productSku?: string
 }
 
 export interface StoreHealthGridRow {
@@ -112,6 +115,7 @@ export interface OverrideAuditItem {
   reason?: string | null
   field?: string | null
   createdAt: string
+  storeName?: string; productName?: string; productSku?: string
 }
 
 export interface FieldStateResponse {
@@ -125,6 +129,7 @@ export interface FieldStateResponse {
   evidence?: 'PLUGIN' | 'INFERRED' | null
   lastPushedAt?: string | null
   updatedAt: string
+  storeName?: string; productName?: string; productSku?: string
 }
 
 /** GET /sync/product-history — mapping + field states + recent items for one
@@ -257,7 +262,7 @@ export function syncItemReasonLabel(reason: string | null | undefined): string {
   // Backend reason codes ride as a `CODE: detail` prefix (the EMPTY_SWEEP
   // item carries the full sentence) — match on the code before the colon.
   const code = reason.split(':')[0]
-  return SYNC_ITEM_REASON_LABELS[code] ?? SYNC_ITEM_REASON_LABELS[reason] ?? reason
+  return SYNC_ITEM_REASON_LABELS[code] ?? SYNC_ITEM_REASON_LABELS[reason] ?? reason.replace(/\b(?:BR|P)-?\d+\b/gi,'').replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi,'').replace(/\b[0-9a-f]{32,}\b/gi,'').replace(/([a-z])([A-Z])/g,'$1 $2').trim()
 }
 
 // ─── API client ───────────────────────────────────────────────────────────

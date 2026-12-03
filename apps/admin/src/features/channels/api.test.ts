@@ -34,7 +34,8 @@ describe('channels API helpers (P1)', () => {
 
     it('always notes combos=false (BR-22) and missing SEO/dimensions', () => {
       const rows = capabilityNotices({ ...baseCaps, seo: false, dimensions: false })
-      expect(rows.some(r => r.includes('BR-22'))).toBe(true)
+      expect(rows.some(r => /combo/i.test(r))).toBe(true)
+      expect(rows.some(r => /BR-\d+/.test(r))).toBe(false)
       expect(rows.some(r => r.includes('companion plugin'))).toBe(true)
       expect(rows.some(r => r.includes('Dimensions'))).toBe(true)
     })
@@ -51,7 +52,8 @@ describe('channels API helpers (P1)', () => {
       }
       const rows = capabilityNotices(shopifyCaps)
       expect(rows.some(r => r.includes('monitor-only'))).toBe(true)
-      expect(rows.some(r => r.includes('BR-22'))).toBe(true)
+      expect(rows.some(r => /combo/i.test(r))).toBe(true)
+      expect(rows.some(r => /BR-\d+/.test(r))).toBe(false)
       expect(rows.some(r => r.includes('Dimensions'))).toBe(true)
       // Cost HAS a native field on Shopify (inventory_item.cost) — no BR-23 row.
       expect(rows.some(r => r.includes('Cost price'))).toBe(false)

@@ -24,6 +24,8 @@ import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
 import { buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, getLandingPageStatus } from './helpers'
 import { apiClient } from '@/lib/api-client'
 import { PageInfo } from '@/components/page-info'
+import { fmtDateTime } from '@/features/channels/channel-pages'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 
 /** Which section field the MediaPicker is currently choosing an image for. */
 type PickerTarget =
@@ -256,18 +258,18 @@ export function LandingPages() {
   }
 
   const SECTION_TYPES: Record<string, { label: string; icon: string; default: any }> = {
-    hero: { label: 'Hero Banner', icon: '🖼️', default: { type: 'hero', title: 'Premium Collection', subtitle: '', image: '', ctaText: 'Shop Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
-    features: { label: 'Features Grid', icon: '✨', default: { type: 'features', title: 'Why Choose Us', items: [{ text: 'Feature 1', icon: '✓' }, { text: 'Feature 2', icon: '✓' }, { text: 'Feature 3', icon: '✓' }] } },
-    'product-info': { label: 'Product Info', icon: '📋', default: { type: 'product-info', title: 'Product Details', items: [{ title: 'Feature', text: 'Description' }] } },
-    'featured-grid': { label: 'Product Grid', icon: '🏷️', default: { type: 'featured-grid', title: 'Our Products', productIds: [] } },
-    'checkout-form': { label: 'Checkout Form', icon: '📝', default: { type: 'checkout-form', title: 'Order Now', submitText: 'Place Order', productId: '' } },
-    'trust-badges': { label: 'Trust Badges', icon: '✅', default: { type: 'trust-badges', title: 'Why Shop With Us', items: [{ icon: '🚚', label: 'Free Delivery' }, { icon: '💳', label: 'Cash on Delivery' }, { icon: '🔄', label: 'Easy Returns' }, { icon: '🔒', label: 'Secure Payment' }] } },
-    'cta-footer': { label: 'CTA Footer', icon: '🎯', default: { type: 'cta-footer', title: 'Limited Time Offer', subtitle: 'Order now before stock runs out', ctaText: 'Order Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
-    'image-gallery': { label: 'Image Gallery', icon: '🖼️', default: { type: 'image-gallery', title: 'Gallery', images: [''] } },
-    'video-embed': { label: 'Video Embed', icon: '🎬', default: { type: 'video-embed', title: 'Watch', videoUrl: '', poster: '' } },
-    testimonials: { label: 'Testimonials', icon: '💬', default: { type: 'testimonials', title: 'What Our Customers Say', items: [{ name: 'Customer', text: 'Great product!', rating: 5 }] } },
-    'review-slider': { label: 'Review Slider', icon: '⭐', default: { type: 'review-slider', title: 'Reviews', items: [{ image: '', title: 'Review', text: 'Amazing!', rating: 5 }] } },
-    faq: { label: 'FAQ', icon: '❓', default: { type: 'faq', title: 'FAQs', items: [{ question: 'Question?', answer: 'Answer here.' }] } },
+    hero: { label: 'Hero Banner', icon: '', default: { type: 'hero', title: 'Premium Collection', subtitle: '', image: '', ctaText: 'Shop Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
+    features: { label: 'Features Grid', icon: '', default: { type: 'features', title: 'Why Choose Us', items: [{ text: 'Feature 1', icon: '✓' }, { text: 'Feature 2', icon: '✓' }, { text: 'Feature 3', icon: '✓' }] } },
+    'product-info': { label: 'Product Info', icon: '', default: { type: 'product-info', title: 'Product Details', items: [{ title: 'Feature', text: 'Description' }] } },
+    'featured-grid': { label: 'Product Grid', icon: '', default: { type: 'featured-grid', title: 'Our Products', productIds: [] } },
+    'checkout-form': { label: 'Checkout Form', icon: '', default: { type: 'checkout-form', title: 'Order Now', submitText: 'Place Order', productId: '' } },
+    'trust-badges': { label: 'Trust Badges', icon: '', default: { type: 'trust-badges', title: 'Why Shop With Us', items: [{ icon: '🚚', label: 'Free Delivery' }, { icon: '💳', label: 'Cash on Delivery' }, { icon: '🔄', label: 'Easy Returns' }, { icon: '🔒', label: 'Secure Payment' }] } },
+    'cta-footer': { label: 'CTA Footer', icon: '', default: { type: 'cta-footer', title: 'Limited Time Offer', subtitle: 'Order now before stock runs out', ctaText: 'Order Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
+    'image-gallery': { label: 'Image Gallery', icon: '', default: { type: 'image-gallery', title: 'Gallery', images: [''] } },
+    'video-embed': { label: 'Video Embed', icon: '', default: { type: 'video-embed', title: 'Watch', videoUrl: '', poster: '' } },
+    testimonials: { label: 'Testimonials', icon: '', default: { type: 'testimonials', title: 'What Our Customers Say', items: [{ name: 'Customer', text: 'Great product!', rating: 5 }] } },
+    'review-slider': { label: 'Review Slider', icon: '', default: { type: 'review-slider', title: 'Reviews', items: [{ image: '', title: 'Review', text: 'Amazing!', rating: 5 }] } },
+    faq: { label: 'FAQ', icon: '', default: { type: 'faq', title: 'FAQs', items: [{ question: 'Question?', answer: 'Answer here.' }] } },
   }
 
   const addSection = (type: string) => {
@@ -559,6 +561,7 @@ export function LandingPages() {
   return (
     <>
       <Header fixed>
+        <div className='flex items-center gap-2'><Layout className='h-5 w-5' /><h1 className='font-semibold'>Landing Pages</h1></div>
         <div className='ms-auto flex items-center gap-2'>
           <ThemeSwitch /><ProfileDropdown />
         </div>
@@ -566,7 +569,7 @@ export function LandingPages() {
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
         <div className='flex flex-wrap items-end justify-between gap-2'>
           <div className='flex items-center gap-1.5'>
-            <h2 className='text-2xl font-bold tracking-tight'>Landing Pages</h2>
+            <h2 className='text-2xl font-bold tracking-tight'>Landing Pages</h2><span className='text-sm text-muted-foreground'>{pages.length} shown · {pages.filter((p:any)=>p.isActive&&!p.isDraft).length} published</span>
             </div>
           <Button onClick={() => { reset(); setFormOpen(true); }}>
             <Plus className='h-4 w-4 mr-1' /> Add Landing Page
@@ -574,7 +577,7 @@ export function LandingPages() {
         </div>
 
         {/* List table */}
-        <div className='border rounded-lg overflow-hidden'>
+        <div className='overflow-x-auto rounded-[4px] border'>
           {isLoading ? (
             <div className='flex items-center justify-center py-16 text-muted-foreground'>
               <EcoMateLoader size="md" className="mr-2" /> Loading...
@@ -605,7 +608,7 @@ export function LandingPages() {
                     <td className='px-4 py-3 font-medium'>{p.title}</td>
                     <td className='px-4 py-3 text-muted-foreground'>/landing/{p.slug}</td>
                     <td className='px-4 py-3'>
-                      <Badge variant='outline' className='text-xs'>{p.pageType}</Badge>
+                      <Badge variant='outline' className='rounded-[2px] text-xs'>{p.pageType === 'custom' ? 'Custom code' : 'Template'}</Badge>
                     </td>
                     <td className='px-4 py-3'>
                       {(() => {
@@ -620,7 +623,7 @@ export function LandingPages() {
                       })()}
                     </td>
                     <td className='px-4 py-3 text-muted-foreground text-xs'>
-                      {new Date(p.updatedAt).toLocaleDateString()}
+                      {fmtDateTime(p.updatedAt)}
                     </td>
                     <td className='px-4 py-3 text-right'>
                       <div className='flex items-center justify-end gap-1'>
@@ -676,14 +679,14 @@ export function LandingPages() {
         if (!v && hasUnsaved) { setCloseConfirm(true); return }
         if (!v) { setFormOpen(false); reset(); }
       }}>
-        <DialogContent className='!max-w-[800px] max-h-[90vh] overflow-hidden flex flex-col p-0'>
+        <DialogContent className='flex max-h-[90dvh] !max-w-[800px] flex-col overflow-hidden rounded-[6px] p-0'>
           <DialogHeader className='px-6 pt-6 pb-0'>
             <DialogTitle>{editRow ? `Edit: ${editRow.title}` : 'New Landing Page'}</DialogTitle>
             <DialogDescription>Configure your sales page content and tracking.</DialogDescription>
           </DialogHeader>
 
           <Tabs value={tab} onValueChange={setTab} className='flex-1 flex flex-col overflow-hidden'>
-            <TabsList className='px-6 justify-start rounded-none border-b'>
+            <TabsList className='mx-6 h-auto flex-wrap justify-start rounded-[4px] border-b'>
               <TabsTrigger value='general'>General</TabsTrigger>
               <TabsTrigger value='content'>Content</TabsTrigger>
               <TabsTrigger value='products'>Products</TabsTrigger>
@@ -694,11 +697,11 @@ export function LandingPages() {
               <TabsContent value='general' className='mt-0 space-y-4'>
                 <div className='space-y-1.5'>
                   <Label>Page Title *</Label>
-                  <Input value={title} onChange={e => { setTitle(e.target.value); markDirty(); if (!editRow) setSlug(e.target.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')) }} placeholder='Summer Sale 2026' />
+                  <Input name='landing-title' autoComplete='off' value={title} onChange={e => { setTitle(e.target.value); markDirty(); if (!editRow) setSlug(e.target.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')) }} placeholder='Summer Sale 2026' />
                 </div>
                 <div className='space-y-1.5'>
                   <Label>Slug *</Label>
-                  <Input value={slug} onChange={e => { setSlug(e.target.value); markDirty(); }} placeholder='summer-sale-2026' />
+                  <Input name='landing-slug' autoComplete='off' autoCapitalize='none' spellCheck={false} value={slug} onChange={e => { setSlug(e.target.value); markDirty(); }} placeholder='summer-sale-2026' />
                   <p className='text-xs text-muted-foreground'>URL: /landing/{slug || 'slug'}</p>
                 </div>
                 <div className='space-y-1.5'>
@@ -734,10 +737,7 @@ export function LandingPages() {
                 {pageType === 'template' && (
                   <div className='space-y-1.5'>
                     <Label>Template</Label>
-                    <select value={templateId} onChange={e => setTemplateId(e.target.value)}
-                      className='w-full rounded-md border px-3 py-2 text-sm bg-background'>
-                      <option value='clothing'>Clothing Sales Page</option>
-                    </select>
+                    <SearchableSelect triggerClassName='h-9 rounded-[4px] shadow-none' value={templateId} onChange={setTemplateId} options={[{id:'clothing',label:'Clothing Sales Page'}]} />
                   </div>
                 )}
                 <div className='space-y-1.5'>
@@ -761,7 +761,7 @@ export function LandingPages() {
                           <Plus className='h-4 w-4 mr-1' /> Add Section
                         </Button>
                         {showSectionMenu && (
-                          <div className='absolute right-0 top-full mt-1 z-50 bg-background border rounded-lg shadow-lg min-w-[200px] max-h-60 overflow-y-auto'>
+                          <div className='absolute right-0 top-full z-50 mt-1 max-h-[min(320px,50dvh)] min-w-[220px] overflow-y-auto rounded-[4px] border bg-background shadow-lg'>
                             {Object.entries(SECTION_TYPES).map(([type, config]) => (
                               <button
                                 key={type}
@@ -769,7 +769,7 @@ export function LandingPages() {
                                 onClick={() => { addSection(type); setShowSectionMenu(false) }}
                                 className='w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-muted/50 text-left transition-colors'
                               >
-                                <span>{config.icon}</span>
+                                <Layout className='h-4 w-4 shrink-0 text-muted-foreground' />
                                 <span>{config.label}</span>
                               </button>
                             ))}
@@ -866,7 +866,7 @@ export function LandingPages() {
                     <div className='flex items-center border rounded-md px-3 py-2 bg-background'>
                       <Search className='h-4 w-4 text-muted-foreground mr-2 shrink-0' />
                       <input
-                        type='text'
+                        type='search' name='landing-product-search' autoComplete='off'
                         value={productSearch}
                         onChange={e => setProductSearch(e.target.value)}
                         placeholder='Search products by name...'
@@ -920,11 +920,6 @@ export function LandingPages() {
                   )}
                 </div>
 
-                <p className='text-xs text-muted-foreground border-t pt-4'>
-                  Assigned products are rendered by the platform. Combos are not shown here:
-                  combo assignment renders nothing on the published page, so it was removed.
-                  Pages that already have combos stored keep them, unchanged.
-                </p>
               </TabsContent>
             </div>
           </Tabs>

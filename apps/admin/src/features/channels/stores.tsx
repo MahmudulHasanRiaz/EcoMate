@@ -24,12 +24,13 @@ import { MediaPicker } from '@/components/media-picker'
 import { SafeImage } from '@/components/safe-image'
 import { mediaUrl } from '@/features/media/api'
 
-const isProblem = (s: StoreResponse) => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled
+const isProblem = (s: StoreResponse) => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (s.openIssues ?? 0) > 0
 const statusOf = (s: StoreResponse): { label: string; tone: 'g' | 'r' | 'a'; detail?: string } =>
   s.status === 'DISCONNECTED' ? { label: 'Disconnected', tone: 'r', detail: s.lastError ?? undefined }
   : s.status !== 'CONNECTED' ? { label: String(s.status).split('_').join(' '), tone: 'r', detail: s.lastError ?? undefined }
   : !s.autoSyncEnabled ? { label: 'Sync off', tone: 'a', detail: 'Stock not updating' }
   : s.healthState === 'ERROR' ? { label: 'Sync error', tone: 'r', detail: s.lastError ?? undefined }
+  : (s.openIssues ?? 0) > 0 ? { label: 'Needs attention', tone: 'a', detail: `${s.openIssues} open issue${s.openIssues===1?'':'s'}` }
   : s.healthState === 'ATTENTION_REQUIRED' ? { label: 'Needs attention', tone: 'a', detail: s.lastError ?? undefined }
   : { label: 'Connected', tone: 'g' }
 const providerLabel = (k: string) => k === 'WOOCOMMERCE' ? 'WooCommerce' : k === 'SHOPIFY' ? 'Shopify' : 'Custom'
@@ -43,11 +44,11 @@ const rel = (iso?: string | null) => {
 export function ChannelsStores() {
   const queryClient = useQueryClient()
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [disconnectId, setDisconnectId] = useState<string | null>(null)
+  const [disconnectStore, setDisconnectStore] = useState<StoreResponse | null>(null)
   const [reconnectStore, setReconnectStore] = useState<StoreResponse | null>(null)
   const [selected, setSelected] = useState<StoreResponse | null>(null)
   const [logoStore, setLogoStore] = useState<StoreResponse | null>(null)
-  const [view, setView] = useState<'stores' | 'issues'>('stores')
+  const [view, setView] = useState<'stores' | 'issues'>(() => new URLSearchParams(window.location.search).get('view') === 'issues' ? 'issues' : 'stores')
   const [filter, setFilter] = useState('All'); const [q, setQ] = useState('')
   const [sort, setSort] = useState('problems'); const [shown, setShown] = useState(25)
   const [scope, setScope] = useState('PRODUCT')
@@ -74,7 +75,7 @@ export function ChannelsStores() {
   })
   const disconnectMut = useMutation({
     mutationFn: (id: string) => storesApi.disconnect(id),
-    onSuccess: () => { toast.success('Store disconnected — identity, mappings and history retained'); setDisconnectId(null)
+    onSuccess: () => { toast.success('Store disconnected — identity, mappings and history retained'); setDisconnectStore(null)
       queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }) },
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Disconnect failed'),
   })
@@ -103,7 +104,7 @@ export function ChannelsStores() {
         <p className="flex-1"><b>{problems.length} store{problems.length > 1 ? 's' : ''} need attention</b>
           {' — '}{[problems.filter(s => s.status === 'DISCONNECTED').length && `${problems.filter(s => s.status === 'DISCONNECTED').length} disconnected`,
             problems.filter(s => s.status === 'CONNECTED' && !s.autoSyncEnabled).length && `${problems.filter(s => s.status === 'CONNECTED' && !s.autoSyncEnabled).length} sync off`,
-            problems.filter(s => s.healthState === 'ERROR').length && `${problems.filter(s => s.healthState === 'ERROR').length} sync error`].filter(Boolean).join(', ')}.</p>
+            problems.filter(s => s.healthState === 'ERROR').length && `${problems.filter(s => s.healthState === 'ERROR').length} sync error`, problems.reduce((a,s)=>a+(s.openIssues??0),0) && `${problems.reduce((a,s)=>a+(s.openIssues??0),0)} open issues`].filter(Boolean).join(', ')}.</p>
         <Button size="sm" variant="outline" className="h-8 rounded-[4px]" onClick={() => setFilter('Problems')}>View problems</Button></div>}
       <div className="mb-2.5 flex flex-wrap items-center gap-2">
         <div className="flex rounded-[4px] border bg-background p-0.5">
@@ -112,15 +113,15 @@ export function ChannelsStores() {
             {v === 'issues' && !!issues?.length && <span className="ml-1 rounded-full bg-destructive px-1.5 text-[11px] font-extrabold text-white">{issues.length}</span>}
           </Button>)}
         </div>
-        <div className="relative min-w-52 flex-1"><Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input className="h-9 rounded-[4px] pl-8" placeholder="Search stores…" value={q} onChange={e => setQ(e.target.value)} /></div>
+        {view === 'stores' && <><div className="relative min-w-52 flex-1"><Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
+          <Input type="search" name="website-store-search" autoComplete="off" className="h-9 rounded-[4px] pl-8" placeholder="Search stores…" value={q} onChange={e => setQ(e.target.value)} /></div>
         <div className="flex flex-wrap gap-1.5">
           {['All', 'Problems', 'Connected', 'Disconnected'].map(f =>
             <Button key={f} size="sm" variant={filter === f ? 'default' : 'outline'} className="h-9 rounded-[4px] px-3"
               onClick={() => setFilter(f)}>{f}<span className="ml-1 rounded-full bg-muted px-1.5 text-[11px] font-extrabold text-foreground">{counts[f]}</span></Button>)}
-        </div>
+        </div></>}
       </div>
-      {view === 'issues' ? <SyncCenter embedded /> : <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
+      {view === 'issues' ? <SyncCenter embedded initialTab="issues" /> : <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
         <div className="flex items-center gap-2 border-b px-3 py-2">
           <h2 className="text-[13px] font-extrabold">Stores</h2>
           <span className="text-xs font-semibold text-muted-foreground">{rows.length} of {external.length} stores</span>
@@ -168,7 +169,7 @@ export function ChannelsStores() {
             </span>
             {store.status === 'DISCONNECTED'
               ? <Button size="sm" className="h-8 rounded-[4px]" onClick={() => setReconnectStore(store)}>Reconnect</Button>
-              : <Button size="sm" variant="ghost" className="h-8 rounded-[4px] text-destructive" onClick={() => setDisconnectId(store.id)}>Disconnect</Button>}
+              : <Button size="sm" variant="ghost" className="h-8 rounded-[4px] text-destructive" onClick={() => setDisconnectStore(store)}>Disconnect</Button>}
             <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
           </div>) })}
         {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">No stores match. Try a different search or filter.</p>}
@@ -184,9 +185,10 @@ export function ChannelsStores() {
       onSelect={m => logoStore && logoMut.mutate({ id: logoStore.id, logoUrl: m[0] ?? '' })} />
     <StoreConnectDialog open={dialogOpen} onOpenChange={setDialogOpen} />
     <StoreReconnectDialog store={reconnectStore} onClose={() => setReconnectStore(null)} />
-    <ConfirmDialog open={disconnectId !== null} onOpenChange={v => { if (!v) setDisconnectId(null) }}
-      title="Disconnect store?" desc="Sync stops and webhooks are rejected. Identity, credentials, mappings, orders and history are retained for reconnect."
-      confirmText="Disconnect" handleConfirm={() => disconnectId && disconnectMut.mutate(disconnectId)} isLoading={disconnectMut.isPending} />
+    <ConfirmDialog open={disconnectStore !== null} onOpenChange={v => { if (!v) setDisconnectStore(null) }} destructive
+      title={disconnectStore ? `Disconnect ${disconnectStore.name}?` : 'Disconnect store?'}
+      desc={disconnectStore ? `${disconnectStore.domainNormalised ?? disconnectStore.name} will stop syncing and webhooks will be rejected. Identity, credentials, mappings, orders and history are retained for reconnect.` : ''}
+      confirmText="Disconnect" handleConfirm={() => disconnectStore && disconnectMut.mutate(disconnectStore.id)} isLoading={disconnectMut.isPending} />
     {selected && <Dialog open onOpenChange={v => !v && setSelected(null)}>
       <DialogContent className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-[6px] p-0">
         <ChannelStoreDetail embeddedId={selected.id} onClose={() => setSelected(null)} />

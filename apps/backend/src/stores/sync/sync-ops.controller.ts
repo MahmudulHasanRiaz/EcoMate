@@ -97,6 +97,18 @@ export class SyncOpsController {
     private readonly imports: StoreProductImportService,
   ) {}
 
+  private async namesFor(rows: any[]) {
+    const storeIds = [...new Set(rows.map((x) => x.storeId).filter(Boolean))];
+    const productIds = [...new Set(rows.map((x) => x.productId).filter(Boolean))];
+    const [stores, products] = await Promise.all([
+      storeIds.length ? this.prisma.store.findMany({ where: { id: { in: storeIds } }, select: { id: true, name: true, kind: true } }) : [],
+      productIds.length ? this.prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, name: true, sku: true } }) : [],
+    ]);
+    const sm = new Map((stores as any[]).map((x) => [x.id, x])); const pm = new Map((products as any[]).map((x) => [x.id, x]));
+    return rows.map((x) => ({ ...x, storeName: sm.get(x.storeId)?.name ?? null, storeKind: sm.get(x.storeId)?.kind ?? null,
+      productName: pm.get(x.productId)?.name ?? null, productSku: pm.get(x.productId)?.sku ?? null }));
+  }
+
   // SaaS §5.1: product-sync triggers are gated by `store_product_sync`
   // (D11: method-level replaces the class-level `admin_sync_center` on
   // these routes; the guard ignores catalog dependencies — see the note
@@ -177,6 +189,8 @@ export class SyncOpsController {
     @Query('take') take?: string,
     @Query('provider') provider?: string,
     @Query('initiatedBy') initiatedBy?: string,
+    @Query('page') page?: string,
+    @Query('perPage') perPage?: string,
   ) {
     gate();
     const where: any = {};
@@ -193,18 +207,23 @@ export class SyncOpsController {
       if (from) where.startedAt.gte = new Date(from);
       if (to) where.startedAt.lte = new Date(to);
     }
+    const pageNo = Math.max(1, Math.floor(Number(page) || 1));
+    const pageSize = Math.min(100, Math.max(1, Math.floor(Number(perPage ?? take) || 25)));
+    const total = page ? await this.prisma.syncRun.count({ where }) : undefined;
     const rows = await this.prisma.syncRun.findMany({
       where,
       orderBy: { startedAt: 'desc' },
-      take: Math.min(Number(take ?? 50), 200),
+      ...(page ? { skip: (pageNo - 1) * pageSize } : {}),
+      take: page ? pageSize : Math.min(Number(take ?? 50), 200),
       include: { _count: { select: { items: true } }, store: { select: { id: true, kind: true, name: true } } },
     });
     // Additive alias: widenedWindow alongside the raw columns.
-    return (rows as any[]).map((r) => ({
-      ...r,
+    const data = (rows as any[]).map((r) => ({
+      ...r, storeName: (r as any).store?.name ?? null,
       provider: (r as any).store?.kind ?? null,
       widenedWindow: r.windowDays != null ? { days: r.windowDays, reason: (r as any).wideningReason ?? null } : null,
     }));
+    return page ? { data, meta: { page: pageNo, perPage: pageSize, total, totalPages: Math.max(1, Math.ceil((total ?? 0) / pageSize)) } } : data;
   }
 
   @Get('sync/runs/:id')
@@ -274,11 +293,11 @@ export class SyncOpsController {
   @Get('sync/issues')
   async issues(@Query('storeId') storeId?: string, @Query('status') status?: string) {
     gate();
-    return this.prisma.storeSyncIssue.findMany({
+    const rows = await this.prisma.storeSyncIssue.findMany({
       where: { ...(storeId ? { storeId } : {}), ...(status ? { status: status as any } : {}) },
-      orderBy: { lastSeenAt: 'desc' },
-      take: 500,
+      orderBy: { lastSeenAt: 'desc' }, take: 500,
     });
+    return this.namesFor(rows as any[]);
   }
 
   @Post('sync/issues/:id/resolve')
@@ -316,14 +335,11 @@ export class SyncOpsController {
   async overridesQueue(@Query('storeId') storeId?: string) {
     gate();
     // The conflicts + external-override queue: EXTERNAL/CONFLICT field states.
-    return this.prisma.productStoreFieldState.findMany({
-      where: {
-        ...(storeId ? { storeId } : {}),
-        ownership: { in: ['EXTERNAL', 'CONFLICT'] as any },
-      },
-      orderBy: { updatedAt: 'desc' },
-      take: 500,
+    const rows = await this.prisma.productStoreFieldState.findMany({
+      where: { ...(storeId ? { storeId } : {}), ownership: { in: ['EXTERNAL', 'CONFLICT'] as any } },
+      orderBy: { updatedAt: 'desc' }, take: 500,
     });
+    return (await this.namesFor(rows as any[])).map(({ baselineHash, externalHash, ecoMateHashAtRebase, ...x }: any) => x);
   }
 
   @Post('sync/overrides/retry')
@@ -361,16 +377,12 @@ export class SyncOpsController {
     gate();
     // 90-day window (BR-19).
     const since = new Date(Date.now() - 90 * 24 * 3600 * 1000);
-    return this.prisma.syncAttempt.findMany({
-      where: {
-        ...(storeId ? { storeId } : {}),
-        ...(status ? { status: status as any } : {}),
-        ...(objectType ? { objectType: objectType as any } : {}),
-        createdAt: { gte: since },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: Math.min(Number(take ?? 100), 500),
+    const rows = await this.prisma.syncAttempt.findMany({
+      where: { ...(storeId ? { storeId } : {}), ...(status ? { status: status as any } : {}),
+        ...(objectType ? { objectType: objectType as any } : {}), createdAt: { gte: since } },
+      orderBy: { createdAt: 'desc' }, take: Math.min(Number(take ?? 100), 500),
     });
+    return this.namesFor(rows as any[]);
   }
 
   @Post('sync/attempts/:id/retry')
@@ -407,7 +419,7 @@ export class SyncOpsController {
   async healthGrid(@Query('kind') kind?: string) {
     gate();
     const stores = await this.prisma.store.findMany({
-      where: { ...(kind ? { kind: kind as any } : {}) },
+      where: { kind: (kind ?? { not: 'NATIVE' }) as any },
       orderBy: { name: 'asc' },
       select: {
         id: true, kind: true, name: true, status: true, healthState: true,
@@ -428,7 +440,7 @@ export class SyncOpsController {
         kind: s.kind,
         provider: s.kind,
         status: s.status,
-        healthState: s.healthState,
+        healthState: openIssues > 0 && s.healthState === 'HEALTHY' ? 'ATTENTION_REQUIRED' : s.healthState,
         lastSyncAt: s.lastSyncAt,
         lastHealthCheckAt: s.lastHealthCheckAt,
         lastError: s.lastError,
@@ -448,14 +460,17 @@ export class SyncOpsController {
     // Every Force/Keep writes a SyncRunItem with reason `override:<action>
     // actor=… prevExternal=… prevBaseline=…` (P4 auditOverride) — this view
     // surfaces that trail. Additive: no new table.
-    return this.prisma.syncRunItem.findMany({
-      where: {
-        ...(storeId ? { storeId } : {}),
-        reason: { startsWith: 'override:' },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: Math.min(Number(take ?? 100), 500),
+    const rows = await this.prisma.syncRunItem.findMany({
+      where: { ...(storeId ? { storeId } : {}), reason: { startsWith: 'override:' } },
+      orderBy: { createdAt: 'desc' }, take: Math.min(Number(take ?? 100), 500),
     });
+    if ((rows as any[]).length) return this.namesFor(rows as any[]);
+    const states = await this.prisma.productStoreFieldState.findMany({
+      where: { ...(storeId ? { storeId } : {}), ownership: { in: ['EXTERNAL', 'CONFLICT'] as any } },
+      orderBy: { updatedAt: 'desc' }, take: Math.min(Number(take ?? 100), 500),
+    });
+    return (await this.namesFor(states as any[])).map((x: any) => ({ ...x, status: x.ownership,
+      objectType: 'PRODUCT', reason: 'Override detected — awaiting review', createdAt: x.updatedAt }));
   }
 
   // ── P11 retention observability (BR-19) ──────────────────────────────

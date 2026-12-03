@@ -16,10 +16,10 @@ function copyFor(kind: string) {
   if (kind === 'SHOPIFY') {
     return {
       keyLabel: 'Client ID',
-      keyPlaceholder: 'Client ID from the Dev Dashboard app',
+      keyPlaceholder: 'Paste client ID',
       secretLabel: 'Client Secret',
-      secretPlaceholder: 'Client secret (also signs webhooks)',
-      note: 'Use the NEW app credentials if the Shopify app was recreated. Webhook HMAC uses the client secret.',
+      secretPlaceholder: 'Paste client secret',
+      note: 'Use the new app credentials if the Shopify app was recreated.',
     }
   }
   if (kind === 'CUSTOM') {
@@ -33,9 +33,9 @@ function copyFor(kind: string) {
   }
   return {
     keyLabel: 'Consumer key',
-    keyPlaceholder: '',
+    keyPlaceholder: 'ck_…',
     secretLabel: 'Consumer secret',
-    secretPlaceholder: '',
+    secretPlaceholder: 'cs_…',
     note: 'Credentials are encrypted at rest and write-only.',
   }
 }
@@ -58,9 +58,11 @@ function credentialsFor(kind: string, domain: string, key: string, secret: strin
 export function StoreReconnectDialog({
   store,
   onClose,
+  mode = 'reconnect',
 }: {
   store: StoreResponse | null
   onClose: () => void
+  mode?: 'reconnect' | 'rotate'
 }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -72,25 +74,23 @@ export function StoreReconnectDialog({
   const isOAuthKind = store?.kind === 'SHOPIFY' || store?.kind === 'WOOCOMMERCE'
   const providerLabel = store?.kind === 'SHOPIFY' ? 'Shopify' : 'WooCommerce'
   const domain = store?.domainNormalised ?? ''
-  const showManual = !isOAuthKind || manualOpen
+  const showManual = mode === 'rotate' || !isOAuthKind || manualOpen
 
   const reset = () => {
     setKey(''); setSecret(''); setManualOpen(false); setOauthLoading(false)
   }
 
   const reconnectMut = useMutation({
-    mutationFn: () =>
-      storesApi.reconnect(
-        store!.id,
-        credentialsFor(store!.kind, domain, key.trim(), secret),
-      ),
+    mutationFn: () => mode === 'rotate'
+      ? storesApi.rotateCredentials(store!.id, credentialsFor(store!.kind, domain, key.trim(), secret))
+      : storesApi.reconnect(store!.id, credentialsFor(store!.kind, domain, key.trim(), secret)),
     onSuccess: () => {
-      toast.success('Reconnect started — run Test Connection to verify')
+      toast.success(mode === 'rotate' ? 'Credentials rotated' : 'Reconnect started — run Test Connection to verify')
       queryClient.invalidateQueries({ queryKey: STORES_KEYS.all })
       onClose()
-      navigate({ to: '/op/channels/stores/$id', params: { id: store!.id } })
+      if (mode !== 'rotate') navigate({ to: '/op/channels/stores/$id', params: { id: store!.id } })
     },
-    onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Reconnect failed'),
+    onError: (e: any) => toast.error(e?.response?.data?.message ?? (mode === 'rotate' ? 'Credential rotation failed' : 'Reconnect failed')),
   })
 
   async function handleOAuthReconnect() {
@@ -118,10 +118,10 @@ export function StoreReconnectDialog({
     <Dialog open={store !== null} onOpenChange={(v) => { if (!v) { reset(); onClose() } }}>
       <DialogContent className="max-w-sm rounded-[6px]">
         <DialogHeader>
-          <DialogTitle>Reconnect {store?.name ?? 'store'}</DialogTitle>
+          <DialogTitle>{mode === 'rotate' ? 'Rotate credentials' : 'Reconnect'} {store?.name ?? 'store'}</DialogTitle>
         </DialogHeader>
         <div className="space-y-3">
-          {isOAuthKind && !manualOpen && (
+          {mode !== 'rotate' && isOAuthKind && !manualOpen && (
             <>
               <Button
                 className="w-full rounded-[4px]"
@@ -148,10 +148,10 @@ export function StoreReconnectDialog({
           {showManual && (
             <div className="space-y-3">
               <div className="grid gap-1.5">
-                <Label htmlFor="re-key">{copy.keyLabel}</Label>
+                <Label htmlFor="re-key">{copy.keyLabel} *</Label>
                 <Input className="h-9 rounded-[4px]"
-                  id="re-key"
-                  type="password"
+                  id="re-key" name="ecomate-store-key"
+                  type="text" autoCapitalize="none" spellCheck={false}
                   autoComplete="off"
                   value={key}
                   onChange={(e) => setKey(e.target.value)}
@@ -159,18 +159,18 @@ export function StoreReconnectDialog({
                 />
               </div>
               <div className="grid gap-1.5">
-                <Label htmlFor="re-secret">{copy.secretLabel}</Label>
+                <Label htmlFor="re-secret">{copy.secretLabel}{store?.kind !== 'CUSTOM' ? ' *' : ''}</Label>
                 <Input className="h-9 rounded-[4px]"
-                  id="re-secret"
-                  type="password"
-                  autoComplete="off"
+                  id="re-secret" name="ecomate-store-secret"
+                  type="password" autoCapitalize="none" spellCheck={false}
+                  autoComplete="new-password"
                   value={secret}
                   onChange={(e) => setSecret(e.target.value)}
                   placeholder={copy.secretPlaceholder}
                 />
               </div>
               <p className="text-xs text-muted-foreground">{copy.note}</p>
-              {isOAuthKind && (
+              {mode !== 'rotate' && isOAuthKind && (
                 <Button
                   type="button"
                   variant="link"
@@ -191,7 +191,7 @@ export function StoreReconnectDialog({
               disabled={reconnectMut.isPending || !key.trim() || (!secret && store?.kind !== 'CUSTOM')}
             >
               {reconnectMut.isPending && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
-              Reconnect
+              {mode === 'rotate' ? 'Rotate credentials' : 'Reconnect'}
             </Button>
           </DialogFooter>
         )}

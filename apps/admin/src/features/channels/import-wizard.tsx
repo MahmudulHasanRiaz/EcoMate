@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { fmtDateTime } from './channel-pages'
 import {
   type ColumnDef,
   flexRender,
@@ -906,7 +907,7 @@ function ReviewStep(props: ReviewStepProps) {
             <div className="text-xs">
               <Badge className="rounded-[2px]" variant="secondary">Skipped</Badge>
               {r.skipNote && <div className="mt-1 text-muted-foreground">{r.skipNote}</div>}
-              {r.skippedAt && <div className="text-muted-foreground">{new Date(r.skippedAt).toLocaleDateString()}</div>}
+              {r.skippedAt && <div className="text-muted-foreground">{fmtDateTime(r.skippedAt)}</div>}
             </div>
           )
         }

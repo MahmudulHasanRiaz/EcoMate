@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { handleServerError } from '@/lib/handle-server-error'
-import { shortHash } from './sync-api'
+import { fmtDateTime, humanize } from './channel-pages'
 import { useSyncOverrides, useForceEcoMate, useKeepExternal, useRetryOverrides } from './sync-hooks'
 
 /**
@@ -19,6 +19,7 @@ export function SyncOverrides({ storeId }: { storeId?: string }) {
   const forceMut = useForceEcoMate()
   const keepMut = useKeepExternal()
   const retryMut = useRetryOverrides()
+  const [page,setPage]=useState(1)
   const [confirm, setConfirm] = useState<{ storeId: string; productId: string; field: string; mode: 'reset' | 'keep' } | null>(null)
 
   const act = (storeId: string, productId: string, field: string, mode: 'reset' | 'keep') => {
@@ -39,30 +40,30 @@ export function SyncOverrides({ storeId }: { storeId?: string }) {
     <>
       <Card className="rounded-[4px] shadow-none">
         <CardContent className="space-y-2 pt-4">
-          {(rows ?? []).map((row) => (
+          {(rows ?? []).slice((page-1)*25,page*25).map((row) => (
             <div key={row.id} className="border-b py-2 last:border-0">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge className="rounded-[2px]" variant={row.ownership === 'CONFLICT' ? 'destructive' : 'outline'}>{row.ownership}</Badge>
-                <span className="text-sm font-medium">{row.field}</span>
-                <Badge className="rounded-[2px]" variant="secondary">{row.evidence === 'PLUGIN' ? 'plugin evidence' : 'inferred evidence'}</Badge>
-                <span className="text-xs text-muted-foreground">product {row.productId.slice(0, 8)}…</span>
+                <Badge className="rounded-[2px]" variant={row.ownership === 'CONFLICT' ? 'destructive' : 'outline'}>{humanize(row.ownership)}</Badge>
+                <span className="text-sm font-medium">{humanize(row.field)}</span>
+                <Badge className="rounded-[2px]" variant="secondary">{row.evidence === 'PLUGIN' ? 'Plugin evidence' : 'Inferred evidence'}</Badge>
+                <span className="text-xs text-muted-foreground">{row.productName ?? 'Product'}{row.productSku ? ` · ${row.productSku}` : ''}{row.storeName ? ` · ${row.storeName}` : ''}</span>
               </div>
-              <div className="mt-1 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
-                <span>External: <code>{shortHash(row.externalHash)}</code></span>
-                <span>Baseline: <code>{shortHash(row.baselineHash)}</code></span>
-                <span>Last pushed: {row.lastPushedAt ? new Date(row.lastPushedAt).toLocaleString() : '—'}</span>
-              </div>
+              <div className="mt-1 text-xs text-muted-foreground">Last pushed: {fmtDateTime(row.lastPushedAt)} · Updated: {fmtDateTime(row.updatedAt)}</div>
               <div className="mt-2 flex gap-2">
                 <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setConfirm({ storeId: row.storeId, productId: row.productId, field: row.field, mode: 'reset' })}>
                   Force EcoMate Value
                 </Button>
-                <Button className="rounded-[4px]" size="sm" variant="ghost" onClick={() => setConfirm({ storeId: row.storeId, productId: row.productId, field: row.field, mode: 'keep' })}>
+                <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setConfirm({ storeId: row.storeId, productId: row.productId, field: row.field, mode: 'keep' })}>
                   Keep External Value
                 </Button>
               </div>
             </div>
           ))}
           {(rows ?? []).length === 0 && <p className="text-sm text-muted-foreground">No pending overrides — every field agrees with EcoMate.</p>}
+          {(rows ?? []).length > 25 && <div className="flex items-center gap-2 pt-2 text-sm text-muted-foreground">
+            <Button size="sm" variant="outline" className="rounded-[4px]" disabled={page<=1} onClick={()=>setPage(page-1)}>Prev</Button>
+            <span>Page {page} of {Math.ceil((rows??[]).length/25)} · {(rows??[]).length} overrides</span>
+            <Button size="sm" variant="outline" className="rounded-[4px]" disabled={page>=Math.ceil((rows??[]).length/25)} onClick={()=>setPage(page+1)}>Next</Button></div>}
         </CardContent>
       </Card>
       {(rows ?? []).length > 0 && (
@@ -90,8 +91,8 @@ export function SyncOverrides({ storeId }: { storeId?: string }) {
         title={confirm?.mode === 'reset' ? 'Force EcoMate Value?' : 'Keep External Value?'}
         desc={
           confirm?.mode === 'reset'
-            ? `This overwrites the store's local "${confirm?.field}" with EcoMate's value. The action is audited.`
-            : `This rebases the baseline to the store's "${confirm?.field}" value. A later EcoMate edit will push normally. The action is audited.`
+            ? `This overwrites the store's local "${humanize(confirm?.field)}" with EcoMate's value. The action is audited.`
+            : `This rebases the baseline to the store's "${humanize(confirm?.field)}" value. A later EcoMate edit will push normally. The action is audited.`
         }
         confirmText={confirm?.mode === 'reset' ? 'Force EcoMate Value' : 'Keep External Value'}
         handleConfirm={() => {

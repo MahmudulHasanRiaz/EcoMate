@@ -27,6 +27,7 @@ export interface StoreResponse {
   ordersToday?: number
   productsCount?: number
   healthDots?: string[]
+  openIssues?: number
   _count?: { credentials: number; healthChecks: number }
 }
 
@@ -171,19 +172,19 @@ export function capabilityNotices(caps: ProviderCapabilities | null | undefined)
   if (!caps) return []
   const rows: string[] = []
   if (caps.stockStatusFidelity === 'unsupported') {
-    rows.push('Stock status is monitor-only on this provider: EcoMate never writes stock here (BR-08); drift is reported for operator review.')
+    rows.push('Stock status is monitor-only on this provider: EcoMate never writes stock here; drift is reported for operator review.')
   }
   if (!caps.seo) {
     rows.push('SEO fields need the companion plugin on this provider; products sync without them until it is installed.')
   }
   if (!caps.combos) {
-    rows.push('Combos are skipped with an explicit reason on this provider — a combo is never fabricated as a simple product (BR-22).')
+    rows.push('Combos are skipped with an explicit reason on this provider — a combo is never fabricated as a simple product.')
   }
   if (caps.categoryModel === 'unsupported') {
     rows.push('Categories are unsupported on this provider: the EcoMate hierarchy stays local and product sync proceeds.')
   }
   if (!caps.costPrice) {
-    rows.push('Cost price has no native field on this provider and is never pushed (BR-23).')
+    rows.push('Cost price has no native field on this provider and is never pushed.')
   }
   if (!caps.dimensions) {
     rows.push('Dimensions are not native to this provider and are skipped with a reason.')

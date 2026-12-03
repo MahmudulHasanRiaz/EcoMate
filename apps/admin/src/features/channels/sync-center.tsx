@@ -45,6 +45,8 @@ import {
   useIgnoreWebhookFailure,
 } from './sync-hooks'
 import { SyncOverrides } from './overrides'
+import { SearchableSelect } from '@/components/ui/searchable-select'
+import { fmtDateTime, humanize } from './channel-pages'
 
 function formatDuration(run: SyncRunResponse): string {
   if (!run.finishedAt) return 'running…'
@@ -63,8 +65,9 @@ function formatDuration(run: SyncRunResponse): string {
  * ignore-with-note, issue resolve/ignore with notes, store health grid,
  * override audit history, retention status, widened-window visibility.
  */
-export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
-  const [tab, setTab] = useState('history')
+export function SyncCenter({ embedded = false, initialTab = 'history' }: { embedded?: boolean; initialTab?: string } = {}) {
+  const [tab, setTab] = useState(initialTab)
+  const [runPage,setRunPage]=useState(1)
   const [detailId, setDetailId] = useState<string | null>(null)
   const [syncAllScope, setSyncAllScope] = useState<'PRODUCT' | 'ORDERS'>('PRODUCT')
   const { data: runs, refetch } = useSyncRuns()
@@ -72,7 +75,7 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
   const { data: issues } = useSyncIssues('OPEN')
   const { data: overrides } = useSyncOverrides()
   const syncAllMut = useSyncAll()
-  const storeName = (id?: string | null) => stores?.find((s) => s.id === id)?.name ?? id ?? '—'
+  const storeName = (id?: string | null) => stores?.find((s) => s.id === id)?.name ?? 'Store'
 
   const onSyncAll = (scope: 'PRODUCT' | 'ORDERS') => {
     syncAllMut.mutate(scope, {
@@ -149,13 +152,10 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
             </div>
             <StoreHealthGrid />
             <RetentionCard />
-            <Card className="mt-4 rounded-[4px] shadow-none">
-              <CardHeader>
-                <CardTitle className="text-base">Capability notices</CardTitle>
-                
-              </CardHeader>
+            {(stores ?? []).some(s=>s.kind!=='NATIVE'&&capabilityNotices(s.capabilities).length>0) && <Card className="mt-4 rounded-[4px] shadow-none">
+              <CardHeader><CardTitle className="text-base">Capability notices</CardTitle></CardHeader>
               <CardContent className="space-y-2">
-                {(stores ?? []).flatMap((s) =>
+                {(stores ?? []).filter(s=>s.kind!=='NATIVE').flatMap((s) =>
                   capabilityNotices(s.capabilities).map((n) => (
                     <div key={`${s.id}-${n}`} className="text-sm text-muted-foreground">
                       <span className="font-medium text-foreground">{s.name}:</span> {n}
@@ -163,35 +163,37 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
                   )),
                 )}
               </CardContent>
-            </Card>
+            </Card>}
           </TabsContent>
 
           <TabsContent value="history">
             <Card className="rounded-[4px] shadow-none">
               <CardContent className="space-y-2 pt-4">
-                {(runs ?? []).map((run) => {
+                <div className="hidden grid-cols-[110px_1fr_150px_120px_190px_80px_92px] gap-2 border-b pb-2 text-xs font-semibold text-muted-foreground md:grid"><span>Status</span><span>Store</span><span>Type</span><span>Trigger</span><span>Started</span><span>Duration</span><span className="text-right">Action</span></div>
+                {(runs ?? []).slice((runPage-1)*25,runPage*25).map((run) => {
                   const failed = run.status === 'FAILED' || run.status === 'PARTIAL'
                   const summary = failed ? failureSummary(run, storeName(run.storeId)) : null
                   return (
                     <div key={run.id} className="flex flex-wrap items-center gap-2 border-b py-2 last:border-0">
-                      <Badge className="rounded-[2px]" variant={runStatusTone(run.status) as never}>{run.status}</Badge>
+                      <Badge className="rounded-[2px]" variant={runStatusTone(run.status) as never}>{humanize(run.status)}</Badge>
                       <span className="text-sm">{storeName(run.storeId)}</span>
-                      <span className="text-sm text-muted-foreground">{run.scope}</span>
-                      <span className="text-sm text-muted-foreground">{run.triggerType}</span>
-                      <span className="text-sm text-muted-foreground">{new Date(run.startedAt).toLocaleString()}</span>
+                      <span className="text-sm text-muted-foreground">{humanize(run.scope)}</span>
+                      <span className="text-sm text-muted-foreground">{humanize(run.triggerType)}</span>
+                      <span className="text-sm text-muted-foreground">{fmtDateTime(run.startedAt)}</span>
                       <span className="text-sm text-muted-foreground">{formatDuration(run)}</span>
                       {(run.widenedWindow ?? (run.windowDays != null ? { days: run.windowDays, reason: run.wideningReason } : null)) && (
                         <span className="text-xs text-muted-foreground">
-                          window {(run.widenedWindow?.days ?? run.windowDays)}d
-                          {(run.widenedWindow?.reason ?? run.wideningReason) ? ` — ${run.widenedWindow?.reason ?? run.wideningReason}` : ''}
+                          Window {(run.widenedWindow?.days ?? run.windowDays)} days
+                          {(run.widenedWindow?.reason ?? run.wideningReason) ? ` — ${humanize(run.widenedWindow?.reason ?? run.wideningReason)}` : ''}
                         </span>
                       )}
                       {summary && <span className="w-full text-sm">{summary.sentence} </span>}
-                      <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setDetailId(run.id)}>Detail</Button>
+                      <Button className="ml-auto w-[92px] shrink-0 rounded-[4px]" size="sm" variant="outline" onClick={() => setDetailId(run.id)}>Detail</Button>
                     </div>
                   )
                 })}
                 {(runs ?? []).length === 0 && <p className="text-sm text-muted-foreground">No sync runs yet.</p>}
+                {(runs ?? []).length > 25 && <div className="flex items-center gap-2 pt-2 text-sm text-muted-foreground"><Button size="sm" variant="outline" className="rounded-[4px]" disabled={runPage<=1} onClick={()=>setRunPage(runPage-1)}>Prev</Button><span>Page {runPage} of {Math.ceil((runs??[]).length/25)} · {(runs??[]).length} runs</span><Button size="sm" variant="outline" className="rounded-[4px]" disabled={runPage>=Math.ceil((runs??[]).length/25)} onClick={()=>setRunPage(runPage+1)}>Next</Button></div>}
               </CardContent>
             </Card>
           </TabsContent>
@@ -203,7 +205,7 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
                 {(stores ?? []).filter((s) => s.kind !== 'NATIVE').map((s) => (
                   <div key={s.id} className="flex items-center gap-2 border-b py-2 last:border-0">
                     <span className="text-sm font-medium">{s.name}</span>
-                    <span className="text-sm text-muted-foreground">last sync {s.lastSyncAt ?? '—'}</span>
+                    <span className="flex-1 text-sm text-muted-foreground">Last sync {fmtDateTime(s.lastSyncAt)}</span>
                     <Button className="rounded-[4px]"
                       size="sm"
                       variant="outline"
@@ -238,7 +240,7 @@ export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
                 }, {})).map(([code, group]) => (
                   <div key={code}>
                     <div className="mb-1 mt-3 flex items-center gap-2 first:mt-0">
-                      <span className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 font-mono text-[11px] font-bold">{code}</span>
+                      <span className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 text-[11px] font-bold">{humanize(code)}</span>
                       <span className="text-xs font-semibold text-muted-foreground">{group?.length} open</span>
                     </div>
                     {(group ?? []).map((issue) => <IssueRow key={issue.id} issue={issue} />)}
@@ -282,14 +284,14 @@ function StoreHealthGrid() {
         {grid.map((row) => (
           <div key={row.storeId} className="flex flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0">
             <Badge className="rounded-[2px]" variant={row.healthState === 'HEALTHY' ? 'success' as never : row.healthState === 'ERROR' ? 'destructive' : 'warning' as never}>
-              {row.healthState}
+              {humanize(row.healthState)}
             </Badge>
             <span className="font-medium">{row.name}</span>
-            <span className="text-muted-foreground">{row.provider}</span>
+            <span className="text-muted-foreground">{humanize(row.provider)}</span>
             <span className="text-muted-foreground">open issues {row.openIssues}</span>
             <span className="text-muted-foreground">active runs {row.activeRuns}</span>
             <span className="text-xs text-muted-foreground">
-              checked {row.lastHealthCheckAt ? new Date(row.lastHealthCheckAt).toLocaleString() : '—'}
+              Checked {fmtDateTime(row.lastHealthCheckAt)} · Last sync {fmtDateTime(row.lastSyncAt)}
             </span>
           </div>
         ))}
@@ -305,16 +307,14 @@ function RetentionCard() {
   return (
     <Card className="mt-4 rounded-[4px] shadow-none">
       <CardHeader>
-        <CardTitle className="text-base">Retention (BR-19)</CardTitle>
+        <CardTitle className="text-base">Retention</CardTitle>
         <CardDescription>
-          Runs/items {status.policy.syncRunsDays}d · attempts {status.policy.syncAttemptsDays}d · resolved/ignored issues{' '}
-          {status.policy.resolvedIgnoredIssuesDays}d · open issues kept compact · deliveries {status.policy.webhookDeliveriesDays}d ·
-          health checks {status.policy.healthChecksDays}d.
+          Runs and items {status.policy.syncRunsDays} days · attempts {status.policy.syncAttemptsDays} days · resolved or ignored issues {status.policy.resolvedIgnoredIssuesDays} days · open issues kept · deliveries {status.policy.webhookDeliveriesDays} days · health checks {status.policy.healthChecksDays} days.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-wrap items-center gap-2 text-sm">
         <span className="text-muted-foreground">
-          Last purge: {status.lastPurgeRun ? `${status.lastPurgeRun.status} · ${new Date(status.lastPurgeRun.startedAt).toLocaleString()}` : '—'}
+          Last purge: {status.lastPurgeRun ? `${humanize(status.lastPurgeRun.status)} · ${fmtDateTime(status.lastPurgeRun.startedAt)}` : '—'}
         </span>
         <Button className="rounded-[4px]"
           size="sm"
@@ -342,6 +342,7 @@ function FailedRetry({ onDone }: { onDone: () => void }) {
   const ignoreMut = useIgnoreAttempt()
   const [selected, setSelected] = useState<string[]>([])
   const [note, setNote] = useState('')
+  const [page,setPage]=useState(1)
 
   const eligible = (attempts ?? []).filter((a: SyncAttemptResponse) => isAttemptEligibleUi(a))
   const toggle = (id: string) =>
@@ -386,15 +387,15 @@ function FailedRetry({ onDone }: { onDone: () => void }) {
           </Button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <input
+          <input name="attempt-ignore-note" autoComplete="off"
             className="h-9 min-w-52 flex-1 rounded-[4px] border px-2 text-sm"
-            placeholder="Ignore note (recorded on the attempt)…"
+            placeholder="Ignore note…"
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
           <Button className="rounded-[4px]"
             size="sm"
-            variant="ghost"
+            variant="outline"
             disabled={selected.length === 0 || ignoreMut.isPending}
             onClick={async () => {
               for (const id of selected) {
@@ -407,14 +408,14 @@ function FailedRetry({ onDone }: { onDone: () => void }) {
             Ignore selected with note
           </Button>
         </div>
-        {(attempts ?? []).slice(0, 100).map((a: SyncAttemptResponse) => {
+        {(attempts ?? []).slice((page-1)*25,page*25).map((a: SyncAttemptResponse) => {
           const ok = isAttemptEligibleUi(a)
           return (
             <div key={a.id} className="flex flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0">
-              <input type="checkbox" checked={selected.includes(a.id)} onChange={() => toggle(a.id)} aria-label={`select ${a.id}`} />
-              <Badge className="rounded-[2px]" variant={a.status === 'FAILED' || a.status === 'DEAD' ? 'destructive' : 'outline'}>{a.status}</Badge>
-              <span className="text-muted-foreground">{a.objectType} · {a.objectKey.slice(0, 48)}</span>
-              {a.errorCategory && <span className="text-xs text-muted-foreground">{a.errorCategory}</span>}
+              <input type="checkbox" checked={selected.includes(a.id)} onChange={() => toggle(a.id)} aria-label="Select attempt" />
+              <Badge className="rounded-[2px]" variant={a.status === 'FAILED' || a.status === 'DEAD' ? 'destructive' : 'outline'}>{humanize(a.status)}</Badge>
+              <span className="flex-1 text-muted-foreground">{a.productName ?? humanize(a.objectType)}{a.productSku ? ` · ${a.productSku}` : ''}{a.storeName ? ` · ${a.storeName}` : ''} · {fmtDateTime(a.createdAt)}</span>
+              {a.errorCategory && <span className="text-xs text-muted-foreground">{humanize(a.errorCategory)}</span>}
               <Button className="rounded-[4px]"
                 size="sm"
                 variant="outline"
@@ -433,6 +434,7 @@ function FailedRetry({ onDone }: { onDone: () => void }) {
           )
         })}
         {(attempts ?? []).length === 0 && <p className="text-sm text-muted-foreground">No attempts in the 90-day window.</p>}
+        {(attempts ?? []).length > 25 && <div className="flex items-center gap-2 text-sm text-muted-foreground"><Button size="sm" variant="outline" className="rounded-[4px]" disabled={page<=1} onClick={()=>setPage(page-1)}>Prev</Button><span>Page {page} of {Math.ceil((attempts??[]).length/25)}</span><Button size="sm" variant="outline" className="rounded-[4px]" disabled={page>=Math.ceil((attempts??[]).length/25)} onClick={()=>setPage(page+1)}>Next</Button></div>}
       </CardContent>
     </Card>
   )
@@ -464,7 +466,7 @@ function WebhookFailures() {
   const [storeId, setStoreId] = useState('')
   const [status, setStatus] = useState('OPEN')
   const [page, setPage] = useState(1)
-  const effectiveStoreId = storeId || stores?.[0]?.id || ''
+  const effectiveStoreId = storeId || stores?.find(s=>s.kind!=='NATIVE')?.id || ''
   const { data, isLoading, refetch } = useWebhookFailures(effectiveStoreId || undefined, {
     status: status === 'ALL' ? undefined : status,
     page,
@@ -478,35 +480,12 @@ function WebhookFailures() {
     <Card className="rounded-[4px] shadow-none">
       <CardContent className="space-y-3 pt-4">
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            className="rounded border px-2 py-1 text-sm h-9 rounded-[4px]"
-            value={effectiveStoreId}
-            onChange={(e) => {
-              setStoreId(e.target.value)
-              setPage(1)
-            }}
-            aria-label="Store"
-          >
-            {(stores ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-          <select
-            className="rounded border px-2 py-1 text-sm h-9 rounded-[4px]"
-            value={status}
-            onChange={(e) => {
-              setStatus(e.target.value)
-              setPage(1)
-            }}
-            aria-label="Status"
-          >
-            <option value="OPEN">Open</option>
-            <option value="RESOLVED">Resolved</option>
-            <option value="IGNORED">Ignored</option>
-            <option value="ALL">All</option>
-          </select>
+          <label className="text-sm font-medium">Store <span className="mt-1 block w-56"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={effectiveStoreId}
+            options={(stores ?? []).filter(s=>s.kind!=='NATIVE').map(s=>({id:s.id,label:s.name}))}
+            onChange={v=>{setStoreId(v);setPage(1)}} /></span></label>
+          <label className="text-sm font-medium">Status <span className="mt-1 block w-40"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={status}
+            options={[{id:'OPEN',label:'Open'},{id:'RESOLVED',label:'Resolved'},{id:'IGNORED',label:'Ignored'},{id:'ALL',label:'All'}]}
+            onChange={v=>{setStatus(v);setPage(1)}} /></span></label>
           <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => void refetch()}>
             Refresh
           </Button>
@@ -522,16 +501,16 @@ function WebhookFailures() {
                     f.status === 'OPEN' ? 'destructive' : f.status === 'RESOLVED' ? ('success' as never) : 'outline'
                   }
                 >
-                  {f.status}
+                  {humanize(f.status)}
                 </Badge>
-                <span className="font-medium">{WEBHOOK_FAILURE_LABELS[f.reason] ?? f.reason}</span>
-                {f.topic && <span className="text-muted-foreground">{f.topic}</span>}
+                <span className="font-medium">{WEBHOOK_FAILURE_LABELS[f.reason] ?? humanize(f.reason)}</span>
+                {f.topic && <span className="text-muted-foreground">{humanize(f.topic)}</span>}
                 {f.payload?.externalOrderId && (
-                  <span className="text-muted-foreground">order {f.payload.externalOrderId}</span>
+                  <span className="text-muted-foreground">Store order {f.payload.externalOrderId}</span>
                 )}
                 {f.occurrences > 1 && <span className="text-xs text-muted-foreground">×{f.occurrences}</span>}
                 <span className="text-xs text-muted-foreground">
-                  last seen {new Date(f.lastSeenAt).toLocaleString()}
+                  Last seen {fmtDateTime(f.lastSeenAt)}
                 </span>
                 <Button className="rounded-[4px]"
                   size="sm"
@@ -557,7 +536,7 @@ function WebhookFailures() {
                 {f.status === 'OPEN' && (
                   <Button className="rounded-[4px]"
                     size="sm"
-                    variant="ghost"
+                    variant="outline"
                     disabled={ignoreMut.isPending}
                     onClick={() =>
                       ignoreMut.mutate(
@@ -601,7 +580,7 @@ function WebhookFailures() {
   )
 }
 
-function IssueRow({ issue }: { issue: { id: string; code: string; message: string; occurrences: number; field?: string | null } }) {
+function IssueRow({ issue }: { issue: { id: string; code: string; message: string; occurrences: number; field?: string | null; storeName?: string; productName?: string; lastSeenAt?: string } }) {
   const mut = useResolveIssue()
   const [note, setNote] = useState('')
   const act = (ignore: boolean) =>
@@ -618,22 +597,22 @@ function IssueRow({ issue }: { issue: { id: string; code: string; message: strin
   return (
     <div className="border-b py-2 last:border-0">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge className="rounded-[2px]" variant="outline">{issue.code}</Badge>
-        {issue.field && <Badge className="rounded-[2px]" variant="secondary">{issue.field}</Badge>}
-        <span className="text-sm">{issue.message}</span>
-        <span className="text-sm text-muted-foreground">×{issue.occurrences}</span>
+        <Badge className="whitespace-nowrap rounded-[2px]" variant="outline">{humanize(issue.code)}</Badge>
+        {issue.field && <Badge className="whitespace-nowrap rounded-[2px]" variant="secondary">{humanize(issue.field)}</Badge>}
+        <span className="text-sm">{humanize(issue.message.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi,'').replace(/\b[0-9a-f]{32,}\b/gi,''))}</span>
+        <span className="text-sm text-muted-foreground">×{issue.occurrences}{issue.storeName ? ` · ${issue.storeName}` : ''}{issue.productName ? ` · ${issue.productName}` : ''}{issue.lastSeenAt ? ` · Last seen ${fmtDateTime(issue.lastSeenAt)}` : ''}</span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <input
+        <input name="issue-resolution-note" autoComplete="off"
           className="h-9 min-w-52 flex-1 rounded-[4px] border px-2 text-sm"
-          placeholder="Resolution note (audited)…"
+          placeholder="Resolution note…"
           value={note}
           onChange={(e) => setNote(e.target.value)}
         />
         <Button className="rounded-[4px]" size="sm" variant="outline" disabled={mut.isPending} onClick={() => act(false)}>
           Resolve with note
         </Button>
-        <Button className="rounded-[4px]" size="sm" variant="ghost" disabled={mut.isPending} onClick={() => act(true)}>
+        <Button className="rounded-[4px]" size="sm" variant="outline" disabled={mut.isPending} onClick={() => act(true)}>
           Ignore with note
         </Button>
       </div>
@@ -643,6 +622,7 @@ function IssueRow({ issue }: { issue: { id: string; code: string; message: strin
 
 function OverrideAudit() {
   const { data: rows } = useOverridesHistory()
+  const [page,setPage]=useState(1)
   return (
     <Card className="rounded-[4px] shadow-none">
       <CardHeader>
@@ -650,16 +630,17 @@ function OverrideAudit() {
         
       </CardHeader>
       <CardContent className="space-y-1">
-        {(rows ?? []).map((row) => (
+        {(rows ?? []).slice((page-1)*25,page*25).map((row) => (
           <details key={row.id} className="border-b py-1 text-sm last:border-0">
             <summary className="cursor-pointer">
-              <Badge variant="outline" className="mr-2 rounded-[2px]">{row.status}</Badge>
-              {row.field ?? row.objectType} · {row.createdAt ? new Date(row.createdAt).toLocaleString() : '—'}
+              <Badge variant="outline" className="mr-2 rounded-[2px]" >{humanize(row.status)}</Badge>
+              {row.productName ?? humanize(row.field ?? row.objectType)}{row.storeName ? ` · ${row.storeName}` : ''} · {humanize(row.field)} · {fmtDateTime(row.createdAt)}
             </summary>
-            <p className="mt-1 break-words text-muted-foreground">{row.reason ?? '—'}</p>
+            <p className="mt-1 break-words text-muted-foreground">{humanize(row.reason)}</p>
           </details>
         ))}
         {(rows ?? []).length === 0 && <p className="text-sm text-muted-foreground">No override actions recorded yet.</p>}
+        {(rows ?? []).length > 25 && <div className="flex items-center gap-2 pt-2 text-sm text-muted-foreground"><Button size="sm" variant="outline" className="rounded-[4px]" disabled={page<=1} onClick={()=>setPage(page-1)}>Prev</Button><span>Page {page} of {Math.ceil((rows??[]).length/25)}</span><Button size="sm" variant="outline" className="rounded-[4px]" disabled={page>=Math.ceil((rows??[]).length/25)} onClick={()=>setPage(page+1)}>Next</Button></div>}
       </CardContent>
     </Card>
   )
@@ -673,17 +654,14 @@ export function SyncRunDetail({ runId }: { runId: string }) {
   return (
     <div className="space-y-3 pt-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge className="rounded-[2px]" variant={runStatusTone(run.status) as never}>{run.status}</Badge>
-        <span className="text-sm">{run.scope} · {run.triggerType}</span>
-        {run.provider && <Badge className="rounded-[2px]" variant="secondary">{run.provider}</Badge>}
+        <Badge className="rounded-[2px]" variant={runStatusTone(run.status) as never}>{humanize(run.status)}</Badge>
+        <span className="text-sm">{humanize(run.scope)} · {humanize(run.triggerType)} · {fmtDateTime(run.startedAt)}</span>
+        {run.provider && <Badge className="rounded-[2px]" variant="secondary">{humanize(run.provider)}</Badge>}
       </div>
       {widened && (
         <p className="text-sm text-muted-foreground">
-          Window: {widened.days} days{widened.reason ? ` — ${widened.reason}` : ''}
+          Window: {widened.days} days{widened.reason ? ` — ${humanize(widened.reason)}` : ''}
         </p>
-      )}
-      {run.correlationId && (
-        <p className="break-all text-xs text-muted-foreground">correlation {run.correlationId}</p>
       )}
       <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
         {((run.scope === 'PRODUCT_IMPORT'
@@ -696,8 +674,8 @@ export function SyncRunDetail({ runId }: { runId: string }) {
         {(run.items ?? []).map((item) => (
           <details key={item.id} className="border-b py-1 text-sm last:border-0">
             <summary className="cursor-pointer">
-              <Badge variant="outline" className="mr-2 rounded-[2px]">{item.status}</Badge>
-              {item.objectType}{item.field ? ` · ${item.field}` : ''}
+              <Badge variant="outline" className="mr-2 rounded-[2px]">{humanize(item.status)}</Badge>
+              {humanize(item.objectType)}{item.field ? ` · ${humanize(item.field)}` : ''}
             </summary>
             {/* Item reasons surface verbatim — EMPTY_SWEEP renders as the
                 plain-English explanation, so an empty sweep never reads as
