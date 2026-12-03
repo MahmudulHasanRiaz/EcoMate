@@ -14,6 +14,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        resValues = true
+    }
+
     // One codebase, four apps. Build with e.g.
     // `flutter build apk --flavor packing -t lib/main_packing.dart`.
     // Packing keeps its existing installed applicationId.
