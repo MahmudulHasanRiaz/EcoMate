@@ -115,7 +115,7 @@ export class ChannelEntitiesService {
       await this.prisma.warehouse.update({ where: { id }, data: { isActive: false } });
       return { message: 'Showroom closed', closed: true, name: w.name };
     }
-    await this.prisma.warehouse.update({ where: { id }, data: { type: 'warehouse', isActive: false } });
+    await this.prisma.warehouse.update({ where: { id }, data: { type: 'storage', isActive: false } });
     return { message: 'Showroom deleted', closed: false, name: w.name };
   }
   private async mustShowroom(id: string) {

@@ -78,4 +78,12 @@ describe('audit validation + showroom close', () => {
     await expect(svc.removeShowroom('w1')).resolves.toMatchObject({closed:true});
     expect(update).toHaveBeenCalledWith(expect.objectContaining({data:{isActive:false}}));
   });
+  it('demotes an empty showroom to storage on delete', async () => {
+    const update = jest.fn(async (a:any)=>({id:'w1',...a.data}));
+    const prisma:any={ warehouse:{findFirst:jest.fn(async()=>({id:'w1',name:'Shop'})),update},
+      posSession:{count:jest.fn(async()=>0)}, posShowroomStaff:{count:jest.fn(async()=>0)}, posTerminal:{count:jest.fn(async()=>0)} };
+    const svc=new ChannelEntitiesService(prisma);
+    await expect(svc.removeShowroom('w1')).resolves.toMatchObject({closed:false});
+    expect(update).toHaveBeenCalledWith({where:{id:'w1'},data:{type:'storage',isActive:false}});
+  });
 });
