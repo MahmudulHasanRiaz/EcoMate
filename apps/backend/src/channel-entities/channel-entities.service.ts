@@ -13,6 +13,16 @@ export function slugify(name: string) {
   return name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'showroom';
 }
 
+function isOpenNowHours(hours?: string | null): boolean {
+  if (!hours) return true;
+  const m = hours.match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*[-–—]\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?/i);
+  if (!m) return true;
+  const toMin=(h:string,mm:string|undefined,ap:string|undefined)=>{let v=Number(h)%12; if(ap?.toUpperCase()==='PM')v+=12; return v*60+Number(mm??0)};
+  const from=toMin(m[1],m[2],m[3]??m[6]), to=toMin(m[4],m[5],m[6]);
+  const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Dhaka',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date());
+  const now=Number(parts.find(x=>x.type==='hour')?.value??0)*60+Number(parts.find(x=>x.type==='minute')?.value??0);
+  return to>from ? now>=from&&now<to : now>=from||now<to;
+}
 @Injectable()
 export class ChannelEntitiesService {
   constructor(private readonly prisma: PrismaService) {}
@@ -33,7 +43,7 @@ export class ChannelEntitiesService {
         throw new BadRequestException(dto.platform === 'whatsapp' ? 'WhatsApp number is required' : 'Username or profile link is required');
     }
     if (dto.channel === 'PHONE_CALL' && !dto.phone?.trim()) throw new BadRequestException('Phone number is required');
-    return this.prisma.salesChannelEntity.create({ data: clean(dto, ['channel','platform','name','username','link','phone','address','note','logoUrl','icon','isActive']) });
+    return this.prisma.salesChannelEntity.create({ data: { ...clean(dto, ['channel','platform','name','username','link','phone','address','note','logoUrl','icon','isActive']), ...(dto.channel==='PHONE_CALL' ? { platform: null } : {}) } });
   }
   async updateEntity(id: string, dto: UpdateEntityDto) {
     const current = await this.mustEntity(id);
@@ -42,7 +52,7 @@ export class ChannelEntitiesService {
     if (merged.channel === 'PHONE_CALL' && !merged.phone?.trim()) throw new BadRequestException('Phone number is required');
     if (merged.channel === 'MESSAGING' && merged.platform === 'whatsapp' && !merged.phone?.trim())
       throw new BadRequestException('WhatsApp number is required');
-    return this.prisma.salesChannelEntity.update({ where: { id }, data: clean(dto, ['platform','name','username','link','phone','address','note','logoUrl','icon','isActive']) });
+    return this.prisma.salesChannelEntity.update({ where: { id }, data: { ...clean(dto, ['platform','name','username','link','phone','address','note','logoUrl','icon','isActive']), ...(merged.channel==='PHONE_CALL' ? { platform: null } : {}) } });
   }
   async removeEntity(id: string) {
     await this.mustEntity(id);
@@ -72,7 +82,7 @@ export class ChannelEntitiesService {
         where: { showroomId: w.id, createdAt: { gte: start } },
         _count: true, _sum: { total: true },
       });
-      return { ...w, ordersToday: agg._count, salesToday: Number(agg._sum.total ?? 0) };
+      return { ...w, isOpenNow: w.isActive && isOpenNowHours(w.hours), ordersToday: agg._count, salesToday: Number(agg._sum.total ?? 0) };
     }));
   }
   listWarehouses() {
@@ -279,14 +289,7 @@ export class ChannelEntitiesService {
       };
       return { from: toMin(m[1], m[2], m[3] ?? m[6]), to: toMin(m[4], m[5], m[6]) };
     };
-    const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
-    const openNow = showroomRows.filter((w: any) => {
-      const range = parseHours(w.hours);
-      if (range) return range.to > range.from ? nowMin >= range.from && nowMin < range.to
-        : nowMin >= range.from || nowMin < range.to;
-      // No stated hours: an active showroom is open (matches POS page).
-      return true;
-    }).length;
+    const openNow = showroomRows.filter((w:any)=>w.isActive && isOpenNowHours(w.hours)).length;
     return {
       website: { total: stores.length, connected: stores.filter(s => s.status === 'CONNECTED').length,
         openIssues: [...issueMap.values()].reduce((a, b) => a + b, 0),
@@ -298,12 +301,12 @@ export class ChannelEntitiesService {
       messaging: { entities: messagingRows.length, active: messaging, paused: messagingRows.length - messaging },
       phone: { entities: phoneRows.length, active: phone, paused: phoneRows.length - phone },
       attention: [
-        ...stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || !s.autoSyncEnabled || (issueMap.get(s.id) ?? 0) > 0)
-          .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${(issueMap.get(s.id) ?? 0) > 0 ? `${issueMap.get(s.id)} open issue${issueMap.get(s.id) === 1 ? '' : 's'}` : s.status !== 'CONNECTED' ? 'Disconnected' : !s.autoSyncEnabled ? 'Sync off' : 'Sync error'}`,
+        ...stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (issueMap.get(s.id) ?? 0) > 0)
+          .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${(issueMap.get(s.id) ?? 0) > 0 ? `${issueMap.get(s.id)} open issue${issueMap.get(s.id) === 1 ? '' : 's'}` : s.status !== 'CONNECTED' ? 'Disconnected' : !s.autoSyncEnabled ? 'Sync off' : s.healthState === 'ATTENTION_REQUIRED' ? 'Needs attention' : 'Sync error'}`,
             detail: s.lastError ?? '', href: '/op/channels/website?view=issues' })),
         ...terminals.filter(x => x.lastSeenAt && !isOnline(x))
           .map(x => ({ kind: 'terminal', id: x.id, title: `${x.name} offline — ${x.showroom.name}`,
-            detail: `Last heartbeat ${x.lastSeenAt!.toISOString()}${x.offlineQueueCount ? ` · ${x.offlineQueueCount} in offline queue` : ''}`,
+            detail: `Last heartbeat ${x.lastSeenAt!.toLocaleString('en-GB',{timeZone:'Asia/Dhaka'})}${x.offlineQueueCount ? ` · ${x.offlineQueueCount} in offline queue` : ''}`,
             href: '/op/channels/pos' })),
       ],
       ordersToday: ordersToday.map(o => ({ channel: o.channel, orders: o._count, sales: Number(o._sum.total ?? 0) })),

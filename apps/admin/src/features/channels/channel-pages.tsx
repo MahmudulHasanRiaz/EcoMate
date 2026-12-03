@@ -17,13 +17,14 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { channelEntitiesApi, POS_ROLE_LABELS, type ChannelEntity, type PosRole, type Showroom } from './entities-api'
 
 const PLATFORMS = ['facebook','instagram','whatsapp','tiktok','telegram','threads']
 export const PLATFORM_LABELS: Record<string,string> = { facebook:'Facebook', instagram:'Instagram', whatsapp:'WhatsApp', tiktok:'TikTok', telegram:'Telegram', threads:'Threads' }
-export const fmtDateTime = (v?: string | Date | null) => v ? new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',hour12:true,timeZoneName:'short'}).format(new Date(v)) : '—'
-export const fmtTime = (v?: string | Date | null) => v ? new Intl.DateTimeFormat('en-GB',{hour:'numeric',minute:'2-digit',hour12:true,timeZoneName:'short'}).format(new Date(v)) : '—'
+export const fmtDateTime = (v?: string | Date | null) => v ? new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',hour12:true,timeZone:'Asia/Dhaka',timeZoneName:'short'}).format(new Date(v)) : '—'
+export const fmtTime = (v?: string | Date | null) => v ? new Intl.DateTimeFormat('en-GB',{hour:'numeric',minute:'2-digit',hour12:true,timeZone:'Asia/Dhaka',timeZoneName:'short'}).format(new Date(v)) : '—'
 export const humanize = (v?: string | null) => !v ? '—' : v.replace(/\b(BR|P)-?\d+\b/g,'').replace(/_/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').trim().replace(/^./,c=>c.toUpperCase())
 const plural=(n:number,one:string,many=one+'s')=>`${n} ${n===1?one:many}`
 const err = (e: any) => toast.error(e?.response?.data?.message ?? 'Failed')
@@ -76,7 +77,7 @@ export function ChannelsOverviewPage() {
       count: data?.pos.showrooms ?? 0, label: (data?.pos.showrooms ?? 0)===1?'showroom':'showrooms',
       sub: `${data?.pos.openNow ?? 0} open now · ${data?.pos.terminalsOnline ?? 0}/${data?.pos.terminalsTotal ?? 0} terminals online`,
       orders: ordersFor(['POS']), foot: (data?.pos.terminalsTotal ?? 0) > (data?.pos.terminalsOnline ?? 0)
-        ? <span className="font-bold text-destructive">{(data?.pos.terminalsTotal ?? 0) - (data?.pos.terminalsOnline ?? 0)} terminal offline{data?.pos.offlineQueue ? ` · ${data.pos.offlineQueue} queued` : ''}</span>
+        ? <span className="font-bold text-destructive">{(data?.pos.terminalsTotal ?? 0) - (data?.pos.terminalsOnline ?? 0)} terminal${((data?.pos.terminalsTotal ?? 0) - (data?.pos.terminalsOnline ?? 0))===1?'':'s'} offline{data?.pos.offlineQueue ? ` · ${data.pos.offlineQueue} queued` : ''}</span>
         : <span className="font-bold text-emerald-600">{!(data?.pos.showrooms) ? 'No showrooms yet' : (data?.pos.openNow ?? 0) >= (data?.pos.showrooms ?? 0) ? 'All open' : `${data?.pos.openNow ?? 0} open now`}</span> },
     { code: 'Accounts', title: 'Messaging', to: '/op/channels/messaging', icon: <MessageCircle className="h-[19px] w-[19px]" />,
       count: data?.messaging.entities ?? 0, label: (data?.messaging.entities ?? 0)===1?'account':'accounts', sub: `${data?.messaging.active ?? 0} active · ${data?.messaging.paused ?? 0} paused`,
@@ -88,15 +89,15 @@ export function ChannelsOverviewPage() {
     { code: 'Pages', title: 'Landing Pages', to: '/op/landing-pages', icon: <Globe className="h-[19px] w-[19px]" />,
       count: data?.landing?.total ?? 0, label: (data?.landing?.total ?? 0)===1?'page':'pages',
       sub: `${data?.landing?.published ?? 0} published · ${data?.landing?.draft ?? 0} draft`,
-      orders: 0, foot: data?.landing?.total ? <span className="font-bold text-emerald-600">{data.landing.published} live</span> : <span className="font-bold text-muted-foreground">No pages yet</span> },
+      orders: null, foot: data?.landing?.total ? <span className="font-bold text-emerald-600">{data.landing.published} live</span> : <span className="font-bold text-muted-foreground">No pages yet</span> },
   ]
   const totalOrders = (data?.ordersToday ?? []).reduce((a, o) => a + o.orders, 0)
   return <Shell title="Sales Channels" icon={<Store className="h-5 w-5" />}>
     <div className="mb-3 flex flex-wrap gap-3 text-[13px] text-muted-foreground">
       <span><b className="text-foreground">{cards.length}</b> channel types</span><span><b className="text-foreground">{cards.reduce((a, c) => a + c.count, 0)}</b> total</span>
-      <span><b className="text-foreground">{totalOrders}</b> orders today</span>
+      <span><b className="text-foreground">{totalOrders}</b> {totalOrders===1?'order':'orders'} today</span>
       <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-destructive" />
-        <b className="text-foreground">{data?.attention.length ?? 0}</b> need attention</span>
+        <b className="text-foreground">{data?.attention.length ?? 0}</b> {(data?.attention.length ?? 0)===1?'needs':'need'} attention</span>
     </div>
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
       {cards.map(c => <Link key={c.code} to={c.to as any}>
@@ -108,7 +109,7 @@ export function ChannelsOverviewPage() {
           <div className="text-2xl font-extrabold">{c.count} <span className="text-[13px] font-semibold text-muted-foreground">{c.label}</span></div>
           <div className="text-xs text-muted-foreground">{c.sub}</div>
           <div className="mt-2 flex items-center justify-between border-t pt-2 text-xs">
-            <span>{c.orders} orders today</span>{c.foot}</div>
+            <span>{c.orders === null ? 'Orders counted under Website' : `${c.orders} ${c.orders===1?'order':'orders'} today`}</span>{c.foot}</div>
         </CardContent></Card></Link>)}
     </div>
     <div className="mt-3 grid gap-3 xl:grid-cols-2">
@@ -128,7 +129,7 @@ export function ChannelsOverviewPage() {
       <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
         <div className="border-b px-3 py-2"><h2 className="text-[13px] font-extrabold">Recent orders by channel</h2></div>
         {(data?.ordersToday ?? []).map(o => <div key={o.channel ?? 'none'} className="flex justify-between border-b px-3 py-2 text-sm last:border-0">
-          <span className="font-semibold">{{WEBSITE:'Website',POS:'Point of Sale',MESSAGING:'Messaging',PHONE_CALL:'Phone Call',CALL:'Phone Call',FACEBOOK:'Facebook',INSTAGRAM:'Instagram',WHATSAPP:'WhatsApp',TIKTOK:'TikTok',MESSENGER:'Messenger',THREADS:'Threads'}[String(o.channel??'').toUpperCase()] ?? humanize(o.channel)}</span><span>{o.orders} orders · ৳{o.sales.toLocaleString()}</span></div>)}
+          <span className="font-semibold">{{WEBSITE:'Website',POS:'Point of Sale',MESSAGING:'Messaging',PHONE_CALL:'Phone Call',CALL:'Phone Call',FACEBOOK:'Facebook',INSTAGRAM:'Instagram',WHATSAPP:'WhatsApp',TIKTOK:'TikTok',MESSENGER:'Messenger',THREADS:'Threads'}[String(o.channel??'').toUpperCase()] ?? humanize(o.channel)}</span><span>{o.orders} {o.orders===1?'order':'orders'} · ৳{o.sales.toLocaleString()}</span></div>)}
         {!data?.ordersToday?.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">No orders today yet.</p>}
       </CardContent></Card>
     </div>
@@ -138,14 +139,15 @@ export function ChannelsOverviewPage() {
 function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
   const qc = useQueryClient(); const [q, setQ] = useState(''); const [open, setOpen] = useState(false)
   const [edit, setEdit] = useState<ChannelEntity | null>(null)
-  const [form, setForm] = useState<any>({ platform: 'facebook' })
+  const [form, setForm] = useState<any>({ platform: channel==='MESSAGING' ? 'facebook' : undefined, isActive:true })
+  const [deleteTarget,setDeleteTarget]=useState<ChannelEntity|null>(null)
   const { data } = useQuery({ queryKey: ['channel-entities', channel], queryFn: () => channelEntitiesApi.entities(channel) })
   const save = useMutation({
-    mutationFn: () => edit ? channelEntitiesApi.updateEntity(edit.id, form) : channelEntitiesApi.createEntity({ ...form, channel }),
+    mutationFn: () => { const payload={platform:channel==='MESSAGING'?form.platform:undefined,name:form.name,username:form.username,link:form.link,phone:form.phone,address:form.address,note:form.note,logoUrl:form.logoUrl,isActive:form.isActive}; return edit ? channelEntitiesApi.updateEntity(edit.id, payload) : channelEntitiesApi.createEntity({ ...payload, channel }) },
     onSuccess: () => { toast.success('Saved'); setOpen(false); setEdit(null); qc.invalidateQueries({ queryKey: ['channel-entities', channel] }) }, onError: err })
   const del = useMutation({ mutationFn: (id: string) => channelEntitiesApi.deleteEntity(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['channel-entities', channel] }), onError: err })
-  const rows = (data ?? []).filter(e => e.name.toLowerCase().includes(q.toLowerCase()))
+  const rows = (data ?? []).filter(e => [e.name,e.platform,e.username,e.phone,e.address].filter(Boolean).join(' ').toLowerCase().includes(q.toLowerCase()))
   const isMsg = channel === 'MESSAGING'
   const valid = !!form.name?.trim() && (isMsg ? (form.platform==='whatsapp' ? !!form.phone?.trim() : !!(form.username?.trim()||form.link?.trim())) : !!form.phone?.trim())
   return <Shell title={isMsg ? 'Messaging' : 'Phone Call'} icon={isMsg ? <MessageCircle className="h-5 w-5" /> : <Phone className="h-5 w-5" />}>
@@ -157,7 +159,7 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
     <div className="mb-3 flex gap-2">
       <div className="relative flex-1"><Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
         <Input autoComplete="off" name="channel-search" className="h-9 rounded-[4px] pl-8" placeholder="Search…" value={q} onChange={e => setQ(e.target.value)} /></div>
-      <Button className="h-9 rounded-[4px]" onClick={() => { setEdit(null); setForm({ platform: 'facebook' }); setOpen(true) }}>
+      <Button className="h-9 rounded-[4px]" onClick={() => { setEdit(null); setForm({ platform: isMsg?'facebook':undefined, isActive:true }); setOpen(true) }}>
         <Plus className="mr-1 h-4 w-4" />{isMsg ? 'Add account' : 'Add call center'}</Button>
     </div>
     <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
@@ -170,7 +172,7 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
           <div className="truncate text-xs text-muted-foreground">{[e.platform && (PLATFORM_LABELS[e.platform] ?? humanize(e.platform)), e.username && `@${e.username}`, e.phone, e.address].filter(Boolean).join(' · ')}</div></div>
         <Pill tone={e.isActive ? 'g' : 'a'}>{e.isActive ? 'Active' : 'Paused'}</Pill>
         <Button size="sm" variant="outline" className="h-8 rounded-[4px]" onClick={() => { setEdit(e); setForm(e); setOpen(true) }}>Edit</Button>
-        <Button size="sm" variant="ghost" className="rounded-[4px] h-8" onClick={() => del.mutate(e.id)}><Trash2 className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" className="rounded-[4px] h-8" onClick={() => setDeleteTarget(e)}><Trash2 className="h-4 w-4" /></Button>
       </div>)}
       {!rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No ${isMsg ? 'accounts' : 'call centers'} match “${q}”.` : `No ${isMsg ? 'accounts' : 'call centers'} yet.`}</p>}
     </CardContent></Card>
@@ -184,9 +186,11 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
             : [['phone','Phone number *','e.g. +8801XXXXXXXXX'],['address','Address','Street, area, city'],['note','Note','Optional note']])].map(([k, label, ph]) =>
           <div key={k}><Label>{label}</Label><Input autoComplete="off" type={k==='phone'?'tel':k==='link'?'url':'text'} placeholder={ph} className="h-9 rounded-[4px]" value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value })} /></div>)}
         {isMsg && form.platform!=='whatsapp' && <p className="text-xs text-muted-foreground">Username or profile link is required.</p>}
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.isActive!==false} onChange={e=>setForm({...form,isActive:e.target.checked})} /> Active</label>
         <LogoField label={isMsg ? 'Profile picture' : 'Icon / picture'} value={form.logoUrl} onChange={v => setForm({ ...form, logoUrl: v })} />
         <Button className="h-9 w-full rounded-[4px]" disabled={!valid || save.isPending} onClick={() => save.mutate()}>Save</Button>
       </div></DialogContent></Dialog>
+    <ConfirmDialog open={!!deleteTarget} onOpenChange={v=>{if(!v)setDeleteTarget(null)}} destructive title={deleteTarget?`Delete ${deleteTarget.name}?`:'Delete?'} desc="This removes the channel entity. Past orders keep their history." confirmText="Delete" handleConfirm={()=>{if(deleteTarget)del.mutate(deleteTarget.id);setDeleteTarget(null)}} />
   </Shell>
 }
 export const MessagingPage = () => <EntityPage channel="MESSAGING" />
@@ -207,7 +211,7 @@ export function PosPage() {
   return <Shell title="Point of Sale" icon={<Store className="h-5 w-5" />}>
     <div className="mb-3 flex flex-wrap gap-3 text-[13px] text-muted-foreground">
       <span><b className="text-foreground">{data?.length ?? 0}</b> showrooms</span>
-      <span><b className="text-foreground">{(data??[]).filter(x=>x.isActive).length}</b> open</span>
+      <span><b className="text-foreground">{(data??[]).filter(x=>(x as any).isOpenNow ?? x.isActive).length}</b> open</span>
       <span><b className="text-foreground">{(data??[]).reduce((a,x)=>a+x.ordersToday,0)}</b> orders today</span>
     </div>
     <div className="mb-3 flex gap-2">
@@ -223,7 +227,7 @@ export function PosPage() {
         <span className="flex-1"><span className="font-medium">{s.name}</span>
           <span className="block text-xs text-muted-foreground">{[s.city, s.address].filter(Boolean).join(' · ') || '—'}</span></span>
         <span className="hidden text-xs text-muted-foreground md:block">{s.ordersToday} orders today · {s.posStaff.length} staff · {s.posTerminals.filter(t => t.isActive).length} terminals</span>
-        <Pill tone={s.isActive ? 'g' : 'r'}>{s.isActive ? 'Open' : 'Closed'}</Pill>
+        <Pill tone={((s as any).isOpenNow ?? s.isActive) ? 'g' : 'r'}>{((s as any).isOpenNow ?? s.isActive) ? 'Open' : 'Closed'}</Pill>
       </button>)}
       {!rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No showrooms match “${q}”.` : 'No showrooms yet.'}</p>}
     </CardContent></Card>
@@ -342,7 +346,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
             <div className="mt-0.5 break-words text-[12.5px] text-muted-foreground">{[s.city, s.address].filter(Boolean).join(' · ') || '—'}</div>
           </div>
         </div>
-        <div className="mt-2.5"><Pill tone={s.isActive ? 'g' : 'r'}>{s.isActive ? 'Open' : 'Closed'}</Pill></div>
+        <div className="mt-2.5"><Pill tone={((s as any).isOpenNow ?? s.isActive) ? 'g' : 'r'}>{((s as any).isOpenNow ?? s.isActive) ? 'Open' : 'Closed'}</Pill></div>
         <div className="mt-3 grid grid-cols-2 gap-1.5">
           {[['Orders today', s.ordersToday], ['Sales today', `৳${s.salesToday.toLocaleString()}`],
             ['Staff', s.posStaff.length], ['Terminals online', `${online}/${s.posTerminals.length}`]].map(([k, v]: any) =>

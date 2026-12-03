@@ -79,17 +79,17 @@ export function OrgSwitcher() {
         <Button
           variant='outline'
           size='sm'
-          className='h-8 max-w-55 gap-1.5 rounded-md px-2 text-xs font-medium'
+          className='h-8 max-w-[min(320px,45vw)] gap-1.5 rounded-md px-2 text-xs font-medium'
           aria-label='Switch store'
         >
-          <span className='min-w-0 truncate'>
+          <span title={active?.name} className='min-w-0 truncate'>
             {active?.name ?? 'Switch store'}
           </span>
           <ChevronsUpDown className='size-3.5 shrink-0 text-muted-foreground' />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        className='min-w-55 rounded-md border-border/60 p-1 shadow-md'
+        className='w-80 max-w-[calc(100vw-2rem)] rounded-md border-border/60 p-1 shadow-md'
         align='start'
         sideOffset={4}
       >
@@ -105,7 +105,7 @@ export function OrgSwitcher() {
               className='flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium'
             >
               <span className='grid min-w-0 flex-1 leading-tight'>
-                <span className='truncate font-semibold'>{org.name}</span>
+                <span title={org.name} className='break-words font-semibold'>{org.name}</span>
                 <span className='truncate text-[10px] opacity-80'>
                   {org.slug}
                 </span>
