@@ -25,7 +25,7 @@ export const HELP_SECTIONS: HelpSection[] = [
     id: 'shopify-connect',
     title: 'Shopify store connect korben kivabe',
     summary:
-      'Shopify store EcoMate-er sathe connect kora — custom app, scope, ar Test Connection, dhap-e dhap-e.',
+      'Shopify store one-click-e connect kora — Connect with Shopify, approve, ar Test Connection, dhap-e dhap-e.',
     Content: ShopifyConnectTutorial,
   },
 ]

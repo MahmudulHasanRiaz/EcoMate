@@ -21,17 +21,16 @@ describe('HelpCenterPage (Shopify connect tutorial)', () => {
       .toBeInTheDocument()
     await expect.element(ui.getByText('Age ja lagbe', { exact: true })).toBeInTheDocument()
     await expect
-      .element(ui.getByText('Shopify admin-e custom app banan', { exact: true }))
-      .toBeInTheDocument()
-    await expect.element(ui.getByText('Scope set koren', { exact: true })).toBeInTheDocument()
-    await expect
-      .element(ui.getByText('Customer data access on koren', { exact: true }))
+      .element(ui.getByText('EcoMate theke connect shuru koren', { exact: true }))
       .toBeInTheDocument()
     await expect
-      .element(ui.getByText('API key ar API secret nen', { exact: true }))
+      .element(ui.getByText('Shopify-te approve koren', { exact: true }))
       .toBeInTheDocument()
     await expect
-      .element(ui.getByText('EcoMate-te connect koren', { exact: true }))
+      .element(ui.getByText('WooCommerce store', { exact: true }))
+      .toBeInTheDocument()
+    await expect
+      .element(ui.getByText('Manual connect (fallback)', { exact: true }))
       .toBeInTheDocument()
     await expect.element(ui.getByText('Test Connection chapen', { exact: true })).toBeInTheDocument()
     await expect
@@ -40,7 +39,7 @@ describe('HelpCenterPage (Shopify connect tutorial)', () => {
     await expect.element(ui.getByText('Somossha hole', { exact: true })).toBeInTheDocument()
   })
 
-  it('shows the token-vs-secret warning prominently', async () => {
+  it('keeps the token-vs-secret warning in the manual fallback', async () => {
     const ui = await render(<HelpCenterPage />)
     await expect
       .element(ui.getByText(/Client Secret-er jaygay Admin API access token bosaben NA/))
