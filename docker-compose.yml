@@ -26,6 +26,11 @@ volumes:
   backup-data:
   redis-data:
   mobile-builds-data:
+  # App downloads mirrored from the public EcoMate-Downloads repo by
+  # downloads-sync; served publicly at /downloads/* (media-static +
+  # Caddy landing-host route). Boss rule 2026-12-03: people download
+  # from OUR server domain, never directly from GitHub.
+  downloads-data:
   # Holds the generated encryption key for the license, attendance device
   # credentials and marketing OAuth tokens. Separate from uploads, backups and
   # mobile builds so nothing else in the container can read it. Losing this
@@ -946,6 +951,7 @@ services:
       - ecomate-network
     volumes:
       - uploads-data:/srv/uploads:ro
+      - downloads-data:/srv/downloads:ro
     environment:
       MEDIA_STATIC_CONF: |
         server {
@@ -967,6 +973,12 @@ services:
                 add_header X-Content-Type-Options "nosniff" always;
                 add_header Cache-Control "public, max-age=3600" always;
             }
+            location /downloads/ {
+                try_files $$uri =404;
+                add_header Content-Security-Policy "sandbox" always;
+                add_header X-Content-Type-Options "nosniff" always;
+                add_header Cache-Control "public, max-age=300" always;
+            }
             location / {
                 return 404;
             }
@@ -976,6 +988,78 @@ services:
       resources:
         limits:
           cpus: '0.5'
+          memory: 128M
+        reservations:
+          memory: 32M
+
+  # App-download mirror (Boss rule 2026-12-03): CI publishes builds to
+  # the PUBLIC EcoMate-Downloads repo; this service pulls the manifest
+  # + assets into downloads-data so people download from OUR domain
+  # (/downloads/*), never from GitHub. No secrets: the source repo is
+  # public. Each file is sha256-verified against the manifest before
+  # an atomic rename; the manifest is written last, so /download never
+  # lists a file that is not fully on disk. Inline script (same
+  # no-bind-mount rule as media-static).
+  downloads-sync:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    networks:
+      - ecomate-network
+    volumes:
+      - downloads-data:/srv/downloads
+    environment:
+      DOWNLOADS_MANIFEST_SOURCE: ${DOWNLOADS_MANIFEST_SOURCE:-https://raw.githubusercontent.com/MahmudulHasanRiaz/EcoMate-Downloads/main/downloads.json}
+      DOWNLOADS_SYNC_INTERVAL_SECONDS: ${DOWNLOADS_SYNC_INTERVAL_SECONDS:-300}
+      DOWNLOADS_SYNC_SCRIPT: |
+        import hashlib, json, os, time, urllib.request
+        SRC = os.environ["DOWNLOADS_MANIFEST_SOURCE"]
+        INTERVAL = int(os.environ.get("DOWNLOADS_SYNC_INTERVAL_SECONDS", "300"))
+        DEST = "/srv/downloads"
+        def sha256(path):
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            return h.hexdigest()
+        def sync():
+            with urllib.request.urlopen(SRC, timeout=30) as r:
+                manifest = json.loads(r.read().decode())
+            os.makedirs(DEST, exist_ok=True)
+            for b in manifest.get("builds", []):
+                name, url, want = b["file"], b.get("url", ""), b.get("sha256", "")
+                if not url or "/" in name:
+                    continue
+                target = os.path.join(DEST, name)
+                if os.path.exists(target) and want and sha256(target) == want:
+                    continue
+                tmp = target + ".tmp"
+                with urllib.request.urlopen(url, timeout=300) as r, open(tmp, "wb") as f:
+                    while True:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                if want and sha256(tmp) != want:
+                    os.remove(tmp)
+                    print(f"sha256 mismatch, skipped {name}", flush=True)
+                    continue
+                os.replace(tmp, target)
+                print(f"synced {name}", flush=True)
+            tmp = os.path.join(DEST, "downloads.json.tmp")
+            with open(tmp, "w") as f:
+                json.dump(manifest, f, indent=2)
+            os.replace(tmp, os.path.join(DEST, "downloads.json"))
+        while True:
+            try:
+                sync()
+            except Exception as e:
+                print(f"downloads sync failed: {e}", flush=True)
+            time.sleep(INTERVAL)
+    entrypoint: ["sh", "-c", "printf '%s' \"$$DOWNLOADS_SYNC_SCRIPT\" > /tmp/sync.py && exec python3 /tmp/sync.py"]
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
           memory: 128M
         reservations:
           memory: 32M

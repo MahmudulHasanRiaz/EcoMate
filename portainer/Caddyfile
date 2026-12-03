@@ -78,6 +78,12 @@
 # --- Platform hosts (exact matches; plain automatic TLS) ---
 
 {$PLATFORM_LANDING_HOST:www.ecomate.bd} {
+	# App downloads served from OUR domain (downloads-data volume via
+	# media-static); GitHub is only the CI publish target, never the
+	# public download source (Boss rule 2026-12-03).
+	handle /downloads/* {
+		reverse_proxy media-static:80
+	}
 	handle /api/* {
 		# Landing also rewrites /api itself, but routing here keeps the
 		# landing container's rewrite as a fallback, not the only path.

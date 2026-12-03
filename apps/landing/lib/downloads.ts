@@ -1,14 +1,15 @@
 /**
  * App downloads manifest for the /download page.
  *
- * CI (Build Flutter Apps publish job) generates `downloads.json` next to
- * the built artifacts and uploads both to the server's downloads
- * directory, served publicly under `/downloads/`. This page reads that
- * manifest at request time with a 60s cache, so a new build appears on
- * the page automatically — no landing redeploy, no manual edit.
+ * CI publishes builds + `downloads.json` to the public EcoMate-Downloads
+ * repo; the stack's downloads-sync service mirrors them onto OUR server
+ * (downloads-data volume, served at `/downloads/*`). People always
+ * download from our domain, never from GitHub (Boss rule 2026-12-03).
+ * This page reads the mirrored manifest at request time with a 60s
+ * cache, so a new build appears automatically — no redeploy.
  *
- * Manifest URL: `DOWNLOADS_MANIFEST_URL` env when set, otherwise
- * `https://www.<NEXT_PUBLIC_PRIMARY_DOMAIN>/downloads/downloads.json`.
+ * Manifest URL: `DOWNLOADS_MANIFEST_URL` env when set, otherwise the
+ * internal media-static copy of the mirrored manifest.
  * The fetch never throws: unreachable/invalid manifest = empty state.
  */
 
@@ -48,7 +49,7 @@ export const DOWNLOAD_PLATFORMS: Array<{ platform: string; label: string }> = [
 function manifestUrl(): string {
   const configured = (process.env.DOWNLOADS_MANIFEST_URL ?? '').trim();
   if (configured) return configured;
-  return 'https://raw.githubusercontent.com/MahmudulHasanRiaz/EcoMate-Downloads/main/downloads.json';
+  return 'http://media-static:80/downloads/downloads.json';
 }
 
 function isBuild(value: unknown): value is DownloadBuild {
@@ -94,7 +95,8 @@ export async function fetchDownloadsManifest(): Promise<DownloadsManifest | null
 }
 
 export function downloadHref(build: DownloadBuild): string {
-  if (build.url) return build.url;
+  // Always our own domain: downloads-sync mirrors the files onto the
+  // server; the manifest's GitHub URL is only the sync source.
   return `/downloads/${encodeURIComponent(build.file)}`;
 }
 

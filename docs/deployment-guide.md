@@ -24,7 +24,7 @@ Last reviewed: 2026-12-03.
 | Orchestration | Docker Swarm via Portainer, stack **`ecomate-staging`**, endpoint **6** ("KVM 4") | One stack = the whole SaaS (13 services) |
 | Stack definition | **Git-managed**: Portainer reads `docker-compose.yml` from this repo, ref `refs/heads/staging` | Compose changes are reviewed in git, not typed into Portainer |
 | Edge | Caddy service (only service on host 80/443), on-demand TLS for tenant hosts | Tenant/custom domains get certs automatically |
-| App downloads | Public repo `MahmudulHasanRiaz/EcoMate-Downloads` + landing `/download` | Private-repo release assets cannot be linked publicly (§6) |
+| App downloads | Public repo `MahmudulHasanRiaz/EcoMate-Downloads` (CI publish target) → `downloads-sync` mirror → served from our domain `/downloads/*` + landing `/download` | Private-repo assets cannot be linked publicly; people download from our server, never GitHub (§6) |
 
 **Hard rules**
 
@@ -279,10 +279,19 @@ Build rules:
   existing manifest so other platforms are not dropped. The upload step
   skips cleanly if `DOWNLOADS_REPO_TOKEN` is absent — builds never fail
   on it. Token scope: that one public repo, Contents read/write only.
-- Landing **`/download`** reads the manifest at request time (60 s
-  cache/ISR), so a new build appears automatically — no redeploy, no
-  manual edit. Manifest URL defaults to the public repo raw file;
-  `DOWNLOADS_MANIFEST_URL` env overrides.
+- **Downloads are served from OUR server, never GitHub** (Boss rule
+  2026-12-03): the stack's `downloads-sync` service (python:3.12-alpine,
+  inline script, no secrets — source repo is public) polls the public
+  manifest every 5 min (`DOWNLOADS_SYNC_INTERVAL_SECONDS`), downloads
+  changed assets into the `downloads-data` volume with sha256
+  verification + atomic rename (manifest written last), and
+  `media-static` + the Caddy landing-host `/downloads/*` route serve
+  them on our domain. Landing **`/download`** reads the mirrored
+  manifest internally (`http://media-static:80/downloads/downloads.json`,
+  60 s cache/ISR; `DOWNLOADS_MANIFEST_URL` env overrides) and links
+  same-origin `/downloads/<file>` — the manifest's GitHub URL is only
+  the sync source. A new build appears automatically — no redeploy,
+  no manual edit. Stack is now **14 services**.
 - iOS builds are unsigned (no public-page install); the page says so.
   Store listings (Play/App Store) come later; links switch over then.
 
