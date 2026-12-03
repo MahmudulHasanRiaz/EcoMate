@@ -14,6 +14,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -26,6 +27,7 @@ import { Prisma } from '@prisma/client';
 import { EncryptionService } from '../common/utils/encryption';
 import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
 import { TenantLimitsService } from '../entitlements/tenant-limits.service';
+import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { entitlementForStoreKind } from '@ecomate/shared-types';
 import { ExternalStoreResolver } from '../external-stores/external-store-resolver.service';
 import {
@@ -105,6 +107,7 @@ export class StoresService {
     // @Optional like the rest — specs constructing the service manually
     // (3 args) keep working; without it, failures are log-only.
     @Optional() private readonly syncRuns?: SyncRunService,
+    @Optional() private readonly entitlements?: TenantEntitlementsService,
   ) {}
 
   // ── Reads (never secrets) ──────────────────────────────────────────
@@ -336,6 +339,10 @@ export class StoresService {
     if (dto.kind === NATIVE_STORE_KIND) {
       throw new BadRequestException('NATIVE is provisioned, never connected (BR-20)');
     }
+    const entitlement = entitlementForStoreKind(dto.kind);
+    if (!entitlement) {
+      throw new BadRequestException(`Unknown store kind: ${dto.kind}`);
+    }
     const domainNormalised = normaliseDomain(dto.domain);
     const fingerprint = identityFingerprint({
       kind: dto.kind,
@@ -359,10 +366,15 @@ export class StoresService {
       });
     }
 
-    // §5.2: plan limit BEFORE the platform claim (a refused connect must
-    // not leave a PENDING binding behind). Absent limit = unlimited.
-    const entitlement = entitlementForStoreKind(dto.kind);
-    if (entitlement) await this.limits?.assertWithinLimit(entitlement.limitKey);
+    // Per-provider feature gate first (trial tenants have no provider
+    // feature, so the limit service is not consulted), then §5.2 plan
+    // limit BEFORE the platform claim. Absent limit = unlimited.
+    if (this.entitlements && !this.entitlements.canUse(entitlement.featureKey)) {
+      throw new ForbiddenException(
+        `Your plan does not include ${dto.kind} stores. Upgrade your plan to connect one.`,
+      );
+    }
+    await this.limits?.assertWithinLimit(entitlement.limitKey);
 
     const tenantId = getTenantContext()?.tenantId;
     const storeId = randomUUID();
