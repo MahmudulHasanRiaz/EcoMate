@@ -147,6 +147,20 @@
 		reverse_proxy backend:4000
 	}
 
+	# One-click store-connect OAuth callbacks (Boss D5/D18): Shopify
+	# redirects the merchant browser to .../shopify/callback, Woo POSTs
+	# the generated consumer keys to .../woocommerce/callback and sends
+	# the browser to .../woocommerce/return — all on the api host
+	# (PUBLIC_API_BASE_URL), all owned by the tenant backend, all
+	# public + signed-state authenticated. Without this handle they
+	# fall through to platform-api and 404 (Woo: "unable to send the
+	# consumer data"). Only the public callback/return paths route
+	# here; the authenticated authorize endpoints stay tenant-host only.
+	@store_oauth_callbacks path /api/stores/oauth/shopify/callback /api/stores/oauth/woocommerce/callback /api/stores/oauth/woocommerce/return
+	handle @store_oauth_callbacks {
+		reverse_proxy backend:4000
+	}
+
 	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
 	# auth service. Placed AFTER the store handlers above (they keep their
 	# precedence — none of them overlap /api/better-auth/*) and BEFORE the
