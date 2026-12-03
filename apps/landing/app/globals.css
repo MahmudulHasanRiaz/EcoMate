@@ -3145,3 +3145,67 @@ html.dark ::-webkit-scrollbar-thumb:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- Download page ---- */
+.mk-download {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 48px 20px 80px;
+}
+.mk-download h1 {
+  font-size: 32px;
+  margin: 8px 0;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.mk-download-version,
+.mk-download-empty,
+.mk-download-note {
+  color: var(--muted);
+  font-size: 14px;
+}
+.mk-download-app {
+  margin-top: 32px;
+}
+.mk-download-app h2 {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+.mk-download-app ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 8px;
+}
+.mk-download-app li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--mk-bd);
+  border-radius: 8px;
+  background: var(--mk-s1);
+}
+.mk-download-app a {
+  color: var(--mk-ac);
+  font-weight: 600;
+  font-size: 14px;
+  text-decoration: none;
+}
+.mk-download-app li span {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.mk-download-note {
+  margin-top: 40px;
+}
+@media (max-width: 600px) {
+  .mk-download {
+    padding: 32px 16px 64px;
+  }
+}
