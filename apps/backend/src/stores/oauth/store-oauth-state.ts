@@ -38,6 +38,8 @@ export const SHOPIFY_OAUTH_SCOPES = [
   'write_orders',
   'read_fulfillments',
   'write_fulfillments',
+  'read_merchant_managed_fulfillment_orders',
+  'write_merchant_managed_fulfillment_orders',
   'read_inventory',
   'write_inventory',
   'read_locations',

@@ -177,6 +177,12 @@ describe('StoreOAuthService — Shopify authorize (D5)', () => {
     expect(url.searchParams.get('client_id')).toBe(APP_CLIENT_ID);
     expect(url.searchParams.get('scope')).toContain('read_products');
     expect(url.searchParams.get('scope')).toContain('write_inventory');
+    expect(url.searchParams.get('scope')).toContain(
+      'read_merchant_managed_fulfillment_orders',
+    );
+    expect(url.searchParams.get('scope')).toContain(
+      'write_merchant_managed_fulfillment_orders',
+    );
     expect(url.searchParams.get('redirect_uri')).toBe(
       `${API_BASE}/api/stores/oauth/shopify/callback`,
     );
