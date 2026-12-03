@@ -280,3 +280,57 @@ jobs:
           gh release upload app-latest release-assets/* --clobber
           gh api "repos/${{ github.repository }}/git/refs/tags/app-latest" -X PATCH -f "sha=${{ github.sha }}" 2>/dev/null \
             || echo "::warning::Could not move the app-latest tag; assets were still updated."
+
+      - name: Publish downloads to public repo (skips if not configured)
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          DOWNLOADS_TOKEN: ${{ secrets.DOWNLOADS_REPO_TOKEN }}
+        run: |
+          if [ -z "$DOWNLOADS_TOKEN" ]; then
+            echo "DOWNLOADS_REPO_TOKEN not configured; skipping."
+            exit 0
+          fi
+          curl -fsSL https://raw.githubusercontent.com/MahmudulHasanRiaz/EcoMate-Downloads/main/downloads.json -o existing-downloads.json || true
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          from datetime import datetime, timezone
+          APPS = {'EcoMate': ('ecomate', 'EcoMate'), 'EcoMate-Packing': ('packing', 'EcoMate Packing'), 'EcoMate-Order-Management': ('orders', 'EcoMate Order Management'), 'EcoMate-POS': ('pos', 'EcoMate POS')}
+          PLATFORMS = {'iOS': 'ios', 'macOS': 'macos', 'Windows': 'windows', 'Web': 'web'}
+          version = ''
+          for line in open('apps/packing/pubspec.yaml'):
+              if line.startswith('version:'):
+                  version = line.split(':', 1)[1].strip()
+          now = datetime.now(timezone.utc).isoformat()
+          builds = {}
+          if os.path.exists('existing-downloads.json'):
+              try:
+                  for b in json.load(open('existing-downloads.json')).get('builds', []):
+                      builds[(b['app'], b['platform'])] = b
+              except Exception:
+                  pass
+          for name in sorted(os.listdir('release-assets')):
+              path = os.path.join('release-assets', name)
+              if not os.path.isfile(path):
+                  continue
+              if name.endswith('.apk'):
+                  artifact, platform = name[:-4], 'android'
+              else:
+                  m = re.match(r'(.+)-(iOS|macOS|Windows|Web)\.zip$', name)
+                  if not m:
+                      continue
+                  artifact, platform = m.group(1), PLATFORMS[m.group(2)]
+              if artifact not in APPS:
+                  continue
+              app, display = APPS[artifact]
+              builds[(app, platform)] = {'app': app, 'display': display, 'platform': platform, 'file': name, 'url': f'https://github.com/MahmudulHasanRiaz/EcoMate-Downloads/releases/download/app-latest/{name}', 'size': os.path.getsize(path), 'sha256': hashlib.sha256(open(path, 'rb').read()).hexdigest(), 'builtAt': now}
+          manifest = {'generatedAt': now, 'commit': os.environ['COMMIT_SHA'], 'version': version, 'builds': sorted(builds.values(), key=lambda b: (b['app'], b['platform']))}
+          json.dump(manifest, open('downloads.json', 'w'), indent=2)
+          print(f"manifest: {len(manifest['builds'])} builds, version {version}")
+          PY
+          export GH_TOKEN="$DOWNLOADS_TOKEN"
+          gh release view app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads >/dev/null 2>&1 || gh release create app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads --title "EcoMate app downloads (latest)" --notes "Latest EcoMate app builds. Updated automatically by CI."
+          gh release upload app-latest release-assets/* --repo MahmudulHasanRiaz/EcoMate-Downloads --clobber
+          export SHA=$(gh api repos/MahmudulHasanRiaz/EcoMate-Downloads/contents/downloads.json --jq .sha 2>/dev/null || true)
+          python3 -c "import base64,json,os; d={'message':'ci: update downloads manifest','content':base64.b64encode(open('downloads.json','rb').read()).decode()}; s=os.environ.get('SHA',''); d.update({'sha':s} if s else {}); json.dump(d, open('manifest-put.json','w'))"
+          gh api -X PUT repos/MahmudulHasanRiaz/EcoMate-Downloads/contents/downloads.json --input manifest-put.json >/dev/null
+          echo "Downloads published."
