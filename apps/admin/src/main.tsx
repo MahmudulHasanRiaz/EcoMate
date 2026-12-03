@@ -11,7 +11,7 @@ import { toast } from 'sonner'
 import { handleServerError } from '@/lib/handle-server-error'
 import { handleQueryError } from '@/lib/query-error-handler'
 import { APP_BASEPATH } from '@/lib/app-href'
-import { initSwUpdate } from '@/lib/sw-update'
+import { cleanupOldServiceWorker } from '@/lib/sw-cleanup'
 import { initCacheVersionCheck } from '@/lib/cache-version'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
@@ -24,9 +24,9 @@ import './styles/index.css'
 // Low-radius tokens + sidebar finishing; after index.css so they win.
 import './styles/admin-theme.css'
 
-// D18: keep long-lived admin tabs on the latest deploy — periodic SW
-// update checks + one reload when a new SW takes control (see lib/sw-update).
-initSwUpdate()
+// PWA stays only on the storefront (Boss 2026-12-04): the admin registers
+// no service worker; unregister + clear the old admin SW/caches once.
+void cleanupOldServiceWorker()
 
 // "Purge all cache" version check (P0 stale-bundle round): reload once
 // when the backend's cache_version changes (see lib/cache-version).

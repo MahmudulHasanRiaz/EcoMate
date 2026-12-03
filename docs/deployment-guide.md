@@ -242,7 +242,7 @@ never skip building it and never hardcode a provider value in env/compose.
 | Build service image | `.github/workflows/build-service-image.yml` | Called by Build Images | Shared buildx build/push logic (`latest` + short-sha) |
 | Deploy SaaS | `.github/workflows/deploy-saas.yml` | Manual dispatch + confirm checkbox | POSTs the Portainer webhook; builds nothing |
 | Build Flutter Apps | `.github/workflows/build-flutter-apps.yml` | Manual dispatch + push path-filter `apps/packing/**` | 4 apps × 5 platforms (§6) |
-| Build Mobile | `.github/workflows/build-mobile.yml` | Manual | Legacy Capacitor mobile builds (being reduced to Capacitor-only) |
+| Build Mobile | `.github/workflows/build-mobile.yml` | Manual | Legacy Capacitor workflow — Capacitor removed 2026-12-04; delete/replace this workflow via GitHub web UI (connector cannot write workflows). Flutter apps build in `build-flutter-apps.yml` |
 | Perf Budgets | `.github/workflows/perf-budgets.yml` | — | Performance budget checks |
 
 Build rules:
