@@ -17,6 +17,7 @@ export interface DownloadBuild {
   display: string;
   platform: string;
   file: string;
+  url?: string;
   size: number;
   sha256: string;
   builtAt: string;
@@ -47,9 +48,7 @@ export const DOWNLOAD_PLATFORMS: Array<{ platform: string; label: string }> = [
 function manifestUrl(): string {
   const configured = (process.env.DOWNLOADS_MANIFEST_URL ?? '').trim();
   if (configured) return configured;
-  const domain =
-    (process.env.NEXT_PUBLIC_PRIMARY_DOMAIN ?? '').trim() || 'ecomate.bd';
-  return `https://www.${domain}/downloads/downloads.json`;
+  return 'https://raw.githubusercontent.com/MahmudulHasanRiaz/EcoMate-Downloads/main/downloads.json';
 }
 
 function isBuild(value: unknown): value is DownloadBuild {
@@ -95,6 +94,7 @@ export async function fetchDownloadsManifest(): Promise<DownloadsManifest | null
 }
 
 export function downloadHref(build: DownloadBuild): string {
+  if (build.url) return build.url;
   return `/downloads/${encodeURIComponent(build.file)}`;
 }
 
