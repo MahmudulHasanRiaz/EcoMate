@@ -34,9 +34,11 @@ export function AppSidebar() {
         <TeamSwitcher />
       </SidebarHeader>
       <SidebarContent className="sidebar-fade">
-        {mainGroups.map((props, idx) => (
-          <NavGroup key={props.title || props.panel || idx} {...props} />
-        ))}
+        <nav aria-label="Primary">
+          {mainGroups.map((props, idx) => (
+            <NavGroup key={props.title || props.panel || idx} {...props} />
+          ))}
+        </nav>
       </SidebarContent>
       <SidebarFooter>
         {filteredFooter.length > 0 && (

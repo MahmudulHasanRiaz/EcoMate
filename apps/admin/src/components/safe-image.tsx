@@ -24,10 +24,25 @@ interface SafeImageProps extends Omit<
   thumbWidth?: number
   thumbHeight?: number
   variant?: 'thumbnail' | 'small' | 'medium'
-  derivativeManifest?: Record<string, string> | null
+  /** Values are path strings; legacy rows may carry { url|path|src|key } objects. */
+  derivativeManifest?: Record<string, unknown> | null
   blurUrl?: string | null
   /** Used when the primary src fails to load (e.g. broken/404 variant image). */
   fallbackSrc?: string | null
+}
+
+/** Extract a usable URL string from a manifest value (string or legacy object). */
+function manifestEntry(value: unknown): string | null {
+  if (typeof value === 'string') return value || null
+  if (value && typeof value === 'object') {
+    const raw =
+      (value as Record<string, unknown>).url ??
+      (value as Record<string, unknown>).path ??
+      (value as Record<string, unknown>).src ??
+      (value as Record<string, unknown>).key
+    return typeof raw === 'string' && raw ? raw : null
+  }
+  return null
 }
 
 function resizeUrl(
@@ -72,9 +87,10 @@ export function SafeImage({
       applyManifest: boolean
     ) => {
       if (!candidate) return
-      if (applyManifest && variant && derivativeManifest?.[variant]) {
-        if (!chain.includes(derivativeManifest[variant])) {
-          chain.push(derivativeManifest[variant])
+      const derivative = applyManifest && variant ? manifestEntry(derivativeManifest?.[variant]) : null
+      if (derivative) {
+        if (!chain.includes(derivative)) {
+          chain.push(derivative)
         }
         if (!chain.includes(candidate)) chain.push(candidate)
         return
@@ -96,7 +112,7 @@ export function SafeImage({
   // remount it whenever the source changes, resetting the fallback attempt.
   return (
     <SafeImageContent
-      key={attempts.join('\u0000')}
+      key={`${attempts.join('\u0000')}\u0001${typeof blurUrl === 'string' ? blurUrl : ''}`}
       attempts={attempts}
       alt={alt}
       className={className}
@@ -127,16 +143,25 @@ function SafeImageContent({
   ...props
 }: SafeImageContentProps) {
   const [attempt, setAttempt] = useState(0)
+  const [blurFailed, setBlurFailed] = useState(false)
 
   const activeSrc = attempts[attempt] ?? null
   const showPlaceholder = !activeSrc
 
   if (showPlaceholder) {
+    // The blur image is itself a network/data URL that can be broken; without
+    // an onError here the browser's broken-image icon shows instead of the
+    // placeholder. Fall through to the inline placeholder on error.
+    const blur = !blurFailed && typeof blurUrl === 'string' && blurUrl ? blurUrl : null
     return (
       <img
-        src={blurUrl || PLACEHOLDER_DATA_URI}
+        src={blur || PLACEHOLDER_DATA_URI}
         alt={alt || ''}
         className={className}
+        onError={(event) => {
+          onError?.(event)
+          if (blur) setBlurFailed(true)
+        }}
         {...props}
       />
     )

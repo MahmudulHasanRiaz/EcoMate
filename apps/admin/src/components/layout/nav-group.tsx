@@ -1,6 +1,6 @@
-import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Link, useLocation } from '@tanstack/react-router'
-import { ChevronRight } from 'lucide-react'
+import { Minus, Plus } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import {
   Collapsible,
@@ -32,25 +32,7 @@ import {
   type NavItem,
   type NavLink,
   type NavGroup as NavGroupProps,
-  type HueName,
 } from './types'
-
-/** Group hue → 20px icon-chip tint (soft bg + ink + border). */
-const HUE_CHIP: Record<HueName, { soft: string; ink: string; border: string }> = {
-  info: { soft: 'var(--info-soft)', ink: 'var(--info-ink)', border: 'var(--info-border)' },
-  success: { soft: 'var(--success-soft)', ink: 'var(--success-ink)', border: 'var(--success-border)' },
-  warning: { soft: 'var(--warning-soft)', ink: 'var(--warning-ink)', border: 'var(--warning-border)' },
-  danger: { soft: 'var(--danger-soft)', ink: 'var(--danger-ink)', border: 'var(--danger-border)' },
-  violet: { soft: 'var(--accent-violet-soft)', ink: 'var(--accent-violet-ink)', border: 'var(--accent-violet-border)' },
-  cyan: { soft: 'var(--accent-cyan-soft)', ink: 'var(--accent-cyan-ink)', border: 'var(--accent-cyan-border)' },
-  pink: { soft: 'var(--accent-pink-soft)', ink: 'var(--accent-pink-ink)', border: 'var(--accent-pink-border)' },
-  neutral: { soft: 'var(--sunken)', ink: 'var(--ink-muted)', border: 'var(--border)' },
-}
-
-function chipStyle(hue: HueName): CSSProperties {
-  const c = HUE_CHIP[hue]
-  return { '--chip-soft': c.soft, '--chip-ink': c.ink, '--chip-border': c.border } as CSSProperties
-}
 
 export function NavGroup({ title, items }: NavGroupProps) {
   const { state, isMobile } = useSidebar()
@@ -70,16 +52,15 @@ export function NavGroup({ title, items }: NavGroupProps) {
     if (key) setOpenKey(key)
   }, [href])
 
-  const renderItem = (item: NavItem, hue: HueName, key: string) => {
-    if (!item.items) return <SidebarMenuLink key={key} item={item} hue={hue} href={href} />
+  const renderItem = (item: NavItem, key: string) => {
+    if (!item.items) return <SidebarMenuLink key={key} item={item} href={href} />
     if (state === 'collapsed' && !isMobile) {
-      return <SidebarMenuCollapsedDropdown key={key} item={item} hue={hue} href={href} />
+      return <SidebarMenuCollapsedDropdown key={key} item={item} href={href} />
     }
     return (
       <SidebarMenuCollapsible
         key={key}
         item={item}
-        hue={hue}
         href={href}
         open={openKey === item.title}
         onOpenChange={(next) => setOpenKey(next ? item.title : null)}
@@ -99,7 +80,7 @@ export function NavGroup({ title, items }: NavGroupProps) {
       if (currentItems.length > 0) {
         blocks.push(
           <SidebarMenu key={`m-${n++}`} className="space-y-0.5 px-1.5">
-            {currentItems.map((item) => renderItem(item, item.section?.hue ?? 'neutral', `${item.title}`))}
+            {currentItems.map((item) => renderItem(item, `${item.title}`))}
           </SidebarMenu>
         )
         currentItems = []
@@ -107,7 +88,7 @@ export function NavGroup({ title, items }: NavGroupProps) {
     }
 
     items.forEach((item) => {
-      const s = item.section?.label ?? null
+      const s = item.section ?? null
       if (s !== currentSection) {
         flush()
         currentSection = s
@@ -143,6 +124,22 @@ export function NavGroup({ title, items }: NavGroupProps) {
   )
 }
 
+/**
+ * Submenu expand/collapse indicator: plus when closed, minus when open.
+ * No arrows or chevrons anywhere in the sidebar (Boss rule). Decorative —
+ * the trigger itself carries aria-expanded.
+ */
+function ExpandToggle({ open }: { open: boolean }) {
+  const Icon = open ? Minus : Plus
+  return (
+    <Icon
+      className="ms-auto size-3.5 shrink-0 text-ink-muted/70"
+      aria-hidden
+      data-expand-toggle={open ? 'minus' : 'plus'}
+    />
+  )
+}
+
 function NavBadge({ children }: { children: ReactNode }) {
   return (
     <Badge className="rounded-full px-1.5 py-0.5 text-[9px] font-bold leading-none bg-primary/15 text-primary dark:text-primary-ink border border-primary/20 shadow-2xs">
@@ -151,7 +148,7 @@ function NavBadge({ children }: { children: ReactNode }) {
   )
 }
 
-function SidebarMenuLink({ item, hue, href }: { item: NavLink; hue: HueName; href: string }) {
+function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
   const { setOpenMobile } = useSidebar()
   const isExternal =
     !item.url!.startsWith('/op/') &&
@@ -176,7 +173,7 @@ function SidebarMenuLink({ item, hue, href }: { item: NavLink; hue: HueName; hre
             className="flex w-full items-center gap-2"
           >
             {item.icon && (
-              <span className="nav-chip" style={chipStyle(hue)}>
+              <span className="nav-chip" aria-hidden>
                 <item.icon className="size-3.5" />
               </span>
             )}
@@ -188,11 +185,12 @@ function SidebarMenuLink({ item, hue, href }: { item: NavLink; hue: HueName; hre
         ) : (
           <Link
             to={item.url}
+            aria-current={isActive ? 'page' : undefined}
             onClick={() => setOpenMobile(false)}
             className="flex w-full items-center gap-2"
           >
             {item.icon && (
-              <span className="nav-chip" style={chipStyle(hue)}>
+              <span className="nav-chip" aria-hidden>
                 <item.icon className="size-3.5" />
               </span>
             )}
@@ -209,13 +207,11 @@ function SidebarMenuLink({ item, hue, href }: { item: NavLink; hue: HueName; hre
 
 function SidebarMenuCollapsible({
   item,
-  hue,
   href,
   open,
   onOpenChange,
 }: {
   item: NavCollapsible
-  hue: HueName
   href: string
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -223,6 +219,7 @@ function SidebarMenuCollapsible({
   const { setOpenMobile } = useSidebar()
   const isActive = checkIsActive(href, item)
   const itemRef = useRef<HTMLLIElement>(null)
+  const contentId = useId()
   useEffect(() => {
     if (open) itemRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [open])
@@ -239,10 +236,12 @@ function SidebarMenuCollapsible({
           <SidebarMenuButton
             tooltip={item.title}
             isActive={isActive}
+            aria-expanded={open}
+            aria-controls={contentId}
             className="nav-item h-[30px] px-2 text-[12.5px] font-medium rounded-md gap-2"
           >
             {item.icon && (
-              <span className="nav-chip" style={chipStyle(hue)}>
+              <span className="nav-chip" aria-hidden>
                 <item.icon className="size-3.5" />
               </span>
             )}
@@ -250,10 +249,10 @@ function SidebarMenuCollapsible({
               {item.title}
             </span>
             {item.badge && <NavBadge>{item.badge}</NavBadge>}
-            <ChevronRight className="ms-auto size-3 text-ink-muted/60 transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
+            <ExpandToggle open={open} />
           </SidebarMenuButton>
         </CollapsibleTrigger>
-        <CollapsibleContent className="CollapsibleContent">
+        <CollapsibleContent id={contentId} className="CollapsibleContent">
           <SidebarMenuSub className="border-l border-border/60 ml-3.5 pl-2 space-y-0.5 my-0.5">
             {item.items.map((subItem) => {
               const isSubActive = checkIsActive(href, subItem)
@@ -264,9 +263,9 @@ function SidebarMenuCollapsible({
                     isActive={isSubActive}
                     className="nav-sub-item h-[26px] px-2 text-[12px] font-medium rounded-md gap-2"
                   >
-                    <Link to={subItem.url} onClick={() => setOpenMobile(false)} className="flex w-full items-center gap-2">
+                    <Link to={subItem.url} aria-current={isSubActive ? 'page' : undefined} onClick={() => setOpenMobile(false)} className="flex w-full items-center gap-2">
                       {subItem.icon && (
-                        <span className="nav-chip" style={chipStyle(hue)}>
+                        <span className="nav-chip" aria-hidden>
                           <subItem.icon className="size-3" />
                         </span>
                       )}
@@ -288,11 +287,9 @@ function SidebarMenuCollapsible({
 
 function SidebarMenuCollapsedDropdown({
   item,
-  hue,
   href,
 }: {
   item: NavCollapsible
-  hue: HueName
   href: string
 }) {
   const isActive = checkIsActive(href, item)
@@ -304,10 +301,11 @@ function SidebarMenuCollapsedDropdown({
           <SidebarMenuButton
             tooltip={item.title}
             isActive={isActive}
-            className="nav-item h-[30px] px-2 text-[12.5px] font-medium rounded-md gap-2"
+            aria-haspopup="menu"
+            className="nav-item group h-[30px] px-2 text-[12.5px] font-medium rounded-md gap-2"
           >
             {item.icon && (
-              <span className="nav-chip" style={chipStyle(hue)}>
+              <span className="nav-chip" aria-hidden>
                 <item.icon className="size-3.5" />
               </span>
             )}
@@ -315,14 +313,15 @@ function SidebarMenuCollapsedDropdown({
               {item.title}
             </span>
             {item.badge && <NavBadge>{item.badge}</NavBadge>}
-            <ChevronRight className="ms-auto size-3 text-ink-muted/60 transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
+            <Plus className="ms-auto size-3.5 shrink-0 text-ink-muted/70 group-data-[state=open]:hidden" aria-hidden />
+            <Minus className="ms-auto hidden size-3.5 shrink-0 text-ink-muted/70 group-data-[state=open]:block" aria-hidden />
           </SidebarMenuButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent
           side="right"
           align="start"
           sideOffset={6}
-          className="rounded-xl border border-border/80 shadow-xl bg-popover/95 backdrop-blur-md min-w-[210px] p-1 animate-in fade-in zoom-in-95 duration-100"
+          className="rounded-[6px] border border-border/80 shadow-xl bg-popover/95 backdrop-blur-md min-w-[210px] p-1 animate-in fade-in zoom-in-95 duration-100"
         >
           <DropdownMenuLabel className="px-2.5 py-1.5 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
             {item.title} {item.badge ? `(${item.badge})` : ''}
@@ -341,7 +340,7 @@ function SidebarMenuCollapsedDropdown({
                     )}
                   >
                     {sub.icon && (
-                      <span className="nav-chip" style={chipStyle(hue)}>
+                      <span className="nav-chip" aria-hidden>
                         <sub.icon className="size-3" />
                       </span>
                     )}

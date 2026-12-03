@@ -6262,6 +6262,9 @@ model ProductStoreFieldState {
   ownership           FieldOwnership @default(ECOMATE)
   baselineHash        String?
   externalHash        String?
+  // Last drifted external value (FieldSnapshot.value) for the overrides
+  // queue. NULL = not recorded (pre-capture rows stay honest null).
+  externalValue       Json?
   ecoMateHashAtRebase String?
   evidence            OwnershipEvidence?
   lastPushedAt        DateTime?

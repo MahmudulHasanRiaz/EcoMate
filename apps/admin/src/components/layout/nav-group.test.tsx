@@ -153,3 +153,47 @@ describe('NavGroup smart accordion', () => {
     await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'false')
   })
 })
+
+describe('NavGroup expand indicator (+/- only)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    hrefState.href = '/op/overview'
+  })
+
+  it('shows plus on closed groups and minus on the open group, never a chevron', async () => {
+    hrefState.href = '/op/orders'
+    const screen = await render(<NavGroup title="" items={ITEMS} />)
+
+    const toggles = screen.container.querySelectorAll('[data-expand-toggle]')
+    expect(toggles).toHaveLength(3)
+    expect(screen.container.querySelectorAll('[data-expand-toggle="minus"]')).toHaveLength(1)
+    expect(screen.container.querySelectorAll('[data-expand-toggle="plus"]')).toHaveLength(2)
+    // The open (Orders) trigger carries the minus.
+    expect(
+      trigger(screen, 'Orders').element().querySelector('[data-expand-toggle="minus"]'),
+    ).not.toBeNull()
+  })
+
+  it('flips plus to minus when a group is opened', async () => {
+    const screen = await render(<NavGroup title="" items={ITEMS} />)
+    expect(screen.container.querySelectorAll('[data-expand-toggle="minus"]')).toHaveLength(0)
+
+    await userEvent.click(trigger(screen, 'Products'))
+
+    await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      trigger(screen, 'Products').element().querySelector('[data-expand-toggle="minus"]'),
+    ).not.toBeNull()
+  })
+
+  it('renders section labels between groups', async () => {
+    const items: NavItem[] = [
+      { title: 'Dashboard', url: '/op/overview' },
+      { title: 'Orders', url: '/op/orders', section: 'Sell' },
+      { title: 'Payments', url: '/op/payments', section: 'Money' },
+    ]
+    const screen = await render(<NavGroup title="" items={items} />)
+    await expect.element(screen.getByText('Sell')).toBeVisible()
+    await expect.element(screen.getByText('Money')).toBeVisible()
+  })
+})

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { AlertTriangle, Check, ExternalLink, History, Play, RefreshCw, Send, X } from 'lucide-react'
-import { Pill, fmtDateTime, humanize } from './channel-pages'
+import { ChannelsBrandScope, Pill, cleanChannelText, fmtDateTime, humanize, isUuidLike, useChannelBrandStyle } from './channel-pages'
 import { SafeImage } from '@/components/safe-image'
 import { mediaUrl } from '@/features/media/api'
 import { MediaPicker } from '@/components/media-picker'
@@ -69,7 +69,7 @@ const TABS = ['Overview', 'Products', 'Orders', 'Sync', 'Activity'] as const
 /** Import entry button (§1.1): disabled unless the store is WOOCOMMERCE,
  * CONNECTED and not in error health, with a tooltip explaining why.
  * Outline variant — it sits alongside the outline sync triggers. */
-function ImportProductsButton({ storeId, store }: { storeId: string; store: StoreResponse }) {
+function ImportProductsButton({ storeId, store, inMenu = false }: { storeId: string; store: StoreResponse; inMenu?: boolean }) {
   const settings = (store.settings ?? {}) as Record<string, any>
   const scopeOff = settings.syncScope?.products === false
   const pushOnly = settings.syncDirection?.products === 'push'
@@ -77,8 +77,8 @@ function ImportProductsButton({ storeId, store }: { storeId: string; store: Stor
     && !scopeOff && !pushOnly
   if (canImport) {
     return (
-      <Link to="/op/channels/stores/$id/import" params={{ id: storeId }}>
-        <Button className="rounded-[4px]" size="sm" variant="outline">Import products</Button>
+      <Link to="/op/channels/stores/$id/import" params={{ id: storeId }} className={inMenu ? 'block w-full min-w-0' : undefined}>
+        <Button className={`rounded-[4px] ${inMenu ? 'w-full justify-start whitespace-normal' : ''}`} size="sm" variant="outline">Import products</Button>
       </Link>
     )
   }
@@ -91,6 +91,14 @@ function ImportProductsButton({ storeId, store }: { storeId: string; store: Stor
         : scopeOff
           ? 'Product sync is off for this store — enable Products in Sync settings to import.'
           : 'Product sync direction is push only — import needs pull.'
+  if (inMenu) {
+    return (
+      <span className="block w-full min-w-0 whitespace-normal">
+        <Button className="w-full justify-start whitespace-normal rounded-[4px]" size="sm" variant="outline" disabled>Import products</Button>
+        <span className="mt-1 block min-w-0 break-words text-xs leading-snug text-muted-foreground">{reason}</span>
+      </span>
+    )
+  }
   return (
     <TooltipProvider delayDuration={200}>
       <Tooltip>
@@ -101,7 +109,7 @@ function ImportProductsButton({ storeId, store }: { storeId: string; store: Stor
         </TooltipTrigger>
         <TooltipContent>{reason}</TooltipContent>
       </Tooltip>
-      <span className="ml-2 max-w-64 text-xs text-muted-foreground">{reason}</span>
+      <span className="ml-2 inline-block max-w-64 break-words align-middle text-xs leading-snug text-muted-foreground">{reason}</span>
     </TooltipProvider>
   )
 }
@@ -120,7 +128,7 @@ function Kv({ k, v }: { k: string; v: React.ReactNode }) {
     <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
     <span className="min-w-0 break-words text-right font-bold">{v}</span></div>
 }
-function StoreOverviewSections({ store, health }: { store: StoreResponse; health?: any }) {
+function StoreOverviewSections({ store, health, compact = false }: { store: StoreResponse; health?: any; compact?: boolean }) {
   const hooks = webhookEnsureOf(store.settings)
   const check = (ok: boolean, title: string, subText: string) => (
     <div className="flex items-start gap-2.5 py-[7px]">
@@ -129,19 +137,21 @@ function StoreOverviewSections({ store, health }: { store: StoreResponse; health
       <span className="min-w-0"><span className="block text-[13px] font-bold">{title}</span>
       <span className="block break-words text-xs text-muted-foreground">{subText}</span></span>
     </div>)
-  return <div>
-    <SecT>Connection</SecT>
-    <Kv k="Last health check" v={fmtDateTime(store.lastHealthCheckAt)} />
-    {health && <Kv k="Probe" v={`${humanize(health.reason ?? health.state)} (${fmtDateTime(health.checkedAt)})`} />}
+  return <div className="min-w-0">
+    {!compact && <>
+      <SecT>Connection</SecT>
+      <Kv k="Last health check" v={fmtDateTime(store.lastHealthCheckAt)} />
+      {health && <Kv k="Probe" v={`${humanize(health.reason ?? health.state)} (${fmtDateTime(health.checkedAt)})`} />}
+    </>}
     <SecT>Auto-configured</SecT>
-    {check(store.status === 'CONNECTED', 'API access', store.status === 'CONNECTED' ? 'Connected with stored credentials' : `Status: ${humanize(store.status)}`)}
+    {!compact && check(store.status === 'CONNECTED', 'API access', store.status === 'CONNECTED' ? 'Connected with stored credentials' : `Status: ${humanize(store.status)}`)}
     {check(!!hooks && hooks.status === 'ok', 'Webhooks',
-      hooks ? (hooks.status === 'ok' ? `${hooks.topics.length} active` : `Failed${hooks.error ? ` — ${hooks.error}` : ''}`)
+      hooks ? (hooks.status === 'ok' ? `${hooks.topics.length} active` : `Failed${hooks.error ? ` — ${cleanChannelText(hooks.error)}` : ''}`)
         : 'Not reported yet — run Test connection')}
-    {!!hooks?.topics.length && <div className="mb-0.5 ml-[29px] mt-1 flex flex-wrap gap-[5px]">
-      {hooks.topics.map(topic => <span key={topic} className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 font-mono text-[11px] font-bold text-muted-foreground">{topic}</span>)}
+    {!!hooks?.topics.length && <div className="mb-0.5 ml-[29px] mt-1 flex min-w-0 flex-wrap gap-[5px]">
+      {hooks.topics.map(topic => <span key={topic} className="max-w-full break-all rounded-[2px] border bg-muted/50 px-[7px] py-0.5 font-mono text-[11px] font-bold text-muted-foreground">{topic}</span>)}
     </div>}
-    {check(store.autoSyncEnabled, 'Auto-sync', store.autoSyncEnabled ? 'On' : 'Off')}
+    {!compact && check(store.autoSyncEnabled, 'Auto-sync', store.autoSyncEnabled ? 'On' : 'Off')}
     {!!store.capabilities && <><SecT>Capabilities</SecT><CapabilityNotice capabilities={store.capabilities} /></>}
   </div>
 }
@@ -179,7 +189,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
   }
 
   return (
-    <>
+    <ChannelsBrandScope>
       <StoreReconnectDialog mode={dialogMode}
         store={rotateOpen && store ? store : null}
         onClose={() => setRotateOpen(false)}
@@ -204,8 +214,8 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                   ? <SafeImage src={mediaUrl(store.logoUrl)} alt="" className="h-[46px] w-[46px] shrink-0 rounded-[4px] object-cover" />
                   : <span className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[4px] bg-primary text-lg font-extrabold text-primary-foreground">{store.name.slice(0,1).toUpperCase()}</span>}
                 <div className="min-w-0 flex-1">
-                  <div className="text-[17px] font-extrabold leading-tight">{store.name}</div>
-                  <div className="mt-0.5 truncate text-[12.5px] text-muted-foreground" title={store.domainNormalised ?? undefined}>{store.domainNormalised ?? '—'}</div>
+                  <div className="min-w-0 break-words text-[17px] font-extrabold leading-tight">{store.name}</div>
+                  <div className="mt-0.5 min-w-0 break-all text-[12.5px] leading-snug text-muted-foreground" title={store.domainNormalised ?? undefined}>{store.domainNormalised ?? '—'}</div>
                 </div>
                 {store.domainNormalised && <a href={`https://${store.domainNormalised}`} target="_blank" rel="noreferrer" title="Visit store"
                   className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:text-primary">
@@ -213,9 +223,10 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
                 <Pill tone={store.status === 'CONNECTED' && store.autoSyncEnabled && store.healthState === 'HEALTHY' ? 'g'
-                  : store.status === 'CONNECTED' && !store.autoSyncEnabled ? 'a' : 'r'}>
-                  {store.status === 'CONNECTED' && !store.autoSyncEnabled ? 'Sync off'
-                    : store.status === 'CONNECTED' ? 'Connected' : String(store.status).split('_').join(' ')}
+                  : store.status === 'PENDING' || (store.status === 'CONNECTED' && !store.autoSyncEnabled) ? 'a' : 'r'}>
+                  {store.status === 'PENDING' ? 'Pending'
+                    : store.status === 'CONNECTED' && !store.autoSyncEnabled ? 'Sync off'
+                    : store.status === 'CONNECTED' ? 'Connected' : humanize(store.status)}
                 </Pill>
                 <span className="flex-1" />
                 <button className="h-8 rounded-[4px] border bg-background px-2.5 text-xs font-bold hover:border-primary hover:text-primary" onClick={() => setLogoPicker(true)}>
@@ -229,18 +240,20 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                   .then(() => { queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }); queryClient.invalidateQueries({ queryKey: STORES_KEYS.detail(id) }) }) }} />
               <div className="mt-3 grid grid-cols-2 gap-1.5">
                 <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="text-base font-extrabold leading-tight">{store.openIssues ?? 0}</div><div className="text-[11px] font-semibold text-muted-foreground">Open issues</div></div>
-                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="truncate text-base font-extrabold leading-tight" title={humanize(store.healthState)}>{humanize(store.healthState)}</div><div className="text-[11px] font-semibold text-muted-foreground">Health</div></div>
-                <div className="col-span-2 rounded-[4px] border bg-background px-2.5 py-2"><div className="text-sm font-extrabold leading-tight">{fmtDateTime(store.lastSyncAt)}</div><div className="text-[11px] font-semibold text-muted-foreground">Last sync</div></div>
+                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="min-w-0 break-words text-base font-extrabold leading-tight" title={humanize(store.healthState)}>{humanize(store.healthState)}</div><div className="text-[11px] font-semibold text-muted-foreground">Health</div></div>
+                <div className="col-span-2 rounded-[4px] border bg-background px-2.5 py-2"><div className="min-w-0 break-words text-sm font-extrabold leading-tight">{fmtDateTime(store.lastSyncAt)}</div><div className="text-[11px] font-semibold text-muted-foreground">Last sync</div></div>
               </div>
               <div className="mt-2.5 rounded-[4px] border bg-background px-2.5 py-1">
                 {[['Platform', store.kind==='WOOCOMMERCE'?'WooCommerce':store.kind==='SHOPIFY'?'Shopify':'Custom'], ['Provider id', store.providerStoreId ?? '—'],
-                  ['Plugin', store.pluginVersion ?? 'not reported']].map(([k, v]) =>
+                  ['Plugin', store.pluginVersion ?? 'not reported'],
+                  ['Auto-sync', store.autoSyncEnabled ? 'On' : 'Off'],
+                  ['Last health check', fmtDateTime(store.lastHealthCheckAt)]].map(([k, v]) =>
                   <div key={k} className="flex items-baseline justify-between gap-3 border-b py-1.5 text-[12.5px] last:border-0">
                     <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
-                    <span className="min-w-0 truncate text-right font-bold" title={String(v)}>{v}</span></div>)}
+                    <span className="min-w-0 break-all text-right font-bold leading-snug" title={String(v)}>{v}</span></div>)}
               </div>
               {!!store.lastError && <div className="mt-3 rounded-[4px] bg-destructive/10 px-[11px] py-[9px] text-[12.5px] leading-relaxed">
-                <b>Last error</b><br />{store.lastError}</div>}
+                <b>Last error</b><br /><span className="break-words">{cleanChannelText(store.lastError)}</span></div>}
               <div className="mt-3.5 flex flex-col gap-1.5">
                 {store.status === 'DISCONNECTED'
                   ? <Button size="sm" className="h-9 w-full rounded-[4px]" onClick={() => {setDialogMode('reconnect');setRotateOpen(true)}}>Reconnect</Button>
@@ -249,10 +262,10 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                 {store.status !== 'DISCONNECTED' && <Button size="sm" variant="outline" className="h-9 w-full rounded-[4px]" onClick={() => {setDialogMode('reconnect');setRotateOpen(true)}}>Reconnect</Button>}
                 <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
                   <DropdownMenuTrigger asChild><Button size="sm" variant="ghost" className="h-9 w-full rounded-[4px]" aria-expanded={moreOpen}>More actions</Button></DropdownMenuTrigger>
-                  <DropdownMenuContent side="top" align="start" collisionPadding={12} className="w-56 rounded-[4px]">
-                    <DropdownMenuItem asChild><span className="w-full"><ImportProductsButton storeId={id} store={store} /></span></DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => {setDialogMode('rotate');setRotateOpen(true)}}>Rotate credentials</DropdownMenuItem>
-                    {store.status !== 'DISCONNECTED' && <DropdownMenuItem className="text-destructive" onSelect={() => setDisconnectOpen(true)}>Disconnect store</DropdownMenuItem>}
+                  <DropdownMenuContent side="top" align="start" sideOffset={6} collisionPadding={12} className="w-[min(20rem,calc(100vw-24px))] max-w-[calc(100vw-24px)] rounded-[4px]">
+                    <DropdownMenuItem asChild className="min-w-0 whitespace-normal"><span className="block w-full min-w-0 whitespace-normal"><ImportProductsButton storeId={id} store={store} inMenu /></span></DropdownMenuItem>
+                    <DropdownMenuItem className="min-w-0 whitespace-normal break-words" onSelect={() => {setDialogMode('rotate');setRotateOpen(true)}}>Rotate credentials</DropdownMenuItem>
+                    {store.status !== 'DISCONNECTED' && <DropdownMenuItem className="min-w-0 whitespace-normal break-words text-destructive" onSelect={() => setDisconnectOpen(true)}>Disconnect store</DropdownMenuItem>}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
@@ -264,7 +277,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                     className={`h-[42px] whitespace-nowrap border-b-2 px-3.5 text-[13.5px] font-bold ${tab === tabName ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>{tabName}</button>)}
                 </nav>
                 {onClose && <button aria-label="Close store window" onClick={onClose}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground"><X className="h-4 w-4" /></button>}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:border-primary hover:text-primary"><X className="h-4 w-4" /></button>}
               </div>
               <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-5 py-4">
                 {justConnected && store.kind === 'WOOCOMMERCE' && (
@@ -273,7 +286,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                     <ImportProductsButton storeId={id} store={store} />
                     <Button size="sm" variant="ghost" className="rounded-[4px]" onClick={dismissCallout}>Dismiss</Button>
                   </div>)}
-                {tab === 'Overview' && <StoreOverviewSections store={store} health={health} />}
+                {tab === 'Overview' && <StoreOverviewSections store={store} health={health} compact />}
                 {tab === 'Products' && <StoreProductsTab storeId={id} store={store} />}
                 {tab === 'Orders' && <StoreOrdersTab storeId={id} />}
                 {tab === 'Sync' && <StoreSyncTab storeId={id} store={store} />}
@@ -300,7 +313,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
           </div>
         )}
       </Main>)}
-    </>
+    </ChannelsBrandScope>
   )
 }
 
@@ -320,10 +333,7 @@ interface ProductAvailabilityCell {
   loading: boolean
 }
 
-const cleanMsg = (m?: string | null) => !m ? '—' : m
-  .replace(/\(?deviation from[^)]*\)?/gi, '').replace(/\b(BR|P)-?\d+\b/g, '')
-  .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '')
-  .replace(/\s{2,}/g, ' ').replace(/\s+([.,])/g, '$1').trim()
+const cleanMsg = cleanChannelText
 function SyncChips({ value, onChange, counts, labels }: { value: string; onChange: (v: string) => void;
   counts: { synced: number; failed: number; pending: number }; labels?: Record<string,string> }) {
   const total = labels ? counts.synced : counts.synced + counts.failed + counts.pending
@@ -347,6 +357,7 @@ function SkeletonRows() {
 }
 
 function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreResponse }) {
+  const brandStyle = useChannelBrandStyle()
   const queryClient = useQueryClient()
   void queryClient
   const [page, setPage] = useState(1)
@@ -450,7 +461,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       accessorKey: 'sku',
       header: 'SKU',
       cell: ({ row }) => (
-        <span title={row.original.sku ?? undefined} className="block truncate font-mono text-xs text-muted-foreground">{row.original.sku ?? '—'}</span>
+        <span title={row.original.sku ?? undefined} className="block min-w-0 break-all font-mono text-xs leading-snug text-muted-foreground">{row.original.sku ?? '—'}</span>
       ),
     },
     {
@@ -471,25 +482,25 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         const cell = cellByProduct.get(row.original.id)
         if (cell?.loading) return <span className="text-xs text-muted-foreground">Loading…</span>
         return (
-          <div className="flex flex-col gap-1">
+          <div className="flex min-w-0 flex-col items-start gap-1 [&>*]:max-w-full">
             {cell?.effective
               ? <Badge className="rounded-[2px]" variant="success">Available</Badge>
               : <Badge className="rounded-[2px]" variant="secondary">Off</Badge>}
-            <span className="whitespace-normal text-xs text-muted-foreground">{cell?.source ?? '—'}</span>
+            <span className="min-w-0 whitespace-normal break-words text-xs leading-snug text-muted-foreground">{cell?.source ?? '—'}</span>
           </div>
         )
       },
     },
     { id: 'syncState', header: 'Sync',
       cell: ({ row }) => { const state = row.original.syncState
-        return <span><Pill tone={state === 'synced' ? 'g' : state === 'failed' ? 'r' : 'a'}>
+        return <span className="block min-w-0 [&>span]:max-w-full"><Pill tone={state === 'synced' ? 'g' : state === 'failed' ? 'r' : 'a'}>
           {state[0].toUpperCase() + state.slice(1)}</Pill>
-          {row.original.reason && <span className="mt-0.5 block whitespace-normal break-words text-[11px] font-semibold leading-snug text-destructive">{row.original.reason}</span>}</span> } },
+          {row.original.reason && <span className="mt-0.5 block whitespace-normal break-words text-[11px] font-semibold leading-snug text-destructive">{cleanMsg(row.original.reason)}</span>}</span> } },
     {
       id: 'actions',
       header: () => <div className="text-right">Actions</div>,
       cell: ({ row }) => (
-        <div className="flex flex-nowrap justify-end gap-1.5">
+        <div className="flex min-w-0 flex-wrap justify-end gap-1.5">
           {store.kind !== 'NATIVE' && (
             <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setPushProduct(row.original as unknown as ProductResponse)}>
               <Send className="mr-1 h-3 w-3" /> Push
@@ -543,7 +554,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
             />
           </div>
         </CardHeader>
-        <CardContent className="space-y-3">
+        <CardContent className="min-w-0 max-w-full space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <SyncChips value={chip} onChange={(v) => { setChip(v); setPage(1) }}
               counts={counts} />
@@ -568,10 +579,10 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
               } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Retry failed') }
               finally { setBulkBusy(false) } }} />
           {isLoading ? <SkeletonRows /> : (
-            <Table className="min-w-[760px] table-fixed">
-              <colgroup><col style={{ width: 36 }} /><col style={{ width: 300 }} /><col style={{ width: 110 }} />
-                <col style={{ width: 76 }} /><col style={{ width: 112 }} />
-                <col style={{ width: 130 }} /><col style={{ width: 170 }} /></colgroup>
+            <Table className="w-full min-w-[720px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+              <colgroup><col style={{ width: 32 }} /><col style={{ width: 156 }} /><col style={{ width: 84 }} />
+                <col style={{ width: 64 }} /><col style={{ width: 92 }} />
+                <col style={{ width: 108 }} /><col style={{ width: 184 }} /></colgroup>
               <TableHeader>
                 {table.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -623,7 +634,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       </Card>
 
       <Sheet open={historyProduct !== null} onOpenChange={(v) => { if (!v) setHistoryProduct(null) }}>
-        <SheetContent className="w-full sm:max-w-xl rounded-none">
+        <SheetContent style={brandStyle} className="w-full sm:max-w-xl rounded-none">
           <SheetHeader>
             <SheetTitle>Sync history — {historyProduct?.name ?? ''}</SheetTitle>
             <SheetDescription>Mapping and recent sync activity.</SheetDescription>
@@ -633,7 +644,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       </Sheet>
 
       <Dialog open={assignOpen} onOpenChange={setAssignOpen}>
-        <DialogContent className="flex max-h-[90dvh] max-w-[720px] flex-col rounded-[6px]">
+        <DialogContent style={brandStyle} className="flex max-h-[90dvh] max-w-[720px] flex-col rounded-[6px]">
           <DialogHeader><DialogTitle>Assign products</DialogTitle></DialogHeader>
           <Input type="search" name="assign-products-search" autoComplete="off" placeholder="Search name or SKU…" value={assignSearch} onChange={(e) => { setAssignSearch(e.target.value); setAssignPage(1) }} className="h-9 rounded-[4px]" />
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -701,7 +712,7 @@ function ProductHistoryBody({ storeId, productId }: { storeId: string; productId
             <Badge className="rounded-[2px]" variant="outline">{humanize(s.ownership)}</Badge>
             <span className="text-xs">{humanize(s.field)}</span>
             <span className="text-xs text-muted-foreground">
-              {s.evidence ?? ''}{s.lastPushedAt ? ` · pushed ${fmtDateTime(s.lastPushedAt)}` : ''}
+              {s.evidence ? humanize(s.evidence) : 'Evidence not recorded'}{s.lastPushedAt ? ` · pushed ${fmtDateTime(s.lastPushedAt)}` : ''}
             </span>
           </div>
         ))}
@@ -712,10 +723,10 @@ function ProductHistoryBody({ storeId, productId }: { storeId: string; productId
         {(payload.items ?? []).slice(0, 50).map((item) => (
           <details key={item.id} className="border-b py-1 text-sm last:border-0">
             <summary className="cursor-pointer">
-              <Badge variant="outline" className="mr-2 rounded-[2px]">{item.status}</Badge>
-              {humanize(item.objectType)}{item.field ? ` · ${humanize(item.field)}` : ''}
+              <Badge variant="outline" className="mr-2 rounded-[2px]">{humanize(item.status)}</Badge>
+              {humanize(item.objectType)}{item.field ? ` · ${humanize(item.field)}` : ''} · {fmtDateTime(item.createdAt)}
             </summary>
-            <p className="mt-1 text-muted-foreground">{item.reason ?? '—'}</p>
+            <p className="mt-1 min-w-0 break-words text-muted-foreground">{cleanMsg(item.reason)}</p>
           </details>
         ))}
       </div>
@@ -833,7 +844,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             {row.original.displayId}
           </Link>
           {row.original.externalOrderId && (
-            <div className="truncate font-mono text-[11px] text-muted-foreground">Store order {row.original.externalOrderId}</div>
+            <div className="min-w-0 break-all font-mono text-[11px] leading-snug text-muted-foreground">Store order {row.original.externalOrderId}</div>
           )}
         </div>
       ),
@@ -847,8 +858,8 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
         const name = c?.name || [c?.firstName,c?.lastName].filter(Boolean).join(' ') || (o as any).guestName || (o as any).customerName || 'Not provided by store'
         const phone = c?.phoneNumber || c?.phone || (o as any).guestPhone || ''
         return (
-          <div className="text-sm">
-            <div className="truncate font-medium">{name}</div>
+          <div className="min-w-0 whitespace-normal text-sm">
+            <div className="min-w-0 break-words font-medium leading-snug">{name}</div>
             {phone && <div className="text-xs text-muted-foreground">{phone}</div>}
           </div>
         )
@@ -863,7 +874,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
       id: 'status',
       header: 'Status',
       cell: ({ row }) => (
-        <Badge className="rounded-[2px]" style={{ backgroundColor: row.original.status?.color || '#6B7280', color: '#fff' }}>
+        <Badge className="max-w-full whitespace-normal break-words rounded-[2px] text-left" style={{ backgroundColor: row.original.status?.color || '#6B7280', color: '#fff' }}>
           {row.original.status?.name ?? '—'}
         </Badge>
       ),
@@ -874,7 +885,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
       accessorKey: 'createdAt',
       header: 'Placed',
       cell: ({ row }) => (
-        <span className="text-xs text-muted-foreground">{fmtDateTime(row.original.createdAt)}</span>
+        <span className="block min-w-0 whitespace-normal break-words text-xs leading-snug text-muted-foreground">{fmtDateTime(row.original.createdAt)}</span>
       ),
     },
   ], [sel, visibleOrders])
@@ -913,7 +924,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
           </Button>
         </div>
       </CardHeader>
-      <CardContent className="space-y-3">
+      <CardContent className="min-w-0 max-w-full space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <Input type="search" name="store-orders-search" autoComplete="off" placeholder="Search orders…" value={search}
             onChange={(e) => setSearch(e.target.value)} className="h-8 w-44 min-w-0 rounded-[4px]" />
@@ -937,9 +948,9 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             setSel({})
           } : handleSyncOrders} />
         {syncChip ? (syncRowsLoading ? <SkeletonRows /> : (
-          <Table className="min-w-[680px] table-fixed">
-            <colgroup><col style={{ width: 36 }} /><col style={{ width: 190 }} /><col />
-              <col style={{ width: 92 }} /><col style={{ width: 156 }} /><col style={{ width: 92 }} /></colgroup>
+          <Table className="w-full min-w-[680px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+            <colgroup><col style={{ width: 32 }} /><col style={{ width: 168 }} /><col />
+              <col style={{ width: 124 }} /><col style={{ width: 188 }} /><col style={{ width: 84 }} /></colgroup>
             <TableHeader><TableRow>
               <TableHead className="w-8"><input type="checkbox" className="h-4 w-4" aria-label="Select all"
                 checked={syncRows.length > 0 && syncRows.every(r => sel[r.id])}
@@ -957,14 +968,14 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
                     checked={!!sel[row.id]}
                     onChange={e => setSel({ ...sel, [row.id]: e.target.checked })} /></TableCell>
                   <TableCell>
-                    <div className="truncate font-medium">{row.externalOrderId ? `Store order ${row.externalOrderId}` : humanize(row.topic ?? 'Order delivery')}</div>
+                    <div className="min-w-0 break-words font-medium leading-snug">{row.externalOrderId ? `Store order ${row.externalOrderId}` : humanize(row.topic ?? 'Order delivery')}</div>
                     <div className="font-mono text-[11px] text-muted-foreground">
                       {row.topic ? humanize(row.topic) : ''}{row.occurrences && row.occurrences > 1 ? ` · ${row.occurrences}×` : ''}
                       {row.attemptNo ? `attempt ${row.attemptNo}` : ''}</div>
                   </TableCell>
                   <TableCell className="whitespace-normal"><span className="break-words text-[12px] font-semibold leading-snug text-destructive">{cleanMsg(row.reason)}</span></TableCell>
                   <TableCell><Pill tone={row.kind === 'failed' ? 'r' : 'a'}>{row.kind === 'failed' ? 'Failed' : 'Sync pending'}</Pill></TableCell>
-                  <TableCell><span className="text-xs text-muted-foreground">{fmtDateTime(row.lastSeenAt)}</span></TableCell>
+                  <TableCell className="min-w-0 whitespace-normal"><span className="block min-w-0 break-words text-xs leading-snug text-muted-foreground">{fmtDateTime(row.lastSeenAt)}</span></TableCell>
                   <TableCell><div className="flex justify-end">
                     <Button size="sm" variant="outline" className="h-8 rounded-[4px]"
                       disabled={!row.retryable || retryingId === row.id}
@@ -980,10 +991,10 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             </TableBody>
           </Table>
         )) : isLoading ? <SkeletonRows /> : (
-          <Table className="min-w-[700px] table-fixed">
-            <colgroup><col style={{ width: 36 }} /><col style={{ width: 168 }} /><col />
+          <Table className="w-full min-w-[700px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+            <colgroup><col style={{ width: 32 }} /><col style={{ width: 152 }} /><col />
               <col style={{ width: 92 }} /><col style={{ width: 112 }} />
-              <col style={{ width: 92 }} /><col style={{ width: 164 }} /></colgroup>
+              <col style={{ width: 96 }} /><col style={{ width: 188 }} /></colgroup>
             <TableHeader>
               {table.getHeaderGroups().map((hg) => (
                 <TableRow key={hg.id}>
@@ -1082,6 +1093,7 @@ function SyncSettingsRows({ storeId, store }: { storeId: string; store: StoreRes
 }
 
 function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreResponse }) {
+  const brandStyle = useChannelBrandStyle()
   const queryClient = useQueryClient()
   const { data: runs, isLoading } = useStoreSyncRuns(storeId)
   const [detailId, setDetailId] = useState<string | null>(null)
@@ -1162,7 +1174,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
       accessorKey: 'startedAt',
       header: 'Started',
       cell: ({ row }) => (
-        <span className="text-xs text-muted-foreground">{fmtDateTime(row.original.startedAt)}</span>
+        <span className="block min-w-0 whitespace-normal break-words text-xs leading-snug text-muted-foreground">{fmtDateTime(row.original.startedAt)}</span>
       ),
     },
     {
@@ -1197,7 +1209,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
           <CardTitle className="text-base">Synchronization</CardTitle>
           <CardDescription>Manual sync runs for this store</CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="min-w-0 max-w-full space-y-4">
           <SyncSettingsRows storeId={storeId} store={store} />
           <div className="flex flex-wrap gap-2">
             <Button className="rounded-[4px]"
@@ -1237,10 +1249,10 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
               <EcoMateLoader size="sm" /> Loading runs…
             </div>
           ) : (
-            <Table className="min-w-[620px] table-fixed">
-              <colgroup><col style={{ width: 112 }} /><col style={{ width: 128 }} />
-                <col style={{ width: 124 }} /><col /><col style={{ width: 92 }} />
-                <col style={{ width: 92 }} /></colgroup>
+            <Table className="w-full min-w-[680px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+              <colgroup><col style={{ width: 104 }} /><col style={{ width: 112 }} />
+                <col style={{ width: 112 }} /><col style={{ width: 188 }} /><col style={{ width: 80 }} />
+                <col style={{ width: 84 }} /></colgroup>
               <TableHeader>
                 {table.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -1298,7 +1310,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
       </Card>
 
       <Sheet open={!!detailId} onOpenChange={(open) => { if (!open) setDetailId(null) }}>
-        <SheetContent className="w-full sm:max-w-xl rounded-none">
+        <SheetContent style={brandStyle} className="w-full sm:max-w-xl rounded-none">
           <SheetHeader><SheetTitle>Sync run detail</SheetTitle></SheetHeader>
           {detailId && <SyncRunDetail runId={detailId} />}
         </SheetContent>
@@ -1317,7 +1329,17 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
   const { data: history, isLoading: historyLoading } = useStoreOverridesHistory(storeId)
   const { data: attempts, isLoading: attemptsLoading } = useStoreSyncAttempts(storeId)
 
-  const issueRows = useMemo(() => ((issues ?? []) as SyncIssueResponse[]), [issues])
+  const issueRows = useMemo(() => {
+    const seen = new Map<string, SyncIssueResponse>()
+    for (const issue of ((issues ?? []) as SyncIssueResponse[])) {
+      const key = [issue.code, issue.storeId, issue.productId ?? issue.productSku ?? '', issue.field ?? '', cleanMsg(issue.message)].join('|')
+      const prev = seen.get(key)
+      if (!prev || String(issue.lastSeenAt) > String(prev.lastSeenAt)) {
+        seen.set(key, prev ? { ...issue, occurrences: Math.max(prev.occurrences, issue.occurrences) } : issue)
+      }
+    }
+    return [...seen.values()]
+  }, [issues])
   const historyRows = useMemo(() => ((history ?? []) as OverrideAuditItem[]), [history])
   const attemptRows = useMemo(() => ((attempts ?? []) as { id: string; status: string; objectType: string; objectKey: string; errorCategory?: string | null; errorMessage?: string | null; createdAt: string }[]), [attempts])
 
@@ -1325,14 +1347,14 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
     {
       accessorKey: 'code',
       header: 'Issue',
-      cell: ({ row }) => <Badge variant="outline" className="whitespace-nowrap text-left rounded-[2px]">{humanize(row.original.code)}</Badge>,
+      cell: ({ row }) => <Badge variant="outline" className="max-w-full whitespace-normal break-words text-left rounded-[2px]">{humanize(row.original.code)}</Badge>,
     },
     {
       accessorKey: 'message',
       header: 'Message',
       cell: ({ row }) => (
         <div className="min-w-0 whitespace-normal text-sm">
-          <div className="break-words leading-snug">{cleanMsg(row.original.message)}</div>
+          <div className="min-w-0 break-words leading-snug">{cleanMsg(row.original.message) === '—' ? 'Issue details not recorded' : cleanMsg(row.original.message)}</div>
           {row.original.field && <Badge variant="secondary" className="mt-1 whitespace-normal break-all text-left rounded-[2px]">{humanize(row.original.field)}</Badge>}
         </div>
       ),
@@ -1351,7 +1373,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       accessorKey: 'lastSeenAt',
       header: 'Last seen',
       cell: ({ row }) => (
-        <span className="text-xs text-muted-foreground">{fmtDateTime(row.original.lastSeenAt)}</span>
+        <span className="block min-w-0 whitespace-normal break-words text-xs leading-snug text-muted-foreground">{fmtDateTime(row.original.lastSeenAt)}</span>
       ),
     },
   ], [])
@@ -1373,7 +1395,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       accessorKey: 'createdAt',
       header: 'Recorded',
       cell: ({ row }) => (
-        <span className="text-xs text-muted-foreground">
+        <span className="block min-w-0 whitespace-normal break-words text-xs leading-snug text-muted-foreground">
           {row.original.createdAt ? fmtDateTime(row.original.createdAt) : '—'}
         </span>
       ),
@@ -1382,7 +1404,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       accessorKey: 'reason',
       header: 'Reason',
       cell: ({ row }) => (
-        <span className="block truncate text-xs text-muted-foreground">{cleanMsg(row.original.reason)}</span>
+        <span className="block min-w-0 whitespace-normal break-words text-xs leading-snug text-muted-foreground">{cleanMsg(row.original.reason)}</span>
       ),
     },
   ], [])
@@ -1403,7 +1425,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         header: 'Object',
         cell: ({ row }) => (
           <span className="whitespace-normal break-words text-sm text-muted-foreground">
-            {(row.original as any).productName ?? humanize(row.original.objectType)}{(row.original as any).productSku ? ` · ${(row.original as any).productSku}` : ''}
+            {(!isUuidLike((row.original as any).productName) && (row.original as any).productName) || humanize(row.original.objectType)}{(row.original as any).productSku && !isUuidLike((row.original as any).productSku) ? ` · ${(row.original as any).productSku}` : ''}
           </span>
         ),
       },
@@ -1418,7 +1440,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         accessorKey: 'createdAt',
         header: 'Created',
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground">{fmtDateTime(row.original.createdAt)}</span>
+          <span className="block min-w-0 whitespace-normal break-words text-xs leading-snug text-muted-foreground">{fmtDateTime(row.original.createdAt)}</span>
         ),
       },
     ],
@@ -1450,15 +1472,15 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         <CardHeader className="px-5">
           <CardTitle className="text-base">Issues ({issueRows.length})</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="min-w-0 max-w-full">
           {issuesLoading ? (
             <p className="text-sm text-muted-foreground">Loading issues…</p>
           ) : issueRows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No issues for this store.</p>
           ) : (
-            <Table className="min-w-[680px] table-fixed">
-              <colgroup><col style={{ width: 172 }} /><col /><col style={{ width: 44 }} />
-                <col style={{ width: 86 }} /><col style={{ width: 156 }} /></colgroup>
+            <Table className="w-full min-w-[680px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+              <colgroup><col style={{ width: 148 }} /><col /><col style={{ width: 40 }} />
+                <col style={{ width: 96 }} /><col style={{ width: 188 }} /></colgroup>
               <TableHeader>
                 {issueTable.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -1486,15 +1508,15 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         <CardHeader className="px-5">
           <CardTitle className="text-base">Override history ({historyRows.length})</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="min-w-0 max-w-full">
           {historyLoading ? (
             <p className="text-sm text-muted-foreground">Loading override history…</p>
           ) : historyRows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No override actions recorded for this store yet.</p>
           ) : (
-            <Table className="min-w-[640px] table-fixed">
+            <Table className="w-full min-w-[640px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
               <colgroup><col style={{ width: 104 }} /><col />
-                <col style={{ width: 164 }} /><col style={{ width: 220 }} /></colgroup>
+                <col style={{ width: 188 }} /><col style={{ width: 196 }} /></colgroup>
               <TableHeader>
                 {historyTable.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -1522,15 +1544,15 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         <CardHeader className="px-5">
           <CardTitle className="text-base">Recent attempts ({attemptRows.length})</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="min-w-0 max-w-full">
           {attemptsLoading ? (
             <p className="text-sm text-muted-foreground">Loading attempts…</p>
           ) : attemptRows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No attempts in the 90-day window.</p>
           ) : (
-            <Table className="min-w-[640px] table-fixed">
+            <Table className="w-full min-w-[640px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
               <colgroup><col style={{ width: 104 }} /><col />
-                <col style={{ width: 144 }} /><col style={{ width: 164 }} /></colgroup>
+                <col style={{ width: 132 }} /><col style={{ width: 188 }} /></colgroup>
               <TableHeader>
                 {attemptTable.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>

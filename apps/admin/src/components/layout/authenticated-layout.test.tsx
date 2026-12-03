@@ -81,15 +81,14 @@ vi.mock('@/stores/entitlements-store', () => ({
 
 // Layout chrome is irrelevant to these assertions and pulls in the whole shell.
 vi.mock('@/components/layout/app-sidebar', () => ({ AppSidebar: () => null }))
+// Brand accent reads public branding via react-query; not under test here.
+vi.mock('@/components/layout/brand-accent', () => ({ useBrandAccent: () => null }))
 // The real widget portals into the <Header>; stub it so the layout test stays
 // focused on permission + entitlement bootstrapping.
 vi.mock('@/features/hr-attendance/components/attendance-clock', () => ({ AttendanceClock: () => null }))
 // Same for the purge button: its mutation needs a QueryClient the layout
 // test does not provide; the button itself is covered by its own tests.
 vi.mock('@/features/cache-purge/components/purge-all-cache-button', () => ({ PurgeAllCacheButton: () => null }))
-// Same for the quota banner: its query needs a QueryClient the layout test
-// does not provide; the banner itself is covered by its own tests.
-vi.mock('@/features/settings/subscription/quota-pause-banner', () => ({ QuotaPauseBanner: () => null }))
 vi.mock('@/components/skip-to-main', () => ({ SkipToMain: () => null }))
 vi.mock('@/components/layout/header', () => ({ Header: () => null }))
 vi.mock('@/components/layout/main', () => ({ Main: ({ children }: any) => children }))

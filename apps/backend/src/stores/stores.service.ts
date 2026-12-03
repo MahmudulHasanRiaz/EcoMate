@@ -87,9 +87,16 @@ export interface WebhookEnsureOutcome {
   at: string;
 }
 
+/** Backfill probe bounds: never hammer a provider from a list read. */
+export const PENDING_PROBE_COOLDOWN_MS = 10 * 60 * 1000;
+export const PENDING_PROBE_MAX_PER_CALL = 3;
+export const PENDING_PROBE_TIMEOUT_MS = 8000;
+
 @Injectable()
 export class StoresService {
   private readonly logger = new Logger(StoresService.name);
+  /** storeId -> last backfill-probe attempt (in-process throttle). */
+  private readonly pendingProbeAttempts = new Map<string, number>();
 
   constructor(
     private prisma: PrismaService,
@@ -128,13 +135,93 @@ export class StoresService {
         include: { _count: { select: { credentials: true, healthChecks: true } } },
       });
     }
+    // Backfill: existing PENDING stores with credentials were never
+    // probed unless they arrived via OAuth (post-OAuth probe) or a manual
+    // test — they sat PENDING/DISCONNECTED with a stale checked-at
+    // forever. Probe a bounded, throttled subset, then re-read so the
+    // response carries the truthful post-probe status/healthState.
+    if (await this.probePendingStores(stores as any[])) {
+      stores = await this.prisma.store.findMany({
+        orderBy: { createdAt: 'desc' },
+        include: { _count: { select: { credentials: true, healthChecks: true } } },
+      });
+    }
     return this.withAggregates(stores.map(sanitizeStore));
   }
 
   async detail(id: string) {
-    const store = await this.requireStore(id);
+    let store = await this.requireStore(id);
+    if ((store as any).status === 'PENDING' && (store as any).kind !== NATIVE_STORE_KIND) {
+      const credCount = await this.prisma.storeCredential
+        ?.count?.({ where: { storeId: id } })
+        .catch(() => 0);
+      if (credCount > 0 && (await this.probePendingStores([{ ...store, _count: { credentials: credCount } }]))) {
+        store = await this.requireStore(id);
+      }
+    }
     const [withAgg] = await this.withAggregates([sanitizeStore(store)]);
     return withAgg;
+  }
+
+  /**
+   * Probe PENDING stores that already hold credentials (bounded +
+   * throttled; safe to call from list/detail reads and the hourly
+   * scheduler). A store is skipped when it was checked/attempted within
+   * the cooldown, so a failing store is re-probed at most once per
+   * cooldown per process and a fresh health row is never churned.
+   * Each probe is time-boxed for the caller: on timeout the probe keeps
+   * running in the background and records its health row when it lands,
+   * so a hung provider cannot block the list request unbounded.
+   * Returns true when at least one probe was attempted.
+   */
+  async probePendingStores(stores: any[]): Promise<boolean> {
+    const now = Date.now();
+    const candidates = (stores ?? [])
+      .filter((s) => s?.status === 'PENDING' && s?.kind !== NATIVE_STORE_KIND)
+      .filter((s) => (s?._count?.credentials ?? 0) > 0)
+      .filter((s) => {
+        const lastAttempt = this.pendingProbeAttempts.get(s.id) ?? 0;
+        const lastCheck = s.lastHealthCheckAt ? new Date(s.lastHealthCheckAt).getTime() : 0;
+        return now - Math.max(lastAttempt, lastCheck) >= PENDING_PROBE_COOLDOWN_MS;
+      })
+      .slice(0, PENDING_PROBE_MAX_PER_CALL);
+    if (!candidates.length) return false;
+    await Promise.all(candidates.map((s) => this.probePendingStore(s.id)));
+    return true;
+  }
+
+  private async probePendingStore(storeId: string): Promise<void> {
+    this.pendingProbeAttempts.set(storeId, Date.now());
+    const probe = (async () => {
+      try {
+        await this.testConnection(storeId);
+      } catch (err) {
+        // testConnection records a health row for a completed probe but
+        // throws BEFORE recording for adapter-refused connections — a
+        // failed backfill probe must still leave a fresh, truthful row
+        // (status stays PENDING; healthState becomes ERROR).
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`pending-store probe failed for ${storeId} (stays PENDING): ${message}`);
+        try {
+          const fresh = await this.prisma.store.findUnique({ where: { id: storeId } });
+          const lastCheck = (fresh as any)?.lastHealthCheckAt
+            ? new Date((fresh as any).lastHealthCheckAt).getTime() : 0;
+          if (Date.now() - lastCheck >= PENDING_PROBE_COOLDOWN_MS) {
+            await this.recordHealthCheck(storeId, {
+              state: 'ERROR', reason: 'probe_failed',
+              reachable: false, authenticated: false, permissionsOk: false,
+              detail: { error: message.slice(0, 500) },
+            });
+          }
+        } catch (recordErr) {
+          this.logger.warn(`pending-store probe health row failed for ${storeId}: ${recordErr instanceof Error ? recordErr.message : String(recordErr)}`);
+        }
+      }
+    })();
+    await Promise.race([
+      probe,
+      new Promise((resolve) => setTimeout(resolve, PENDING_PROBE_TIMEOUT_MS).unref?.()),
+    ]);
   }
 
   /** Website-list aggregates: orders today, linked products, last-14 run health dots. */

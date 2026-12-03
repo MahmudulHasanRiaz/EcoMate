@@ -19,6 +19,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { currentCorrelationId, logSync } from './store-sync-logger';
+import { sanitizeIssueMessage } from './issue-message';
 import { SyncNotifyService } from './sync-notify.service';
 import { PlatformBindingClient } from '../../external-stores/platform-binding.client';
 
@@ -212,6 +213,8 @@ export class SyncRunService {
     field?: string;
     message: string;
   }) {
+    // Operator-facing: never persist UUIDs/hashes embedded in messages.
+    issue = { ...issue, message: sanitizeIssueMessage(issue.message) };
     const existing = await this.prisma.storeSyncIssue.findUnique({
       where: { storeId_code_objectKey: { storeId: issue.storeId, code: issue.code, objectKey: issue.objectKey } },
     });

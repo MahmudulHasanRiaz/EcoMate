@@ -5,8 +5,44 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { handleServerError } from '@/lib/handle-server-error'
-import { fmtDateTime, humanize } from './channel-pages'
+import { ChannelsBrandScope, cleanChannelText, fmtDateTime, humanize, isUuidLike } from './channel-pages'
 import { useSyncOverrides, useForceEcoMate, useKeepExternal, useRetryOverrides } from './sync-hooks'
+
+
+/** Human-readable override values: backend may send JSON-stringified
+ * objects/arrays, booleans, numbers, ISO dates or plain strings. Never
+ * render raw JSON or a bare UUID. */
+function formatOverrideValue(value: unknown, depth = 0): string | null {
+  if (value === null || value === undefined || value === '') return null
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No'
+  if (typeof value === 'number') return Number.isFinite(value) ? value.toLocaleString('en-GB') : null
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (!text) return null
+    if (/^(true|false)$/i.test(text)) return /^true$/i.test(text) ? 'Yes' : 'No'
+    if (isUuidLike(text)) return 'Reference recorded'
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) return fmtDateTime(text)
+    if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']'))) {
+      try { return formatOverrideValue(JSON.parse(text), depth) } catch { return cleanChannelText(text) }
+    }
+    return cleanChannelText(text)
+  }
+  if (Array.isArray(value)) {
+    if (!value.length) return 'None'
+    const items = value.map(item => formatOverrideValue(item, depth + 1)).filter(Boolean)
+    return items.length ? items.join(', ') : 'None'
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .map(([key, item]) => {
+        const formatted = depth >= 2 ? null : formatOverrideValue(item, depth + 1)
+        return formatted ? `${humanize(key)}: ${formatted}` : null
+      })
+      .filter(Boolean)
+    return entries.length ? entries.join(' · ') : 'None'
+  }
+  return cleanChannelText(String(value))
+}
 
 /**
  * Overrides view (§11): per field EcoMate value, external value, baseline
@@ -37,7 +73,7 @@ export function SyncOverrides({ storeId }: { storeId?: string }) {
   }
 
   return (
-    <>
+    <ChannelsBrandScope>
       <Card className="rounded-[4px] shadow-none">
         <CardContent className="space-y-2 pt-4">
           {(rows ?? []).slice((page-1)*25,page*25).map((row) => (
@@ -45,19 +81,19 @@ export function SyncOverrides({ storeId }: { storeId?: string }) {
               <div className="flex flex-wrap items-center gap-2">
                 <Badge className="rounded-[2px]" variant={row.ownership === 'CONFLICT' ? 'destructive' : 'outline'}>{humanize(row.ownership)}</Badge>
                 <span className="text-sm font-medium">{humanize(row.field)}</span>
-                <Badge className="rounded-[2px]" variant="secondary">{row.evidence === 'PLUGIN' ? 'Plugin evidence' : 'Inferred evidence'}</Badge>
-                <span className="text-xs text-muted-foreground">{row.productName ?? 'Product'}{row.productSku ? ` · ${row.productSku}` : ''}{row.storeName ? ` · ${row.storeName}` : ''}</span>
+                <Badge className="rounded-[2px]" variant="secondary">{row.evidence === 'PLUGIN' ? 'Plugin evidence' : row.evidence === 'INFERRED' ? 'Inferred evidence' : 'Evidence not recorded'}</Badge>
+                <span className="min-w-0 break-words text-xs text-muted-foreground">{(!isUuidLike(row.productName) && row.productName) || 'Product'}{row.productSku && !isUuidLike(row.productSku) ? ` · ${row.productSku}` : ''}{row.storeName && !isUuidLike(row.storeName) ? ` · ${row.storeName}` : ''}</span>
               </div>
               <div className="mt-1.5 grid gap-1.5 text-xs sm:grid-cols-2">
                 <div className="min-w-0 rounded-[4px] border bg-muted/30 px-2 py-1.5">
                   <span className="font-bold text-muted-foreground">EcoMate value</span>
-                  <span className="block break-words font-medium">{(row as any).ecoMateValue ?? '—'}</span></div>
+                  <span className={`block min-w-0 break-words font-medium leading-snug ${formatOverrideValue(row.ecoMateValue) ? '' : 'italic text-muted-foreground'}`}>{formatOverrideValue(row.ecoMateValue) ?? 'Not recorded'}</span></div>
                 <div className="min-w-0 rounded-[4px] border bg-muted/30 px-2 py-1.5">
                   <span className="font-bold text-muted-foreground">Store value</span>
-                  <span className="block break-words font-medium">{(row as any).externalValue ?? 'Changed on store (value not recorded)'}</span></div>
+                  <span className={`block min-w-0 break-words font-medium leading-snug ${formatOverrideValue(row.externalValue) ? '' : 'italic text-muted-foreground'}`}>{formatOverrideValue(row.externalValue) ?? 'Changed on store — value not recorded'}</span></div>
               </div>
               <div className="mt-1 text-xs text-muted-foreground">Last pushed: {fmtDateTime(row.lastPushedAt)} · Updated: {fmtDateTime(row.updatedAt)}</div>
-              <div className="mt-2 flex gap-2">
+              <div className="mt-2 flex flex-wrap gap-2">
                 <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setConfirm({ storeId: row.storeId, productId: row.productId, field: row.field, mode: 'reset' })}>
                   Force EcoMate Value
                 </Button>
@@ -108,6 +144,6 @@ export function SyncOverrides({ storeId }: { storeId?: string }) {
           setConfirm(null)
         }}
       />
-    </>
+    </ChannelsBrandScope>
   )
 }

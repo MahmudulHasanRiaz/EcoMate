@@ -1,4 +1,4 @@
-import { ChannelEntitiesService, slugify } from '../channel-entities.service';
+import { ChannelEntitiesService, isOpenNowHours, slugify } from '../channel-entities.service';
 describe('ChannelEntitiesService', () => {
   it('slugify showroom name', () => { expect(slugify('Dhaka Flagship!')).toBe('dhaka-flagship'); });
   it('rejects unknown messaging platform', async () => {
@@ -85,5 +85,46 @@ describe('audit validation + showroom close', () => {
     const svc=new ChannelEntitiesService(prisma);
     await expect(svc.removeShowroom('w1')).resolves.toMatchObject({closed:false});
     expect(update).toHaveBeenCalledWith({where:{id:'w1'},data:{type:'storage',isActive:false}});
+  });
+});
+
+describe('POS openNow consistency (overview vs listShowrooms)', () => {
+  const atDhaka = (h: number, m = 0) => new Date(Date.UTC(2026, 11, 4, h - 6, m)); // Asia/Dhaka = UTC+6
+  it('parses 12h, one-sided meridiem, 24h and overnight hours', () => {
+    expect(isOpenNowHours('9 AM - 9 PM', atDhaka(10))).toBe(true);
+    expect(isOpenNowHours('9 AM - 9 PM', atDhaka(22))).toBe(false);
+    expect(isOpenNowHours('9-5 PM', atDhaka(10))).toBe(true);
+    expect(isOpenNowHours('1-5 PM', atDhaka(10))).toBe(false);
+    expect(isOpenNowHours('1-5 PM', atDhaka(14))).toBe(true);
+    expect(isOpenNowHours('09:00-21:00', atDhaka(10))).toBe(true);
+    expect(isOpenNowHours('10:00-22:00', atDhaka(23))).toBe(false);
+    expect(isOpenNowHours('8 PM - 2 AM', atDhaka(23))).toBe(true);
+    expect(isOpenNowHours('8 PM - 2 AM', atDhaka(10))).toBe(false);
+    expect(isOpenNowHours(null, atDhaka(3))).toBe(true);
+    expect(isOpenNowHours('whenever', atDhaka(3))).toBe(true);
+  });
+  it('overview counts all showrooms like the list, openNow excludes inactive, no landing', async () => {
+    const rows = [
+      { id: 'w1', name: 'Open', type: 'showroom', isActive: true, hours: null, posStaff: [], posTerminals: [], posSessions: [] },
+      { id: 'w2', name: 'Closed', type: 'showroom', isActive: false, hours: null, posStaff: [], posTerminals: [], posSessions: [] },
+    ];
+    const prisma: any = {
+      store: { findMany: jest.fn(async () => [
+        { id: 's1', name: 'Shop', status: 'PENDING', healthState: 'DISCONNECTED', autoSyncEnabled: true, lastError: null },
+      ]) },
+      warehouse: { findMany: jest.fn(async () => rows) },
+      salesChannelEntity: { findMany: jest.fn(async () => []) },
+      order: { groupBy: jest.fn(async () => []), aggregate: jest.fn(async () => ({ _count: 0, _sum: { total: null } })) },
+      posTerminal: { findMany: jest.fn(async () => []) },
+      storeSyncIssue: { groupBy: jest.fn(async () => []) },
+    };
+    const svc = new ChannelEntitiesService(prisma);
+    const list: any[] = await svc.listShowrooms();
+    const overview: any = await svc.overview();
+    expect(overview.pos.showrooms).toBe(list.length);
+    expect(overview.pos.openNow).toBe(list.filter((w) => w.isOpenNow).length);
+    expect(overview.pos.openNow).toBe(1);
+    expect(overview).not.toHaveProperty('landing');
+    expect(overview.attention[0].title).toContain('Pending connection');
   });
 });

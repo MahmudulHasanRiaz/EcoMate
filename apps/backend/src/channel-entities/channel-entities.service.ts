@@ -13,15 +13,44 @@ export function slugify(name: string) {
   return name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'showroom';
 }
 
-function isOpenNowHours(hours?: string | null): boolean {
+/**
+ * Is a showroom inside its stated hours right now (Asia/Dhaka)?
+ * Single source for listShowrooms().isOpenNow and overview().pos.openNow
+ * — the two must never diverge. Absent/unparseable hours = open (no
+ * stated restriction). Handles 12h ("9 AM - 9 PM", "9-5 PM") and 24h
+ * ("09:00-21:00") ranges and overnight ranges ("8 PM - 2 AM").
+ * `now` is injectable for tests.
+ */
+export function isOpenNowHours(hours?: string | null, now: Date = new Date()): boolean {
   if (!hours) return true;
-  const m = hours.match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*[-–—]\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?/i);
+  const m = hours.match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*[-\u2013\u2014]\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?/i);
   if (!m) return true;
-  const toMin=(h:string,mm:string|undefined,ap:string|undefined)=>{let v=Number(h)%12; if(ap?.toUpperCase()==='PM')v+=12; return v*60+Number(mm??0)};
-  const from=toMin(m[1],m[2],m[3]??m[6]), to=toMin(m[4],m[5],m[6]);
-  const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Dhaka',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date());
-  const now=Number(parts.find(x=>x.type==='hour')?.value??0)*60+Number(parts.find(x=>x.type==='minute')?.value??0);
-  return to>from ? now>=from&&now<to : now>=from||now<to;
+  const toMin = (h: string, mm: string | undefined, ap: string | undefined): number | null => {
+    const hour = Number(h); const minute = Number(mm ?? 0);
+    if (minute > 59) return null;
+    if (ap) {
+      if (hour < 1 || hour > 12) return null;
+      return ((hour % 12) + (ap.toUpperCase() === 'PM' ? 12 : 0)) * 60 + minute;
+    }
+    if (hour > 24 || (hour === 24 && minute > 0)) return null;
+    return (hour % 24) * 60 + minute;
+  };
+  // One-sided meridiem ("9-5 PM", "1-5 PM", "9 AM-5", "8 PM-2"): the
+  // bare side shares the stated meridiem when its hour is on the same
+  // side of the range, otherwise it flips (9 AM-5 PM, 8 PM-2 AM).
+  const flip = (ap: string) => (ap.toUpperCase() === 'PM' ? 'AM' : 'PM');
+  const startAp = m[3] ?? (m[6] && Number(m[1]) <= 12
+    ? (Number(m[1]) % 12 < Number(m[4]) % 12 ? m[6] : flip(m[6])) : undefined);
+  const endAp = m[6] ?? (m[3] && Number(m[4]) <= 12
+    ? (Number(m[4]) % 12 > Number(m[1]) % 12 ? m[3] : flip(m[3])) : undefined);
+  const from = toMin(m[1], m[2], startAp);
+  const to = toMin(m[4], m[5], endAp);
+  if (from === null || to === null) return true;
+  if (from === to) return true; // e.g. "12 AM - 12 AM" = 24h
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dhaka', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now);
+  const nowMin = Number(parts.find((x) => x.type === 'hour')?.value ?? 0) * 60
+    + Number(parts.find((x) => x.type === 'minute')?.value ?? 0);
+  return to > from ? nowMin >= from && nowMin < to : nowMin >= from || nowMin < to;
 }
 @Injectable()
 export class ChannelEntitiesService {
@@ -259,10 +288,12 @@ export class ChannelEntitiesService {
   }
   async overview() {
     const start = new Date(); start.setHours(0, 0, 0, 0);
-    const [stores, showroomRows, messagingRows, phoneRows, ordersToday, terminals, landingRows, openIssues] = await Promise.all([
+    const [stores, showroomRows, messagingRows, phoneRows, ordersToday, terminals, openIssues] = await Promise.all([
       this.prisma.store.findMany({ where: { kind: { not: 'NATIVE' } },
         select: { id: true, name: true, status: true, healthState: true, autoSyncEnabled: true, lastError: true } }),
-      this.prisma.warehouse.findMany({ where: { type: 'showroom', isActive: true },
+      // ALL showrooms, matching listShowrooms() — inactive ones count in
+      // the total (shown closed there) but never in openNow.
+      this.prisma.warehouse.findMany({ where: { type: 'showroom' },
         select: { id: true, hours: true, isActive: true } }),
       this.prisma.salesChannelEntity.findMany({ where: { channel: 'MESSAGING' }, select: { isActive: true } }),
       this.prisma.salesChannelEntity.findMany({ where: { channel: 'PHONE_CALL' }, select: { isActive: true } }),
@@ -270,7 +301,6 @@ export class ChannelEntitiesService {
       this.prisma.posTerminal.findMany({ where: { isActive: true },
         select: { id: true, name: true, showroomId: true, lastSeenAt: true, offlineQueueCount: true,
           showroom: { select: { name: true } } } }),
-      this.prisma.landingPage.findMany({ select: { isActive: true, isDraft: true } }).catch(() => []),
       this.prisma.storeSyncIssue.groupBy({ by: ['storeId'], where: { status: 'OPEN' }, _count: true }).catch(() => []),
     ]);
     const issueMap = new Map((openIssues as any[]).map((x) => [x.storeId, x._count]));
@@ -279,30 +309,19 @@ export class ChannelEntitiesService {
     const showrooms = showroomRows.length;
     const messaging = messagingRows.filter((e: any) => e.isActive).length;
     const phone = phoneRows.filter((e: any) => e.isActive).length;
-    // Open now: inside stated hours; unparseable/absent hours fall back to a live terminal heartbeat.
-    const parseHours = (h?: string | null) => {
-      const m = (h ?? '').match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*[–\-—]\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?/i);
-      if (!m) return null;
-      const toMin = (hh: string, mm?: string, ap?: string) => {
-        let v = Number(hh) % 12; if (/pm/i.test(ap ?? '')) v += 12;
-        return v * 60 + Number(mm ?? 0);
-      };
-      return { from: toMin(m[1], m[2], m[3] ?? m[6]), to: toMin(m[4], m[5], m[6]) };
-    };
+    // Open now: same isOpenNowHours as listShowrooms, inactive never open.
     const openNow = showroomRows.filter((w:any)=>w.isActive && isOpenNowHours(w.hours)).length;
     return {
       website: { total: stores.length, connected: stores.filter(s => s.status === 'CONNECTED').length,
         openIssues: [...issueMap.values()].reduce((a, b) => a + b, 0),
         problems: stores.filter(s => s.status !== 'CONNECTED' || !s.autoSyncEnabled || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || (issueMap.get(s.id) ?? 0) > 0).length },
-      landing: { total: landingRows.length, published: landingRows.filter((x: any) => x.isActive && !x.isDraft).length,
-        draft: landingRows.filter((x: any) => x.isDraft || !x.isActive).length },
       pos: { showrooms, openNow, terminalsOnline: terminals.filter(isOnline).length, terminalsTotal: terminals.length,
         offlineQueue: terminals.reduce((a, x) => a + x.offlineQueueCount, 0) },
       messaging: { entities: messagingRows.length, active: messaging, paused: messagingRows.length - messaging },
       phone: { entities: phoneRows.length, active: phone, paused: phoneRows.length - phone },
       attention: [
         ...stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (issueMap.get(s.id) ?? 0) > 0)
-          .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${(issueMap.get(s.id) ?? 0) > 0 ? `${issueMap.get(s.id)} open issue${issueMap.get(s.id) === 1 ? '' : 's'}` : s.status !== 'CONNECTED' ? 'Disconnected' : !s.autoSyncEnabled ? 'Sync off' : s.healthState === 'ATTENTION_REQUIRED' ? 'Needs attention' : 'Sync error'}`,
+          .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${(issueMap.get(s.id) ?? 0) > 0 ? `${issueMap.get(s.id)} open issue${issueMap.get(s.id) === 1 ? '' : 's'}` : s.status === 'PENDING' ? 'Pending connection' : s.status !== 'CONNECTED' ? 'Disconnected' : !s.autoSyncEnabled ? 'Sync off' : s.healthState === 'ATTENTION_REQUIRED' ? 'Needs attention' : 'Sync error'}`,
             detail: s.lastError ?? '', href: '/op/channels/website?view=issues' })),
         ...terminals.filter(x => x.lastSeenAt && !isOnline(x))
           .map(x => ({ kind: 'terminal', id: x.id, title: `${x.name} offline — ${x.showroom.name}`,

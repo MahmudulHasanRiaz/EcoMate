@@ -128,6 +128,8 @@ export interface FieldStateResponse {
   baselineHash?: string | null
   externalHash?: string | null
   evidence?: 'PLUGIN' | 'INFERRED' | null
+  ecoMateValue?: unknown
+  externalValue?: unknown
   lastPushedAt?: string | null
   updatedAt: string
   storeName?: string; productName?: string; productSku?: string
@@ -263,7 +265,19 @@ export function syncItemReasonLabel(reason: string | null | undefined): string {
   // Backend reason codes ride as a `CODE: detail` prefix (the EMPTY_SWEEP
   // item carries the full sentence) — match on the code before the colon.
   const code = reason.split(':')[0]
-  return SYNC_ITEM_REASON_LABELS[code] ?? SYNC_ITEM_REASON_LABELS[reason] ?? reason.replace(/\b(?:BR|P)-?\d+\b/gi,'').replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi,'').replace(/\b[0-9a-f]{32,}\b/gi,'').replace(/([a-z])([A-Z])/g,'$1 $2').trim()
+  const cleaned = reason
+    .replace(/\([^)]*\b(?:deviation|operator-directed)\b[^)]*\)/gi, '')
+    .replace(/\b(?:operator-directed\s+)?deviation\s+from\s*\/?\s*(?:per\b)?[^,.;|)]*/gi, '')
+    .replace(/\bdeviation\b[^,.;|)]*/gi, '')
+    .replace(/\b(?:BR|P)-?\d+\b/gi, '')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '')
+    .replace(/\b[0-9a-f]{32,}\b/gi, '')
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;:])/g, '$1')
+    .replace(/^[\s·—–-]+|[\s·—–-]+$/g, '')
+    .trim()
+  return SYNC_ITEM_REASON_LABELS[code] ?? SYNC_ITEM_REASON_LABELS[reason] ?? (cleaned || '—')
 }
 
 // ─── API client ───────────────────────────────────────────────────────────

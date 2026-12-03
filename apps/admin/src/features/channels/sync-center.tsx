@@ -23,6 +23,7 @@ import {
   type SyncRunResponse,
   type SyncAttemptResponse,
   type WebhookFailureResponse,
+  type SyncIssueResponse,
 } from './sync-api'
 import {
   useSyncRuns,
@@ -46,7 +47,7 @@ import {
 } from './sync-hooks'
 import { SyncOverrides } from './overrides'
 import { SearchableSelect } from '@/components/ui/searchable-select'
-import { fmtDateTime, humanize } from './channel-pages'
+import { ChannelsBrandScope, cleanChannelText, fmtDateTime, humanize, isUuidLike, useChannelBrandStyle } from './channel-pages'
 
 function formatDuration(run: SyncRunResponse): string {
   if (!run.finishedAt) return 'running…'
@@ -66,6 +67,7 @@ function formatDuration(run: SyncRunResponse): string {
  * override audit history, retention status, widened-window visibility.
  */
 export function SyncCenter({ embedded = false, initialTab = 'history' }: { embedded?: boolean; initialTab?: string } = {}) {
+  const brandStyle = useChannelBrandStyle()
   const [tab, setTab] = useState(initialTab)
   const [runPage,setRunPage]=useState(1)
   const [detailId, setDetailId] = useState<string | null>(null)
@@ -74,6 +76,17 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
   const { data: stores } = useStores()
   const { data: issues } = useSyncIssues('OPEN')
   const { data: overrides } = useSyncOverrides()
+  const dedupedIssues = (() => {
+    const seen = new Map<string, SyncIssueResponse>()
+    for (const issue of issues ?? []) {
+      const key = [issue.code, issue.storeId, issue.productId ?? issue.productSku ?? '', issue.field ?? '', cleanChannelText(issue.message)].join('|')
+      const prev = seen.get(key)
+      if (!prev || String(issue.lastSeenAt) > String(prev.lastSeenAt)) {
+        seen.set(key, prev ? { ...issue, occurrences: Math.max(prev.occurrences, issue.occurrences) } : issue)
+      }
+    }
+    return [...seen.values()]
+  })()
   const syncAllMut = useSyncAll()
   const storeName = (id?: string | null) => stores?.find((s) => s.id === id)?.name ?? 'Store'
 
@@ -90,10 +103,10 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
   }
 
   return (
-    <>
+    <ChannelsBrandScope>
       {!embedded && (<Header fixed>
         <div className="flex items-center gap-2">
-          <RefreshCw className="h-5 w-5" />
+          <span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary"><RefreshCw className="h-5 w-5" /></span>
           <h1 className="font-semibold">Sync Center</h1>
         </div>
         <div className="ml-auto flex items-center gap-2">
@@ -128,7 +141,7 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
             <TabsTrigger className="rounded-[2px]" value="product">Product Sync</TabsTrigger>
             <TabsTrigger className="rounded-[2px]" value="retry">Failed &amp; Retry</TabsTrigger>
             <TabsTrigger className="rounded-[2px]" value="webhook-failures">Failed deliveries</TabsTrigger>
-            <TabsTrigger className="rounded-[2px]" value="issues">Issues{(issues?.length ?? 0) > 0 ? ` (${issues?.length})` : ''}</TabsTrigger>
+            <TabsTrigger className="rounded-[2px]" value="issues">Issues{dedupedIssues.length > 0 ? ` (${dedupedIssues.length})` : ''}</TabsTrigger>
             <TabsTrigger className="rounded-[2px]" value="overrides">Overrides{(overrides?.length ?? 0) > 0 ? ` (${overrides?.length})` : ''}</TabsTrigger>
             <TabsTrigger className="rounded-[2px]" value="audit">Audit</TabsTrigger>
           </TabsList>
@@ -143,7 +156,7 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
               </Card>
               <Card className="rounded-[4px] shadow-none">
                 <CardHeader><CardTitle className="text-base">Open issues</CardTitle></CardHeader>
-                <CardContent className="text-2xl font-semibold">{issues?.length ?? 0}</CardContent>
+                <CardContent className="text-2xl font-semibold">{dedupedIssues.length}</CardContent>
               </Card>
               <Card className="rounded-[4px] shadow-none">
                 <CardHeader><CardTitle className="text-base">Pending overrides</CardTitle></CardHeader>
@@ -168,27 +181,27 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
 
           <TabsContent value="history">
             <Card className="rounded-[4px] shadow-none">
-              <CardContent className="space-y-2 pt-4">
-                <div className="hidden grid-cols-[110px_1fr_150px_120px_190px_80px_92px] gap-2 border-b pb-2 text-xs font-semibold text-muted-foreground md:grid"><span>Status</span><span>Store</span><span>Type</span><span>Trigger</span><span>Started</span><span>Duration</span><span className="text-right">Action</span></div>
+              <CardContent className="min-w-0 max-w-full space-y-2 pt-4">
+                <div className="hidden grid-cols-[104px_minmax(0,1fr)_128px_104px_176px_72px_84px] gap-2 border-b pb-2 text-xs font-semibold text-muted-foreground lg:grid"><span className="min-w-0">Status</span><span className="min-w-0">Store</span><span className="min-w-0">Type</span><span className="min-w-0">Trigger</span><span className="min-w-0">Started</span><span className="min-w-0">Duration</span><span className="min-w-0 text-right">Action</span></div>
                 {(runs ?? []).slice((runPage-1)*25,runPage*25).map((run) => {
                   const failed = run.status === 'FAILED' || run.status === 'PARTIAL'
                   const summary = failed ? failureSummary(run, storeName(run.storeId)) : null
                   return (
-                    <div key={run.id} className="grid grid-cols-[110px_1fr_auto] items-center gap-2 border-b py-2 last:border-0 md:grid-cols-[110px_1fr_150px_120px_190px_80px_92px]">
-                      <Badge className="w-fit whitespace-nowrap rounded-[2px]" variant={runStatusTone(run.status) as never}>{humanize(run.status)}</Badge>
-                      <span className="min-w-0 truncate text-sm">{storeName(run.storeId)}</span>
-                      <span className="hidden truncate text-sm text-muted-foreground md:block">{humanize(run.scope)}</span>
-                      <span className="hidden truncate text-sm text-muted-foreground md:block">{humanize(run.triggerType)}</span>
-                      <span className="hidden whitespace-nowrap text-sm text-muted-foreground md:block">{fmtDateTime(run.startedAt)}</span>
-                      <span className="hidden whitespace-nowrap text-sm text-muted-foreground md:block">{formatDuration(run)}</span>
+                    <div key={run.id} className="grid min-w-0 grid-cols-[104px_minmax(0,1fr)_84px] items-center gap-2 border-b py-2 last:border-0 lg:grid-cols-[104px_minmax(0,1fr)_128px_104px_176px_72px_84px]">
+                      <Badge className="w-fit max-w-full whitespace-normal break-words rounded-[2px] text-left" variant={runStatusTone(run.status) as never}>{humanize(run.status)}</Badge>
+                      <span className="min-w-0 break-words text-sm leading-snug">{storeName(run.storeId)}</span>
+                      <span className="hidden min-w-0 break-words text-sm leading-snug text-muted-foreground lg:block">{humanize(run.scope)}</span>
+                      <span className="hidden min-w-0 break-words text-sm leading-snug text-muted-foreground lg:block">{humanize(run.triggerType)}</span>
+                      <span className="hidden min-w-0 whitespace-normal break-words text-sm leading-snug text-muted-foreground lg:block">{fmtDateTime(run.startedAt)}</span>
+                      <span className="hidden min-w-0 whitespace-normal break-words text-sm leading-snug text-muted-foreground lg:block">{formatDuration(run)}</span>
+                      <Button className="w-[84px] shrink-0 whitespace-nowrap rounded-[4px] justify-self-end" size="sm" variant="outline" onClick={() => setDetailId(run.id)}>Detail</Button>
                       {(run.widenedWindow ?? (run.windowDays != null ? { days: run.windowDays, reason: run.wideningReason } : null)) && (
-                        <span className="col-span-full text-xs text-muted-foreground">
+                        <span className="col-span-full min-w-0 break-words text-xs leading-snug text-muted-foreground">
                           Window {(run.widenedWindow?.days ?? run.windowDays)} days
                           {(run.widenedWindow?.reason ?? run.wideningReason) ? ` — ${humanize(run.widenedWindow?.reason ?? run.wideningReason)}` : ''}
                         </span>
                       )}
-                      {summary && <span className="col-span-full text-sm">{summary.sentence} </span>}
-                      <Button className="w-[92px] shrink-0 whitespace-nowrap rounded-[4px] md:justify-self-end" size="sm" variant="outline" onClick={() => setDetailId(run.id)}>Detail</Button>
+                      {summary && <span className="col-span-full min-w-0 break-words text-sm leading-snug">{summary.sentence}</span>}
                     </div>
                   )
                 })}
@@ -203,9 +216,9 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
               <CardHeader><CardTitle className="text-base">Product sync per store</CardTitle></CardHeader>
               <CardContent className="space-y-2">
                 {(stores ?? []).filter((s) => s.kind !== 'NATIVE').map((s) => (
-                  <div key={s.id} className="flex items-center gap-2 border-b py-2 last:border-0">
-                    <span className="text-sm font-medium">{s.name}</span>
-                    <span className="flex-1 text-sm text-muted-foreground">Last sync {fmtDateTime(s.lastSyncAt)}</span>
+                  <div key={s.id} className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 last:border-0">
+                    <span className="min-w-0 break-words text-sm font-medium leading-snug">{s.name}</span>
+                    <span className="min-w-0 flex-1 break-words text-sm leading-snug text-muted-foreground">Last sync {fmtDateTime(s.lastSyncAt)}</span>
                     <Button className="rounded-[4px]"
                       size="sm"
                       variant="outline"
@@ -235,21 +248,18 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
           <TabsContent value="issues">
             <Card className="rounded-[4px] shadow-none">
               <CardContent className="space-y-2 pt-4">
-                {Object.entries((issues ?? []).reduce<Record<string, typeof issues>>((acc, issue) => {
+                {Object.entries(dedupedIssues.reduce<Record<string, SyncIssueResponse[]>>((acc, issue) => {
                   const k = issue.code; (acc[k] = acc[k] ?? []).push(issue); return acc
                 }, {})).map(([code, group]) => (
-                  <div key={code}>
-                    <div className="mb-1 mt-3 flex items-center gap-2 first:mt-0">
-                      <span className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 text-[11px] font-bold">{humanize(code)}</span>
-                      <span className="text-xs font-semibold text-muted-foreground">{group?.length} open</span>
+                  <div key={code} className="min-w-0">
+                    <div className="mb-1 mt-3 flex flex-wrap items-center gap-2 first:mt-0">
+                      <span className="max-w-full break-words rounded-[2px] border bg-muted/50 px-[7px] py-0.5 text-[11px] font-bold">{humanize(code)}</span>
+                      <span className="text-xs font-semibold text-muted-foreground">{group.length} open</span>
                     </div>
-                    {[...new Map((group ?? []).map((issue: any) => [
-                      [issue.storeName, issue.productName, issue.field, issue.message].join('|'),
-                      issue,
-                    ])).values()].map((issue: any) => <IssueRow key={issue.id} issue={issue} />)}
+                    {group.map((issue) => <IssueRow key={issue.id} issue={issue} />)}
                   </div>
                 ))}
-                {(issues ?? []).length === 0 && <p className="text-sm text-muted-foreground">No open issues.</p>}
+                {dedupedIssues.length === 0 && <p className="text-sm text-muted-foreground">No open issues.</p>}
               </CardContent>
             </Card>
           </TabsContent>
@@ -264,13 +274,13 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
         </Tabs>
 
         <Sheet open={!!detailId} onOpenChange={(open) => { if (!open) setDetailId(null) }}>
-          <SheetContent className="w-full sm:max-w-xl rounded-none">
+          <SheetContent style={brandStyle} className="w-full sm:max-w-xl rounded-none">
             <SheetHeader><SheetTitle>Sync run detail</SheetTitle></SheetHeader>
             {detailId && <SyncRunDetail runId={detailId} />}
           </SheetContent>
         </Sheet>
       </Main>
-    </>
+    </ChannelsBrandScope>
   )
 }
 
@@ -289,13 +299,11 @@ function StoreHealthGrid() {
             <Badge className="rounded-[2px]" variant={row.healthState === 'HEALTHY' ? 'success' as never : row.healthState === 'ERROR' ? 'destructive' : 'warning' as never}>
               {humanize(row.healthState)}
             </Badge>
-            <span className="font-medium">{row.name}</span>
+            <span className="min-w-0 break-words font-medium leading-snug">{row.name}</span>
             <span className="text-muted-foreground">{humanize(row.provider)}</span>
             <span className="text-muted-foreground">open issues {row.openIssues}</span>
             <span className="text-muted-foreground">active runs {row.activeRuns}</span>
-            <span className="text-xs text-muted-foreground">
-              Checked {fmtDateTime(row.lastHealthCheckAt)} · Last sync {fmtDateTime(row.lastSyncAt)}
-            </span>
+            <span className="min-w-0 break-words text-xs leading-snug text-muted-foreground">Checked {fmtDateTime(row.lastHealthCheckAt)} · Last sync {fmtDateTime(row.lastSyncAt)}</span>
           </div>
         ))}
       </CardContent>
@@ -392,17 +400,17 @@ function FailedRetry({ onDone }: { onDone: () => void }) {
         <div className="flex flex-wrap items-center gap-2">
           <input name="attempt-ignore-note" autoComplete="off"
             className="h-9 min-w-52 flex-1 rounded-[4px] border px-2 text-sm"
-            placeholder="Ignore note…"
+            placeholder="Ignore note (required)…"
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
           <Button className="rounded-[4px]"
             size="sm"
             variant="outline"
-            disabled={selected.length === 0 || ignoreMut.isPending}
+            disabled={selected.length === 0 || !note.trim() || ignoreMut.isPending}
             onClick={async () => {
               for (const id of selected) {
-                await ignoreMut.mutateAsync({ id, note: note || undefined }).catch(handleServerError)
+                await ignoreMut.mutateAsync({ id, note: note.trim() }).catch(handleServerError)
               }
               after(`Ignored ${selected.length} attempts`)
               setNote('')
@@ -417,8 +425,9 @@ function FailedRetry({ onDone }: { onDone: () => void }) {
             <div key={a.id} className="flex flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0">
               <input type="checkbox" checked={selected.includes(a.id)} onChange={() => toggle(a.id)} aria-label="Select attempt" />
               <Badge className="rounded-[2px]" variant={a.status === 'FAILED' || a.status === 'DEAD' ? 'destructive' : 'outline'}>{humanize(a.status)}</Badge>
-              <span className="flex-1 text-muted-foreground">{a.productName ?? humanize(a.objectType)}{a.productSku ? ` · ${a.productSku}` : ''}{a.storeName ? ` · ${a.storeName}` : ''} · {fmtDateTime(a.createdAt)}</span>
-              {a.errorCategory && <span className="text-xs text-muted-foreground">{humanize(a.errorCategory)}</span>}
+              <span className="min-w-0 flex-1 break-words leading-snug text-muted-foreground">{(!isUuidLike(a.productName) && a.productName) || humanize(a.objectType)}{a.productSku && !isUuidLike(a.productSku) ? ` · ${a.productSku}` : ''}{a.storeName && !isUuidLike(a.storeName) ? ` · ${a.storeName}` : ''} · {fmtDateTime(a.createdAt)}</span>
+              {a.errorCategory && <span className="min-w-0 break-words text-xs text-muted-foreground">{humanize(a.errorCategory)}</span>}
+              {a.errorMessage && cleanChannelText(a.errorMessage) !== '—' && <span className="min-w-0 break-words text-xs leading-snug text-destructive">{cleanChannelText(a.errorMessage)}</span>}
               <Button className="rounded-[4px]"
                 size="sm"
                 variant="outline"
@@ -583,18 +592,14 @@ function WebhookFailures() {
   )
 }
 
-const cleanIssueMessage = (m: string) => m
-  .replace(/\(?deviation from[^)]*\)?/gi, '')
-  .replace(/\b(BR|P)-?\d+\b/g, '')
-  .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '')
-  .replace(/\b[0-9a-f]{32,}\b/gi, '')
-  .replace(/\s{2,}/g, ' ').replace(/\s+([.,])/g, '$1').trim()
-function IssueRow({ issue }: { issue: { id: string; code: string; message: string; occurrences: number; field?: string | null; storeName?: string; productName?: string; lastSeenAt?: string } }) {
+const cleanIssueMessage = cleanChannelText
+function IssueRow({ issue }: { issue: SyncIssueResponse }) {
   const mut = useResolveIssue()
   const [note, setNote] = useState('')
-  const act = (ignore: boolean) =>
+  const act = (ignore: boolean) => {
+    if (!note.trim()) return
     mut.mutate(
-      { id: issue.id, note: note || undefined, ignore },
+      { id: issue.id, note: note.trim(), ignore },
       {
         onSuccess: () => {
           toast.success(ignore ? 'Issue ignored' : 'Issue resolved')
@@ -603,13 +608,22 @@ function IssueRow({ issue }: { issue: { id: string; code: string; message: strin
         onError: handleServerError,
       },
     )
+  }
+  const message = cleanIssueMessage(issue.message)
+  const meta = [
+    `×${issue.occurrences}`,
+    issue.storeName && !isUuidLike(issue.storeName) ? issue.storeName : null,
+    issue.productName && !isUuidLike(issue.productName) ? issue.productName : null,
+    issue.productSku && !isUuidLike(issue.productSku) ? issue.productSku : null,
+    issue.lastSeenAt ? `Last seen ${fmtDateTime(issue.lastSeenAt)}` : null,
+  ].filter(Boolean).join(' · ')
   return (
-    <div className="border-b py-2 last:border-0">
+    <div className="min-w-0 border-b py-2 last:border-0">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge className="whitespace-nowrap rounded-[2px]" variant="outline">{humanize(issue.code)}</Badge>
-        {issue.field && <Badge className="whitespace-nowrap rounded-[2px]" variant="secondary">{humanize(issue.field)}</Badge>}
-        <span className="min-w-0 break-words text-sm">{cleanIssueMessage(issue.message)}</span>
-        <span className="text-sm text-muted-foreground">×{issue.occurrences}{issue.storeName ? ` · ${issue.storeName}` : ''}{issue.productName ? ` · ${issue.productName}` : ''}{issue.lastSeenAt ? ` · Last seen ${fmtDateTime(issue.lastSeenAt)}` : ''}</span>
+        <Badge className="max-w-full whitespace-normal break-words rounded-[2px] text-left" variant="outline">{humanize(issue.code)}</Badge>
+        {issue.field && <Badge className="max-w-full whitespace-normal break-words rounded-[2px] text-left" variant="secondary">{humanize(issue.field)}</Badge>}
+        <span className="min-w-0 break-words text-sm leading-snug">{message === '—' ? 'Issue details not recorded' : message}</span>
+        <span className="min-w-0 break-words text-sm leading-snug text-muted-foreground">{meta}</span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <input name="issue-resolution-note" autoComplete="off"
@@ -618,12 +632,13 @@ function IssueRow({ issue }: { issue: { id: string; code: string; message: strin
           value={note}
           onChange={(e) => setNote(e.target.value)}
         />
-        <Button className="rounded-[4px]" size="sm" variant="outline" disabled={mut.isPending || !note.trim()} onClick={() => act(false)}>
+        <Button className="rounded-[4px] disabled:cursor-not-allowed" size="sm" variant="outline" disabled={mut.isPending || !note.trim()} title={!note.trim() ? 'Add a resolution note first' : undefined} onClick={() => act(false)}>
           Resolve with note
         </Button>
-        <Button className="rounded-[4px]" size="sm" variant="outline" disabled={mut.isPending || !note.trim()} onClick={() => act(true)}>
+        <Button className="rounded-[4px] disabled:cursor-not-allowed" size="sm" variant="outline" disabled={mut.isPending || !note.trim()} title={!note.trim() ? 'Add a resolution note first' : undefined} onClick={() => act(true)}>
           Ignore with note
         </Button>
+        {!note.trim() && <span className="text-xs text-muted-foreground">Add a note to enable Resolve / Ignore.</span>}
       </div>
     </div>
   )
@@ -641,11 +656,11 @@ function OverrideAudit() {
       <CardContent className="space-y-1">
         {(rows ?? []).slice((page-1)*25,page*25).map((row) => (
           <details key={row.id} className="border-b py-1 text-sm last:border-0">
-            <summary className="cursor-pointer">
-              <Badge variant="outline" className="mr-2 rounded-[2px]" >{humanize(row.status)}</Badge>
-              {row.productName ?? humanize(row.field ?? row.objectType)}{row.storeName ? ` · ${row.storeName}` : ''} · {humanize(row.field)} · {fmtDateTime(row.createdAt)}
+            <summary className="min-w-0 cursor-pointer break-words leading-snug">
+              <Badge variant="outline" className="mr-2 max-w-full whitespace-normal break-words rounded-[2px] text-left">{humanize(row.status)}</Badge>
+              {(!isUuidLike(row.productName) && row.productName) || humanize(row.field ?? row.objectType)}{row.storeName && !isUuidLike(row.storeName) ? ` · ${row.storeName}` : ''} · {humanize(row.field)} · {fmtDateTime(row.createdAt)}
             </summary>
-            <p className="mt-1 break-words text-muted-foreground">{humanize(row.reason)}</p>
+            <p className="mt-1 min-w-0 break-words leading-snug text-muted-foreground">{cleanChannelText(row.reason)}</p>
           </details>
         ))}
         {(rows ?? []).length === 0 && <p className="text-sm text-muted-foreground">No override actions recorded yet.</p>}

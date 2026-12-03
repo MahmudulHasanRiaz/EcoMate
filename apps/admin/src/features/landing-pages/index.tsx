@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Globe, GlobeOff, Trash2, Pencil, ExternalLink, Code, Layout, Search, X, Copy, Eye, EyeOff, ChevronUp, ChevronDown, ImagePlus } from 'lucide-react'
+import { Plus, Globe, GlobeOff, Trash2, Pencil, ExternalLink, Code, Layout, Search, X, Copy, Eye, EyeOff, ChevronUp, ChevronDown, ImagePlus, LayoutPanelTop, Sparkles, FileText, LayoutGrid, ShoppingCart, ShieldCheck, Megaphone, Images, Video, Star, MessagesSquare, HelpCircle, type LucideIcon } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
@@ -24,7 +24,16 @@ import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
 import { buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, getLandingPageStatus } from './helpers'
 import { apiClient } from '@/lib/api-client'
 import { PageInfo } from '@/components/page-info'
-import { fmtDateTime } from '@/features/channels/channel-pages'
+/** Asia/Dhaka, en-GB — same format as the rest of admin; kept local so this
+ *  feature does not depend on the channels feature files. */
+const fmtDateTime = (v?: string | Date | null) =>
+  v
+    ? new Intl.DateTimeFormat('en-GB', {
+        day: '2-digit', month: 'short', year: 'numeric',
+        hour: 'numeric', minute: '2-digit', hour12: true,
+        timeZone: 'Asia/Dhaka', timeZoneName: 'short',
+      }).format(new Date(v))
+    : '—'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 
 /** Which section field the MediaPicker is currently choosing an image for. */
@@ -62,7 +71,32 @@ export function LandingPages() {
   const searchRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const productSearchRef = useRef<HTMLDivElement>(null)
   const sectionAddRef = useRef<HTMLDivElement>(null)
+  const sectionMenuRef = useRef<HTMLDivElement>(null)
+  const editorScrollRef = useRef<HTMLDivElement>(null)
   const [showSectionMenu, setShowSectionMenu] = useState(false)
+  const [sectionMenuUp, setSectionMenuUp] = useState(false)
+
+  // The Add Section menu is absolutely positioned inside the editor's
+  // overflow-y-auto container; scroll it fully into view on open so it is
+  // never clipped by the modal footer / container edge.
+  useEffect(() => {
+    if (showSectionMenu) {
+      sectionMenuRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+  }, [showSectionMenu])
+
+  const toggleSectionMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (!showSectionMenu) {
+      // Flip upward when there is not enough room below the button inside
+      // the scroll container (menu is ~230px tall) and more room above.
+      const btn = e.currentTarget.getBoundingClientRect()
+      const box = editorScrollRef.current?.getBoundingClientRect()
+      const below = box ? box.bottom - btn.bottom : window.innerHeight - btn.bottom
+      const above = box ? btn.top - box.top : btn.top
+      setSectionMenuUp(below < 240 && above > below)
+    }
+    setShowSectionMenu(!showSectionMenu)
+  }
 
   const { data, isLoading } = useQuery({
     queryKey: ['landing-pages', page],
@@ -257,19 +291,19 @@ export function LandingPages() {
     })
   }
 
-  const SECTION_TYPES: Record<string, { label: string; icon: string; default: any }> = {
-    hero: { label: 'Hero Banner', icon: '', default: { type: 'hero', title: 'Premium Collection', subtitle: '', image: '', ctaText: 'Shop Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
-    features: { label: 'Features Grid', icon: '', default: { type: 'features', title: 'Why Choose Us', items: [{ text: 'Feature 1', icon: '✓' }, { text: 'Feature 2', icon: '✓' }, { text: 'Feature 3', icon: '✓' }] } },
-    'product-info': { label: 'Product Info', icon: '', default: { type: 'product-info', title: 'Product Details', items: [{ title: 'Feature', text: 'Description' }] } },
-    'featured-grid': { label: 'Product Grid', icon: '', default: { type: 'featured-grid', title: 'Our Products', productIds: [] } },
-    'checkout-form': { label: 'Checkout Form', icon: '', default: { type: 'checkout-form', title: 'Order Now', submitText: 'Place Order', productId: '' } },
-    'trust-badges': { label: 'Trust Badges', icon: '', default: { type: 'trust-badges', title: 'Why Shop With Us', items: [{ icon: '', label: 'Free Delivery' }, { icon: '', label: 'Cash on Delivery' }, { icon: '', label: 'Easy Returns' }, { icon: '', label: 'Secure Payment' }] } },
-    'cta-footer': { label: 'CTA Footer', icon: '', default: { type: 'cta-footer', title: 'Limited Time Offer', subtitle: 'Order now before stock runs out', ctaText: 'Order Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
-    'image-gallery': { label: 'Image Gallery', icon: '', default: { type: 'image-gallery', title: 'Gallery', images: [''] } },
-    'video-embed': { label: 'Video Embed', icon: '', default: { type: 'video-embed', title: 'Watch', videoUrl: '', poster: '' } },
-    testimonials: { label: 'Testimonials', icon: '', default: { type: 'testimonials', title: 'What Our Customers Say', items: [{ name: 'Customer', text: 'Great product!', rating: 5 }] } },
-    'review-slider': { label: 'Review Slider', icon: '', default: { type: 'review-slider', title: 'Reviews', items: [{ image: '', title: 'Review', text: 'Amazing!', rating: 5 }] } },
-    faq: { label: 'FAQ', icon: '', default: { type: 'faq', title: 'FAQs', items: [{ question: 'Question?', answer: 'Answer here.' }] } },
+  const SECTION_TYPES: Record<string, { label: string; icon: LucideIcon; default: any }> = {
+    hero: { label: 'Hero Banner', icon: LayoutPanelTop, default: { type: 'hero', title: 'Premium Collection', subtitle: '', image: '', ctaText: 'Shop Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
+    features: { label: 'Features Grid', icon: Sparkles, default: { type: 'features', title: 'Why Choose Us', items: [{ text: 'Feature 1', icon: '' }, { text: 'Feature 2', icon: '' }, { text: 'Feature 3', icon: '' }] } },
+    'product-info': { label: 'Product Info', icon: FileText, default: { type: 'product-info', title: 'Product Details', items: [{ title: 'Feature', text: 'Description' }] } },
+    'featured-grid': { label: 'Product Grid', icon: LayoutGrid, default: { type: 'featured-grid', title: 'Our Products', productIds: [] } },
+    'checkout-form': { label: 'Checkout Form', icon: ShoppingCart, default: { type: 'checkout-form', title: 'Order Now', submitText: 'Place Order', productId: '' } },
+    'trust-badges': { label: 'Trust Badges', icon: ShieldCheck, default: { type: 'trust-badges', title: 'Why Shop With Us', items: [{ icon: '', label: 'Free Delivery' }, { icon: '', label: 'Cash on Delivery' }, { icon: '', label: 'Easy Returns' }, { icon: '', label: 'Secure Payment' }] } },
+    'cta-footer': { label: 'CTA Footer', icon: Megaphone, default: { type: 'cta-footer', title: 'Limited Time Offer', subtitle: 'Order now before stock runs out', ctaText: 'Order Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
+    'image-gallery': { label: 'Image Gallery', icon: Images, default: { type: 'image-gallery', title: 'Gallery', images: [''] } },
+    'video-embed': { label: 'Video Embed', icon: Video, default: { type: 'video-embed', title: 'Watch', videoUrl: '', poster: '' } },
+    testimonials: { label: 'Testimonials', icon: Star, default: { type: 'testimonials', title: 'What Our Customers Say', items: [{ name: 'Customer', text: 'Great product!', rating: 5 }] } },
+    'review-slider': { label: 'Review Slider', icon: MessagesSquare, default: { type: 'review-slider', title: 'Reviews', items: [{ image: '', title: 'Review', text: 'Amazing!', rating: 5 }] } },
+    faq: { label: 'FAQ', icon: HelpCircle, default: { type: 'faq', title: 'FAQs', items: [{ question: 'Question?', answer: 'Answer here.' }] } },
   }
 
   const addSection = (type: string) => {
@@ -541,7 +575,7 @@ export function LandingPages() {
           ))}
           <Button variant='outline' size='sm' className='text-xs' onClick={() => {
             let newItem: any
-            if (isIconText) newItem = { icon: '✓', text: '' }
+            if (isIconText) newItem = { icon: '', text: '' }
             else if (isTitleText) newItem = { title: '', text: '' }
             else if (isNameText) newItem = { name: '', text: '', rating: 5 }
             else if (isImageTitleText) newItem = { image: '', title: '', text: '', rating: 5 }
@@ -692,7 +726,7 @@ export function LandingPages() {
               <TabsTrigger value='products'>Products</TabsTrigger>
             </TabsList>
 
-            <div className='flex-1 overflow-y-auto px-6 py-4'>
+            <div ref={editorScrollRef} className='flex-1 overflow-y-auto px-6 py-4'>
               {/* General Tab */}
               <TabsContent value='general' className='mt-0 space-y-4'>
                 <div className='space-y-1.5'>
@@ -757,19 +791,24 @@ export function LandingPages() {
                     <div className='flex flex-wrap items-center justify-between gap-2'>
                       <p className='text-sm font-medium'>Template Sections ({sections.length})</p>
                       <div className='relative' ref={sectionAddRef}>
-                        <Button variant='outline' size='sm' onClick={() => setShowSectionMenu(!showSectionMenu)}>
+                        <Button variant='outline' size='sm' aria-haspopup='menu' aria-expanded={showSectionMenu} onClick={toggleSectionMenu}>
                           <Plus className='h-4 w-4 mr-1' /> Add Section
                         </Button>
                         {showSectionMenu && (
-                          <div className='mt-2 grid max-h-[min(320px,50dvh)] w-[min(320px,80vw)] grid-cols-2 overflow-y-auto rounded-[4px] border bg-background'>
+                          <div
+                            ref={sectionMenuRef}
+                            role='menu'
+                            className={`absolute right-0 z-20 grid max-h-[min(320px,50dvh)] w-[min(320px,80vw)] grid-cols-2 overflow-y-auto rounded-[4px] border bg-background shadow-lg ${sectionMenuUp ? 'bottom-full mb-2' : 'top-full mt-2'}`}
+                          >
                             {Object.entries(SECTION_TYPES).map(([type, config]) => (
                               <button
                                 key={type}
                                 type='button'
+                                role='menuitem'
                                 onClick={() => { addSection(type); setShowSectionMenu(false) }}
                                 className='w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-muted/50 text-left transition-colors'
                               >
-                                <Layout className='h-4 w-4 shrink-0 text-muted-foreground' />
+                                <config.icon className='h-4 w-4 shrink-0 text-muted-foreground' />
                                 <span>{config.label}</span>
                               </button>
                             ))}
@@ -788,7 +827,10 @@ export function LandingPages() {
                           <div key={i} className='border rounded-lg p-4 space-y-3'>
                             <div className='flex items-center justify-between'>
                               <div className='flex items-center gap-2'>
-                                <Badge variant='outline' className='text-xs uppercase'>{SECTION_TYPES[sec.type]?.label || sec.type}</Badge>
+                                <Badge variant='outline' className='flex items-center gap-1 text-xs uppercase'>
+                                  {SECTION_TYPES[sec.type] && (() => { const SecIcon = SECTION_TYPES[sec.type].icon; return <SecIcon className='h-3 w-3' /> })()}
+                                  {SECTION_TYPES[sec.type]?.label || sec.type}
+                                </Badge>
                                 <span className='text-xs text-muted-foreground'>#{i + 1}</span>
                               </div>
                               <div className='flex items-center gap-1'>
@@ -890,7 +932,7 @@ export function LandingPages() {
                             )}
                             <div className='min-w-0 flex-1'>
                               <p className='font-medium truncate'>{p.name}</p>
-                              <p className='text-xs text-muted-foreground'>৳{Number(p.basePrice || 0).toLocaleString()}</p>
+                              <p className='text-xs text-muted-foreground'>৳{Number(p.basePrice || 0).toLocaleString('en-GB')}</p>
                             </div>
                             <Plus className='h-4 w-4 shrink-0 text-muted-foreground' />
                           </button>

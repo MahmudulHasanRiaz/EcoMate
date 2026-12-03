@@ -9,7 +9,7 @@ import { StoreConnectDialog } from './store-connect-dialog'
 import { StoreReconnectDialog } from './store-reconnect-dialog'
 import { ChannelStoreDetail } from './store-detail'
 import { SyncCenter } from './sync-center'
-import { Pill } from './channel-pages'
+import { ChannelsBrandScope, Pill, cleanChannelText, fmtDateTime, humanize, useChannelBrandStyle } from './channel-pages'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -26,22 +26,18 @@ import { mediaUrl } from '@/features/media/api'
 
 const isProblem = (s: StoreResponse) => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (s.openIssues ?? 0) > 0
 const statusOf = (s: StoreResponse): { label: string; tone: 'g' | 'r' | 'a'; detail?: string } =>
-  s.status === 'DISCONNECTED' ? { label: 'Disconnected', tone: 'r', detail: s.lastError ?? undefined }
-  : s.status !== 'CONNECTED' ? { label: String(s.status).split('_').join(' '), tone: 'r', detail: s.lastError ?? undefined }
+  s.status === 'PENDING' ? { label: 'Pending', tone: 'a', detail: 'Setup not finished' }
+  : s.status === 'DISCONNECTED' ? { label: 'Disconnected', tone: 'r', detail: s.lastError ? cleanChannelText(s.lastError) : undefined }
+  : s.status !== 'CONNECTED' ? { label: humanize(s.status), tone: 'r', detail: s.lastError ? cleanChannelText(s.lastError) : undefined }
   : !s.autoSyncEnabled ? { label: 'Sync off', tone: 'a', detail: 'Stock not updating' }
-  : s.healthState === 'ERROR' ? { label: 'Sync error', tone: 'r', detail: s.lastError ?? undefined }
+  : s.healthState === 'ERROR' ? { label: 'Sync error', tone: 'r', detail: s.lastError ? cleanChannelText(s.lastError) : undefined }
   : (s.openIssues ?? 0) > 0 ? { label: 'Needs attention', tone: 'a', detail: `${s.openIssues} open issue${s.openIssues===1?'':'s'}` }
-  : s.healthState === 'ATTENTION_REQUIRED' ? { label: 'Needs attention', tone: 'a', detail: s.lastError ?? undefined }
+  : s.healthState === 'ATTENTION_REQUIRED' ? { label: 'Needs attention', tone: 'a', detail: s.lastError ? cleanChannelText(s.lastError) : undefined }
   : { label: 'Connected', tone: 'g' }
 const providerLabel = (k: string) => k === 'WOOCOMMERCE' ? 'WooCommerce' : k === 'SHOPIFY' ? 'Shopify' : 'Custom'
 const tileCls = (k: string) => k === 'SHOPIFY' ? 'bg-emerald-600' : k === 'WOOCOMMERCE' ? 'bg-violet-700' : 'bg-slate-600'
-const rel = (iso?: string | null) => {
-  if (!iso) return '—'
-  const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
-  return m < 1 ? 'just now' : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`
-}
-
 export function ChannelsStores() {
+  const brandStyle = useChannelBrandStyle()
   const queryClient = useQueryClient()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [disconnectStore, setDisconnectStore] = useState<StoreResponse | null>(null)
@@ -58,6 +54,7 @@ export function ChannelsStores() {
   const external = (stores ?? []).filter(s => s.kind !== 'NATIVE')
   const problems = external.filter(isProblem)
   const connected = external.filter(s => s.status === 'CONNECTED')
+  const pending = external.filter(s => s.status === 'PENDING')
   const counts: Record<string, number> = { All: external.length, Problems: problems.length,
     Connected: connected.length, Disconnected: external.filter(s => s.status === 'DISCONNECTED').length }
   const rows = external
@@ -79,13 +76,14 @@ export function ChannelsStores() {
       queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }) },
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Disconnect failed'),
   })
-  return (<>
-    <Header fixed><div className="flex items-center gap-2"><Globe className="h-5 w-5" /><h1 className="font-semibold">Website</h1></div>
+  return (<ChannelsBrandScope>
+    <Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary"><Globe className="h-5 w-5" /></span><h1 className="font-semibold">Website</h1></div>
       <div className="ml-auto flex items-center gap-2"><ThemeSwitch /><ProfileDropdown /></div></Header>
     <Main><div className="mx-auto w-full max-w-[1560px]">
       <div className="mb-3 flex flex-wrap items-center gap-3">
-        <div className="flex items-center gap-3 text-[13px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
           <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-emerald-500" /><b className="text-foreground">{connected.length}</b> connected</span>
+          {!!pending.length && <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-amber-500" /><b className="text-foreground">{pending.length}</b> pending</span>}
           <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-destructive" /><b className="text-foreground">{problems.length}</b> need attention</span>
           <span>{external.length} stores total</span>
         </div>
@@ -101,10 +99,12 @@ export function ChannelsStores() {
       </div>
       {!!problems.length && view === 'stores' && <div className="mb-3 flex items-center gap-2.5 rounded-[4px] border border-destructive bg-destructive/10 px-2.5 py-2 text-sm">
         <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[4px] bg-destructive text-white"><AlertTriangle className="h-4 w-4" /></span>
-        <p className="flex-1"><b>{problems.length} store{problems.length > 1 ? 's' : ''} need attention</b>
-          {' — '}{[problems.filter(s => s.status === 'DISCONNECTED').length && `${problems.filter(s => s.status === 'DISCONNECTED').length} disconnected`,
+        <p className="min-w-0 flex-1 break-words leading-snug"><b>{problems.length} store{problems.length > 1 ? 's' : ''} need attention</b>
+          {' — '}{[pending.length && `${pending.length} pending setup`,
+            problems.filter(s => s.status === 'DISCONNECTED').length && `${problems.filter(s => s.status === 'DISCONNECTED').length} disconnected`,
+            problems.filter(s => s.status !== 'CONNECTED' && s.status !== 'PENDING' && s.status !== 'DISCONNECTED').length && `${problems.filter(s => s.status !== 'CONNECTED' && s.status !== 'PENDING' && s.status !== 'DISCONNECTED').length} not connected`,
             problems.filter(s => s.status === 'CONNECTED' && !s.autoSyncEnabled).length && `${problems.filter(s => s.status === 'CONNECTED' && !s.autoSyncEnabled).length} sync off`,
-            problems.filter(s => s.healthState === 'ERROR').length && `${problems.filter(s => s.healthState === 'ERROR').length} sync error`, problems.reduce((a,s)=>a+(s.openIssues??0),0) && `${problems.reduce((a,s)=>a+(s.openIssues??0),0)} open issues`].filter(Boolean).join(', ')}.</p>
+            problems.filter(s => s.healthState === 'ERROR').length && `${problems.filter(s => s.healthState === 'ERROR').length} sync error`, problems.reduce((a,s)=>a+(s.openIssues??0),0) && `${problems.reduce((a,s)=>a+(s.openIssues??0),0)} open issues`].filter(Boolean).join(', ') || 'check store status'}.</p>
         <Button size="sm" variant="outline" className="h-8 rounded-[4px]" onClick={() => setFilter('Problems')}>View problems</Button></div>}
       <div className="mb-2.5 flex flex-wrap items-center gap-2">
         <div className="flex rounded-[4px] border bg-background p-0.5">
@@ -137,17 +137,17 @@ export function ChannelsStores() {
                 : <span className={`flex h-[34px] w-[34px] items-center justify-center rounded-[4px] text-sm font-extrabold text-white ${tileCls(store.kind)}`}>{store.name.slice(0, 1).toUpperCase()}</span>}
             </button>
             <button className="min-w-0 flex-1 text-left" onClick={() => setSelected(store)}>
-              <span className="flex items-center gap-1.5 truncate text-sm font-bold">{store.name}
+              <span className="flex min-w-0 items-center gap-1.5 break-words text-sm font-bold leading-snug">{store.name}
                 {store.domainNormalised && <a href={`https://${store.domainNormalised}`} target="_blank" rel="noreferrer" title="Visit store"
                   onClick={e => e.stopPropagation()}
                   className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] text-muted-foreground hover:bg-primary/10 hover:text-primary">
                   <ExternalLink className="h-3.5 w-3.5" /></a>}
               </span>
-              <span className="block truncate text-xs text-muted-foreground">{store.domainNormalised ?? '—'} · {providerLabel(store.kind)}</span>
+              <span className="block min-w-0 break-all text-xs leading-snug text-muted-foreground">{store.domainNormalised ?? '—'} · {providerLabel(store.kind)}</span>
             </button>
             <span className="w-[170px] shrink-0 max-md:order-3 max-md:w-full max-md:pl-[44px]">
               <Pill tone={st.tone}>{st.label}</Pill>
-              {st.detail && <span className={`mt-0.5 block text-[11.5px] font-semibold ${st.tone === 'a' ? 'text-amber-600' : 'text-destructive'}`}>{st.detail}</span>}
+              {st.detail && <span className={`mt-0.5 block min-w-0 break-words text-[11.5px] font-semibold leading-snug ${st.tone === 'a' ? 'text-amber-600' : 'text-destructive'}`}>{st.detail}</span>}
             </span>
             <span className="hidden w-[96px] shrink-0 text-right min-[1100px]:block">
               <span className="block text-[13px] font-extrabold">{store.ordersToday ?? 0}</span>
@@ -163,8 +163,8 @@ export function ChannelsStores() {
                 <i key={i} title={d} className={`h-[9px] flex-1 rounded-[2px] ${d === 'SUCCESS' ? 'bg-emerald-500' : d === 'FAILED' ? 'bg-destructive' : d === 'PARTIAL' ? 'bg-amber-500' : 'bg-muted-foreground/40'}`} />)}
                 {!(store.healthDots ?? []).length && <span className="text-[11px] text-muted-foreground">No runs yet</span>}</span>
             </span>
-            <span className="hidden w-[110px] shrink-0 text-right md:block">
-              <span className="block text-[12.5px] font-bold">{rel(store.lastSyncAt)}</span>
+            <span className="hidden w-[132px] shrink-0 text-right md:block">
+              <span className="block break-words text-[11.5px] font-bold leading-snug">{fmtDateTime(store.lastSyncAt)}</span>
               <span className="block text-[11px] text-muted-foreground">last sync</span>
             </span>
             {store.status === 'DISCONNECTED'
@@ -190,8 +190,8 @@ export function ChannelsStores() {
       desc={disconnectStore ? `${disconnectStore.domainNormalised ?? disconnectStore.name} will stop syncing and webhooks will be rejected. Identity, credentials, mappings, orders and history are retained for reconnect.` : ''}
       confirmText="Disconnect" handleConfirm={() => disconnectStore && disconnectMut.mutate(disconnectStore.id)} isLoading={disconnectMut.isPending} />
     {selected && <Dialog open onOpenChange={v => !v && setSelected(null)}>
-      <DialogContent className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-[6px] p-0">
+      <DialogContent showCloseButton={false} style={brandStyle} className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-[6px] p-0">
         <ChannelStoreDetail embeddedId={selected.id} onClose={() => setSelected(null)} />
       </DialogContent></Dialog>}
-  </>)
+  </ChannelsBrandScope>)
 }

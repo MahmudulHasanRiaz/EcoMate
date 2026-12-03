@@ -15,13 +15,14 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  BadRequestException,
   Logger,
   Param,
   ParseUUIDPipe,
   Post,
   Query,
 } from '@nestjs/common';
-import { IsArray, IsIn, IsOptional, IsString, IsUUID } from 'class-validator';
+import { IsArray, IsIn, IsNotEmpty, IsOptional, IsString, IsUUID } from 'class-validator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -40,6 +41,9 @@ import {
 } from './sync-retention.service';
 import { productSyncEnabled, stockSyncEnabled, storesEnabled } from '../store-flags';
 import { canPush, readSyncDirection, readSyncScope } from '../store-sync-scope';
+import { formatDisplayValue } from './display-value';
+import { readEcoMateFields } from './field-matrix';
+import { dedupeIssues, sanitizeIssueMessage } from './issue-message';
 
 export class TriggerSyncDto {
   @IsOptional()
@@ -54,9 +58,12 @@ export class RetryOverridesDto {
 }
 
 export class ResolveIssueDto {
-  @IsOptional()
+  // A note is REQUIRED to resolve/ignore an issue (audit trail) —
+  // enforced in the handlers too, so a missing validation pipe or a
+  // whitespace-only note can never slip through.
   @IsString()
-  note?: string;
+  @IsNotEmpty()
+  note!: string;
 }
 
 export class RetryAttemptsDto {
@@ -75,6 +82,12 @@ export class IgnoreAttemptDto {
   @IsOptional()
   @IsString()
   note?: string;
+}
+
+function requireIssueNote(dto: ResolveIssueDto): string {
+  const note = typeof dto?.note === 'string' ? dto.note.trim() : '';
+  if (!note) throw new BadRequestException('A note is required to resolve or ignore an issue');
+  return note;
 }
 
 function gate(): void {
@@ -297,27 +310,34 @@ export class SyncOpsController {
       where: { ...(storeId ? { storeId } : {}), ...(status ? { status: status as any } : {}) },
       orderBy: { lastSeenAt: 'desc' }, take: 500,
     });
-    return this.namesFor(rows as any[]);
+    // Collapse exact duplicates (same store/code/message/product/field/
+    // status — uniqueness is per objectKey, so one failure can fan out
+    // to many identical rows) and strip UUIDs/hashes from messages.
+    return this.namesFor(dedupeIssues(rows as any[]));
   }
 
   @Post('sync/issues/:id/resolve')
   @Roles('superadmin', 'admin')
   async resolveIssue(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ResolveIssueDto) {
     gate();
-    return this.prisma.storeSyncIssue.update({
+    const note = requireIssueNote(dto);
+    const row: any = await this.prisma.storeSyncIssue.update({
       where: { id },
-      data: { status: 'RESOLVED' as any, resolvedAt: new Date(), resolveNote: dto.note },
+      data: { status: 'RESOLVED' as any, resolvedAt: new Date(), resolveNote: note },
     });
+    return { ...row, message: sanitizeIssueMessage(row?.message) };
   }
 
   @Post('sync/issues/:id/ignore')
   @Roles('superadmin', 'admin')
   async ignoreIssue(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ResolveIssueDto) {
     gate();
-    return this.prisma.storeSyncIssue.update({
+    const note = requireIssueNote(dto);
+    const row: any = await this.prisma.storeSyncIssue.update({
       where: { id },
-      data: { status: 'IGNORED' as any, resolvedAt: new Date(), resolveNote: dto.note },
+      data: { status: 'IGNORED' as any, resolvedAt: new Date(), resolveNote: note },
     });
+    return { ...row, message: sanitizeIssueMessage(row?.message) };
   }
 
   @Get('sync/product-history')
@@ -328,7 +348,11 @@ export class SyncOpsController {
       this.prisma.syncRunItem.findMany({ where: { storeId, productId }, orderBy: { createdAt: 'desc' }, take: 100 }),
       this.prisma.storeProductMapping.findUnique({ where: { storeId_productId: { storeId, productId } } }),
     ]);
-    return { storeId, productId, mapping, states, items };
+    return { storeId, productId, mapping,
+      states: (states as any[]).map(({ baselineHash, externalHash, ecoMateHashAtRebase, externalValue, ...st }: any) => ({
+        ...st, externalValue: formatDisplayValue(externalValue ?? null),
+      })),
+      items };
   }
 
   @Get('sync/overrides')
@@ -345,18 +369,33 @@ export class SyncOpsController {
       include: { variants: true },
     }).catch(() => []);
     const pmap = new Map((products as any[]).map((p) => [p.id, p]));
-    const { readEcoMateFields } = await import('./field-matrix.js');
-    const display = (v: unknown): string | null => {
-      if (v === null || v === undefined || v === '') return null;
-      const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
-      return s.length > 160 ? `${s.slice(0, 160)}…` : s;
-    };
-    return named.map(({ baselineHash, externalHash, ecoMateHashAtRebase, ...x }: any) => ({
-      ...x,
-      ecoMateValue: pmap.has(x.productId) ? display(readEcoMateFields(pmap.get(x.productId))[x.field]) : null,
-      // External values are stored as hashes only — never invent one.
-      externalValue: null,
-    }));
+    // Category/brand eco values are internal ids — resolve to names so
+    // the queue never shows a UUID. Best-effort: a failed lookup leaves
+    // the formatter to null the id out honestly.
+    const ecoRaw = new Map(named.map((x: any) => [x.id,
+      pmap.has(x.productId) ? readEcoMateFields(pmap.get(x.productId))[x.field] : null]));
+    const categoryIds = [...new Set(named.filter((x: any) => x.field === 'category')
+      .map((x: any) => ecoRaw.get(x.id)).filter((v: any) => typeof v === 'string'))];
+    const brandIds = [...new Set(named.filter((x: any) => x.field === 'brand')
+      .map((x: any) => ecoRaw.get(x.id)).filter((v: any) => typeof v === 'string'))];
+    const [categories, brands] = await Promise.all([
+      categoryIds.length ? (this.prisma as any).category?.findMany?.({ where: { id: { in: categoryIds } }, select: { id: true, name: true } }).catch(() => []) : [],
+      brandIds.length ? (this.prisma as any).brand?.findMany?.({ where: { id: { in: brandIds } }, select: { id: true, name: true } }).catch(() => []) : [],
+    ]);
+    const catName = new Map((categories ?? []).map((c: any) => [c.id, c.name]));
+    const brandName = new Map((brands ?? []).map((b: any) => [b.id, b.name]));
+    return named.map(({ baselineHash, externalHash, ecoMateHashAtRebase, externalValue, ...x }: any) => {
+      let eco = ecoRaw.get(x.id);
+      if (x.field === 'category' && typeof eco === 'string') eco = catName.get(eco) ?? eco;
+      if (x.field === 'brand' && typeof eco === 'string') eco = brandName.get(eco) ?? eco;
+      return {
+        ...x,
+        ecoMateValue: formatDisplayValue(eco),
+        // Captured drift value (FieldSnapshot.value); rows recorded
+        // before capture stay honest null — never invent one.
+        externalValue: formatDisplayValue(externalValue ?? null),
+      };
+    });
   }
 
   @Post('sync/overrides/retry')

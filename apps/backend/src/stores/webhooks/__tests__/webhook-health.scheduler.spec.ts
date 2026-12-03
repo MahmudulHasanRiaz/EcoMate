@@ -79,6 +79,7 @@ describe('WebhookHealthScheduler', () => {
   it('sweep heals + records a RESOLVED issue row per healed store; failures counted', async () => {
     const prisma: any = buildPrisma(['s-healed', 's-failed', 's-healthy']);
     const stores: any = {
+      probePendingStores: jest.fn(async () => false),
       ensureStoreWebhooksBestEffort: jest.fn(async (storeId: string) => {
         if (storeId === 's-healed') return okOutcome(['order.created'], 2);
         if (storeId === 's-failed') {
@@ -106,14 +107,19 @@ describe('WebhookHealthScheduler', () => {
     );
   });
 
-  it('unset PUBLIC_API_BASE_URL skips the sweep without touching stores', async () => {
+  it('unset PUBLIC_API_BASE_URL skips the webhook sweep (pending probe still runs)', async () => {
     delete process.env.PUBLIC_API_BASE_URL;
     const prisma: any = buildPrisma(['s-1']);
-    const stores: any = { ensureStoreWebhooksBestEffort: jest.fn() };
+    const stores: any = { ensureStoreWebhooksBestEffort: jest.fn(), probePendingStores: jest.fn(async () => false) };
     const scheduler = new WebhookHealthScheduler(buildQueue() as any, prisma, stores);
     const result = await scheduler.checkTenantStores();
     expect(result).toEqual({ checked: 0, healed: 0, failed: 0, skipped: true });
-    expect(prisma.store.findMany).not.toHaveBeenCalled();
+    // Only the PENDING backfill-probe query ran; no CONNECTED webhook sweep.
+    expect(prisma.store.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.store.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ status: 'PENDING' }),
+    }));
+    expect(stores.probePendingStores).toHaveBeenCalled();
     expect(stores.ensureStoreWebhooksBestEffort).not.toHaveBeenCalled();
   });
 });

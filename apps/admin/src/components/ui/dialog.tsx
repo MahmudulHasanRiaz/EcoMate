@@ -45,6 +45,12 @@ function DialogOverlay({
   )
 }
 
+/**
+ * Renders its own top-right close X by default. A caller that renders its
+ * own close button in its header/tab bar MUST pass `showCloseButton={false}`
+ * — otherwise the modal shows two closing X buttons (store/showroom
+ * windows did exactly this).
+ */
 function DialogContent({
   className,
   children,

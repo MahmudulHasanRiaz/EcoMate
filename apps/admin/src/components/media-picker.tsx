@@ -33,11 +33,55 @@ type PendingUpload = {
   error?: string
 }
 
-const friendlyName = (m: any) => {
-  const raw = String(m.filename ?? '')
-  const stripped = raw.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[-_]?/i, '')
-  if (!stripped || /^[0-9a-f-]{20,}(\.[a-z0-9]+)?$/i.test(stripped)) return m.alt || 'Image'
-  return stripped
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+
+/**
+ * Human-readable file label, or '' when the value carries no real name.
+ * Filenames arrive as bare names, paths (`uploads/<uuid>.jpg`), URLs, or
+ * `<uuid>-photo.jpg`; alt text is sometimes the UUID itself. The previous
+ * version only stripped a UUID anchored at the very start and fell back to
+ * `alt` unchecked, so path-prefixed names and UUID alt text showed raw.
+ */
+const cleanName = (value: unknown): string => {
+  if (typeof value !== 'string') return ''
+  let name = value.trim().split(/[?#]/)[0]
+  try { name = decodeURIComponent(name) } catch { /* keep raw */ }
+  name = name.split(/[\\/]/).filter(Boolean).pop() ?? ''
+  name = name.replace(new RegExp(`^${UUID_RE.source}[-_]?`, 'i'), '')
+  if (UUID_RE.test(name)) {
+    name = name.replace(new RegExp(UUID_RE.source, 'gi'), '').replace(/^[-_.\s]+/, '').replace(/[-_\s]+(?=\.)/, '')
+  }
+  if (!name || /^\.[a-z0-9]+$/i.test(name)) return ''
+  if (/^[0-9a-f]{16,}(\.[a-z0-9]+)?$/i.test(name)) return '' // bare hash name
+  return name
+}
+
+const friendlyName = (m: any) =>
+  cleanName(m?.filename) || cleanName(m?.alt) || cleanName(m?.url) || 'Image'
+
+/**
+ * Derivative manifest values are normally path strings, but legacy rows can
+ * carry objects ({ url } / { path } / { src } / { key }). Passing an object
+ * to mediaUrl throws (`url.startsWith is not a function`) and takes the tile
+ * down, so extract the string first and drop anything unusable.
+ */
+const manifestUrl = (value: unknown): string | undefined => {
+  const raw =
+    typeof value === 'string'
+      ? value
+      : value && typeof value === 'object'
+        ? ((value as any).url ?? (value as any).path ?? (value as any).src ?? (value as any).key)
+        : undefined
+  if (typeof raw !== 'string' || !raw) return undefined
+  return raw.startsWith('data:') ? raw : mediaUrl(raw)
+}
+
+const normalizeManifest = (manifest: unknown): Record<string, string> | undefined => {
+  if (!manifest || typeof manifest !== 'object') return undefined
+  const entries = Object.entries(manifest as Record<string, unknown>)
+    .map(([k, v]) => [k, manifestUrl(v)] as const)
+    .filter((e): e is [string, string] => !!e[1])
+  return entries.length ? Object.fromEntries(entries) : undefined
 }
 export function MediaPicker({
   open,
@@ -253,7 +297,12 @@ export function MediaPicker({
   }
 
   const handleConfirm = () => {
-    onSelect(localSelected)
+    const unusable = new Set(
+      allMedia
+        .filter((m: MediaResponse) => m.processingStatus === 'FAILED' || m.processingStatus === 'PROCESSING')
+        .map((m: MediaResponse) => m.url),
+    )
+    onSelect(localSelected.filter((url) => !unusable.has(url)))
     onOpenChange(false)
   }
 
@@ -370,36 +419,44 @@ export function MediaPicker({
                 const isSel = localSelected.includes(m.url)
                 const broken = (m as any).processingStatus === 'FAILED'
                 const processing = (m as any).processingStatus === 'PROCESSING'
+                const unusable = broken || processing
+                const label = friendlyName(m)
                 return (
                   <div
                     key={m.id}
-                    className={`group relative aspect-square rounded-lg border-2 overflow-hidden bg-muted/30 cursor-pointer transition-all ${
-                      isSel
-                        ? 'border-primary ring-2 ring-primary/30'
-                        : 'border-transparent hover:border-primary/50'
+                    aria-disabled={unusable || undefined}
+                    title={unusable ? `${label} — ${broken ? 'broken, cannot be selected' : 'still processing'}` : label}
+                    className={`group relative aspect-square rounded-lg border-2 overflow-hidden bg-muted/30 transition-all ${
+                      unusable
+                        ? 'cursor-not-allowed border-transparent'
+                        : isSel
+                          ? 'cursor-pointer border-primary ring-2 ring-primary/30'
+                          : 'cursor-pointer border-transparent hover:border-primary/50'
                     }`}
-                    onClick={() => !broken && !processing && toggle(m.url)}
+                    onClick={() => !unusable && toggle(m.url)}
                   >
                     {m.mimeType.startsWith('image/') ? (
                       <SafeImage
                         src={mediaUrl(m.url)}
-                        alt={m.alt || m.filename}
+                        alt={label}
                         className='w-full h-full object-cover'
-                        variant='thumbnail' derivativeManifest={(m as any).derivativeManifest ? Object.fromEntries(Object.entries((m as any).derivativeManifest).map(([k, v]) => [k, mediaUrl(v as string)])) : undefined} blurUrl={(m as any).blurUrl}
+                        variant='thumbnail'
+                        derivativeManifest={normalizeManifest((m as any).derivativeManifest)}
+                        blurUrl={manifestUrl((m as any).blurUrl)}
                       />
                     ) : (
                       <div className='w-full h-full flex items-center justify-center'>
                         <Film className='h-6 w-6 text-muted-foreground' />
                       </div>
                     )}
-                    {(broken || processing) && <div className='absolute top-1 left-1 rounded-[2px] bg-destructive px-1.5 py-0.5 text-[10px] font-bold text-white'>{broken ? 'Broken' : 'Processing'}</div>}
-                    {isSel && (
+                    {unusable && <div className={`absolute top-1 left-1 rounded-[2px] px-1.5 py-0.5 text-[10px] font-bold text-white ${broken ? 'bg-destructive' : 'bg-amber-600'}`}>{broken ? 'Broken' : 'Processing'}</div>}
+                    {isSel && !unusable && (
                       <div className='absolute top-1 right-1 bg-primary rounded-full p-0.5'>
                         <Check className='h-3 w-3 text-primary-foreground' />
                       </div>
                     )}
                     <div className='absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1.5 py-1 text-[10px] text-white truncate opacity-100'>
-                      {friendlyName(m)}
+                      {label}
                     </div>
                   </div>
                 )

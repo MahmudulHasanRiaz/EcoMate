@@ -22,6 +22,7 @@
  * Each item runs in its own transaction; the processor catches unexpected
  * throws and records FAILED:UNEXPECTED.
  */
+import { Prisma } from '@prisma/client';
 import {
   BadRequestException,
   ForbiddenException,
@@ -978,16 +979,18 @@ export class StoreProductImportService {
               ownership: row.ownership as any,
               baselineHash: row.baselineHash,
               externalHash: row.externalHash,
+              externalValue: row.externalValue === null ? Prisma.DbNull : (row.externalValue as any),
               ecoMateHashAtRebase: row.ecoMateHashAtRebase,
               evidence: row.evidence as any,
-            },
+            } as any,
             update: {
               ownership: row.ownership as any,
               baselineHash: row.baselineHash,
               externalHash: row.externalHash,
+              externalValue: row.externalValue === null ? Prisma.DbNull : (row.externalValue as any),
               ecoMateHashAtRebase: row.ecoMateHashAtRebase,
               evidence: row.evidence as any,
-            },
+            } as any,
           });
         }
         if (assignmentAction === 'create') {
@@ -1264,16 +1267,18 @@ export class StoreProductImportService {
               ownership: row.ownership as any,
               baselineHash: row.baselineHash,
               externalHash: row.externalHash,
+              externalValue: row.externalValue === null ? Prisma.DbNull : (row.externalValue as any),
               ecoMateHashAtRebase: row.ecoMateHashAtRebase,
               evidence: row.evidence as any,
-            },
+            } as any,
             update: {
               ownership: row.ownership as any,
               baselineHash: row.baselineHash,
               externalHash: row.externalHash,
+              externalValue: row.externalValue === null ? Prisma.DbNull : (row.externalValue as any),
               ecoMateHashAtRebase: row.ecoMateHashAtRebase,
               evidence: row.evidence as any,
-            },
+            } as any,
           });
         }
         // §15.4: CREATE-active ⇒ assignment; draft ⇒ none, ever.
@@ -1831,6 +1836,7 @@ export class StoreProductImportService {
     ownership: string;
     baselineHash: string;
     externalHash: string;
+    externalValue: unknown;
     ecoMateHashAtRebase: string;
     evidence: string;
   }> {
@@ -1841,6 +1847,7 @@ export class StoreProductImportService {
       ownership: string;
       baselineHash: string;
       externalHash: string;
+      externalValue: unknown;
       ecoMateHashAtRebase: string;
       evidence: string;
     }> = [];
@@ -1857,6 +1864,9 @@ export class StoreProductImportService {
         ownership: adopted.ownership,
         baselineHash: adopted.baselineHash,
         externalHash: adopted.externalHash,
+        // Drifted external value for the overrides queue; equal/adopted
+        // fields record null (nothing drifted).
+        externalValue: adopted.ownership === 'EXTERNAL' ? (snap.value ?? null) : null,
         ecoMateHashAtRebase: adopted.ecoMateHashAtRebase,
         evidence,
       });

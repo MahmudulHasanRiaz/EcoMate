@@ -21,6 +21,8 @@ import { routeTree } from './routeTree.gen'
 import { GeneralError } from '@/features/errors/general-error'
 // Styles
 import './styles/index.css'
+// Low-radius tokens + sidebar finishing; after index.css so they win.
+import './styles/admin-theme.css'
 
 // D18: keep long-lived admin tabs on the latest deploy — periodic SW
 // update checks + one reload when a new SW takes control (see lib/sw-update).

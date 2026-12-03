@@ -96,6 +96,22 @@ export class WebhookHealthScheduler implements OnModuleInit {
    * one failure per store.
    */
   async checkTenantStores(): Promise<WebhookHealthSweepResult> {
+    // Backfill probe (hourly seam): PENDING stores with credentials that
+    // never got a post-OAuth/manual probe flip to CONNECTED here (or get
+    // a fresh truthful health row). Independent of the webhook callback
+    // base, so it runs before that check. Bounded/throttled in the
+    // service; never throws into the sweep.
+    try {
+      const pending = await this.prisma.store.findMany({
+        where: { status: 'PENDING', kind: { not: 'NATIVE' } },
+        select: { id: true, status: true, kind: true, lastHealthCheckAt: true,
+          _count: { select: { credentials: true } } },
+        take: 50,
+      });
+      await this.stores.probePendingStores(pending as any[]);
+    } catch (err) {
+      this.logger.warn(`pending-store backfill probe skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }
     try {
       resolveWebhookCallbackBase();
     } catch {

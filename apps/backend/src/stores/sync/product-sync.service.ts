@@ -13,6 +13,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
+import { Prisma } from '@prisma/client';
 import { ProviderRegistryService } from '../providers/provider-registry.service';
 import { FieldOwnershipService } from '../distribution/field-ownership.service';
 import { DistributionService } from '../distribution/distribution.service';
@@ -278,6 +279,7 @@ export class ProductSyncService {
           await this.upsertFieldState(storeId, productId, row.key, {
             ownership: adopted.ownership, baselineHash: adopted.baseline,
             externalHash: extHash, ecoMateHashAtRebase: ecoHash,
+            externalValue: adopted.ownership === 'EXTERNAL' ? extSnap?.value : null,
             evidence: caps.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
           });
           if (adopted.ownership === 'EXTERNAL') {
@@ -321,6 +323,7 @@ export class ProductSyncService {
         ownership: decision.ownership,
         baselineHash: baseline,
         externalHash: extHash,
+        externalValue: extSnap?.value,
         evidence: caps.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
       });
       await this.runs.recordItem(runId, {
@@ -377,6 +380,7 @@ export class ProductSyncService {
         const ecoHash = hashFieldValue((ecoFields as any)[f]);
         await this.upsertFieldState(storeId, productId, f, {
           ownership: 'ECOMATE', baselineHash: ecoHash, externalHash: ecoHash,
+          externalValue: null,
           evidence: caps.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
           lastPushedAt: new Date(),
         });
@@ -400,6 +404,7 @@ export class ProductSyncService {
         const ecoHash = hashFieldValue((ecoFields as any)[f]);
         await this.upsertFieldState(storeId, productId, f, {
           ownership: 'ECOMATE', baselineHash: ecoHash, externalHash: ecoHash,
+          externalValue: null,
           evidence: caps.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
           lastPushedAt: new Date(),
         });
@@ -526,6 +531,7 @@ export class ProductSyncService {
         await this.upsertFieldState(storeId, productId, field, {
           ownership: 'EXTERNAL', baselineHash: extHash, externalHash: extHash,
           ecoMateHashAtRebase: ecoHash,
+          externalValue: (external as any)[field]?.value,
           evidence: provider.declaredCapabilities.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
         });
         await this.auditOverride(storeId, productId, field, 'keep', actorId, prevExternal, prevBaseline);
@@ -563,6 +569,7 @@ export class ProductSyncService {
         const ecoHash = hashFieldValue((ecoFields as any)[field]);
         await this.upsertFieldState(storeId, productId, field, {
           ownership: 'ECOMATE', baselineHash: ecoHash, externalHash: ecoHash,
+          externalValue: null,
           evidence: caps.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
           lastPushedAt: new Date(),
         });
@@ -611,6 +618,7 @@ export class ProductSyncService {
       ownership: 'ECOMATE',
       baselineHash: sha(state),
       externalHash: sha(state),
+      externalValue: null,
       evidence: 'INFERRED',
       lastPushedAt: new Date(),
     });
@@ -808,6 +816,7 @@ export class ProductSyncService {
       await this.upsertFieldState(storeId, productId, f, {
         ownership: decided.ownership, baselineHash: decided.baselineHash,
         externalHash: decided.externalHash, ecoMateHashAtRebase: decided.ecoMateHashAtRebase,
+        externalValue: decided.ownership === 'EXTERNAL' ? (external as any)[f]?.value : null,
         evidence: provider.declaredCapabilities.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
       });
     }
@@ -910,8 +919,14 @@ export class ProductSyncService {
 
   private async upsertFieldState(
     storeId: string, productId: string, field: string,
-    data: { ownership: string; baselineHash: string | null; externalHash: string | null; ecoMateHashAtRebase?: string | null; evidence?: string; lastPushedAt?: Date },
+    data: { ownership: string; baselineHash: string | null; externalHash: string | null; ecoMateHashAtRebase?: string | null; evidence?: string; lastPushedAt?: Date; externalValue?: unknown },
   ) {
+    // externalValue semantics: undefined = snapshot carried no value,
+    // keep whatever was recorded; null = clear (EcoMate value pushed /
+    // adopted equal); anything else = the drifted external value.
+    const externalValue = data.externalValue === undefined
+      ? undefined
+      : data.externalValue === null ? Prisma.DbNull : (data.externalValue as any);
     await this.prisma.productStoreFieldState.upsert({
       where: { storeId_productId_field: { storeId, productId, field } },
       create: {
@@ -919,10 +934,11 @@ export class ProductSyncService {
         ownership: data.ownership as any,
         baselineHash: data.baselineHash,
         externalHash: data.externalHash,
+        ...(externalValue !== undefined ? { externalValue } : {}),
         ecoMateHashAtRebase: data.ecoMateHashAtRebase,
         evidence: (data.evidence as any) ?? 'INFERRED',
         lastPushedAt: data.lastPushedAt,
-      },
+      } as any,
       // BR-26: sync NEVER resolves — ownership from the decision is written
       // verbatim; no upsert here may flip EXTERNAL/CONFLICT back to ECOMATE
       // except via the PUSH path that just proved the remote write.
@@ -930,10 +946,11 @@ export class ProductSyncService {
         ownership: data.ownership as any,
         baselineHash: data.baselineHash,
         externalHash: data.externalHash,
+        ...(externalValue !== undefined ? { externalValue } : {}),
         ecoMateHashAtRebase: data.ecoMateHashAtRebase,
         evidence: (data.evidence as any) ?? 'INFERRED',
         lastPushedAt: data.lastPushedAt,
-      },
+      } as any,
     });
   }
 

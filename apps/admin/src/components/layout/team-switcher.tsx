@@ -1,6 +1,6 @@
 'use client'
 
-import { ChevronsUpDown, Check, Package, ShieldCheck, Users, Boxes, type LucideIcon } from 'lucide-react'
+import { Check, Minus, Package, Plus, ShieldCheck, Users, Boxes, type LucideIcon } from 'lucide-react'
 import { useNavigate } from '@tanstack/react-router'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
@@ -51,7 +51,7 @@ export function TeamSwitcher() {
           <DropdownMenuTrigger asChild>
             <SidebarMenuButton
               size="default"
-              className="w-full h-9 gap-2 rounded-md border border-border/60 bg-background/80 hover:bg-surface-raised px-2 py-1 text-left transition-all duration-150 data-[state=open]:bg-surface-raised shadow-2xs"
+              className="group w-full h-9 gap-2 rounded-md border border-border/60 bg-background/80 hover:bg-surface-raised px-2 py-1 text-left transition-all duration-150 data-[state=open]:bg-surface-raised shadow-2xs"
             >
               <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary-soft text-primary-ink">
                 <active.logo className="size-3.5" />
@@ -60,11 +60,12 @@ export function TeamSwitcher() {
                 <span className="truncate text-[12px] font-semibold text-ink">{active.name}</span>
                 <span className="truncate text-[10px] font-medium text-ink-muted">{active.plan}</span>
               </span>
-              <ChevronsUpDown className="size-3 shrink-0 text-ink-muted/70" />
+              <Plus className="size-3.5 shrink-0 text-ink-muted/70 group-data-[state=open]:hidden" aria-hidden />
+              <Minus className="hidden size-3.5 shrink-0 text-ink-muted/70 group-data-[state=open]:block" aria-hidden />
             </SidebarMenuButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent
-            className="w-(--radix-dropdown-menu-trigger-width) min-w-[220px] rounded-lg border-border/60 p-1 shadow-pop"
+            className="w-(--radix-dropdown-menu-trigger-width) min-w-[220px] rounded-[6px] border-border/60 p-1 shadow-pop"
             align="start"
             side={isMobile ? 'bottom' : 'right'}
             sideOffset={4}

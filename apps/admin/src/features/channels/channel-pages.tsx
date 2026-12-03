@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type CSSProperties, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { toast } from 'sonner'
@@ -20,18 +20,80 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { channelEntitiesApi, POS_ROLE_LABELS, type ChannelEntity, type PosRole, type Showroom } from './entities-api'
+import { useStores } from './hooks'
+import { usePublicBranding } from '@/features/auth/use-public-branding'
 
 const PLATFORMS = ['facebook','instagram','whatsapp','tiktok','telegram','threads']
 export const PLATFORM_LABELS: Record<string,string> = { facebook:'Facebook', instagram:'Instagram', whatsapp:'WhatsApp', tiktok:'TikTok', telegram:'Telegram', threads:'Threads' }
-export const fmtDateTime = (v?: string | Date | null) => v ? new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',hour12:true,timeZone:'Asia/Dhaka',timeZoneName:'short'}).format(new Date(v)) : '—'
-export const fmtTime = (v?: string | Date | null) => v ? new Intl.DateTimeFormat('en-GB',{hour:'numeric',minute:'2-digit',hour12:true,timeZone:'Asia/Dhaka',timeZoneName:'short'}).format(new Date(v)) : '—'
-export const humanize = (v?: string | null) => !v ? '—' : v.replace(/\b(BR|P)-?\d+\b/g,'').replace(/_/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').trim().replace(/^./,c=>c.toUpperCase())
+export const fmtDateTime = (v?: string | Date | null) => {
+  if (!v) return '—'
+  const d = new Date(v)
+  return Number.isNaN(d.getTime()) ? '—' : new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',hour12:true,timeZone:'Asia/Dhaka',timeZoneName:'short'}).format(d)
+}
+export const isUuidLike = (v?: string | null) => !!v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.trim())
+/** Strip internal references (UUIDs, rule codes, deviation asides) from
+ * operator-facing text. The old one-regex version left fragments such as
+ * "(operator-directed" behind and ate the rest of unparenthesised clauses. */
+export const cleanChannelText = (v?: string | null) => {
+  if (!v) return '—'
+  const cleaned = v
+    .replace(/\([^)]*\b(?:deviation|operator-directed)\b[^)]*\)/gi, '')
+    .replace(/\b(?:operator-directed\s+)?deviation\s+from\s*\/?\s*(?:per\b)?[^,.;|)]*/gi, '')
+    .replace(/\bdeviation\b[^,.;|)]*/gi, '')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '')
+    .replace(/\b[0-9a-f]{32,}\b/gi, '')
+    .replace(/\b(?:BR|P)-?\d+\b/g, '')
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;:])/g, '$1')
+    .replace(/^[\s·—–-]+|[\s·—–-]+$/g, '')
+    .trim()
+  return cleaned || '—'
+}
+export const humanize = (v?: string | null) => {
+  if (!v || isUuidLike(v)) return '—'
+  const cleaned = cleanChannelText(v)
+  if (cleaned === '—') return cleaned
+  return cleaned.replace(/_/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/\s{2,}/g,' ').trim().replace(/^./,c=>c.toUpperCase())
+}
+
+/** Tenant brand_primary as the ONE Sales Channels accent, scoped via CSS
+ * variables so primary CTAs / active tabs & chips / selected & focus states /
+ * key icons & links / subtle tints all follow it without touching the global
+ * admin theme or semantic status colours. Source: GET
+ * /system-settings/branding (colors.primary = brand_primary, backend default
+ * #1446CB); fallback EcoMate #1446CB while loading / on error. Dialogs portal
+ * to <body>, so DialogContent/SheetContent in these files also receive
+ * useChannelBrandStyle() directly. */
+export function useChannelBrandStyle(): CSSProperties {
+  const { branding } = usePublicBranding()
+  const raw = branding?.colors.primary?.trim()
+  const brand = raw && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw) ? raw : '#1446CB'
+  const hex = brand.length === 4 ? brand.slice(1).split('').map(c => c + c).join('') : brand.slice(1)
+  const [r, g, b] = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+  const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+  const luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+  return {
+    '--channels-brand': brand,
+    // Mix toward the theme foreground: darkens on light, lightens on dark,
+    // keeping brand text/CTAs readable in both themes.
+    '--primary': `color-mix(in srgb, ${brand} 84%, var(--foreground))`,
+    '--primary-foreground': luminance > 0.35 ? '#111111' : '#ffffff',
+    '--ring': brand,
+    '--accent': `color-mix(in srgb, ${brand} 12%, transparent)`,
+    '--accent-foreground': `color-mix(in srgb, ${brand} 62%, var(--foreground))`,
+  } as CSSProperties
+}
+export function ChannelsBrandScope({ children }: { children: ReactNode }) {
+  const style = useChannelBrandStyle()
+  return <div style={style} className="contents [accent-color:var(--channels-brand)] [&_[data-slot='tabs-trigger'][data-state='active']]:bg-primary/10 [&_[data-slot='tabs-trigger'][data-state='active']]:text-primary [&_th]:bg-primary/5">{children}</div>
+}
 const plural=(n:number,one:string,many=one+'s')=>`${n} ${n===1?one:many}`
 const err = (e: any) => toast.error(e?.response?.data?.message ?? 'Failed')
 function Shell({ title, icon, children }: any) {
-  return (<><Header fixed><div className="flex items-center gap-2">{icon}<h1 className="font-semibold">{title}</h1></div>
+  return (<ChannelsBrandScope><Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary">{icon}</span><h1 className="font-semibold">{title}</h1></div>
     <div className="ml-auto flex items-center gap-2"><ThemeSwitch /><ProfileDropdown /></div></Header>
-    <Main><div className="mx-auto w-full max-w-[1560px]">{children}</div></Main></>)
+    <Main><div className="mx-auto w-full min-w-0 max-w-[1560px]">{children}</div></Main></ChannelsBrandScope>)
 }
 function Avatar({ name, logoUrl, large }: { name: string; logoUrl?: string | null; large?: boolean }) {
   const cls = large ? 'h-[46px] w-[46px] text-lg' : 'h-[34px] w-[34px] text-sm'
@@ -64,32 +126,57 @@ function LogoField({ label, value, onChange }: { label: string; value?: string |
 
 export function ChannelsOverviewPage() {
   const { data } = useQuery({ queryKey: ['channels-overview'], queryFn: channelEntitiesApi.overview })
+  const { data: stores } = useStores()
   const ordersFor = (keys: string[]) => (data?.ordersToday ?? [])
     .filter(o => keys.includes(String(o.channel ?? '').toUpperCase())).reduce((a, o) => a + o.orders, 0)
+  const websiteTotal = data?.website.total ?? 0
+  const websiteConnected = data?.website.connected ?? 0
+  const websiteOpenIssues = data?.website.openIssues ?? 0
+  const websiteProblems = data?.website.problems ?? 0
+  // The overview payload does not split PENDING from other non-connected
+  // statuses, so count it from the store list instead of guessing.
+  const websitePending = stores
+    ? stores.filter(store => store.kind !== 'NATIVE' && store.status === 'PENDING').length
+    : null
+  const posShowrooms = data?.pos.showrooms ?? 0
+  const posOpenNow = data?.pos.openNow ?? 0
+  const posTerminalsOnline = data?.pos.terminalsOnline ?? 0
+  const posTerminalsTotal = data?.pos.terminalsTotal ?? 0
+  const posOfflineQueue = data?.pos.offlineQueue ?? 0
+  const posMismatch = posOpenNow > posShowrooms || posTerminalsOnline > posTerminalsTotal
   const cards = [
     { code: 'Storefront', title: 'Website', to: '/op/channels/website', icon: <Globe className="h-[19px] w-[19px]" />,
-      count: data?.website.total ?? 0, label: (data?.website.total ?? 0)===1?'store':'stores', sub: `${data?.website.connected ?? 0} connected · ${data?.website.openIssues ?? 0} open issues`,
-      orders: ordersFor(['WEBSITE']), foot: data?.website.openIssues
-        ? <span className="font-bold text-destructive">{plural(data.website.openIssues,'open issue')}</span>
-        : data?.website.problems ? <span className="font-bold text-destructive">{plural(data.website.problems,'store')} need attention</span>
-        : <span className="font-bold text-emerald-600">{data?.website.total ? 'All connected' : 'No stores yet'}</span> },
+      count: websiteTotal, label: websiteTotal===1?'store':'stores',
+      sub: [`${websiteConnected} connected`, ...(websitePending ? [`${websitePending} pending`] : []), `${websiteOpenIssues} open ${websiteOpenIssues===1?'issue':'issues'}`].join(' · '),
+      orders: ordersFor(['WEBSITE']), foot: websiteOpenIssues
+        ? <span className="font-bold text-destructive">{plural(websiteOpenIssues,'open issue')}</span>
+        : websitePending
+          ? <span className="font-bold text-amber-600">{plural(websitePending,'store')} pending setup</span>
+          : websiteProblems ? <span className="font-bold text-destructive">{plural(websiteProblems,'store')} {websiteProblems===1?'needs':'need'} attention</span>
+          : !websiteTotal ? <span className="font-bold text-muted-foreground">No stores yet</span>
+          : websiteConnected === websiteTotal
+            ? <span className="font-bold text-emerald-600">All connected</span>
+            : <span className="font-bold text-amber-600">{websiteTotal - websiteConnected} not connected</span> },
     { code: 'Showrooms', title: 'Point of Sale', to: '/op/channels/pos', icon: <Store className="h-[19px] w-[19px]" />,
-      count: data?.pos.showrooms ?? 0, label: (data?.pos.showrooms ?? 0)===1?'showroom':'showrooms',
-      sub: `${data?.pos.openNow ?? 0} open now · ${data?.pos.terminalsOnline ?? 0}/${data?.pos.terminalsTotal ?? 0} terminals online`,
-      orders: ordersFor(['POS']), foot: (data?.pos.terminalsTotal ?? 0) > (data?.pos.terminalsOnline ?? 0)
-        ? <span className="font-bold text-destructive">{(data?.pos.terminalsTotal ?? 0) - (data?.pos.terminalsOnline ?? 0)} terminal${((data?.pos.terminalsTotal ?? 0) - (data?.pos.terminalsOnline ?? 0))===1?'':'s'} offline{data?.pos.offlineQueue ? ` · ${data.pos.offlineQueue} queued` : ''}</span>
-        : <span className="font-bold text-emerald-600">{!(data?.pos.showrooms) ? 'No showrooms yet' : (data?.pos.openNow ?? 0) >= (data?.pos.showrooms ?? 0) ? 'All open' : `${data?.pos.openNow ?? 0} open now`}</span> },
+      count: posShowrooms, label: posShowrooms===1?'showroom':'showrooms',
+      sub: `${posOpenNow} open now · ${posTerminalsOnline}/${posTerminalsTotal} terminals online`,
+      orders: ordersFor(['POS']), foot: posMismatch
+        ? <span className="font-bold text-amber-600">Open count mismatch</span>
+        : posTerminalsTotal > posTerminalsOnline
+          ? <span className="font-bold text-destructive">{plural(posTerminalsTotal - posTerminalsOnline,'terminal')} offline{posOfflineQueue ? ` · ${posOfflineQueue} queued` : ''}</span>
+          : !posShowrooms ? <span className="font-bold text-muted-foreground">No showrooms yet</span>
+          : posOpenNow === 0 ? <span className="font-bold text-amber-600">0 open now</span>
+          : posOpenNow < posShowrooms ? <span className="font-bold text-amber-600">{posOpenNow} of {posShowrooms} open</span>
+          : !posTerminalsTotal ? <span className="font-bold text-amber-600">No terminals yet</span>
+          : posOfflineQueue ? <span className="font-bold text-amber-600">{posOfflineQueue} queued to sync</span>
+          : <span className="font-bold text-emerald-600">All open</span> },
     { code: 'Accounts', title: 'Messaging', to: '/op/channels/messaging', icon: <MessageCircle className="h-[19px] w-[19px]" />,
       count: data?.messaging.entities ?? 0, label: (data?.messaging.entities ?? 0)===1?'account':'accounts', sub: `${data?.messaging.active ?? 0} active · ${data?.messaging.paused ?? 0} paused`,
       orders: ordersFor(['MESSAGING', 'FACEBOOK', 'INSTAGRAM', 'WHATSAPP', 'TIKTOK', 'MESSENGER', 'THREADS']),
-      foot: !data?.messaging.entities ? <span className="font-bold text-muted-foreground">No accounts yet</span> : data?.messaging.paused ? <span className="font-bold text-amber-600">{data.messaging.paused} paused</span> : <span className="font-bold text-emerald-600">All active</span> },
+      foot: !data?.messaging.entities ? <span className="font-bold text-muted-foreground">No accounts yet</span> : data?.messaging.paused ? <span className="font-bold text-amber-600">{data.messaging.paused} paused</span> : (data?.messaging.active ?? 0) === data.messaging.entities ? <span className="font-bold text-emerald-600">All active</span> : <span className="font-bold text-amber-600">Status mismatch</span> },
     { code: 'Call centers', title: 'Phone Call', to: '/op/channels/phone', icon: <Phone className="h-[19px] w-[19px]" />,
       count: data?.phone.entities ?? 0, label: (data?.phone.entities ?? 0)===1?'call center':'call centers', sub: `${data?.phone.active ?? 0} active · ${data?.phone.paused ?? 0} paused`,
-      orders: ordersFor(['PHONE_CALL', 'CALL']), foot: !data?.phone.entities ? <span className="font-bold text-muted-foreground">No call centers yet</span> : data?.phone.paused ? <span className="font-bold text-amber-600">{data.phone.paused} paused</span> : <span className="font-bold text-emerald-600">All lines active</span> },
-    { code: 'Pages', title: 'Landing Pages', to: '/op/landing-pages', icon: <Globe className="h-[19px] w-[19px]" />,
-      count: data?.landing?.total ?? 0, label: (data?.landing?.total ?? 0)===1?'page':'pages',
-      sub: `${data?.landing?.published ?? 0} published · ${data?.landing?.draft ?? 0} draft`,
-      orders: null, foot: data?.landing?.total ? <span className="font-bold text-emerald-600">{data.landing.published} live</span> : <span className="font-bold text-muted-foreground">No pages yet</span> },
+      orders: ordersFor(['PHONE_CALL', 'CALL']), foot: !data?.phone.entities ? <span className="font-bold text-muted-foreground">No call centers yet</span> : data?.phone.paused ? <span className="font-bold text-amber-600">{data.phone.paused} paused</span> : (data?.phone.active ?? 0) === data.phone.entities ? <span className="font-bold text-emerald-600">All lines active</span> : <span className="font-bold text-amber-600">Status mismatch</span> },
   ]
   const totalOrders = (data?.ordersToday ?? []).reduce((a, o) => a + o.orders, 0)
   return <Shell title="Sales Channels" icon={<Store className="h-5 w-5" />}>
@@ -99,18 +186,18 @@ export function ChannelsOverviewPage() {
       <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-destructive" />
         <b className="text-foreground">{data?.attention.length ?? 0}</b> {(data?.attention.length ?? 0)===1?'needs':'need'} attention</span>
     </div>
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-      {cards.map(c => <Link key={c.code} to={c.to as any}>
-        <Card className="rounded-[4px] shadow-none hover:border-primary"><CardContent className="p-4">
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {cards.map(c => <Link key={c.code} to={c.to as any} className="block h-full min-w-0">
+        <Card className="h-full min-w-0 rounded-[4px] shadow-none hover:border-primary"><CardContent className="min-w-0 p-4">
           <div className="flex items-center justify-between">
             <span className="flex h-9 w-9 items-center justify-center rounded-[4px] bg-primary/10 text-primary">{c.icon}</span>
             <span className="text-[10.5px] font-extrabold tracking-wider text-muted-foreground">{c.code}</span></div>
           <div className="mt-2.5 font-bold">{c.title}</div>
           <div className="text-2xl font-extrabold">{c.count} <span className="text-[13px] font-semibold text-muted-foreground">{c.label}</span></div>
-          <div className="truncate text-xs text-muted-foreground" title={c.sub}>{c.sub}</div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t pt-2 text-xs">
-            <span className="min-w-0">{c.orders === null ? 'Orders via Website' : `${c.orders} ${c.orders===1?'order':'orders'} today`}</span>
-            <span className="shrink-0 whitespace-nowrap">{c.foot}</span></div>
+          <div className="min-w-0 break-words text-xs leading-snug text-muted-foreground">{c.sub}</div>
+          <div className="mt-2 min-w-0 space-y-0.5 border-t pt-2 text-xs leading-snug">
+            <span className="block min-w-0 break-words text-muted-foreground">{`${c.orders} ${c.orders===1?'order':'orders'} today`}</span>
+            <span className="block min-w-0 break-words [&>*]:break-words">{c.foot}</span></div>
         </CardContent></Card></Link>)}
     </div>
     <div className="mt-3 grid gap-3 xl:grid-cols-2">
@@ -121,8 +208,8 @@ export function ChannelsOverviewPage() {
         {(data?.attention ?? []).map(a => <div key={a.kind + a.id} className="flex items-center gap-2.5 border-b px-3 py-2 last:border-0">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] bg-destructive/15 text-destructive">
             <AlertTriangle className="h-3.5 w-3.5" /></span>
-          <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-bold">{a.title}</span>
-            {!!a.detail && <span className="block truncate text-xs text-muted-foreground">{a.detail}</span>}</span>
+          <span className="min-w-0 flex-1"><span className="block min-w-0 break-words text-[13px] font-bold leading-snug">{cleanChannelText(a.title)}</span>
+            {!!a.detail && <span className="block min-w-0 break-words text-xs leading-snug text-muted-foreground">{cleanChannelText(a.detail.replace(/^(Last heartbeat) (\d{2})\/(\d{2})\/(\d{4}),? (\d{2}:\d{2}:\d{2})/, (_m, label, dd, mm, yyyy, time) => `${label} ${fmtDateTime(`${yyyy}-${mm}-${dd}T${time}+06:00`)}`))}</span>}</span>
           <Link to={a.href as any}><Button size="sm" variant="ghost" className="h-8 rounded-[4px]">{a.kind === 'store' ? 'Open store' : 'View terminal'}</Button></Link>
         </div>)}
         {!data?.attention.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">All clear — nothing needs attention.</p>}
@@ -138,6 +225,7 @@ export function ChannelsOverviewPage() {
 }
 
 function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
+  const brandStyle = useChannelBrandStyle()
   const qc = useQueryClient(); const [q, setQ] = useState(''); const [open, setOpen] = useState(false)
   const [edit, setEdit] = useState<ChannelEntity | null>(null)
   const [form, setForm] = useState<any>({ platform: channel==='MESSAGING' ? 'facebook' : undefined, isActive:true })
@@ -177,7 +265,7 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
       </div>)}
       {!rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No ${isMsg ? 'accounts' : 'call centers'} match “${q}”.` : `No ${isMsg ? 'accounts' : 'call centers'} yet.`}</p>}
     </CardContent></Card>
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="rounded-[6px]">
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="rounded-[6px]">
       <DialogHeader><DialogTitle>{edit ? 'Edit' : 'Add'} {isMsg ? 'account' : 'call center'}</DialogTitle></DialogHeader>
       <div className="space-y-3">
         {isMsg && <div><Label>Platform *</Label><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" options={PLATFORMS.map(p => ({ id: p, label: PLATFORM_LABELS[p] }))}
@@ -198,6 +286,7 @@ export const MessagingPage = () => <EntityPage channel="MESSAGING" />
 export const PhonePage = () => <EntityPage channel="PHONE_CALL" />
 
 export function PosPage() {
+  const brandStyle = useChannelBrandStyle()
   const qc = useQueryClient(); const [q, setQ] = useState(''); const [open, setOpen] = useState(false)
   const [sel, setSel] = useState<Showroom | null>(null); const [tab, setTab] = useState('Overview')
   const [form, setForm] = useState<any>({}); const [stockMode, setStockMode] = useState('new')
@@ -233,7 +322,7 @@ export function PosPage() {
       {!rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No showrooms match “${q}”.` : 'No showrooms yet.'}</p>}
     </CardContent></Card>
 
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="rounded-[6px]">
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="rounded-[6px]">
       <DialogHeader><DialogTitle>Add showroom</DialogTitle></DialogHeader>
       <div className="space-y-3">
         {[['name','Showroom name *','e.g. Dhaka Flagship'],['city','City','e.g. Dhaka'],['address','Address','Street, area'],['phone','Phone','e.g. +8801XXXXXXXXX'],['hours','Hours','e.g. 10 AM – 10 PM']].map(([k, label, ph]) =>
@@ -290,6 +379,7 @@ function terminalStatus(t: any, sessions: any[]) {
 }
 
 function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalidate }: any) {
+  const brandStyle = useChannelBrandStyle()
   const qc = useQueryClient()
   const [staffId, setStaffId] = useState(''); const [roles, setRoles] = useState<PosRole[]>(['POS_CASHIER'])
   const [term, setTerm] = useState<any>({})
@@ -306,11 +396,11 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
       ...(repStaff ? { staffId: repStaff } : {}), ...(repPay ? { payment: repPay } : {}) }) })
   const { data: z } = useQuery({ queryKey: ['pos-day-close', s.id, zDate], enabled: tab === 'Reports',
     queryFn: () => channelEntitiesApi.dayCloseReport(s.id, zDate || undefined) })
-  const staffName = (id: string) => { const c = candidates.find((x: any) => x.id === id); return c ? `${c.firstName} ${c.lastName}` : id }
+  const staffName = (id: string) => { const c = candidates.find((x: any) => x.id === id); return c ? `${c.firstName} ${c.lastName}` : 'Staff member' }
   const exportCsv = () => {
     const esc = (v: unknown) => `"${String(v ?? '').split('"').join('""')}"`
     const lines = [['Order', 'Date', 'Staff', 'Payment', 'Total'],
-      ...(report?.rows ?? []).map(r => [r.displayId, new Date(r.createdAt).toISOString(), r.staffId ? staffName(r.staffId) : '', r.paymentMethods.join('+'), r.total]),
+      ...(report?.rows ?? []).map(r => [r.displayId, fmtDateTime(r.createdAt), r.staffId ? staffName(r.staffId) : '', r.paymentMethods.join('+'), r.total]),
       [], ['Orders', report?.orders ?? 0], ['Sales', report?.sales ?? 0], ['Refunds', report?.refunds ?? 0]]
     const url = URL.createObjectURL(new Blob([lines.map(l => l.map(esc).join(',')).join('\n')], { type: 'text/csv' }))
     const a = document.createElement('a'); a.href = url; a.download = `${s.name}-report.csv`; a.click(); URL.revokeObjectURL(url)
@@ -337,7 +427,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
     <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
     <span className="min-w-0 break-words text-right font-bold">{v}</span></div>
   return <Dialog open onOpenChange={v => !v && close()}>
-    <DialogContent className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-[6px] p-0">
+    <DialogContent showCloseButton={false} style={brandStyle} className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-[6px] p-0">
     <div className="flex h-full min-h-0 max-md:flex-col">
       <aside className="w-[288px] shrink-0 overflow-y-auto border-r bg-muted/30 p-[18px] max-md:w-full max-md:border-b max-md:border-r-0">
         <div className="flex items-start gap-[11px]">
@@ -380,7 +470,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
               className={`h-[42px] whitespace-nowrap border-b-2 px-3.5 text-[13.5px] font-bold ${tab === t ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>{t}</button>)}
           </nav>
           <button aria-label="Close showroom window" onClick={close}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground"><X className="h-4 w-4" /></button>
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:border-primary hover:text-primary"><X className="h-4 w-4" /></button>
         </div>
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-5 py-4">
         {tab === 'Overview' && <div>
@@ -434,7 +524,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
               </div>
               <div className="mt-0.5 text-xs text-muted-foreground">
                 {[t.device, t.shift && `Shift ${t.shift}`,
-                  st.session ? `Cashier: ${staffName(st.session.cashierId)} · since ${fmtTime(st.session.openedAt)}` : 'No open session',
+                  st.session ? `Cashier: ${staffName(st.session.cashierId)} · since ${fmtDateTime(st.session.openedAt)}` : 'No open session',
                   t.lastSeenAt ? `Last seen ${fmtDateTime(t.lastSeenAt)}` : 'POS app not paired yet — status appears after first heartbeat',
                 ].filter(Boolean).join(' · ')}
               </div>
@@ -456,8 +546,8 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
         </div>}
         {tab === 'Reports' && <div className="space-y-3">
           <div className="flex flex-wrap items-end gap-2">
-            <div><Label>From</Label><Input type="date" className="h-9 w-40 rounded-[4px]" value={from} onChange={e => setFrom(e.target.value)} /></div>
-            <div><Label>To</Label><Input type="date" className="h-9 w-40 rounded-[4px]" value={to} onChange={e => setTo(e.target.value)} /></div>
+            <div><Label>From</Label><Input type="date" lang="en-GB" className="h-9 w-40 rounded-[4px]" value={from} onChange={e => setFrom(e.target.value)} /><div className="mt-0.5 text-[11px] text-muted-foreground">{from ? fmtDateTime(`${from}T00:00:00+06:00`) : '—'}</div></div>
+            <div><Label>To</Label><Input type="date" lang="en-GB" className="h-9 w-40 rounded-[4px]" value={to} onChange={e => setTo(e.target.value)} /><div className="mt-0.5 text-[11px] text-muted-foreground">{to ? fmtDateTime(`${to}T00:00:00+06:00`) : '—'}</div></div>
             <div className="min-w-48"><Label>Staff</Label><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" placeholder="All staff"
               options={[{ id: '', label: 'All staff' }, ...candidates.map((c: any) => ({ id: c.id, label: `${c.firstName} ${c.lastName}`, subLabel: c.email }))]}
               value={repStaff} onChange={setRepStaff} /></div>
@@ -475,13 +565,13 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
           </div>
           {!!report?.byDay.length && <div>{secT('By day')}
             {report.byDay.map(d => <div key={d.date} className="flex justify-between border-b py-1 text-sm">
-              <span>{fmtDateTime(`${d.date}T12:00:00+06:00`).split(',')[0]}</span><span>{d.orders} {d.orders===1?'order':'orders'}</span><span>৳{d.sales.toLocaleString()}</span></div>)}</div>}
+              <span className="min-w-0 break-words">{fmtDateTime(`${d.date}T00:00:00+06:00`)}</span><span>{d.orders} {d.orders===1?'order':'orders'}</span><span>৳{d.sales.toLocaleString()}</span></div>)}</div>}
           {!!report?.byStaff.length && <div>{secT('By staff')}
             {report.byStaff.map(x => <div key={x.staffId} className="flex justify-between border-b py-1 text-sm">
               <span>{x.staffId === 'unknown' ? '—' : staffName(x.staffId)}</span><span>{x.orders} {x.orders===1?'order':'orders'}</span><span>৳{x.sales.toLocaleString()}</span></div>)}</div>}
           {secT('Day close · Z report')}
           <div className="flex flex-wrap items-end gap-2">
-            <div><Label>Date</Label><Input type="date" className="h-9 w-40 rounded-[4px]" value={zDate} onChange={e => setZDate(e.target.value)} /></div>
+            <div><Label>Date</Label><Input type="date" lang="en-GB" className="h-9 w-40 rounded-[4px]" value={zDate} onChange={e => setZDate(e.target.value)} /><div className="mt-0.5 text-[11px] text-muted-foreground">{zDate ? fmtDateTime(`${zDate}T00:00:00+06:00`) : '—'}</div></div>
             <div><Label>Counted cash (optional)</Label><Input type="number" className="h-9 w-40 rounded-[4px]" value={closing} onChange={e => setClosing(e.target.value)} /></div>
             <Button size="sm" className="h-9 rounded-[4px]" disabled={!z?.openSessions || dayClose.isPending} title={!z?.openSessions?'No open POS sessions on this date':undefined} onClick={() => dayClose.mutate()}>
               Close day{z?.openSessions ? ` (${z.openSessions} open)` : ''}</Button>
@@ -495,7 +585,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
             {kv('Opening balance', `৳${z.openingBalance.toLocaleString()}`)}
             {kv('Expected cash', `৳${z.expectedCash.toLocaleString()}`)}
             {z.sessions.map(x => <div key={x.id} className="flex flex-wrap justify-between gap-2 border-b py-1 text-sm last:border-0">
-              <span>{staffName(x.cashierId)} · {fmtTime(x.openedAt)}{x.closedAt ? ` – ${fmtTime(x.closedAt)}` : ''}</span>
+              <span>{staffName(x.cashierId)} · {fmtDateTime(x.openedAt)}{x.closedAt ? ` – ${fmtDateTime(x.closedAt)}` : ''}</span>
               <Pill tone={x.status === 'open' ? 'a' : 'g'}>{x.status}</Pill>
               <span>expected ৳{(x.expectedBalance ?? x.openingBalance).toLocaleString()}</span></div>)}
             {!z.sessions.length && <p className="text-sm text-muted-foreground">No POS sessions this day.</p>}
@@ -528,7 +618,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
       </div>
     </div>
     </DialogContent>
-    <Dialog open={editOpen} onOpenChange={setEditOpen}><DialogContent className="rounded-[6px]">
+    <Dialog open={editOpen} onOpenChange={setEditOpen}><DialogContent style={brandStyle} className="rounded-[6px]">
       <DialogHeader><DialogTitle>Edit showroom</DialogTitle></DialogHeader>
       <div className="space-y-3">
         {[['name','Showroom name *','e.g. Dhaka Flagship'],['city','City','e.g. Dhaka'],['address','Address','Street, area'],['phone','Phone','e.g. +8801XXXXXXXXX'],['hours','Hours','e.g. 10 AM – 10 PM']].map(([k,label,ph])=>
