@@ -245,7 +245,7 @@ jobs:
           sed -i "s/EcoMate Packing/$DISPLAY/g" web/index.html web/manifest.json
           flutter build web --release -t "lib/main_$APP.dart" --base-href "/$APP/"
           mkdir -p ../../mobile-builds
-          (cd build/web && zip -r "../../../mobile-builds/$ARTIFACT-Web.zip" .)
+          (cd build/web && zip -r "../../../../mobile-builds/$ARTIFACT-Web.zip" .)
 
       - uses: actions/upload-artifact@v5
         with:
