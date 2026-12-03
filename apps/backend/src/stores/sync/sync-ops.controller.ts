@@ -39,6 +39,7 @@ import {
   WEBHOOK_DELIVERY_RETENTION_DAYS,
 } from './sync-retention.service';
 import { productSyncEnabled, stockSyncEnabled, storesEnabled } from '../store-flags';
+import { canPush, readSyncDirection, readSyncScope } from '../store-sync-scope';
 
 export class TriggerSyncDto {
   @IsOptional()
@@ -151,6 +152,13 @@ export class SyncOpsController {
   ) {
     if (!storesEnabled() || !stockSyncEnabled()) {
       throw new ForbiddenException('Stock sync is disabled');
+    }
+    const store: any = await this.prisma.store.findUnique({ where: { id }, select: { settings: true } });
+    if (store && !canPush(readSyncDirection(store.settings).stock)) {
+      throw new ForbiddenException('Stock sync direction is pull only for this store');
+    }
+    if (store && readSyncScope(store.settings).stock === false) {
+      throw new ForbiddenException('Stock auto-sync is off for this store');
     }
     const run = await this.runs.begin({ scope: 'STOCK' as any, triggerType: 'MANUAL', storeId: id, initiatedById: user?.sub });
     const runId = (run as any).id as string;

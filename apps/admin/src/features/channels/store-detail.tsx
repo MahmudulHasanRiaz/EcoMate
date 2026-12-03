@@ -349,6 +349,28 @@ interface ProductAvailabilityCell {
   loading: boolean
 }
 
+function SyncChips({ value, onChange, counts }: { value: string; onChange: (v: string) => void;
+  counts: { synced: number; failed: number; pending: number } }) {
+  const total = counts.synced + counts.failed + counts.pending
+  return <div className="flex flex-wrap gap-1.5">{[['all','All',total],['synced','Synced',counts.synced],
+    ['failed','Failed',counts.failed],['pending','Pending',counts.pending]].map(([id,label,n]) =>
+    <Button key={id as string} size="sm" variant={value === id ? 'default' : 'outline'}
+      className="h-[30px] rounded-[4px] px-3" onClick={() => onChange(id as string)}>{label}
+      <span className="ml-1 rounded-full bg-muted px-1.5 text-[11px] font-extrabold text-foreground">{n}</span></Button>)}</div>
+}
+function BulkBar({ count, failed, onPush, onRetry, onClear, busy }: any) {
+  if (!count) return null
+  return <div className="flex flex-wrap items-center gap-2 rounded-[4px] border border-primary bg-primary/10 px-3 py-2 text-sm">
+    <span className="font-semibold">{count} selected</span><span className="flex-1" />
+    {onPush && <Button size="sm" className="h-8 rounded-[4px]" disabled={busy} onClick={onPush}>Push selected</Button>}
+    {!!failed && onRetry && <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={busy} onClick={onRetry}>Retry failed ({failed})</Button>}
+    <Button size="sm" variant="ghost" className="h-8 rounded-[4px]" onClick={onClear}>Clear</Button></div>
+}
+function SkeletonRows() {
+  return <div className="space-y-2" aria-label="Loading">{[0,1,2,3,4].map(i =>
+    <div key={i} className="h-[44px] animate-pulse rounded-[4px] bg-muted/60" />)}</div>
+}
+
 function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreResponse }) {
   const queryClient = useQueryClient()
   void queryClient
@@ -358,6 +380,10 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
   const [debounced, setDebounced] = useState('')
   const [historyProduct, setHistoryProduct] = useState<ProductResponse | null>(null)
   const [pushProduct, setPushProduct] = useState<ProductResponse | null>(null)
+  const [sel, setSel] = useState<Record<string, boolean>>({})
+  const [chip, setChip] = useState('all'); const [sort, setSort] = useState('name'); const [bulkBusy, setBulkBusy] = useState(false)
+  const { data: syncStates } = useQuery({ queryKey: ['store-sync-states', storeId],
+    queryFn: () => storesApi.syncStates(storeId) })
   const [assignOpen, setAssignOpen] = useState(false)
   const [assignSel, setAssignSel] = useState<Record<string, boolean>>({})
 
@@ -376,6 +402,12 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
   })
 
   const products = useMemo(() => data?.data ?? [], [data])
+  const visibleProducts = useMemo(() => {
+    const rows = chip === 'all' ? [...products]
+      : products.filter(pr => (syncStates?.states[pr.id]?.state ?? 'pending') === chip)
+    return rows.sort((a, b) => sort === 'sku' ? String(a.sku ?? '').localeCompare(String(b.sku ?? ''))
+      : a.name.localeCompare(b.name))
+  }, [products, chip, sort, syncStates])
   const total = data?.meta?.total ?? 0
   const totalPages = data?.meta?.totalPages ?? 1
 
@@ -405,6 +437,12 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
   }, [products, availabilityQueries, storeId])
 
   const columns = useMemo<ColumnDef<ProductResponse>[]>(() => [
+    { id: 'select', header: () => <input type="checkbox" className="h-4 w-4" aria-label="Select all"
+        checked={visibleProducts.length > 0 && visibleProducts.every(pr => sel[pr.id])}
+        onChange={e => setSel(Object.fromEntries(visibleProducts.map(pr => [pr.id, e.target.checked])))} />,
+      cell: ({ row }) => <input type="checkbox" className="h-4 w-4" aria-label={`Select ${row.original.name}`}
+        checked={!!sel[row.original.id]}
+        onChange={e => setSel({ ...sel, [row.original.id]: e.target.checked })} /> },
     {
       accessorKey: 'name',
       header: 'Product',
@@ -452,6 +490,12 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         )
       },
     },
+    { id: 'syncState', header: 'Sync',
+      cell: ({ row }) => { const st = syncStates?.states[row.original.id]
+        const state = st?.state ?? 'pending'
+        return <span><Pill tone={state === 'synced' ? 'g' : state === 'failed' ? 'r' : 'a'}>
+          {state[0].toUpperCase() + state.slice(1)}</Pill>
+          {st?.reason && <span className="mt-0.5 block text-[11px] font-semibold text-destructive">{st.reason}</span>}</span> } },
     {
       id: 'actions',
       header: () => <div className="text-right">Actions</div>,
@@ -471,10 +515,10 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         </div>
       ),
     },
-  ], [cellByProduct, store.kind])
+  ], [cellByProduct, store.kind, sel, syncStates, visibleProducts])
 
   const table = useReactTable({
-    data: products,
+    data: visibleProducts,
     columns,
     // Server-backed facet: products paginate on the server (?page&?perPage);
     // the table renders exactly the server page.
@@ -503,20 +547,36 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
           </div>
           <div className="flex items-center gap-2">
             <Button size="sm" className="h-8 rounded-[4px]" onClick={() => setAssignOpen(true)}>Assign products</Button>
-            <Input className="rounded-[4px]"
-              placeholder="Search products…"
+            <Input placeholder="Search products…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="h-8 w-52"
+              className="h-8 w-52 rounded-[4px]"
             />
           </div>
         </CardHeader>
-        <CardContent>
-          {isLoading ? (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <EcoMateLoader size="sm" /> Loading products…
-            </div>
-          ) : (
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <SyncChips value={chip} onChange={setChip}
+              counts={syncStates?.counts ?? { synced: 0, failed: 0, pending: 0 }} />
+            <span className="flex-1" />
+            <div className="w-40"><SearchableSelect value={sort} onChange={setSort} options={[
+              { id: 'name', label: 'Name A–Z' }, { id: 'sku', label: 'SKU A–Z' }]} /></div>
+          </div>
+          <BulkBar count={Object.values(sel).filter(Boolean).length} busy={bulkBusy}
+            failed={Object.keys(sel).filter(id => sel[id] && syncStates?.states[id]?.state === 'failed').length}
+            onClear={() => setSel({})}
+            onPush={async () => { const ids = Object.keys(sel).filter(id => sel[id]); setBulkBusy(true)
+              try { for (const pid of ids) await storesApi.syncProduct(storeId, pid)
+                toast.success(`Push started for ${ids.length} product${ids.length > 1 ? 's' : ''}`); setSel({})
+              } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Bulk push failed') }
+              finally { setBulkBusy(false) } }}
+            onRetry={async () => { const ids = Object.keys(sel).filter(id => sel[id] && syncStates?.states[id]?.state === 'failed')
+              setBulkBusy(true)
+              try { for (const pid of ids) await storesApi.syncProduct(storeId, pid)
+                toast.success(`Retry started for ${ids.length} failed product${ids.length > 1 ? 's' : ''}`); setSel({})
+              } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Retry failed') }
+              finally { setBulkBusy(false) } }} />
+          {isLoading ? <SkeletonRows /> : (
             <Table>
               <TableHeader>
                 {table.getHeaderGroups().map((hg) => (
@@ -538,8 +598,8 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
                   ))
                 ) : (
                   <TableRow>
-                    <TableCell colSpan={5} className="h-24 text-center text-muted-foreground">
-                      No products found.
+                    <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
+                      No products match this view.
                     </TableCell>
                   </TableRow>
                 )}
@@ -551,13 +611,13 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
               Prev
             </Button>
             <span>Page {page} of {totalPages}{isFetching ? ' · refreshing…' : ''}</span>
-            <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page = totalPages} onClick={() => setPage((p) => p + 1)}>
+            <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
               Next
             </Button>
             <SearchableSelect
               options={[
                 { id: '10', label: '10 / page' },
-                { id: '20', label: '20 / page' },
+                { id: '25', label: '25 / page' },
                 { id: '50', label: '50 / page' },
               ]}
               value={String(perPage)}
@@ -679,6 +739,10 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
   const [debounced, setDebounced] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [syncing, setSyncing] = useState(false)
+  const [sel, setSel] = useState<Record<string, boolean>>({})
+  const [chip, setChip] = useState('all'); const [sort, setSort] = useState('newest')
+  const { data: syncStates } = useQuery({ queryKey: ['store-sync-states', storeId],
+    queryFn: () => storesApi.syncStates(storeId) })
 
   useEffect(() => {
     const t = setTimeout(() => { setDebounced(search); setPage(1) }, 350)
@@ -710,6 +774,12 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
   })
 
   const orders = useMemo(() => (data?.data ?? []) as OrderResponse[], [data])
+  const visibleOrders = useMemo(() => {
+    const rows = chip === 'synced' || chip === 'all' ? [...orders] : []
+    return rows.sort((a, b) => sort === 'total' ? Number(b.total) - Number(a.total)
+      : sort === 'oldest' ? String(a.createdAt).localeCompare(String(b.createdAt))
+      : String(b.createdAt).localeCompare(String(a.createdAt)))
+  }, [orders, chip, sort])
   const total = data?.meta?.total ?? 0
   const totalPages = data?.meta?.totalPages ?? 1
 
@@ -728,6 +798,12 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
   }
 
   const columns = useMemo<ColumnDef<OrderResponse>[]>(() => [
+    { id: 'select', header: () => <input type="checkbox" className="h-4 w-4" aria-label="Select all"
+        checked={visibleOrders.length > 0 && visibleOrders.every(o => sel[o.id])}
+        onChange={e => setSel(Object.fromEntries(visibleOrders.map(o => [o.id, e.target.checked])))} />,
+      cell: ({ row }) => <input type="checkbox" className="h-4 w-4" aria-label={`Select ${row.original.displayId}`}
+        checked={!!sel[row.original.id]}
+        onChange={e => setSel({ ...sel, [row.original.id]: e.target.checked })} /> },
     {
       accessorKey: 'displayId',
       header: 'Order',
@@ -775,6 +851,8 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
         </Badge>
       ),
     },
+    { id: 'syncState', header: 'Sync',
+      cell: () => <Pill tone="g">Synced</Pill> },
     {
       accessorKey: 'createdAt',
       header: 'Placed',
@@ -782,10 +860,10 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
         <span className="text-xs text-muted-foreground">{new Date(row.original.createdAt).toLocaleString()}</span>
       ),
     },
-  ], [])
+  ], [sel, visibleOrders])
 
   const table = useReactTable({
-    data: orders,
+    data: visibleOrders,
     columns,
     // Server-backed facet: storeId + page + search filter on the server.
     manualPagination: true,
@@ -822,6 +900,11 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
         <div className="flex flex-wrap items-center gap-2">
           <Input placeholder="Search orders…" value={search}
             onChange={(e) => setSearch(e.target.value)} className="h-8 w-52 rounded-[4px]" />
+          <SyncChips value={chip} onChange={setChip}
+            counts={syncStates?.orderCounts ?? { synced: total, failed: 0, pending: 0 }} />
+          <div className="w-40"><SearchableSelect value={sort} onChange={setSort} options={[
+            { id: 'newest', label: 'Newest first' }, { id: 'oldest', label: 'Oldest first' },
+            { id: 'total', label: 'Highest total' }]} /></div>
           <SearchableSelect
             options={statusOptions}
             value={statusFilter}
@@ -830,11 +913,10 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             className="w-48"
           />
         </div>
-        {isLoading ? (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <EcoMateLoader size="sm" /> Loading orders…
-          </div>
-        ) : (
+        <BulkBar count={Object.values(sel).filter(Boolean).length} busy={syncing}
+          failed={chip === 'failed' ? (syncStates?.orderCounts.failed ?? 0) : 0}
+          onClear={() => setSel({})} onRetry={handleSyncOrders} />
+        {isLoading ? <SkeletonRows /> : (
           <Table>
             <TableHeader>
               {table.getHeaderGroups().map((hg) => (
@@ -856,8 +938,8 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
                 ))
               ) : (
                 <TableRow>
-                  <TableCell colSpan={5} className="h-24 text-center text-muted-foreground">
-                    No orders from this store yet.
+                  <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
+                    {chip === 'failed' ? 'Failed order deliveries are in Issues — retry from there or Sync orders now.' : chip === 'pending' ? 'No orders are waiting to sync.' : 'No orders from this store yet.'}
                   </TableCell>
                 </TableRow>
               )}
@@ -869,9 +951,12 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             Prev
           </Button>
           <span>Page {page} of {totalPages}{isFetching ? ' · refreshing…' : ''}</span>
-          <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page = totalPages} onClick={() => setPage((p) => p + 1)}>
+          <Button className="rounded-[4px]" size="sm" variant="outline" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
             Next
           </Button>
+          <SearchableSelect options={[{ id: '10', label: '10 / page' }, { id: '25', label: '25 / page' },
+            { id: '50', label: '50 / page' }]} value={String(perPage)}
+            onChange={(v) => { setPerPage(Number(v) || 10); setPage(1) }} className="w-36" />
         </div>
       </CardContent>
     </Card>
@@ -885,6 +970,49 @@ function formatDuration(run: SyncRunResponse): string {
   const ms = new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime()
   if (ms < 1000) return `${ms}ms`
   return `${(ms / 1000).toFixed(1)}s`
+}
+
+function SyncSettingsRows({ storeId, store }: { storeId: string; store: StoreResponse }) {
+  const queryClient = useQueryClient()
+  const settings = (store.settings ?? {}) as Record<string, any>
+  const scope = { products: true, orders: true, stock: true, ...(settings.syncScope ?? {}) }
+  const direction = { products: 'both', orders: 'pull', stock: 'both', ...(settings.syncDirection ?? {}) }
+  const [busy, setBusy] = useState(false)
+  async function save(patch: Parameters<typeof storesApi.update>[1], msg: string) {
+    setBusy(true)
+    try { await storesApi.update(storeId, patch); toast.success(msg)
+      queryClient.invalidateQueries({ queryKey: STORES_KEYS.all })
+    } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Save failed') }
+    finally { setBusy(false) }
+  }
+  const rows = [
+    ['products', 'Products', 'Titles, prices, images and variants'],
+    ['orders', 'Orders', 'New orders arrive in EcoMate automatically'],
+    ['stock', 'Stock', 'Inventory levels stay matched both ways'],
+  ] as const
+  return <div>
+    <div className="mb-1 flex items-center gap-2">
+      <div className="flex-1"><b className="text-sm">Sync settings</b>
+        <div className="text-xs text-muted-foreground">Changes apply instantly</div></div>
+    </div>
+    {rows.map(([key, title, sub]) => <div key={key}
+      className="flex flex-wrap items-center gap-2.5 border-b py-2 last:border-0">
+      <div className="min-w-40 flex-1"><div className="text-[13px] font-bold">{title}</div>
+        <div className="text-xs text-muted-foreground">{sub}</div></div>
+      <select aria-label={`${title} direction`} disabled={busy} value={direction[key]}
+        className="h-8 rounded-[4px] border bg-background px-1.5 text-xs font-semibold"
+        onChange={e => save({ syncDirection: { [key]: e.target.value as any } }, 'Sync direction updated')}>
+        <option value="both">Both ways</option><option value="pull">Pull only</option>
+        <option value="push">Push only</option></select>
+      <button type="button" role="switch" aria-checked={!!scope[key]} aria-label={`Auto-sync ${title}`}
+        disabled={busy}
+        className={`relative h-6 w-[42px] shrink-0 rounded-full transition-colors ${scope[key] ? 'bg-primary' : 'bg-muted'}`}
+        onClick={() => save({ syncScope: { [key]: !scope[key] } },
+          `Auto-sync ${!scope[key] ? 'on' : 'off'} for ${key}`)}>
+        <span className={`absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white shadow transition-all ${scope[key] ? 'left-[21px]' : 'left-[3px]'}`} />
+      </button>
+    </div>)}
+  </div>
 }
 
 function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreResponse }) {
@@ -1006,6 +1134,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          <SyncSettingsRows storeId={storeId} store={store} />
           <div className="flex flex-wrap gap-2">
             <Button className="rounded-[4px]"
               size="sm"

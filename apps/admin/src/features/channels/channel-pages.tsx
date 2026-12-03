@@ -68,17 +68,17 @@ export function ChannelsOverviewPage() {
         : <span className="font-bold text-emerald-600">All connected</span> },
     { code: 'POS', title: 'Point of Sale', to: '/op/channels/pos', icon: <Store className="h-[19px] w-[19px]" />,
       count: data?.pos.showrooms ?? 0, label: 'showrooms',
-      sub: `${data?.pos.terminalsOnline ?? 0}/${data?.pos.terminalsTotal ?? 0} terminals online`,
+      sub: `${data?.pos.openNow ?? 0} open now · ${data?.pos.terminalsOnline ?? 0}/${data?.pos.terminalsTotal ?? 0} terminals online`,
       orders: ordersFor(['POS']), foot: (data?.pos.terminalsTotal ?? 0) > (data?.pos.terminalsOnline ?? 0)
         ? <span className="font-bold text-destructive">{(data?.pos.terminalsTotal ?? 0) - (data?.pos.terminalsOnline ?? 0)} terminal offline{data?.pos.offlineQueue ? ` · ${data.pos.offlineQueue} queued` : ''}</span>
-        : <span className="font-bold text-emerald-600">All open</span> },
+        : <span className="font-bold text-emerald-600">{(data?.pos.openNow ?? 0) >= (data?.pos.showrooms ?? 0) ? 'All open' : `${data?.pos.openNow ?? 0} open now`}</span> },
     { code: 'MESSAGING', title: 'Messaging', to: '/op/channels/messaging', icon: <MessageCircle className="h-[19px] w-[19px]" />,
-      count: data?.messaging.entities ?? 0, label: 'accounts', sub: `${data?.messaging.entities ?? 0} active`,
+      count: data?.messaging.entities ?? 0, label: 'accounts', sub: `${data?.messaging.active ?? 0} active · ${data?.messaging.paused ?? 0} paused`,
       orders: ordersFor(['MESSAGING', 'FACEBOOK', 'INSTAGRAM', 'WHATSAPP', 'TIKTOK', 'MESSENGER', 'THREADS']),
-      foot: <span className="font-bold text-emerald-600">All active</span> },
+      foot: data?.messaging.paused ? <span className="font-bold text-amber-600">{data.messaging.paused} paused</span> : <span className="font-bold text-emerald-600">All active</span> },
     { code: 'PHONE_CALL', title: 'Phone Call', to: '/op/channels/phone', icon: <Phone className="h-[19px] w-[19px]" />,
-      count: data?.phone.entities ?? 0, label: 'call centers', sub: `${data?.phone.entities ?? 0} lines taking orders`,
-      orders: ordersFor(['PHONE_CALL', 'CALL']), foot: <span className="font-bold text-emerald-600">All lines active</span> },
+      count: data?.phone.entities ?? 0, label: 'call centers', sub: `${data?.phone.active ?? 0} active · ${data?.phone.paused ?? 0} paused`,
+      orders: ordersFor(['PHONE_CALL', 'CALL']), foot: data?.phone.paused ? <span className="font-bold text-amber-600">{data.phone.paused} paused</span> : <span className="font-bold text-emerald-600">All lines active</span> },
   ]
   const totalOrders = (data?.ordersToday ?? []).reduce((a, o) => a + o.orders, 0)
   return <Shell title="Sales Channels" icon={<Store className="h-5 w-5" />}>

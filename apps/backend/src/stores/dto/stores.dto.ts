@@ -81,6 +81,11 @@ export class UpdateStoreDto {
   @IsObject()
   syncScope?: { products?: boolean; orders?: boolean; stock?: boolean };
 
+  /** Per-scope sync direction (preview): persisted into settings.syncDirection. */
+  @IsOptional()
+  @IsObject()
+  syncDirection?: { products?: string; orders?: string; stock?: string };
+
   /**
    * P9 wizard fixed policy display (BR-05, not editable): only
    * `adopt_existing` is accepted; persisted into

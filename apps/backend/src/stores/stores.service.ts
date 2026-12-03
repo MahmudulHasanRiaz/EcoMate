@@ -124,12 +124,69 @@ export class StoresService {
         include: { _count: { select: { credentials: true, healthChecks: true } } },
       });
     }
-    return stores.map(sanitizeStore);
+    return this.withAggregates(stores.map(sanitizeStore));
   }
 
   async detail(id: string) {
     const store = await this.requireStore(id);
-    return sanitizeStore(store);
+    const [withAgg] = await this.withAggregates([sanitizeStore(store)]);
+    return withAgg;
+  }
+
+  /** Website-list aggregates: orders today, linked products, last-14 run health dots. */
+  private async withAggregates(stores: any[]) {
+    if (!stores.length) return stores;
+    const ids = stores.map((s) => s.id);
+    const start = new Date(); start.setHours(0, 0, 0, 0);
+    const [orders, assignments, runs] = await Promise.all([
+      (this.prisma.order?.groupBy?.bind(this.prisma.order) ?? (async () => []))({ by: ['storeId'], where: { storeId: { in: ids }, createdAt: { gte: start } }, _count: true }),
+      (this.prisma.productStoreAssignment?.groupBy?.bind(this.prisma.productStoreAssignment) ?? (async () => []))({ by: ['storeId'], where: { storeId: { in: ids }, available: true }, _count: true }),
+      (this.prisma.syncRun?.findMany?.bind(this.prisma.syncRun) ?? (async () => []))({ where: { storeId: { in: ids } }, orderBy: { startedAt: 'desc' },
+        select: { storeId: true, status: true, startedAt: true }, take: ids.length * 14 }),
+    ]);
+    const oMap = new Map(orders.map((o: any) => [o.storeId, o._count]));
+    const pMap = new Map(assignments.map((a: any) => [a.storeId, a._count]));
+    const dots = new Map<string, string[]>();
+    for (const r of runs as any[]) {
+      const arr = dots.get(r.storeId) ?? [];
+      if (arr.length < 14) arr.push(r.status);
+      dots.set(r.storeId, arr);
+    }
+    return stores.map((s) => ({ ...s,
+      ordersToday: oMap.get(s.id) ?? 0,
+      productsCount: pMap.get(s.id) ?? 0,
+      healthDots: (dots.get(s.id) ?? []).slice().reverse(),
+    }));
+  }
+
+  /** Real per-product sync state + chip counts for Products/Orders tabs. */
+  async syncStates(id: string) {
+    await this.requireStore(id);
+    const [assignments, mappings, items, orderTotal, orderFailed, orderPending] = await Promise.all([
+      this.prisma.productStoreAssignment.findMany({ where: { storeId: id, available: true }, select: { productId: true } }),
+      this.prisma.storeProductMapping.findMany({ where: { storeId: id }, select: { productId: true } }),
+      this.prisma.syncRunItem.findMany({ where: { storeId: id, productId: { not: null } },
+        orderBy: { createdAt: 'desc' }, select: { productId: true, status: true, reason: true }, take: 5000 }),
+      this.prisma.order.count({ where: { storeId: id } }),
+      this.prisma.storeWebhookFailure.count({ where: { storeId: id, status: 'OPEN' } }),
+      this.prisma.syncAttempt.count({ where: { storeId: id, objectType: 'ORDER' as any, status: 'PENDING' } }),
+    ]);
+    const mapped = new Set(mappings.map((m: any) => m.productId));
+    const latest = new Map<string, any>();
+    for (const it of items as any[]) if (!latest.has(it.productId)) latest.set(it.productId, it);
+    const states: Record<string, { state: string; reason?: string }> = {};
+    const counts = { synced: 0, failed: 0, pending: 0 };
+    const productIds = new Set([...assignments.map((a: any) => a.productId), ...mapped]);
+    for (const pid of productIds) {
+      const it = latest.get(pid);
+      const state = it?.status === 'FAILED' || it?.status === 'DEAD' ? 'failed'
+        : it?.status === 'PENDING' ? 'pending'
+        : mapped.has(pid) ? 'synced' : 'pending';
+      states[pid] = { state, ...(state === 'failed' && it?.reason ? { reason: it.reason } : {}) };
+      counts[state as keyof typeof counts]++;
+    }
+    return { states, counts,
+      orderCounts: { synced: orderTotal, failed: orderFailed, pending: orderPending } };
   }
 
   // ── Connect (P1: §8.10 duplicate protection + 409 reconnect payload) ──
@@ -302,6 +359,7 @@ export class StoresService {
     const wantsSyncConfig =
       dto.settings !== undefined ||
       dto.syncScope !== undefined ||
+      dto.syncDirection !== undefined ||
       dto.initialSyncPolicy !== undefined;
     const nextSettings: Record<string, unknown> | undefined = wantsSyncConfig
       ? {
@@ -314,6 +372,13 @@ export class StoresService {
                   ...dto.syncScope,
                 },
               }
+            : {}),
+          ...(dto.syncDirection !== undefined
+            ? { syncDirection: {
+                ...((prevSettings.syncDirection as Record<string, unknown> | undefined) ?? {}),
+                ...Object.fromEntries(Object.entries(dto.syncDirection)
+                  .filter(([, v]) => v === 'both' || v === 'pull' || v === 'push')),
+              } }
             : {}),
           ...(dto.initialSyncPolicy !== undefined
             ? { initialSyncPolicy: dto.initialSyncPolicy }

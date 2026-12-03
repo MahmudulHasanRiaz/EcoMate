@@ -24,6 +24,9 @@ export interface StoreResponse {
   lastError?: string | null
   createdAt: string
   updatedAt: string
+  ordersToday?: number
+  productsCount?: number
+  healthDots?: string[]
   _count?: { credentials: number; healthChecks: number }
 }
 
@@ -142,6 +145,7 @@ export interface UpdateStorePayload {
   logoUrl?: string
   /** P9 additive: persisted into `settings.syncScope` server-side. */
   syncScope?: Partial<SyncScope>
+  syncDirection?: Partial<Record<'products' | 'orders' | 'stock', 'both' | 'pull' | 'push'>>
   /** P9 additive: persisted into `settings.initialSyncPolicy` server-side. */
   initialSyncPolicy?: InitialSyncPolicy
 }
@@ -211,6 +215,12 @@ export const storesApi = {
    * for the browser to open. The backend gates it per-provider
    * (feature + store cap) and signs the round-trip state.
    */
+  syncStates: (id: string) =>
+    apiClient.get<{ states: Record<string, { state: string; reason?: string }>
+      counts: { synced: number; failed: number; pending: number }
+      orderCounts: { synced: number; failed: number; pending: number } }>(`/stores/${id}/sync-states`).then(r => r.data),
+  syncProduct: (id: string, productId: string) =>
+    apiClient.post(`/stores/${id}/sync-product`, { productId }).then(r => r.data),
   oauthAuthorize: (
     provider: 'shopify' | 'woocommerce',
     params: { shop?: string; storeUrl?: string; name?: string },

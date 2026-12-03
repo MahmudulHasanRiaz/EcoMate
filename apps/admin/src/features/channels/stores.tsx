@@ -65,6 +65,7 @@ export function ChannelsStores() {
     .filter(s => (s.name + (s.domainNormalised ?? '')).toLowerCase().includes(q.toLowerCase()))
     .sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name)
       : sort === 'sync' ? String(b.lastSyncAt ?? '').localeCompare(String(a.lastSyncAt ?? ''))
+      : sort === 'orders' ? (b.ordersToday ?? 0) - (a.ordersToday ?? 0)
       : Number(isProblem(b)) - Number(isProblem(a)))
   const logoMut = useMutation({
     mutationFn: (v: { id: string; logoUrl: string }) => storesApi.update(v.id, { logoUrl: v.logoUrl }),
@@ -125,7 +126,7 @@ export function ChannelsStores() {
           <span className="text-xs font-semibold text-muted-foreground">{rows.length} of {external.length} stores</span>
           <span className="flex-1" />
           <div className="w-44"><SearchableSelect value={sort} onChange={setSort} options={[
-            { id: 'problems', label: 'Problems first' }, { id: 'name', label: 'Name A–Z' }, { id: 'sync', label: 'Last sync' }]} /></div>
+            { id: 'problems', label: 'Problems first' }, { id: 'name', label: 'Name A–Z' }, { id: 'orders', label: 'Most orders today' }, { id: 'sync', label: 'Last sync' }]} /></div>
         </div>
         {isLoading && <p className="p-4 text-sm text-muted-foreground">Loading…</p>}
         {rows.slice(0, shown).map(store => { const st = statusOf(store); return (
@@ -146,6 +147,20 @@ export function ChannelsStores() {
             <span className="w-[170px] shrink-0 max-md:order-3 max-md:w-full max-md:pl-[44px]">
               <Pill tone={st.tone}>{st.label}</Pill>
               {st.detail && <span className={`mt-0.5 block text-[11.5px] font-semibold ${st.tone === 'a' ? 'text-amber-600' : 'text-destructive'}`}>{st.detail}</span>}
+            </span>
+            <span className="hidden w-[96px] shrink-0 text-right min-[1100px]:block">
+              <span className="block text-[13px] font-extrabold">{store.ordersToday ?? 0}</span>
+              <span className="block text-[11px] text-muted-foreground">orders today</span>
+            </span>
+            <span className="hidden w-[96px] shrink-0 text-right min-[1100px]:block">
+              <span className="block text-[13px] font-extrabold">{(store.productsCount ?? 0).toLocaleString()}</span>
+              <span className="block text-[11px] text-muted-foreground">products</span>
+            </span>
+            <span className="hidden w-[92px] shrink-0 min-[1380px]:block">
+              <span className="mb-[3px] block text-[10.5px] font-semibold text-muted-foreground">Sync health</span>
+              <span className="flex gap-[2px]">{(store.healthDots ?? []).map((d, i) =>
+                <i key={i} title={d} className={`h-[9px] flex-1 rounded-[2px] ${d === 'SUCCESS' ? 'bg-emerald-500' : d === 'FAILED' ? 'bg-destructive' : d === 'PARTIAL' ? 'bg-amber-500' : 'bg-muted-foreground/40'}`} />)}
+                {!(store.healthDots ?? []).length && <span className="text-[11px] text-muted-foreground">No runs yet</span>}</span>
             </span>
             <span className="hidden w-[110px] shrink-0 text-right md:block">
               <span className="block text-[12.5px] font-bold">{rel(store.lastSyncAt)}</span>

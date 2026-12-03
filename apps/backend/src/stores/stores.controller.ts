@@ -28,6 +28,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { BillingArea } from '../tenancy/billing-area.decorator';
+import { RequiresLimit } from '../entitlements/requires-limit.decorator';
 import { StoresService } from './stores.service';
 import { SyncQueuesService } from './sync/sync-queues.service';
 import { ProviderRegistryService } from './providers/provider-registry.service';
@@ -35,6 +36,7 @@ import { StoreProductImportService } from './sync/store-product-import.service';
 import { DistributionService } from './distribution/distribution.service';
 import { ProductSyncService } from './sync/product-sync.service';
 import { productSyncEnabled, storesEnabled } from './store-flags';
+import { canPush, readSyncDirection, readSyncScope } from './store-sync-scope';
 import {
   CreateStoreDto,
   RemoteProductQueryDto,
@@ -79,12 +81,10 @@ export class StoresController {
 
   @Post()
   @Roles('superadmin', 'admin')
-  // SaaS §5.2 / Boss D1/D16: the per-provider store limit is enforced
-  // in the service (non-HTTP callers too), BEFORE the platform claim —
-  // a static @RequiresLimit cannot select the per-provider key because
-  // the provider is only known from the request body. The class-level
-  // @RequiresFeature('admin_stores') still gates the umbrella feature.
-  // `admin_writes` puts connect under strict blocking (a workspace change).
+  // SaaS §5.2: the `external_stores` plan limit is enforced here (guard)
+  // AND in the service (non-HTTP callers); `admin_writes` puts connect
+  // under strict blocking (a workspace change).
+  @RequiresLimit('external_stores')
   @BillingArea('admin_writes')
   create(@Body() dto: CreateStoreDto, @CurrentUser() user?: any) {
     this.assertEnabled();
@@ -95,6 +95,12 @@ export class StoresController {
   detail(@Param('id', ParseUUIDPipe) id: string) {
     this.assertEnabled();
     return this.stores.detail(id);
+  }
+
+  @Get(':id/sync-states')
+  syncStates(@Param('id', ParseUUIDPipe) id: string) {
+    this.assertEnabled();
+    return this.stores.syncStates(id);
   }
 
   @Patch(':id')
@@ -216,7 +222,13 @@ export class StoresController {
     if (!productSyncEnabled()) {
       throw new ForbiddenException('Product sync is disabled');
     }
-    await this.stores.detail(id);
+    const store: any = await this.stores.detail(id);
+    if (!canPush(readSyncDirection(store.settings).products)) {
+      throw new ForbiddenException('Product sync direction is pull only for this store');
+    }
+    if (readSyncScope(store.settings).products === false) {
+      throw new ForbiddenException('Product auto-sync is off for this store');
+    }
     await this.distribution!.ensureAssignment(dto.productId, id);
     return this.queues.triggerProductSync(id, dto.productId, user?.sub);
   }

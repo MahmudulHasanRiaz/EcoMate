@@ -43,6 +43,7 @@ export const WEBHOOK_FAILURE_REASONS = [
   'AUTO_SYNC_DISABLED',
   // G-08/G-09 scope reason (workstream C — recorded via webhook-failure-recorder).
   'ORDER_SYNC_SCOPE_DISABLED',
+  'ORDER_SYNC_DIRECTION_DISABLED',
 ] as const;
 
 export type WebhookFailureReason = (typeof WEBHOOK_FAILURE_REASONS)[number];

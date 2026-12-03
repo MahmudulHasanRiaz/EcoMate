@@ -5,7 +5,7 @@
  * Defaults are the whole point: null/unset = enabled, so existing stores
  * keep today's behavior. Only an explicit boolean `false` disables.
  */
-import { isOrderSyncAllowed, orderSyncSkipReason, readSyncScope } from './store-sync-scope';
+import { canPull, canPush, isOrderSyncAllowed, orderSyncSkipReason, readSyncDirection, readSyncScope } from './store-sync-scope';
 
 describe('readSyncScope', () => {
   it('null / undefined / non-object settings → empty scope (all enabled)', () => {
@@ -84,5 +84,19 @@ describe('isOrderSyncAllowed', () => {
     expect(isOrderSyncAllowed({ autoSyncEnabled: true })).toBe(true);
     expect(isOrderSyncAllowed({})).toBe(true);
     expect(isOrderSyncAllowed(null)).toBe(true);
+  });
+});
+
+describe('readSyncDirection', () => {
+  it('defaults: products/stock both, orders pull', () => {
+    expect(readSyncDirection(null)).toEqual({ products: 'both', orders: 'pull', stock: 'both' });
+    expect(readSyncDirection({ syncDirection: { products: 'pull', bogus: 'x' } }))
+      .toEqual({ products: 'pull', orders: 'pull', stock: 'both' });
+  });
+  it('orders push-only blocks order pull', () => {
+    expect(orderSyncSkipReason({ autoSyncEnabled: true, settings: { syncDirection: { orders: 'push' } } }))
+      .toBe('ORDER_SYNC_DIRECTION_DISABLED');
+    expect(canPush('pull')).toBe(false); expect(canPull('push')).toBe(false);
+    expect(canPush('both')).toBe(true); expect(canPull('both')).toBe(true);
   });
 });

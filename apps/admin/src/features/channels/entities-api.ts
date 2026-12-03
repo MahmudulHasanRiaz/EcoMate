@@ -27,8 +27,8 @@ export interface Showroom {
 }
 export interface ChannelsOverviewData {
   website: { total: number; connected: number; problems: number }
-  pos: { showrooms: number; terminalsOnline: number; terminalsTotal: number; offlineQueue: number }
-  messaging: { entities: number }; phone: { entities: number }
+  pos: { showrooms: number; openNow?: number; terminalsOnline: number; terminalsTotal: number; offlineQueue: number }
+  messaging: { entities: number; active?: number; paused?: number }; phone: { entities: number; active?: number; paused?: number }
   attention: { kind: string; id: string; title: string; detail: string; href: string }[]
   ordersToday: { channel: string | null; orders: number; sales: number }[]
 }

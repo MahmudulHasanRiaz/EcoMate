@@ -223,12 +223,13 @@ export class ChannelEntitiesService {
   }
   async overview() {
     const start = new Date(); start.setHours(0, 0, 0, 0);
-    const [stores, showrooms, messaging, phone, ordersToday, terminals] = await Promise.all([
+    const [stores, showroomRows, messagingRows, phoneRows, ordersToday, terminals] = await Promise.all([
       this.prisma.store.findMany({ where: { kind: { not: 'NATIVE' } },
         select: { id: true, name: true, status: true, healthState: true, autoSyncEnabled: true, lastError: true } }),
-      this.prisma.warehouse.count({ where: { type: 'showroom', isActive: true } }),
-      this.prisma.salesChannelEntity.count({ where: { channel: 'MESSAGING', isActive: true } }),
-      this.prisma.salesChannelEntity.count({ where: { channel: 'PHONE_CALL', isActive: true } }),
+      this.prisma.warehouse.findMany({ where: { type: 'showroom', isActive: true },
+        select: { id: true, hours: true } }),
+      this.prisma.salesChannelEntity.findMany({ where: { channel: 'MESSAGING' }, select: { isActive: true } }),
+      this.prisma.salesChannelEntity.findMany({ where: { channel: 'PHONE_CALL' }, select: { isActive: true } }),
       this.prisma.order.groupBy({ by: ['channel'], where: { createdAt: { gte: start } }, _count: true, _sum: { total: true } }),
       this.prisma.posTerminal.findMany({ where: { isActive: true },
         select: { id: true, name: true, showroomId: true, lastSeenAt: true, offlineQueueCount: true,
@@ -236,12 +237,33 @@ export class ChannelEntitiesService {
     ]);
     const onlineCutoff = Date.now() - 5 * 60000;
     const isOnline = (x: { lastSeenAt: Date | null }) => !!x.lastSeenAt && x.lastSeenAt.getTime() >= onlineCutoff;
+    const showrooms = showroomRows.length;
+    const messaging = messagingRows.filter((e: any) => e.isActive).length;
+    const phone = phoneRows.filter((e: any) => e.isActive).length;
+    // Open now: inside stated hours; unparseable/absent hours fall back to a live terminal heartbeat.
+    const parseHours = (h?: string | null) => {
+      const m = (h ?? '').match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*[–\-—]\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?/i);
+      if (!m) return null;
+      const toMin = (hh: string, mm?: string, ap?: string) => {
+        let v = Number(hh) % 12; if (/pm/i.test(ap ?? '')) v += 12;
+        return v * 60 + Number(mm ?? 0);
+      };
+      return { from: toMin(m[1], m[2], m[3] ?? m[6]), to: toMin(m[4], m[5], m[6]) };
+    };
+    const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+    const openNow = showroomRows.filter((w: any) => {
+      const range = parseHours(w.hours);
+      if (range) return range.to > range.from ? nowMin >= range.from && nowMin < range.to
+        : nowMin >= range.from || nowMin < range.to;
+      return terminals.some((t: any) => t.showroomId === w.id && isOnline(t));
+    }).length;
     return {
       website: { total: stores.length, connected: stores.filter(s => s.status === 'CONNECTED').length,
         problems: stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED').length },
-      pos: { showrooms, terminalsOnline: terminals.filter(isOnline).length, terminalsTotal: terminals.length,
+      pos: { showrooms, openNow, terminalsOnline: terminals.filter(isOnline).length, terminalsTotal: terminals.length,
         offlineQueue: terminals.reduce((a, x) => a + x.offlineQueueCount, 0) },
-      messaging: { entities: messaging }, phone: { entities: phone },
+      messaging: { entities: messagingRows.length, active: messaging, paused: messagingRows.length - messaging },
+      phone: { entities: phoneRows.length, active: phone, paused: phoneRows.length - phone },
       attention: [
         ...stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || !s.autoSyncEnabled)
           .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${s.status !== 'CONNECTED' ? s.status : !s.autoSyncEnabled ? 'Sync off' : 'Sync error'}`,
