@@ -86,3 +86,19 @@ export function readSyncDirection(settings: unknown): StoreSyncDirection {
 /** Push allowed unless direction is pull-only; pull allowed unless push-only. */
 export const canPush = (d: SyncDirection) => d !== 'pull';
 export const canPull = (d: SyncDirection) => d !== 'push';
+
+export type ProductImportSkipReason =
+  | 'PRODUCT_SYNC_SCOPE_DISABLED'
+  | 'PRODUCT_SYNC_DIRECTION_DISABLED';
+
+/**
+ * Why product import (a pull from the store into EcoMate) is off for
+ * this store, or `null` when allowed. Import respects the same products
+ * scope + direction the Sync tab edits: scope off or push-only
+ * direction blocks it. Unset = allowed (existing stores unchanged).
+ */
+export function productImportSkipReason(settings: unknown): ProductImportSkipReason | null {
+  if (readSyncScope(settings).products === false) return 'PRODUCT_SYNC_SCOPE_DISABLED';
+  if (!canPull(readSyncDirection(settings).products)) return 'PRODUCT_SYNC_DIRECTION_DISABLED';
+  return null;
+}

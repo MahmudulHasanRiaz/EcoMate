@@ -14,7 +14,7 @@ import {
   getCoreRowModel,
   useReactTable,
 } from '@tanstack/react-table'
-import { healthTone, storesApi, webhookEnsureOf, type StoreResponse } from './api'
+import { healthTone, storesApi, webhookEnsureOf, type OrderSyncRow, type StoreProductRow, type StoreResponse } from './api'
 import { useStoreDetail, useStoreHealth, STORES_KEYS } from './hooks'
 import { CapabilityNotice } from './components/capability-notice'
 import { Header } from '@/components/layout/header'
@@ -68,7 +68,11 @@ const TABS = ['Overview', 'Products', 'Orders', 'Sync', 'Activity'] as const
  * CONNECTED and not in error health, with a tooltip explaining why.
  * Outline variant — it sits alongside the outline sync triggers. */
 function ImportProductsButton({ storeId, store }: { storeId: string; store: StoreResponse }) {
+  const settings = (store.settings ?? {}) as Record<string, any>
+  const scopeOff = settings.syncScope?.products === false
+  const pushOnly = settings.syncDirection?.products === 'push'
   const canImport = store.kind === 'WOOCOMMERCE' && store.status === 'CONNECTED' && store.healthState !== 'ERROR'
+    && !scopeOff && !pushOnly
   if (canImport) {
     return (
       <Link to="/op/channels/stores/$id/import" params={{ id: storeId }}>
@@ -80,7 +84,11 @@ function ImportProductsButton({ storeId, store }: { storeId: string; store: Stor
     ? 'Product import is available for WooCommerce stores in v1.'
     : store.status !== 'CONNECTED'
       ? 'Connect the store first — import needs a healthy connection.'
-      : 'The store is in error health — reconnect it first.'
+      : store.healthState === 'ERROR'
+        ? 'The store is in error health — reconnect it first.'
+        : scopeOff
+          ? 'Product sync is off for this store — enable Products in Sync settings to import.'
+          : 'Product sync direction is push only — import needs pull.'
   return (
     <TooltipProvider delayDuration={200}>
       <Tooltip>
@@ -392,29 +400,43 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
     return () => clearTimeout(t)
   }, [search])
 
+  // Server-side sync-state filter/search/sort/pagination: chip counts and
+  // page totals come from the same query as the rows, so they agree.
   const { data, isLoading, isFetching } = useQuery({
-    queryKey: ['products', 'store', storeId, page, perPage, debounced],
-    queryFn: () =>
-      productsApi
-        .list({ page, perPage, search: debounced || undefined, status: 'active' })
-        .then((r) => r.data),
+    queryKey: ['store-products', storeId, page, perPage, debounced, chip, sort],
+    queryFn: () => storesApi.storeProducts(storeId, {
+      syncState: chip, search: debounced || undefined, page, perPage, sort }),
     placeholderData: keepPreviousData,
   })
-
   const products = useMemo(() => data?.data ?? [], [data])
-  const visibleProducts = useMemo(() => {
-    const rows = chip === 'all' ? [...products]
-      : products.filter(pr => (syncStates?.states[pr.id]?.state ?? 'pending') === chip)
-    return rows.sort((a, b) => sort === 'sku' ? String(a.sku ?? '').localeCompare(String(b.sku ?? ''))
-      : a.name.localeCompare(b.name))
-  }, [products, chip, sort, syncStates])
+  const visibleProducts = products
+  const counts = data?.counts ?? { synced: 0, failed: 0, pending: 0 }
   const total = data?.meta?.total ?? 0
   const totalPages = data?.meta?.totalPages ?? 1
 
+  // Assign picker: separate ERP catalog query (not the store list).
+  const [assignPage, setAssignPage] = useState(1)
+  const [assignSearch, setAssignSearch] = useState('')
+  const { data: catalogData } = useQuery({
+    queryKey: ['products', 'assign-catalog', assignPage, assignSearch],
+    queryFn: () => productsApi
+      .list({ page: assignPage, perPage: 10, search: assignSearch || undefined, status: 'active' })
+      .then((r) => r.data),
+    enabled: assignOpen,
+    placeholderData: keepPreviousData,
+  })
+  const catalogProducts = useMemo(() => catalogData?.data ?? [], [catalogData])
+  const catalogTotal = catalogData?.meta?.total ?? 0
+  const catalogTotalPages = catalogData?.meta?.totalPages ?? 1
+
   // One verified availability matrix per visible product; the cell for this
   // store is extracted below. Bounded by the page size (≤50).
+  const availabilityTargets = useMemo(() => {
+    const seen = new Set(products.map((p) => p.id))
+    return [...products, ...catalogProducts.filter((p) => !seen.has(p.id))]
+  }, [products, catalogProducts])
   const availabilityQueries = useQueries({
-    queries: products.map((p) => ({
+    queries: availabilityTargets.map((p) => ({
       queryKey: ['distribution', 'availability', p.id] as const,
       queryFn: () => distributionApi.getAvailability(p.id),
       staleTime: 30_000,
@@ -423,7 +445,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
 
   const cellByProduct = useMemo(() => {
     const map = new Map<string, ProductAvailabilityCell>()
-    products.forEach((p, i) => {
+    availabilityTargets.forEach((p, i) => {
       const q = availabilityQueries[i]
       const row = q?.data?.stores?.find((s) => s.storeId === storeId)
       map.set(p.id, {
@@ -434,9 +456,9 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       })
     })
     return map
-  }, [products, availabilityQueries, storeId])
+  }, [availabilityTargets, availabilityQueries, storeId])
 
-  const columns = useMemo<ColumnDef<ProductResponse>[]>(() => [
+  const columns = useMemo<ColumnDef<StoreProductRow>[]>(() => [
     { id: 'select', header: () => <input type="checkbox" className="h-4 w-4" aria-label="Select all"
         checked={visibleProducts.length > 0 && visibleProducts.every(pr => sel[pr.id])}
         onChange={e => setSel(Object.fromEntries(visibleProducts.map(pr => [pr.id, e.target.checked])))} />,
@@ -491,22 +513,21 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       },
     },
     { id: 'syncState', header: 'Sync',
-      cell: ({ row }) => { const st = syncStates?.states[row.original.id]
-        const state = st?.state ?? 'pending'
+      cell: ({ row }) => { const state = row.original.syncState
         return <span><Pill tone={state === 'synced' ? 'g' : state === 'failed' ? 'r' : 'a'}>
           {state[0].toUpperCase() + state.slice(1)}</Pill>
-          {st?.reason && <span className="mt-0.5 block text-[11px] font-semibold text-destructive">{st.reason}</span>}</span> } },
+          {row.original.reason && <span className="mt-0.5 block text-[11px] font-semibold text-destructive">{row.original.reason}</span>}</span> } },
     {
       id: 'actions',
       header: () => <div className="text-right">Actions</div>,
       cell: ({ row }) => (
         <div className="flex justify-end gap-2">
           {store.kind !== 'NATIVE' && (
-            <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setPushProduct(row.original)}>
+            <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setPushProduct(row.original as unknown as ProductResponse)}>
               <Send className="mr-1 h-3 w-3" /> Push
             </Button>
           )}
-          <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setHistoryProduct(row.original)}>
+          <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setHistoryProduct(row.original as unknown as ProductResponse)}>
             <History className="mr-1 h-3 w-3" /> History
           </Button>
           <Link to="/op/products/$id" params={{ id: row.original.id }}>
@@ -515,7 +536,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         </div>
       ),
     },
-  ], [cellByProduct, store.kind, sel, syncStates, visibleProducts])
+  ], [cellByProduct, store.kind, sel, visibleProducts])
 
   const table = useReactTable({
     data: visibleProducts,
@@ -542,7 +563,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
           <div>
             <CardTitle className="text-base">Products on this store</CardTitle>
             <CardDescription>
-              {total} active product{total === 1 ? '' : 's'} · availability resolves per product (§8.2).
+              {counts.synced + counts.failed + counts.pending} product{counts.synced + counts.failed + counts.pending === 1 ? '' : 's'} on this store · availability resolves per product (§8.2).
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
@@ -556,10 +577,10 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
-            <SyncChips value={chip} onChange={setChip}
-              counts={syncStates?.counts ?? { synced: 0, failed: 0, pending: 0 }} />
+            <SyncChips value={chip} onChange={(v) => { setChip(v); setPage(1) }}
+              counts={counts} />
             <span className="flex-1" />
-            <div className="w-40"><SearchableSelect value={sort} onChange={setSort} options={[
+            <div className="w-40"><SearchableSelect value={sort} onChange={(v) => { setSort(v); setPage(1) }} options={[
               { id: 'name', label: 'Name A–Z' }, { id: 'sku', label: 'SKU A–Z' }]} /></div>
           </div>
           <BulkBar count={Object.values(sel).filter(Boolean).length} busy={bulkBusy}
@@ -568,12 +589,14 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
             onPush={async () => { const ids = Object.keys(sel).filter(id => sel[id]); setBulkBusy(true)
               try { for (const pid of ids) await storesApi.syncProduct(storeId, pid)
                 toast.success(`Push started for ${ids.length} product${ids.length > 1 ? 's' : ''}`); setSel({})
+                queryClient.invalidateQueries({ queryKey: ['store-products', storeId] })
               } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Bulk push failed') }
               finally { setBulkBusy(false) } }}
             onRetry={async () => { const ids = Object.keys(sel).filter(id => sel[id] && syncStates?.states[id]?.state === 'failed')
               setBulkBusy(true)
               try { for (const pid of ids) await storesApi.syncProduct(storeId, pid)
                 toast.success(`Retry started for ${ids.length} failed product${ids.length > 1 ? 's' : ''}`); setSel({})
+                queryClient.invalidateQueries({ queryKey: ['store-products', storeId] })
               } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Retry failed') }
               finally { setBulkBusy(false) } }} />
           {isLoading ? <SkeletonRows /> : (
@@ -643,9 +666,9 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         <DialogContent className="max-w-[720px] rounded-[6px]">
           <DialogHeader><DialogTitle>Assign products</DialogTitle></DialogHeader>
           <p className="text-xs text-muted-foreground">From your EcoMate catalog — assigned products become available on this store. Already-assigned are disabled.</p>
-          <Input placeholder="Search name or SKU…" value={search} onChange={(e) => setSearch(e.target.value)} className="h-9 rounded-[4px]" />
+          <Input placeholder="Search name or SKU…" value={assignSearch} onChange={(e) => { setAssignSearch(e.target.value); setAssignPage(1) }} className="h-9 rounded-[4px]" />
           <div className="max-h-[46dvh] overflow-y-auto">
-            {products.map(prod => { const cell = cellByProduct.get(prod.id); const already = !!cell?.effective; return (
+            {catalogProducts.map(prod => { const cell = cellByProduct.get(prod.id); const already = !!cell?.effective; return (
               <label key={prod.id} className={`flex min-h-[44px] items-center gap-2.5 border-b px-2 py-2 text-sm last:border-0 ${already ? 'opacity-50' : ''}`}>
                 <input type="checkbox" className="h-4 w-4 shrink-0" disabled={already}
                   checked={already || !!assignSel[prod.id]}
@@ -654,12 +677,12 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
                   <span className="block text-xs text-muted-foreground">{prod.sku ?? '—'}</span></span>
                 {already ? <Pill tone="g">Assigned</Pill> : <Pill tone="n">Not assigned</Pill>}
               </label>) })}
-            {!products.length && <p className="p-4 text-sm text-muted-foreground">No products match.</p>}
+            {!catalogProducts.length && <p className="p-4 text-sm text-muted-foreground">No products match.</p>}
           </div>
           <div className="flex items-center gap-2">
-            <span className="flex-1 text-xs text-muted-foreground">Page {page} of {totalPages} · {total} products</span>
-            <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={page <= 1} onClick={() => setPage(page - 1)}>Prev</Button>
-            <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>Next</Button>
+            <span className="flex-1 text-xs text-muted-foreground">Page {assignPage} of {catalogTotalPages} · {catalogTotal} products</span>
+            <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={assignPage <= 1} onClick={() => setAssignPage(assignPage - 1)}>Prev</Button>
+            <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={assignPage >= catalogTotalPages} onClick={() => setAssignPage(assignPage + 1)}>Next</Button>
             <Button size="sm" className="h-9 rounded-[4px]" disabled={!Object.values(assignSel).some(Boolean)}
               onClick={async () => {
                 const ids = Object.keys(assignSel).filter(k => assignSel[k])
@@ -667,6 +690,8 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
                   toast.success(`${ids.length} product${ids.length > 1 ? 's' : ''} assigned`)
                   setAssignSel({}); setAssignOpen(false)
                   queryClient.invalidateQueries({ queryKey: ['distribution', 'availability'] })
+                  queryClient.invalidateQueries({ queryKey: ['store-products', storeId] })
+                  queryClient.invalidateQueries({ queryKey: ['store-sync-states', storeId] })
                 } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Assign failed') }
               }}>Assign selected</Button>
           </div>
@@ -774,14 +799,36 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
   })
 
   const orders = useMemo(() => (data?.data ?? []) as OrderResponse[], [data])
+  // Failed/Pending chips: real failed-delivery / pending-attempt rows.
+  const syncChip = chip === 'failed' || chip === 'pending' ? chip : null
+  const { data: syncRowsData, isLoading: syncRowsLoading } = useQuery({
+    queryKey: ['order-sync-rows', storeId, syncChip, page, perPage, debounced],
+    queryFn: () => storesApi.orderSyncRows(storeId, {
+      state: syncChip as 'failed' | 'pending', search: debounced || undefined, page, perPage }),
+    enabled: !!syncChip,
+    placeholderData: keepPreviousData,
+  })
+  const syncRows = syncRowsData?.data ?? []
+  const [retryingId, setRetryingId] = useState<string | null>(null)
+  async function retrySyncRow(row: OrderSyncRow) {
+    setRetryingId(row.id)
+    try {
+      if (row.kind === 'failed') await syncApi.replayWebhookFailure(storeId, row.id)
+      else await syncApi.retryAttempt(row.id)
+      toast.success('Retry started')
+      queryClient.invalidateQueries({ queryKey: ['order-sync-rows', storeId] })
+      queryClient.invalidateQueries({ queryKey: ['store-sync-states', storeId] })
+    } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Retry failed') }
+    finally { setRetryingId(null) }
+  }
   const visibleOrders = useMemo(() => {
     const rows = chip === 'synced' || chip === 'all' ? [...orders] : []
     return rows.sort((a, b) => sort === 'total' ? Number(b.total) - Number(a.total)
       : sort === 'oldest' ? String(a.createdAt).localeCompare(String(b.createdAt))
       : String(b.createdAt).localeCompare(String(a.createdAt)))
   }, [orders, chip, sort])
-  const total = data?.meta?.total ?? 0
-  const totalPages = data?.meta?.totalPages ?? 1
+  const total = syncChip ? (syncRowsData?.meta?.total ?? 0) : (data?.meta?.total ?? 0)
+  const totalPages = syncChip ? (syncRowsData?.meta?.totalPages ?? 1) : (data?.meta?.totalPages ?? 1)
 
   async function handleSyncOrders() {
     setSyncing(true)
@@ -900,8 +947,8 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
         <div className="flex flex-wrap items-center gap-2">
           <Input placeholder="Search orders…" value={search}
             onChange={(e) => setSearch(e.target.value)} className="h-8 w-52 rounded-[4px]" />
-          <SyncChips value={chip} onChange={setChip}
-            counts={syncStates?.orderCounts ?? { synced: total, failed: 0, pending: 0 }} />
+          <SyncChips value={chip} onChange={(v) => { setChip(v); setPage(1); setSel({}) }}
+            counts={syncStates?.orderCounts ?? { synced: 0, failed: 0, pending: 0 }} />
           <div className="w-40"><SearchableSelect value={sort} onChange={setSort} options={[
             { id: 'newest', label: 'Newest first' }, { id: 'oldest', label: 'Oldest first' },
             { id: 'total', label: 'Highest total' }]} /></div>
@@ -913,10 +960,55 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             className="w-48"
           />
         </div>
-        <BulkBar count={Object.values(sel).filter(Boolean).length} busy={syncing}
-          failed={chip === 'failed' ? (syncStates?.orderCounts.failed ?? 0) : 0}
-          onClear={() => setSel({})} onRetry={handleSyncOrders} />
-        {isLoading ? <SkeletonRows /> : (
+        <BulkBar count={Object.values(sel).filter(Boolean).length} busy={syncing || !!retryingId}
+          failed={syncChip ? syncRows.filter(r => sel[r.id] && r.retryable).length : 0}
+          onClear={() => setSel({})}
+          onRetry={syncChip ? async () => {
+            for (const row of syncRows.filter(r => sel[r.id] && r.retryable)) await retrySyncRow(row)
+            setSel({})
+          } : handleSyncOrders} />
+        {syncChip ? (syncRowsLoading ? <SkeletonRows /> : (
+          <Table>
+            <TableHeader><TableRow>
+              <TableHead className="w-8"><input type="checkbox" className="h-4 w-4" aria-label="Select all"
+                checked={syncRows.length > 0 && syncRows.every(r => sel[r.id])}
+                onChange={e => setSel(Object.fromEntries(syncRows.map(r => [r.id, e.target.checked])))} /></TableHead>
+              <TableHead>{syncChip === 'failed' ? 'Failed delivery' : 'Pending attempt'}</TableHead>
+              <TableHead>Reason</TableHead>
+              <TableHead>Sync</TableHead>
+              <TableHead>Seen</TableHead>
+              <TableHead className="text-right">Actions</TableHead>
+            </TableRow></TableHeader>
+            <TableBody>
+              {syncRows.length ? syncRows.map((row) => (
+                <TableRow key={row.id}>
+                  <TableCell><input type="checkbox" className="h-4 w-4" aria-label="Select row"
+                    checked={!!sel[row.id]}
+                    onChange={e => setSel({ ...sel, [row.id]: e.target.checked })} /></TableCell>
+                  <TableCell>
+                    <div className="font-medium">{row.externalOrderId ? `ext: ${row.externalOrderId}` : (row.topic ?? row.objectKey ?? '—')}</div>
+                    <div className="font-mono text-[11px] text-muted-foreground">
+                      {row.topic ?? ''}{row.occurrences && row.occurrences > 1 ? ` · ${row.occurrences}×` : ''}
+                      {row.attemptNo ? `attempt ${row.attemptNo}` : ''}</div>
+                  </TableCell>
+                  <TableCell><span className="text-[12px] font-semibold text-destructive">{row.reason}</span></TableCell>
+                  <TableCell><Pill tone={row.kind === 'failed' ? 'r' : 'a'}>{row.kind === 'failed' ? 'Failed' : 'Pending'}</Pill></TableCell>
+                  <TableCell><span className="text-xs text-muted-foreground">{new Date(row.lastSeenAt).toLocaleString()}</span></TableCell>
+                  <TableCell><div className="flex justify-end">
+                    <Button size="sm" variant="outline" className="h-8 rounded-[4px]"
+                      disabled={!row.retryable || retryingId === row.id}
+                      title={row.retryable ? 'Retry this row' : 'This failure cannot be replayed automatically'}
+                      onClick={() => retrySyncRow(row)}>
+                      <RefreshCw className="mr-1 h-3 w-3" /> Retry</Button></div></TableCell>
+                </TableRow>
+              )) : (
+                <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
+                  {syncChip === 'failed' ? 'No failed order deliveries.' : 'No orders are waiting to sync.'}
+                </TableCell></TableRow>
+              )}
+            </TableBody>
+          </Table>
+        )) : isLoading ? <SkeletonRows /> : (
           <Table>
             <TableHeader>
               {table.getHeaderGroups().map((hg) => (
@@ -939,7 +1031,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
               ) : (
                 <TableRow>
                   <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
-                    {chip === 'failed' ? 'Failed order deliveries are in Issues — retry from there or Sync orders now.' : chip === 'pending' ? 'No orders are waiting to sync.' : 'No orders from this store yet.'}
+                    No orders from this store yet.
                   </TableCell>
                 </TableRow>
               )}

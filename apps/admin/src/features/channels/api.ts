@@ -196,6 +196,35 @@ export function capabilityNotices(caps: ProviderCapabilities | null | undefined)
 
 // ─── API client ─────────────────────────────────────────────────────────────
 
+export interface StoreProductRow {
+  id: string
+  name: string
+  sku: string | null
+  status: string
+  isActive: boolean
+  basePrice: string | number
+  salePrice: string | number | null
+  syncState: 'synced' | 'failed' | 'pending'
+  reason?: string
+  assigned: boolean
+  mapped: boolean
+}
+
+export interface OrderSyncRow {
+  id: string
+  kind: 'failed' | 'pending'
+  externalOrderId: string | null
+  topic: string | null
+  reason: string
+  occurrences?: number
+  objectKey?: string
+  attemptNo?: number
+  firstSeenAt: string
+  lastSeenAt: string
+  nextRetryAt?: string | null
+  retryable: boolean
+}
+
 export const storesApi = {
   list: () => apiClient.get<StoreResponse[]>('/stores').then(r => r.data),
   detail: (id: string) => apiClient.get<StoreResponse>(`/stores/${id}`).then(r => r.data),
@@ -219,6 +248,17 @@ export const storesApi = {
     apiClient.get<{ states: Record<string, { state: string; reason?: string }>
       counts: { synced: number; failed: number; pending: number }
       orderCounts: { synced: number; failed: number; pending: number } }>(`/stores/${id}/sync-states`).then(r => r.data),
+  /** Products tab: server-side sync-state filter/search/sort/pagination. */
+  storeProducts: (id: string, params: { syncState?: string; search?: string; page?: number; perPage?: number; sort?: string }) =>
+    apiClient.get<{ data: StoreProductRow[]
+      counts: { synced: number; failed: number; pending: number }
+      meta: { page: number; perPage: number; total: number; totalPages: number } }>(
+      `/stores/${id}/products`, { params }).then(r => r.data),
+  /** Orders tab Failed/Pending chips: real failure/attempt rows. */
+  orderSyncRows: (id: string, params: { state: 'failed' | 'pending'; search?: string; page?: number; perPage?: number }) =>
+    apiClient.get<{ data: OrderSyncRow[]
+      meta: { page: number; perPage: number; total: number; totalPages: number } }>(
+      `/stores/${id}/order-sync-rows`, { params }).then(r => r.data),
   syncProduct: (id: string, productId: string) =>
     apiClient.post(`/stores/${id}/sync-product`, { productId }).then(r => r.data),
   oauthAuthorize: (

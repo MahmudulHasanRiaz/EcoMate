@@ -159,34 +159,163 @@ export class StoresService {
     }));
   }
 
-  /** Real per-product sync state + chip counts for Products/Orders tabs. */
-  async syncStates(id: string) {
-    await this.requireStore(id);
-    const [assignments, mappings, items, orderTotal, orderFailed, orderPending] = await Promise.all([
+  /**
+   * Per-product sync state for every product on this store (assigned
+   * available ∪ mapped — the Products tab universe). Latest sync item
+   * wins: FAILED/DEAD → failed (with reason), PENDING → pending,
+   * otherwise mapped → synced, unmapped → pending.
+   */
+  private async productSyncStates(id: string) {
+    const [assignments, mappings, items] = await Promise.all([
       this.prisma.productStoreAssignment.findMany({ where: { storeId: id, available: true }, select: { productId: true } }),
       this.prisma.storeProductMapping.findMany({ where: { storeId: id }, select: { productId: true } }),
       this.prisma.syncRunItem.findMany({ where: { storeId: id, productId: { not: null } },
         orderBy: { createdAt: 'desc' }, select: { productId: true, status: true, reason: true }, take: 5000 }),
-      this.prisma.order.count({ where: { storeId: id } }),
-      this.prisma.storeWebhookFailure.count({ where: { storeId: id, status: 'OPEN' } }),
-      this.prisma.syncAttempt.count({ where: { storeId: id, objectType: 'ORDER' as any, status: 'PENDING' } }),
     ]);
+    const assigned = new Set(assignments.map((a: any) => a.productId));
     const mapped = new Set(mappings.map((m: any) => m.productId));
     const latest = new Map<string, any>();
     for (const it of items as any[]) if (!latest.has(it.productId)) latest.set(it.productId, it);
-    const states: Record<string, { state: string; reason?: string }> = {};
-    const counts = { synced: 0, failed: 0, pending: 0 };
-    const productIds = new Set([...assignments.map((a: any) => a.productId), ...mapped]);
-    for (const pid of productIds) {
+    const states = new Map<string, { state: 'synced' | 'failed' | 'pending'; reason?: string }>();
+    for (const pid of new Set([...assigned, ...mapped])) {
       const it = latest.get(pid);
       const state = it?.status === 'FAILED' || it?.status === 'DEAD' ? 'failed'
         : it?.status === 'PENDING' ? 'pending'
         : mapped.has(pid) ? 'synced' : 'pending';
-      states[pid] = { state, ...(state === 'failed' && it?.reason ? { reason: it.reason } : {}) };
-      counts[state as keyof typeof counts]++;
+      states.set(pid, { state, ...(state === 'failed' && it?.reason ? { reason: it.reason } : {}) });
     }
-    return { states, counts,
-      orderCounts: { synced: orderTotal, failed: orderFailed, pending: orderPending } };
+    return { states, assigned, mapped };
+  }
+
+  /** OPEN webhook failures that are order deliveries (order topic or an external order id). */
+  private async openOrderFailures(id: string) {
+    const rows = await this.prisma.storeWebhookFailure.findMany({
+      where: { storeId: id, status: 'OPEN' },
+      orderBy: { lastSeenAt: 'desc' },
+    });
+    return (rows as any[]).filter((r) => {
+      const topic = String(r.topic ?? '').trim().toLowerCase();
+      const externalOrderId = (r.payload as any)?.externalOrderId;
+      return topic === 'orders' || topic.startsWith('orders/') || topic.startsWith('order.')
+        || (typeof externalOrderId === 'string' && !!externalOrderId);
+    });
+  }
+
+  /** Real per-product sync state + chip counts for Products/Orders tabs. */
+  async syncStates(id: string) {
+    await this.requireStore(id);
+    const [{ states }, orderTotal, failures, orderPending] = await Promise.all([
+      this.productSyncStates(id),
+      this.prisma.order.count({ where: { storeId: id } }),
+      this.openOrderFailures(id),
+      this.prisma.syncAttempt.count({ where: { storeId: id, objectType: 'ORDER' as any, status: 'PENDING' } }),
+    ]);
+    const counts = { synced: 0, failed: 0, pending: 0 };
+    for (const s of states.values()) counts[s.state]++;
+    return { states: Object.fromEntries(states), counts,
+      orderCounts: { synced: orderTotal, failed: failures.length, pending: orderPending } };
+  }
+
+  /**
+   * Products tab query — server-side sync-state filter, search, sort and
+   * pagination over the products-on-this-store universe, so chip counts
+   * and page totals always agree with the rows shown. Counts are over
+   * the search-filtered universe; `meta.total` is the chip-filtered row
+   * count.
+   */
+  async storeProducts(id: string, query: {
+    syncState?: string; search?: string; page?: string; perPage?: string; sort?: string;
+  } = {}) {
+    await this.requireStore(id);
+    const { states, assigned, mapped } = await this.productSyncStates(id);
+    const search = (query.search ?? '').trim();
+    const products = states.size
+      ? await this.prisma.product.findMany({
+          where: {
+            id: { in: [...states.keys()] },
+            ...(search ? { OR: [
+              { name: { contains: search, mode: 'insensitive' as const } },
+              { sku: { contains: search, mode: 'insensitive' as const } },
+            ] } : {}),
+          },
+          select: { id: true, name: true, sku: true, status: true, isActive: true, basePrice: true, salePrice: true },
+        })
+      : [];
+    const counts = { synced: 0, failed: 0, pending: 0 };
+    const rows = (products as any[]).map((p) => {
+      const st = states.get(p.id) ?? { state: 'pending' as const };
+      counts[st.state]++;
+      return { ...p, syncState: st.state, ...(st.reason ? { reason: st.reason } : {}),
+        assigned: assigned.has(p.id), mapped: mapped.has(p.id) };
+    });
+    const chip = ['synced', 'failed', 'pending'].includes(query.syncState ?? '')
+      ? query.syncState : 'all';
+    const filtered = chip === 'all' ? rows : rows.filter((r) => r.syncState === chip);
+    filtered.sort((a, b) => query.sort === 'sku'
+      ? String(a.sku ?? '').localeCompare(String(b.sku ?? ''))
+      : a.name.localeCompare(b.name));
+    const perPage = Math.min(50, Math.max(1, Math.floor(Number(query.perPage) || 10)));
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / perPage));
+    const page = Math.min(totalPages, Math.max(1, Math.floor(Number(query.page) || 1)));
+    return {
+      data: filtered.slice((page - 1) * perPage, page * perPage),
+      counts,
+      meta: { page, perPage, total, totalPages },
+    };
+  }
+
+  /**
+   * Orders tab Failed/Pending chips — the real rows behind the counts:
+   * failed = OPEN order-delivery webhook failures (reason + replay when
+   * the failure is replayable), pending = PENDING order sync attempts
+   * (reason + attempt retry). Server-paginated; search matches external
+   * order id / topic / reason (failed) or object key / error (pending).
+   */
+  async orderSyncRows(id: string, query: {
+    state?: string; search?: string; page?: string; perPage?: string;
+  } = {}) {
+    await this.requireStore(id);
+    const state = query.state === 'pending' ? 'pending' : 'failed';
+    const search = (query.search ?? '').trim().toLowerCase();
+    let rows: any[];
+    if (state === 'failed') {
+      rows = (await this.openOrderFailures(id)).map((r) => {
+        const externalOrderId = (r.payload as any)?.externalOrderId;
+        return {
+          id: r.id, kind: 'failed' as const,
+          externalOrderId: typeof externalOrderId === 'string' ? externalOrderId : null,
+          topic: r.topic ?? null, reason: r.reason,
+          occurrences: r.occurrences ?? 1,
+          firstSeenAt: r.firstSeenAt, lastSeenAt: r.lastSeenAt,
+          retryable: ['ENQUEUE_FAILED', 'INGEST_FAILED'].includes(r.reason)
+            && typeof externalOrderId === 'string' && !!externalOrderId,
+        };
+      });
+      if (search) rows = rows.filter((r) =>
+        [r.externalOrderId, r.topic, r.reason].some((v) => String(v ?? '').toLowerCase().includes(search)));
+    } else {
+      const attempts = await this.prisma.syncAttempt.findMany({
+        where: { storeId: id, objectType: 'ORDER' as any, status: 'PENDING' },
+        orderBy: { createdAt: 'desc' },
+      });
+      rows = (attempts as any[]).map((a) => ({
+        id: a.id, kind: 'pending' as const,
+        externalOrderId: null, topic: null,
+        reason: a.errorMessage ?? a.errorCategory ?? 'Waiting to sync',
+        objectKey: a.objectKey, attemptNo: a.attemptNo,
+        firstSeenAt: a.createdAt, lastSeenAt: a.createdAt,
+        nextRetryAt: a.nextRetryAt ?? null, retryable: true,
+      }));
+      if (search) rows = rows.filter((r) =>
+        [r.objectKey, r.reason].some((v) => String(v ?? '').toLowerCase().includes(search)));
+    }
+    const perPage = Math.min(50, Math.max(1, Math.floor(Number(query.perPage) || 10)));
+    const total = rows.length;
+    const totalPages = Math.max(1, Math.ceil(total / perPage));
+    const page = Math.min(totalPages, Math.max(1, Math.floor(Number(query.page) || 1)));
+    return { data: rows.slice((page - 1) * perPage, page * perPage),
+      meta: { page, perPage, total, totalPages } };
   }
 
   // ── Connect (P1: §8.10 duplicate protection + 409 reconnect payload) ──

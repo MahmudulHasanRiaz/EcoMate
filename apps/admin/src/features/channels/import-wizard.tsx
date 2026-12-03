@@ -152,7 +152,12 @@ export function ChannelStoreImport() {
   const clearSkipsMut = useClearSkips()
 
   const isWoo = store?.kind === 'WOOCOMMERCE'
+  // Import is a pull: products scope off / push-only direction blocks it.
+  const storeSettings = (store?.settings ?? {}) as Record<string, any>
+  const importScopeOff = storeSettings.syncScope?.products === false
+  const importPushOnly = storeSettings.syncDirection?.products === 'push'
   const canImport = !!store && store.status === 'CONNECTED' && store.healthState !== 'ERROR'
+    && !importScopeOff && !importPushOnly
 
   useEffect(() => {
     const t = setTimeout(() => { setDebouncedSearch(search); setPage(1) }, 350)
@@ -394,10 +399,14 @@ export function ChannelStoreImport() {
           {store && isWoo && !canImport && (
             <Card>
               <CardContent className="space-y-2 p-6 text-sm">
-                <p className="font-medium">This store is not connected.</p>
+                <p className="font-medium">{importScopeOff || importPushOnly
+                  ? 'Product import is off for this store.' : 'This store is not connected.'}</p>
                 <p className="text-muted-foreground">
-                  Import needs a healthy connection (status CONNECTED). Reconnect the store first — Test Connection
-                  lives on the store detail page.
+                  {importScopeOff
+                    ? 'Product sync is off — enable Products in the store Sync settings to import.'
+                    : importPushOnly
+                      ? 'Product sync direction is push only — import needs pull. Change it in the store Sync settings.'
+                      : 'Import needs a healthy connection (status CONNECTED). Reconnect the store first — Test Connection lives on the store detail page.'}
                 </p>
                 <Link to="/op/channels/stores/$id" params={{ id: storeId }}>
                   <Button size="sm" variant="outline">Back to store</Button>
