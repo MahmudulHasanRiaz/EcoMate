@@ -117,8 +117,10 @@ export const sidebarData: SidebarData = {
           title: 'Sales Channels', icon: Store, feature: 'admin_stores',
           items: [
             { title: 'Overview', url: '/op/channels', icon: LayoutDashboard },
-            { title: 'Stores', url: '/op/channels/stores', icon: Store },
-            { title: 'Sync Center', url: '/op/channels/sync-center', icon: RefreshCw },
+            { title: 'Website', url: '/op/channels/website', icon: Store },
+            { title: 'Point of Sale', url: '/op/channels/pos', icon: Store },
+            { title: 'Messaging', url: '/op/channels/messaging', icon: Store },
+            { title: 'Phone Call', url: '/op/channels/phone', icon: Store },
           ],
         }, 'Growth', 'violet'),
         inSection({ title: 'Landing Pages', url: '/op/landing-pages', icon: FileText, feature: 'admin_landing_pages' }, 'Growth', 'violet'),
@@ -191,9 +193,6 @@ export const sidebarData: SidebarData = {
       panel: 'monitoring',
       items: [
         { title: 'Dashboard', url: '/mon/overview', icon: LayoutDashboard },
-        // C6: Subscription & Billing is a top-level section now, not a
-        // Settings page — it sits right under the dashboard.
-        { title: 'Subscription & Billing', url: '/mon/subscription', icon: CreditCard },
         // ── Overview ──
         inSection({
           title: 'Analytics', icon: BarChart3, feature: 'admin_analytics',

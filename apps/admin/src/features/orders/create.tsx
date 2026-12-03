@@ -168,7 +168,18 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
   // courier API — must be coerced to strings or a picked city/zone would
   // never display as selected.
   const cityOptions = useMemo(() => {
-    // Defense in depth: a non-array value must render an empty list, never
+    // Channel entities from Sales Channels lists (optional stays optional).
+  const { data: channelEntities } = useQuery({
+    queryKey: ['sales-channel', 'entities', channel],
+    queryFn: () => channel === 'MESSAGING' || channel === 'PHONE_CALL'
+      ? apiClient.get<{ name: string }[]>('/sales-channel/entities', { params: { channel } }).then(r => r.data)
+      : channel === 'WEBSITE'
+        ? apiClient.get<{ name: string }[]>('/stores').then(r => r.data)
+        : Promise.resolve([] as { name: string }[]),
+    staleTime: 5 * 60_000,
+  })
+
+  // Defense in depth: a non-array value must render an empty list, never
     // throw `(oe || []).map is not a function` and white-screen the page.
     return (Array.isArray(cities) ? cities : []).map((c: any) => ({
       id: String(c.id),
@@ -2366,15 +2377,12 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                     <Label className='text-xs font-medium text-muted-foreground mb-1 block'>
                       Channel Entity <span className='text-muted-foreground/70 font-normal'>(optional)</span>
                     </Label>
-                    <Input
+                    <SearchableSelect
+                      options={(channelEntities ?? []).map(e => ({ id: e.name, label: e.name }))}
                       value={channelEntity}
-                      onChange={e => setChannelEntity(e.target.value)}
-                      className='h-9.5 text-sm'
-                      placeholder={
-                        channel === 'WEBSITE' ? 'Auto-filled from connected store'
-                        : channel === 'MESSAGING' ? 'Page or account'
-                        : 'Office'
-                      }
+                      onChange={setChannelEntity}
+                      placeholder={channel === 'WEBSITE' ? 'Select store (optional)' : channel === 'MESSAGING' ? 'Select page or account (optional)' : 'Select call center (optional)'}
+                      searchPlaceholder='Search…'
                     />
                   </div>
                 )}

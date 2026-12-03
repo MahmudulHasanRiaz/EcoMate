@@ -398,11 +398,11 @@ describe('permission gating (journal, preset supremacy 2026-10-24)', () => {
       'items' in i && i.items !== undefined && i.title === 'Products',
   )!
 
-  it('sidebarData has Sales Channels gated on admin_stores with Overview/Stores/Sync Center', () => {
+  it('sidebarData has Sales Channels gated on admin_stores with Overview/Website/POS/Messaging/Phone', () => {
     expect(salesChannels).toBeDefined()
     expect(salesChannels.feature).toBe('admin_stores')
     const urls = salesChannels.items.map(i => i.url)
-    expect(urls).toEqual(['/op/channels', '/op/channels/stores', '/op/channels/sync-center'])
+    expect(urls).toEqual(['/op/channels', '/op/channels/website', '/op/channels/pos', '/op/channels/messaging', '/op/channels/phone'])
   })
 
   it('sidebarData hides Sales Channels entirely without admin_stores', () => {

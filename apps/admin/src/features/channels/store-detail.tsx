@@ -139,13 +139,15 @@ function AutoConfiguredCard({ store }: { store: StoreResponse }) {
   )
 }
 
-export function ChannelStoreDetail() {
-  const { id } = useParams({ strict: false }) as { id: string }
+export function ChannelStoreDetail({ embeddedId }: { embeddedId?: string } = {}) {
+  const params = useParams({ strict: false }) as { id: string }
+  const id = embeddedId ?? params.id
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   // One-time post-connect offer (§1.2): the connect wizard lands here with
   // ?justConnected=1; the Products tab opens with the import callout.
-  const { justConnected } = useSearch({ from: '/_authenticated/op/channels/stores/$id/' })
+  const search = useSearch({ strict: false }) as { justConnected?: unknown }
+  const justConnected = embeddedId ? undefined : search.justConnected
   const [tab, setTab] = useState<(typeof TABS)[number]>(justConnected ? 'Products' : 'Overview')
   const [rotateOpen, setRotateOpen] = useState(false)
   const { data: store, isLoading } = useStoreDetail(id)
@@ -172,13 +174,13 @@ export function ChannelStoreDetail() {
         store={rotateOpen && store ? store : null}
         onClose={() => setRotateOpen(false)}
       />
-      <Header fixed>
+      {!embeddedId && (<Header fixed>
         <h1 className="font-semibold">{store?.name ?? 'Store'}</h1>
         <div className="ml-auto flex items-center gap-2">
           <ThemeSwitch />
           <ProfileDropdown />
         </div>
-      </Header>
+      </Header>)}
       <Main>
         {isLoading && <EcoMateLoader size="md" />}
         {store && (

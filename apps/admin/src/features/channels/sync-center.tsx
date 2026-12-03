@@ -63,7 +63,7 @@ function formatDuration(run: SyncRunResponse): string {
  * ignore-with-note, issue resolve/ignore with notes, store health grid,
  * override audit history, retention status, widened-window visibility.
  */
-export function SyncCenter() {
+export function SyncCenter({ embedded = false }: { embedded?: boolean } = {}) {
   const [tab, setTab] = useState('history')
   const [detailId, setDetailId] = useState<string | null>(null)
   const [syncAllScope, setSyncAllScope] = useState<'PRODUCT' | 'ORDERS'>('PRODUCT')
@@ -88,7 +88,7 @@ export function SyncCenter() {
 
   return (
     <>
-      <Header fixed>
+      {!embedded && (<Header fixed>
         <div className="flex items-center gap-2">
           <RefreshCw className="h-5 w-5" />
           <h1 className="font-semibold">Sync Center</h1>
@@ -116,7 +116,7 @@ export function SyncCenter() {
           <ThemeSwitch />
           <ProfileDropdown />
         </div>
-      </Header>
+      </Header>)}
       <Main>
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList className="flex-wrap">

@@ -10,6 +10,7 @@ export interface StoreResponse {
   id: string
   kind: StoreKind
   name: string
+  logoUrl?: string | null
   domainNormalised?: string | null
   providerStoreId?: string | null
   status: StoreStatus
