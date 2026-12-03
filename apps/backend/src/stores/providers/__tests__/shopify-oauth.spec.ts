@@ -1,8 +1,8 @@
 /**
  * Shopify one-click OAuth (Boss D5) — provider-level vectors.
  *
- * - `exchangeAuthorizationCode` posts `grant_type=authorization_code`
- *   with the code + exact redirect URI (never `client_credentials`).
+ * - `exchangeAuthorizationCode` posts ONLY client_id + client_secret +
+ *   code (Shopify takes no grant_type/redirect_uri on this exchange).
  * - An `invalid_grant` exchange is PERMANENT (stale/replayed code).
  * - A store holding `oauthAccessToken` serves it directly: the
  *   client-credentials token endpoint is NEVER called for it, and the
@@ -41,7 +41,7 @@ function oauthStore() {
 }
 
 describe('Shopify authorization-code exchange (D5)', () => {
-  it('posts grant_type=authorization_code with code + redirect_uri, returns the offline token', async () => {
+  it('posts ONLY client_id + client_secret + code, returns the offline token', async () => {
     const mock = new MockFetch();
     mockShopifyTokenEndpoint(mock, { accessToken: OAUTH_TOKEN });
     const shopify = new ShopifyProvider(mock.fetch);
@@ -54,12 +54,14 @@ describe('Shopify authorization-code exchange (D5)', () => {
     const calls = mock.calls.filter((c) => c.url === TOKEN_URL);
     expect(calls).toHaveLength(1);
     const params = new URLSearchParams(String(calls[0]!.init?.body ?? ''));
-    expect(params.get('grant_type')).toBe('authorization_code');
+    expect([...params.keys()].sort()).toEqual([
+      'client_id',
+      'client_secret',
+      'code',
+    ]);
     expect(params.get('code')).toBe('oauth-code-123');
-    expect(params.get('redirect_uri')).toBe(
-      'https://api.staging.example.com/api/stores/oauth/shopify/callback',
-    );
     expect(params.get('client_id')).toBe('test-client-id-fake');
+    expect(params.get('client_secret')).toBe('test-client-secret-fake');
   });
 
   it('invalid_grant is PERMANENT (stale/replayed code — never retried)', async () => {
