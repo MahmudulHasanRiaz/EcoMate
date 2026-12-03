@@ -5,7 +5,7 @@
  * Defaults are the whole point: null/unset = enabled, so existing stores
  * keep today's behavior. Only an explicit boolean `false` disables.
  */
-import { canPull, canPush, isOrderSyncAllowed, orderSyncSkipReason, productImportSkipReason, readSyncDirection, readSyncScope } from './store-sync-scope';
+import { canPull, canPush, isOrderSyncAllowed, orderSyncSkipReason, productImportSkipReason, productSyncSkipReason, readSyncDirection, readSyncScope } from './store-sync-scope';
 
 describe('readSyncScope', () => {
   it('null / undefined / non-object settings → empty scope (all enabled)', () => {
@@ -114,6 +114,25 @@ describe('productImportSkipReason', () => {
   });
   it('products push-only direction → blocked (import is a pull)', () => {
     expect(productImportSkipReason({ syncDirection: { products: 'push' } }))
+      .toBe('PRODUCT_SYNC_DIRECTION_DISABLED');
+  });
+});
+
+describe('productSyncSkipReason', () => {
+  it('null store / unset → allowed', () => {
+    expect(productSyncSkipReason(null)).toBeNull();
+    expect(productSyncSkipReason({})).toBeNull();
+    expect(productSyncSkipReason({ settings: { syncDirection: { products: 'push' } } })).toBeNull();
+  });
+  it('auto-sync off wins', () => {
+    expect(productSyncSkipReason({ autoSyncEnabled: false })).toBe('AUTO_SYNC_DISABLED');
+  });
+  it('products scope off → blocked', () => {
+    expect(productSyncSkipReason({ settings: { syncScope: { products: false } } }))
+      .toBe('PRODUCT_SYNC_SCOPE_DISABLED');
+  });
+  it('products pull-only direction → blocked (webhook re-runs outbound push)', () => {
+    expect(productSyncSkipReason({ settings: { syncDirection: { products: 'pull' } } }))
       .toBe('PRODUCT_SYNC_DIRECTION_DISABLED');
   });
 });

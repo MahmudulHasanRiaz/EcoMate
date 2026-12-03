@@ -26,6 +26,7 @@ import { Prisma } from '@prisma/client';
 import { EncryptionService } from '../common/utils/encryption';
 import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
 import { TenantLimitsService } from '../entitlements/tenant-limits.service';
+import { entitlementForStoreKind } from '@ecomate/shared-types';
 import { ExternalStoreResolver } from '../external-stores/external-store-resolver.service';
 import {
   PlatformBindingClient,
@@ -322,7 +323,7 @@ export class StoresService {
 
   /**
    * SaaS §3.4 connect flow: local duplicate check (same tenant → the
-   * 409 reconnect payload) → plan limit check (`external_stores`,
+   * 409 reconnect payload) → per-provider plan limit check (
    * absent limit = unlimited) → pre-generated storeId → platform claim
    * (PENDING, the GLOBAL duplicate guard — RLS cannot see other
    * tenants' rows) → tenant insert → binding ACTIVE + resolver cache
@@ -360,7 +361,8 @@ export class StoresService {
 
     // §5.2: plan limit BEFORE the platform claim (a refused connect must
     // not leave a PENDING binding behind). Absent limit = unlimited.
-    await this.limits?.assertWithinLimit('external_stores');
+    const entitlement = entitlementForStoreKind(dto.kind);
+    if (entitlement) await this.limits?.assertWithinLimit(entitlement.limitKey);
 
     const tenantId = getTenantContext()?.tenantId;
     const storeId = randomUUID();

@@ -102,3 +102,25 @@ export function productImportSkipReason(settings: unknown): ProductImportSkipRea
   if (!canPull(readSyncDirection(settings).products)) return 'PRODUCT_SYNC_DIRECTION_DISABLED';
   return null;
 }
+
+export type ProductSyncSkipReason =
+  | 'AUTO_SYNC_DISABLED'
+  | 'PRODUCT_SYNC_SCOPE_DISABLED'
+  | 'PRODUCT_SYNC_DIRECTION_DISABLED';
+
+/**
+ * Why product sync is off for this store, or `null` when allowed.
+ * Mirror of orderSyncSkipReason for the product webhook path (which
+ * re-runs outbound product sync): master switch wins, then the
+ * products scope, then direction — pull-only blocks the push.
+ * Null/missing store = allowed (fail open, same as orders).
+ */
+export function productSyncSkipReason(
+  store: { autoSyncEnabled?: boolean | null; settings?: unknown } | null | undefined,
+): ProductSyncSkipReason | null {
+  if (!store) return null;
+  if (store.autoSyncEnabled === false) return 'AUTO_SYNC_DISABLED';
+  if (readSyncScope(store.settings).products === false) return 'PRODUCT_SYNC_SCOPE_DISABLED';
+  if (!canPush(readSyncDirection(store.settings).products)) return 'PRODUCT_SYNC_DIRECTION_DISABLED';
+  return null;
+}
