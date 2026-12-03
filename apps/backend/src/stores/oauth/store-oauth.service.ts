@@ -394,6 +394,7 @@ export class StoreOAuthService {
         domain: input.domain,
         credentials: input.credentials,
       });
+      await this.probeToConnected((store as any).id);
       return { storeId: (store as any).id, storeName: (store as any).name ?? input.name, reconnected: false };
     } catch (err: any) {
       const res = err?.getResponse?.() ?? err?.response;
@@ -401,9 +402,24 @@ export class StoreOAuthService {
       if (err?.status === 409 && existingId) {
         const store = await this.stores.reconnect(existingId, { credentials: input.credentials });
         this.logger.log(`OAuth connect re-authed existing store ${existingId} (${input.kind})`);
+        await this.probeToConnected(existingId);
         return { storeId: existingId, storeName: (store as any).name ?? input.name, reconnected: true };
       }
       throw err;
+    }
+  }
+
+  /** OAuth leaves the row PENDING; an authenticated probe is what flips it
+   * to CONNECTED. Without this, OAuth-connected stores stayed PENDING
+   * forever (0 connected) until a manual Test connection. Best-effort:
+   * a failed probe leaves PENDING truthfully. */
+  private async probeToConnected(storeId: string): Promise<void> {
+    try {
+      await (this.stores as any).testConnection(storeId);
+    } catch (err) {
+      this.logger.warn(
+        `post-OAuth probe failed for store ${storeId} (stays PENDING): ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 }

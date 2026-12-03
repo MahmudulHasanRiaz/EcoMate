@@ -691,7 +691,7 @@ export class StoreOrderIngestService {
       const reason =
         `${ZERO_STOCK_REJECT}: external order ${normalized.externalId} not created — ` +
         `ERP authoritative stock is zero for: ${zeroSkus.join(', ')}. ` +
-        `Restock in EcoMate and re-ingest (deviation from BR-13/BR-16 per P13).`;
+        `Restock in EcoMate and re-ingest.`;
       await this.runs.upsertIssue({
         storeId,
         code: ZERO_STOCK_REJECT,

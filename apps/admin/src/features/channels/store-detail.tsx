@@ -131,7 +131,6 @@ function StoreOverviewSections({ store, health }: { store: StoreResponse; health
     </div>)
   return <div>
     <SecT>Connection</SecT>
-    <Kv k="Open issues" v={store.openIssues ?? 0} />
     <Kv k="Last health check" v={fmtDateTime(store.lastHealthCheckAt)} />
     {health && <Kv k="Probe" v={`${humanize(health.reason ?? health.state)} (${fmtDateTime(health.checkedAt)})`} />}
     <SecT>Auto-configured</SecT>
@@ -229,8 +228,8 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                 onSelect={m => { setLogoPicker(false); storesApi.update(id, { logoUrl: m[0] ?? '' })
                   .then(() => { queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }); queryClient.invalidateQueries({ queryKey: STORES_KEYS.detail(id) }) }) }} />
               <div className="mt-3 grid grid-cols-2 gap-1.5">
-                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="text-base font-extrabold leading-tight">{(store.openIssues??0)>0 ? `${store.openIssues} open issues` : humanize(store.healthState)}</div><div className="text-[11px] font-semibold text-muted-foreground">Health</div></div>
-                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="text-base font-extrabold leading-tight">{store.autoSyncEnabled ? 'On' : 'Off'}</div><div className="text-[11px] font-semibold text-muted-foreground">Auto-sync</div></div>
+                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="text-base font-extrabold leading-tight">{store.openIssues ?? 0}</div><div className="text-[11px] font-semibold text-muted-foreground">Open issues</div></div>
+                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="truncate text-base font-extrabold leading-tight" title={humanize(store.healthState)}>{humanize(store.healthState)}</div><div className="text-[11px] font-semibold text-muted-foreground">Health</div></div>
                 <div className="col-span-2 rounded-[4px] border bg-background px-2.5 py-2"><div className="text-sm font-extrabold leading-tight">{fmtDateTime(store.lastSyncAt)}</div><div className="text-[11px] font-semibold text-muted-foreground">Last sync</div></div>
               </div>
               <div className="mt-2.5 rounded-[4px] border bg-background px-2.5 py-1">
@@ -238,7 +237,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                   ['Plugin', store.pluginVersion ?? 'not reported']].map(([k, v]) =>
                   <div key={k} className="flex items-baseline justify-between gap-3 border-b py-1.5 text-[12.5px] last:border-0">
                     <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
-                    <span className="min-w-0 break-all text-right font-bold">{v}</span></div>)}
+                    <span className="min-w-0 truncate text-right font-bold" title={String(v)}>{v}</span></div>)}
               </div>
               {!!store.lastError && <div className="mt-3 rounded-[4px] bg-destructive/10 px-[11px] py-[9px] text-[12.5px] leading-relaxed">
                 <b>Last error</b><br />{store.lastError}</div>}
@@ -250,7 +249,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                 {store.status !== 'DISCONNECTED' && <Button size="sm" variant="outline" className="h-9 w-full rounded-[4px]" onClick={() => {setDialogMode('reconnect');setRotateOpen(true)}}>Reconnect</Button>}
                 <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
                   <DropdownMenuTrigger asChild><Button size="sm" variant="ghost" className="h-9 w-full rounded-[4px]" aria-expanded={moreOpen}>More actions</Button></DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-56 rounded-[4px]">
+                  <DropdownMenuContent side="top" align="start" collisionPadding={12} className="w-56 rounded-[4px]">
                     <DropdownMenuItem asChild><span className="w-full"><ImportProductsButton storeId={id} store={store} /></span></DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => {setDialogMode('rotate');setRotateOpen(true)}}>Rotate credentials</DropdownMenuItem>
                     {store.status !== 'DISCONNECTED' && <DropdownMenuItem className="text-destructive" onSelect={() => setDisconnectOpen(true)}>Disconnect store</DropdownMenuItem>}
@@ -321,6 +320,10 @@ interface ProductAvailabilityCell {
   loading: boolean
 }
 
+const cleanMsg = (m?: string | null) => !m ? '—' : m
+  .replace(/\(?deviation from[^)]*\)?/gi, '').replace(/\b(BR|P)-?\d+\b/g, '')
+  .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '')
+  .replace(/\s{2,}/g, ' ').replace(/\s+([.,])/g, '$1').trim()
 function SyncChips({ value, onChange, counts, labels }: { value: string; onChange: (v: string) => void;
   counts: { synced: number; failed: number; pending: number }; labels?: Record<string,string> }) {
   const total = labels ? counts.synced : counts.synced + counts.failed + counts.pending
@@ -565,10 +568,10 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
               } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Retry failed') }
               finally { setBulkBusy(false) } }} />
           {isLoading ? <SkeletonRows /> : (
-            <Table className="min-w-[820px] table-fixed">
-              <colgroup><col style={{ width: 36 }} /><col style={{ width: 240 }} /><col style={{ width: 110 }} />
+            <Table className="min-w-[760px] table-fixed">
+              <colgroup><col style={{ width: 36 }} /><col style={{ width: 300 }} /><col style={{ width: 110 }} />
                 <col style={{ width: 76 }} /><col style={{ width: 112 }} />
-                <col style={{ width: 150 }} /><col style={{ width: 220 }} /></colgroup>
+                <col style={{ width: 130 }} /><col style={{ width: 170 }} /></colgroup>
               <TableHeader>
                 {table.getHeaderGroups().map((hg) => (
                   <TableRow key={hg.id}>
@@ -934,7 +937,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             setSel({})
           } : handleSyncOrders} />
         {syncChip ? (syncRowsLoading ? <SkeletonRows /> : (
-          <Table className="min-w-[720px] table-fixed">
+          <Table className="min-w-[680px] table-fixed">
             <colgroup><col style={{ width: 36 }} /><col style={{ width: 190 }} /><col />
               <col style={{ width: 92 }} /><col style={{ width: 156 }} /><col style={{ width: 92 }} /></colgroup>
             <TableHeader><TableRow>
@@ -959,7 +962,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
                       {row.topic ? humanize(row.topic) : ''}{row.occurrences && row.occurrences > 1 ? ` · ${row.occurrences}×` : ''}
                       {row.attemptNo ? `attempt ${row.attemptNo}` : ''}</div>
                   </TableCell>
-                  <TableCell className="whitespace-normal"><span className="break-words text-[12px] font-semibold leading-snug text-destructive">{humanize(row.reason)}</span></TableCell>
+                  <TableCell className="whitespace-normal"><span className="break-words text-[12px] font-semibold leading-snug text-destructive">{cleanMsg(row.reason)}</span></TableCell>
                   <TableCell><Pill tone={row.kind === 'failed' ? 'r' : 'a'}>{row.kind === 'failed' ? 'Failed' : 'Sync pending'}</Pill></TableCell>
                   <TableCell><span className="text-xs text-muted-foreground">{fmtDateTime(row.lastSeenAt)}</span></TableCell>
                   <TableCell><div className="flex justify-end">
@@ -977,7 +980,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             </TableBody>
           </Table>
         )) : isLoading ? <SkeletonRows /> : (
-          <Table className="min-w-[740px] table-fixed">
+          <Table className="min-w-[700px] table-fixed">
             <colgroup><col style={{ width: 36 }} /><col style={{ width: 168 }} /><col />
               <col style={{ width: 92 }} /><col style={{ width: 112 }} />
               <col style={{ width: 92 }} /><col style={{ width: 164 }} /></colgroup>
@@ -1234,7 +1237,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
               <EcoMateLoader size="sm" /> Loading runs…
             </div>
           ) : (
-            <Table className="min-w-[660px] table-fixed">
+            <Table className="min-w-[620px] table-fixed">
               <colgroup><col style={{ width: 112 }} /><col style={{ width: 128 }} />
                 <col style={{ width: 124 }} /><col /><col style={{ width: 92 }} />
                 <col style={{ width: 92 }} /></colgroup>
@@ -1329,7 +1332,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       header: 'Message',
       cell: ({ row }) => (
         <div className="min-w-0 whitespace-normal text-sm">
-          <div className="break-words leading-snug">{humanize(row.original.message.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi,'').replace(/\b[0-9a-f]{32,}\b/gi,''))}</div>
+          <div className="break-words leading-snug">{cleanMsg(row.original.message)}</div>
           {row.original.field && <Badge variant="secondary" className="mt-1 whitespace-normal break-all text-left rounded-[2px]">{humanize(row.original.field)}</Badge>}
         </div>
       ),
@@ -1379,7 +1382,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       accessorKey: 'reason',
       header: 'Reason',
       cell: ({ row }) => (
-        <span className="block truncate text-xs text-muted-foreground">{humanize(row.original.reason)}</span>
+        <span className="block truncate text-xs text-muted-foreground">{cleanMsg(row.original.reason)}</span>
       ),
     },
   ], [])
@@ -1453,7 +1456,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
           ) : issueRows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No issues for this store.</p>
           ) : (
-            <Table className="min-w-[720px] table-fixed">
+            <Table className="min-w-[680px] table-fixed">
               <colgroup><col style={{ width: 172 }} /><col /><col style={{ width: 44 }} />
                 <col style={{ width: 86 }} /><col style={{ width: 156 }} /></colgroup>
               <TableHeader>

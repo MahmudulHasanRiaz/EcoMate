@@ -100,6 +100,7 @@ interface Harness {
   stores: {
     connect: jest.Mock;
     reconnect: jest.Mock;
+    testConnection: jest.Mock;
   };
   shopify: {
     exchangeAuthorizationCode: jest.Mock;
@@ -121,6 +122,7 @@ function makeService(features: string[]): Harness {
       id,
       name: 'Test Shop',
     })),
+    testConnection: jest.fn().mockResolvedValue({ authenticated: true }),
   };
   const shopify = {
     exchangeAuthorizationCode: jest.fn().mockResolvedValue({

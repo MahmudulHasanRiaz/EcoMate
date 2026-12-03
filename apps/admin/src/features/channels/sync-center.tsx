@@ -174,21 +174,21 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
                   const failed = run.status === 'FAILED' || run.status === 'PARTIAL'
                   const summary = failed ? failureSummary(run, storeName(run.storeId)) : null
                   return (
-                    <div key={run.id} className="flex flex-wrap items-center gap-2 border-b py-2 last:border-0">
-                      <Badge className="rounded-[2px]" variant={runStatusTone(run.status) as never}>{humanize(run.status)}</Badge>
-                      <span className="text-sm">{storeName(run.storeId)}</span>
-                      <span className="text-sm text-muted-foreground">{humanize(run.scope)}</span>
-                      <span className="text-sm text-muted-foreground">{humanize(run.triggerType)}</span>
-                      <span className="text-sm text-muted-foreground">{fmtDateTime(run.startedAt)}</span>
-                      <span className="text-sm text-muted-foreground">{formatDuration(run)}</span>
+                    <div key={run.id} className="grid grid-cols-[110px_1fr_auto] items-center gap-2 border-b py-2 last:border-0 md:grid-cols-[110px_1fr_150px_120px_190px_80px_92px]">
+                      <Badge className="w-fit whitespace-nowrap rounded-[2px]" variant={runStatusTone(run.status) as never}>{humanize(run.status)}</Badge>
+                      <span className="min-w-0 truncate text-sm">{storeName(run.storeId)}</span>
+                      <span className="hidden truncate text-sm text-muted-foreground md:block">{humanize(run.scope)}</span>
+                      <span className="hidden truncate text-sm text-muted-foreground md:block">{humanize(run.triggerType)}</span>
+                      <span className="hidden whitespace-nowrap text-sm text-muted-foreground md:block">{fmtDateTime(run.startedAt)}</span>
+                      <span className="hidden whitespace-nowrap text-sm text-muted-foreground md:block">{formatDuration(run)}</span>
                       {(run.widenedWindow ?? (run.windowDays != null ? { days: run.windowDays, reason: run.wideningReason } : null)) && (
-                        <span className="text-xs text-muted-foreground">
+                        <span className="col-span-full text-xs text-muted-foreground">
                           Window {(run.widenedWindow?.days ?? run.windowDays)} days
                           {(run.widenedWindow?.reason ?? run.wideningReason) ? ` — ${humanize(run.widenedWindow?.reason ?? run.wideningReason)}` : ''}
                         </span>
                       )}
-                      {summary && <span className="w-full text-sm">{summary.sentence} </span>}
-                      <Button className="ml-auto w-[92px] shrink-0 rounded-[4px]" size="sm" variant="outline" onClick={() => setDetailId(run.id)}>Detail</Button>
+                      {summary && <span className="col-span-full text-sm">{summary.sentence} </span>}
+                      <Button className="w-[92px] shrink-0 whitespace-nowrap rounded-[4px] md:justify-self-end" size="sm" variant="outline" onClick={() => setDetailId(run.id)}>Detail</Button>
                     </div>
                   )
                 })}
@@ -243,7 +243,10 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
                       <span className="rounded-[2px] border bg-muted/50 px-[7px] py-0.5 text-[11px] font-bold">{humanize(code)}</span>
                       <span className="text-xs font-semibold text-muted-foreground">{group?.length} open</span>
                     </div>
-                    {(group ?? []).map((issue) => <IssueRow key={issue.id} issue={issue} />)}
+                    {[...new Map((group ?? []).map((issue: any) => [
+                      [issue.storeName, issue.productName, issue.field, issue.message].join('|'),
+                      issue,
+                    ])).values()].map((issue: any) => <IssueRow key={issue.id} issue={issue} />)}
                   </div>
                 ))}
                 {(issues ?? []).length === 0 && <p className="text-sm text-muted-foreground">No open issues.</p>}
@@ -580,6 +583,12 @@ function WebhookFailures() {
   )
 }
 
+const cleanIssueMessage = (m: string) => m
+  .replace(/\(?deviation from[^)]*\)?/gi, '')
+  .replace(/\b(BR|P)-?\d+\b/g, '')
+  .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '')
+  .replace(/\b[0-9a-f]{32,}\b/gi, '')
+  .replace(/\s{2,}/g, ' ').replace(/\s+([.,])/g, '$1').trim()
 function IssueRow({ issue }: { issue: { id: string; code: string; message: string; occurrences: number; field?: string | null; storeName?: string; productName?: string; lastSeenAt?: string } }) {
   const mut = useResolveIssue()
   const [note, setNote] = useState('')
@@ -599,20 +608,20 @@ function IssueRow({ issue }: { issue: { id: string; code: string; message: strin
       <div className="flex flex-wrap items-center gap-2">
         <Badge className="whitespace-nowrap rounded-[2px]" variant="outline">{humanize(issue.code)}</Badge>
         {issue.field && <Badge className="whitespace-nowrap rounded-[2px]" variant="secondary">{humanize(issue.field)}</Badge>}
-        <span className="text-sm">{humanize(issue.message.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi,'').replace(/\b[0-9a-f]{32,}\b/gi,''))}</span>
+        <span className="min-w-0 break-words text-sm">{cleanIssueMessage(issue.message)}</span>
         <span className="text-sm text-muted-foreground">×{issue.occurrences}{issue.storeName ? ` · ${issue.storeName}` : ''}{issue.productName ? ` · ${issue.productName}` : ''}{issue.lastSeenAt ? ` · Last seen ${fmtDateTime(issue.lastSeenAt)}` : ''}</span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <input name="issue-resolution-note" autoComplete="off"
           className="h-9 min-w-52 flex-1 rounded-[4px] border px-2 text-sm"
-          placeholder="Resolution note…"
+          placeholder="Resolution note (required)…"
           value={note}
           onChange={(e) => setNote(e.target.value)}
         />
-        <Button className="rounded-[4px]" size="sm" variant="outline" disabled={mut.isPending} onClick={() => act(false)}>
+        <Button className="rounded-[4px]" size="sm" variant="outline" disabled={mut.isPending || !note.trim()} onClick={() => act(false)}>
           Resolve with note
         </Button>
-        <Button className="rounded-[4px]" size="sm" variant="outline" disabled={mut.isPending} onClick={() => act(true)}>
+        <Button className="rounded-[4px]" size="sm" variant="outline" disabled={mut.isPending || !note.trim()} onClick={() => act(true)}>
           Ignore with note
         </Button>
       </div>

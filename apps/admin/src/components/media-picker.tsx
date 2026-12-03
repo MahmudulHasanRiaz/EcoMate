@@ -33,6 +33,12 @@ type PendingUpload = {
   error?: string
 }
 
+const friendlyName = (m: any) => {
+  const raw = String(m.filename ?? '')
+  const stripped = raw.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[-_]?/i, '')
+  if (!stripped || /^[0-9a-f-]{20,}(\.[a-z0-9]+)?$/i.test(stripped)) return m.alt || 'Image'
+  return stripped
+}
 export function MediaPicker({
   open,
   onOpenChange,
@@ -379,7 +385,7 @@ export function MediaPicker({
                         src={mediaUrl(m.url)}
                         alt={m.alt || m.filename}
                         className='w-full h-full object-cover'
-                        variant='thumbnail' derivativeManifest={(m as any).derivativeManifest} blurUrl={(m as any).blurUrl}
+                        variant='thumbnail' derivativeManifest={(m as any).derivativeManifest ? Object.fromEntries(Object.entries((m as any).derivativeManifest).map(([k, v]) => [k, mediaUrl(v as string)])) : undefined} blurUrl={(m as any).blurUrl}
                       />
                     ) : (
                       <div className='w-full h-full flex items-center justify-center'>
@@ -393,7 +399,7 @@ export function MediaPicker({
                       </div>
                     )}
                     <div className='absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1.5 py-1 text-[10px] text-white truncate opacity-100'>
-                      {m.filename}
+                      {friendlyName(m)}
                     </div>
                   </div>
                 )

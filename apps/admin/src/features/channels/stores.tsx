@@ -57,12 +57,12 @@ export function ChannelsStores() {
   const syncAll = useSyncAll()
   const external = (stores ?? []).filter(s => s.kind !== 'NATIVE')
   const problems = external.filter(isProblem)
-  const connected = external.filter(s => s.status === 'CONNECTED' && !isProblem(s))
+  const connected = external.filter(s => s.status === 'CONNECTED')
   const counts: Record<string, number> = { All: external.length, Problems: problems.length,
     Connected: connected.length, Disconnected: external.filter(s => s.status === 'DISCONNECTED').length }
   const rows = external
     .filter(s => filter === 'All' ? true : filter === 'Problems' ? isProblem(s)
-      : filter === 'Connected' ? s.status === 'CONNECTED' && !isProblem(s) : s.status === 'DISCONNECTED')
+      : filter === 'Connected' ? s.status === 'CONNECTED' : s.status === 'DISCONNECTED')
     .filter(s => (s.name + (s.domainNormalised ?? '')).toLowerCase().includes(q.toLowerCase()))
     .sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name)
       : sort === 'sync' ? String(b.lastSyncAt ?? '').localeCompare(String(a.lastSyncAt ?? ''))

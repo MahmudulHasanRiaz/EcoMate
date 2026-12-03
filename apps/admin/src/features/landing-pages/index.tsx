@@ -263,7 +263,7 @@ export function LandingPages() {
     'product-info': { label: 'Product Info', icon: '', default: { type: 'product-info', title: 'Product Details', items: [{ title: 'Feature', text: 'Description' }] } },
     'featured-grid': { label: 'Product Grid', icon: '', default: { type: 'featured-grid', title: 'Our Products', productIds: [] } },
     'checkout-form': { label: 'Checkout Form', icon: '', default: { type: 'checkout-form', title: 'Order Now', submitText: 'Place Order', productId: '' } },
-    'trust-badges': { label: 'Trust Badges', icon: '', default: { type: 'trust-badges', title: 'Why Shop With Us', items: [{ icon: '🚚', label: 'Free Delivery' }, { icon: '💳', label: 'Cash on Delivery' }, { icon: '🔄', label: 'Easy Returns' }, { icon: '🔒', label: 'Secure Payment' }] } },
+    'trust-badges': { label: 'Trust Badges', icon: '', default: { type: 'trust-badges', title: 'Why Shop With Us', items: [{ icon: '', label: 'Free Delivery' }, { icon: '', label: 'Cash on Delivery' }, { icon: '', label: 'Easy Returns' }, { icon: '', label: 'Secure Payment' }] } },
     'cta-footer': { label: 'CTA Footer', icon: '', default: { type: 'cta-footer', title: 'Limited Time Offer', subtitle: 'Order now before stock runs out', ctaText: 'Order Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
     'image-gallery': { label: 'Image Gallery', icon: '', default: { type: 'image-gallery', title: 'Gallery', images: [''] } },
     'video-embed': { label: 'Video Embed', icon: '', default: { type: 'video-embed', title: 'Watch', videoUrl: '', poster: '' } },
@@ -754,14 +754,14 @@ export function LandingPages() {
               <TabsContent value='content' className='mt-0 space-y-4'>
                 {pageType === 'template' ? (
                   <div className='space-y-4'>
-                    <div className='flex items-center justify-between'>
+                    <div className='flex flex-wrap items-center justify-between gap-2'>
                       <p className='text-sm font-medium'>Template Sections ({sections.length})</p>
                       <div className='relative' ref={sectionAddRef}>
                         <Button variant='outline' size='sm' onClick={() => setShowSectionMenu(!showSectionMenu)}>
                           <Plus className='h-4 w-4 mr-1' /> Add Section
                         </Button>
                         {showSectionMenu && (
-                          <div className='absolute right-0 top-full z-50 mt-1 max-h-[min(320px,50dvh)] min-w-[220px] overflow-y-auto rounded-[4px] border bg-background shadow-lg'>
+                          <div className='mt-2 grid max-h-[min(320px,50dvh)] w-[min(320px,80vw)] grid-cols-2 overflow-y-auto rounded-[4px] border bg-background'>
                             {Object.entries(SECTION_TYPES).map(([type, config]) => (
                               <button
                                 key={type}

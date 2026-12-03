@@ -165,7 +165,8 @@ export class StoresService {
       productsCount: pMap.get(s.id) ?? 0,
       healthDots: (dots.get(s.id) ?? []).slice().reverse(),
       openIssues: issueMap.get(s.id) ?? 0,
-      lastSyncAt: s.lastSyncAt ?? lastRun.get(s.id) ?? null,
+      lastSyncAt: [s.lastSyncAt, lastRun.get(s.id)].filter(Boolean)
+        .sort((a: any, b: any) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null,
     }));
   }
 

@@ -169,10 +169,10 @@ export function NavUser(_props: NavUserProps) {
                         </AvatarFallback>
                       </Avatar>
                       <div className="grid min-w-0 flex-1 text-start text-xs leading-tight">
-                        <span className="truncate font-semibold text-foreground group-hover:text-primary transition-colors">
+                        <span title={displayName} className="truncate font-semibold text-foreground group-hover:text-primary transition-colors">
                           {displayName}
                         </span>
-                        <span className="truncate text-[10px] text-muted-foreground">{email}</span>
+                        <span title={email} className="truncate text-[10px] text-muted-foreground">{email}</span>
                         <span className="mt-1 inline-flex w-fit items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium capitalize text-muted-foreground">
                           {subtitle}
                         </span>
@@ -191,8 +191,8 @@ export function NavUser(_props: NavUserProps) {
                       </AvatarFallback>
                     </Avatar>
                     <div className='grid min-w-0 flex-1 text-start text-xs leading-tight'>
-                      <span className='truncate font-semibold text-foreground'>{displayName}</span>
-                      <span className='truncate text-[10px] text-muted-foreground'>{email}</span>
+                      <span title={displayName} className='truncate font-semibold text-foreground'>{displayName}</span>
+                      <span title={email} className='truncate text-[10px] text-muted-foreground'>{email}</span>
                       <span className='mt-1 inline-flex w-fit items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium capitalize text-muted-foreground'>
                         {subtitle}
                       </span>

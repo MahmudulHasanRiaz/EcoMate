@@ -48,6 +48,14 @@ export function SyncOverrides({ storeId }: { storeId?: string }) {
                 <Badge className="rounded-[2px]" variant="secondary">{row.evidence === 'PLUGIN' ? 'Plugin evidence' : 'Inferred evidence'}</Badge>
                 <span className="text-xs text-muted-foreground">{row.productName ?? 'Product'}{row.productSku ? ` · ${row.productSku}` : ''}{row.storeName ? ` · ${row.storeName}` : ''}</span>
               </div>
+              <div className="mt-1.5 grid gap-1.5 text-xs sm:grid-cols-2">
+                <div className="min-w-0 rounded-[4px] border bg-muted/30 px-2 py-1.5">
+                  <span className="font-bold text-muted-foreground">EcoMate value</span>
+                  <span className="block break-words font-medium">{(row as any).ecoMateValue ?? '—'}</span></div>
+                <div className="min-w-0 rounded-[4px] border bg-muted/30 px-2 py-1.5">
+                  <span className="font-bold text-muted-foreground">Store value</span>
+                  <span className="block break-words font-medium">{(row as any).externalValue ?? 'Changed on store (value not recorded)'}</span></div>
+              </div>
               <div className="mt-1 text-xs text-muted-foreground">Last pushed: {fmtDateTime(row.lastPushedAt)} · Updated: {fmtDateTime(row.updatedAt)}</div>
               <div className="mt-2 flex gap-2">
                 <Button className="rounded-[4px]" size="sm" variant="outline" onClick={() => setConfirm({ storeId: row.storeId, productId: row.productId, field: row.field, mode: 'reset' })}>

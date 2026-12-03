@@ -222,6 +222,10 @@ function SidebarMenuCollapsible({
 }) {
   const { setOpenMobile } = useSidebar()
   const isActive = checkIsActive(href, item)
+  const itemRef = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    if (open) itemRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [open])
 
   return (
     <Collapsible
@@ -230,7 +234,7 @@ function SidebarMenuCollapsible({
       onOpenChange={onOpenChange}
       className="group/collapsible"
     >
-      <SidebarMenuItem>
+      <SidebarMenuItem ref={itemRef as never}>
         <CollapsibleTrigger asChild>
           <SidebarMenuButton
             tooltip={item.title}

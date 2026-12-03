@@ -339,7 +339,24 @@ export class SyncOpsController {
       where: { ...(storeId ? { storeId } : {}), ownership: { in: ['EXTERNAL', 'CONFLICT'] as any } },
       orderBy: { updatedAt: 'desc' }, take: 500,
     });
-    return (await this.namesFor(rows as any[])).map(({ baselineHash, externalHash, ecoMateHashAtRebase, ...x }: any) => x);
+    const named = await this.namesFor(rows as any[]);
+    const products = await this.prisma.product.findMany({
+      where: { id: { in: [...new Set(named.map((x: any) => x.productId))] } },
+      include: { variants: true },
+    }).catch(() => []);
+    const pmap = new Map((products as any[]).map((p) => [p.id, p]));
+    const { readEcoMateFields } = await import('./field-matrix');
+    const display = (v: unknown): string | null => {
+      if (v === null || v === undefined || v === '') return null;
+      const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+      return s.length > 160 ? `${s.slice(0, 160)}…` : s;
+    };
+    return named.map(({ baselineHash, externalHash, ecoMateHashAtRebase, ...x }: any) => ({
+      ...x,
+      ecoMateValue: pmap.has(x.productId) ? display(readEcoMateFields(pmap.get(x.productId))[x.field]) : null,
+      // External values are stored as hashes only — never invent one.
+      externalValue: null,
+    }));
   }
 
   @Post('sync/overrides/retry')
@@ -429,10 +446,12 @@ export class SyncOpsController {
     });
     const rows: any[] = [];
     for (const s of stores as any[]) {
-      const [check, openIssues, activeRuns] = await Promise.all([
+      const [check, openIssues, activeRuns, lastRun] = await Promise.all([
         this.prisma.storeHealthCheck.findFirst({ where: { storeId: s.id }, orderBy: { checkedAt: 'desc' } }),
         this.prisma.storeSyncIssue.count({ where: { storeId: s.id, status: 'OPEN' } }).catch(() => 0),
         this.prisma.syncRun.count({ where: { storeId: s.id, status: 'RUNNING' } }).catch(() => 0),
+        this.prisma.syncRun.findFirst({ where: { storeId: s.id }, orderBy: { startedAt: 'desc' },
+          select: { startedAt: true, finishedAt: true } }).catch(() => null),
       ]);
       rows.push({
         storeId: s.id,
@@ -441,8 +460,9 @@ export class SyncOpsController {
         provider: s.kind,
         status: s.status,
         healthState: openIssues > 0 && s.healthState === 'HEALTHY' ? 'ATTENTION_REQUIRED' : s.healthState,
-        lastSyncAt: s.lastSyncAt,
-        lastHealthCheckAt: s.lastHealthCheckAt,
+        lastSyncAt: [s.lastSyncAt, (lastRun as any)?.finishedAt ?? (lastRun as any)?.startedAt].filter(Boolean)
+          .sort((a: any, b: any) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null,
+        lastHealthCheckAt: (check as any)?.checkedAt ?? s.lastHealthCheckAt,
         lastError: s.lastError,
         latestCheck: check,
         openIssues,

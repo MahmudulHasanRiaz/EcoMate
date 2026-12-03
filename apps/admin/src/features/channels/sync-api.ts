@@ -58,6 +58,7 @@ export interface SyncIssueResponse {
   lastSeenAt: string
   resolveNote?: string | null
   storeName?: string; productName?: string; productSku?: string
+  ecoMateValue?: string | null; externalValue?: string | null
 }
 
 export interface SyncAttemptResponse {

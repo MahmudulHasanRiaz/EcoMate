@@ -263,7 +263,7 @@ export class ChannelEntitiesService {
       this.prisma.store.findMany({ where: { kind: { not: 'NATIVE' } },
         select: { id: true, name: true, status: true, healthState: true, autoSyncEnabled: true, lastError: true } }),
       this.prisma.warehouse.findMany({ where: { type: 'showroom', isActive: true },
-        select: { id: true, hours: true } }),
+        select: { id: true, hours: true, isActive: true } }),
       this.prisma.salesChannelEntity.findMany({ where: { channel: 'MESSAGING' }, select: { isActive: true } }),
       this.prisma.salesChannelEntity.findMany({ where: { channel: 'PHONE_CALL' }, select: { isActive: true } }),
       this.prisma.order.groupBy({ by: ['channel'], where: { createdAt: { gte: start } }, _count: true, _sum: { total: true } }),

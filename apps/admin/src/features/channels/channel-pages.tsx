@@ -107,9 +107,10 @@ export function ChannelsOverviewPage() {
             <span className="text-[10.5px] font-extrabold tracking-wider text-muted-foreground">{c.code}</span></div>
           <div className="mt-2.5 font-bold">{c.title}</div>
           <div className="text-2xl font-extrabold">{c.count} <span className="text-[13px] font-semibold text-muted-foreground">{c.label}</span></div>
-          <div className="text-xs text-muted-foreground">{c.sub}</div>
-          <div className="mt-2 flex items-center justify-between border-t pt-2 text-xs">
-            <span>{c.orders === null ? 'Orders counted under Website' : `${c.orders} ${c.orders===1?'order':'orders'} today`}</span>{c.foot}</div>
+          <div className="truncate text-xs text-muted-foreground" title={c.sub}>{c.sub}</div>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t pt-2 text-xs">
+            <span className="min-w-0">{c.orders === null ? 'Orders via Website' : `${c.orders} ${c.orders===1?'order':'orders'} today`}</span>
+            <span className="shrink-0 whitespace-nowrap">{c.foot}</span></div>
         </CardContent></Card></Link>)}
     </div>
     <div className="mt-3 grid gap-3 xl:grid-cols-2">
@@ -210,7 +211,7 @@ export function PosPage() {
   const rows = (data ?? []).filter(s => s.name.toLowerCase().includes(q.toLowerCase()))
   return <Shell title="Point of Sale" icon={<Store className="h-5 w-5" />}>
     <div className="mb-3 flex flex-wrap gap-3 text-[13px] text-muted-foreground">
-      <span><b className="text-foreground">{data?.length ?? 0}</b> showrooms</span>
+      <span><b className="text-foreground">{data?.length ?? 0}</b> {(data?.length ?? 0)===1?'showroom':'showrooms'}</span>
       <span><b className="text-foreground">{(data??[]).filter(x=>(x as any).isOpenNow ?? x.isActive).length}</b> open</span>
       <span><b className="text-foreground">{(data??[]).reduce((a,x)=>a+x.ordersToday,0)}</b> orders today</span>
     </div>
@@ -224,9 +225,9 @@ export function PosPage() {
         <span className="text-xs font-semibold text-muted-foreground">{rows.length}</span></div>
       {rows.map(s => <button key={s.id} onClick={() => { setSel(s); setTab('Overview') }} className="flex min-h-[52px] w-full items-center gap-2.5 border-b px-3 py-2 text-left last:border-0 hover:bg-muted/40">
         <Avatar name={s.name} logoUrl={s.logoUrl} />
-        <span className="flex-1"><span className="font-medium">{s.name}</span>
+        <span className="min-w-0 flex-1"><span className="block truncate font-medium">{s.name}</span>
           <span className="block text-xs text-muted-foreground">{[s.city, s.address].filter(Boolean).join(' · ') || '—'}</span></span>
-        <span className="hidden text-xs text-muted-foreground md:block">{s.ordersToday} orders today · {s.posStaff.length} staff · {s.posTerminals.filter(t => t.isActive).length} terminals</span>
+        <span className="hidden shrink-0 whitespace-nowrap text-xs text-muted-foreground md:block">{s.ordersToday} {s.ordersToday===1?'order':'orders'} today · {s.posStaff.length} staff · {s.posTerminals.filter(t => t.isActive).length} {s.posTerminals.filter(t => t.isActive).length===1?'terminal':'terminals'}</span>
         <Pill tone={((s as any).isOpenNow ?? s.isActive) ? 'g' : 'r'}>{((s as any).isOpenNow ?? s.isActive) ? 'Open' : 'Closed'}</Pill>
       </button>)}
       {!rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No showrooms match “${q}”.` : 'No showrooms yet.'}</p>}
@@ -292,7 +293,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
   const qc = useQueryClient()
   const [staffId, setStaffId] = useState(''); const [roles, setRoles] = useState<PosRole[]>(['POS_CASHIER'])
   const [term, setTerm] = useState<any>({})
-  const today = new Date(); const isoDay=(d:Date)=>d.toISOString().slice(0,10)
+  const today = new Date(); const isoDay=(d:Date)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dhaka',year:'numeric',month:'2-digit',day:'2-digit'}).format(d)
   const [from, setFrom] = useState(isoDay(new Date(today.getTime()-29*86400000))); const [to, setTo] = useState(isoDay(today))
   const [editOpen,setEditOpen]=useState(false); const [editForm,setEditForm]=useState<any>({}); const [confirmDelete,setConfirmDelete]=useState(false)
   const [repStaff, setRepStaff] = useState(''); const [repPay, setRepPay] = useState('')
@@ -320,7 +321,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
     onSuccess: () => { toast.success('Terminal added'); setTerm({}); invalidate() }, onError: err })
   const dayClose = useMutation({ mutationFn: () => channelEntitiesApi.dayClose(s.id,
       { ...(zDate ? { date: zDate } : {}), ...(closing ? { closingBalance: Number(closing) } : {}) }),
-    onSuccess: (r: any) => { toast.success(`Day closed — ${r.closedSessions} session(s)`); invalidate()
+    onSuccess: (r: any) => { toast.success(`Day closed — ${r.closedSessions} ${r.closedSessions===1?'session':'sessions'}`); invalidate()
       qc.invalidateQueries({ queryKey: ['pos-day-close', s.id] }) }, onError: err })
   const transfer = useMutation({ mutationFn: () => apiClient.post('/inventory/transfer', {
       productId: xferProduct.productId, ...(xferProduct.variantId ? { variantId: xferProduct.variantId } : {}),
@@ -362,7 +363,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
         </div>
         {!!s.posTerminals.some((t: any) => t.offlineQueueCount > 0) &&
           <div className="mt-3 rounded-[4px] bg-amber-500/15 px-[11px] py-[9px] text-[12.5px]">
-            <b>Offline queue</b><br />{s.posTerminals.reduce((a: number, t: any) => a + (t.offlineQueueCount ?? 0), 0)} order(s) waiting to sync</div>}
+            <b>Offline queue</b><br />{s.posTerminals.reduce((a: number, t: any) => a + (t.offlineQueueCount ?? 0), 0)} {s.posTerminals.reduce((a: number, t: any) => a + (t.offlineQueueCount ?? 0), 0)===1?'order':'orders'} waiting to sync</div>}
         <div className="mt-3 space-y-2">
           <Button size="sm" variant="outline" className="h-9 w-full rounded-[4px]" onClick={()=>{setEditForm(s);setEditOpen(true)}}>Edit showroom</Button>
           <Button size="sm" variant="outline" className="h-9 w-full rounded-[4px]" onClick={()=>closeShowroom.mutate()}>{s.isActive?'Close showroom':'Reopen showroom'}</Button>
@@ -474,10 +475,10 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
           </div>
           {!!report?.byDay.length && <div>{secT('By day')}
             {report.byDay.map(d => <div key={d.date} className="flex justify-between border-b py-1 text-sm">
-              <span>{d.date}</span><span>{d.orders} orders</span><span>৳{d.sales.toLocaleString()}</span></div>)}</div>}
+              <span>{fmtDateTime(`${d.date}T12:00:00+06:00`).split(',')[0]}</span><span>{d.orders} {d.orders===1?'order':'orders'}</span><span>৳{d.sales.toLocaleString()}</span></div>)}</div>}
           {!!report?.byStaff.length && <div>{secT('By staff')}
             {report.byStaff.map(x => <div key={x.staffId} className="flex justify-between border-b py-1 text-sm">
-              <span>{x.staffId === 'unknown' ? '—' : staffName(x.staffId)}</span><span>{x.orders} orders</span><span>৳{x.sales.toLocaleString()}</span></div>)}</div>}
+              <span>{x.staffId === 'unknown' ? '—' : staffName(x.staffId)}</span><span>{x.orders} {x.orders===1?'order':'orders'}</span><span>৳{x.sales.toLocaleString()}</span></div>)}</div>}
           {secT('Day close · Z report')}
           <div className="flex flex-wrap items-end gap-2">
             <div><Label>Date</Label><Input type="date" className="h-9 w-40 rounded-[4px]" value={zDate} onChange={e => setZDate(e.target.value)} /></div>
