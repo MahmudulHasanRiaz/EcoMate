@@ -51,14 +51,16 @@ export function TeamSwitcher() {
           <DropdownMenuTrigger asChild>
             <SidebarMenuButton
               size="default"
-              className="group w-full h-9 gap-2 rounded-md border border-border/60 bg-background/80 hover:bg-surface-raised px-2 py-1 text-left transition-all duration-150 data-[state=open]:bg-surface-raised shadow-2xs"
+              className="group h-auto min-h-9 w-full gap-2 rounded-md border border-border/60 bg-background/80 hover:bg-surface-raised px-2 py-1 text-left transition-all duration-150 data-[state=open]:bg-surface-raised shadow-2xs"
             >
               <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary-soft text-primary-ink">
                 <active.logo className="size-3.5" />
               </span>
+              {/* No truncation on the top switcher (spec §4): long panel
+                  names wrap instead of clipping behind an ellipsis. */}
               <span className="grid min-w-0 flex-1 text-start leading-tight">
-                <span className="truncate text-[12px] font-semibold text-ink">{active.name}</span>
-                <span className="truncate text-[10px] font-medium text-ink-muted">{active.plan}</span>
+                <span className="whitespace-normal break-words text-[12px] font-semibold text-ink">{active.name}</span>
+                <span className="whitespace-normal break-words text-[10px] font-medium text-ink-muted">{active.plan}</span>
               </span>
               <Plus className="size-3.5 shrink-0 text-ink-muted/70 group-data-[state=open]:hidden" aria-hidden />
               <Minus className="hidden size-3.5 shrink-0 text-ink-muted/70 group-data-[state=open]:block" aria-hidden />

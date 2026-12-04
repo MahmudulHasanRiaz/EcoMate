@@ -140,17 +140,20 @@ export function NavUser(_props: NavUserProps) {
                     </AvatarFallback>
                   </Avatar>
                 </div>
-                {/* Single-line truncate + min-w-0 on BOTH lines: a wrapping
-                    name grew the footer button past its row and clipped
-                    against the sidebar bottom; the full name stays in the
+                {/* No truncation on the account footer (spec §4): the name
+                    and role wrap instead of clipping behind an ellipsis.
+                    The earlier wrapping bug (footer button growing past its
+                    row and clipping against the sidebar bottom) is covered
+                    by SidebarFooter shrink-0 + the scrolling nav between the
+                    pinned header/footer — the full name also stays in the
                     title tooltip and the account menu. Hidden entirely in
                     icon-collapsed mode, where the button is size-8 and the
                     text was squeezed/clipped beside the avatar. */}
                 <div className='grid min-w-0 flex-1 text-start text-xs leading-[1.35] group-data-[collapsible=icon]:hidden'>
-                  <span title={displayName} className='min-w-0 truncate font-semibold text-ink text-[11.5px] leading-tight'>
+                  <span title={displayName} className='min-w-0 whitespace-normal break-words font-semibold text-ink text-[11.5px] leading-tight'>
                     {displayName}
                   </span>
-                  <span title={subtitle} className='min-w-0 truncate text-[10px] text-ink-muted font-medium'>
+                  <span title={subtitle} className='min-w-0 whitespace-normal break-words text-[10px] text-ink-muted font-medium'>
                     {subtitle}
                   </span>
                 </div>

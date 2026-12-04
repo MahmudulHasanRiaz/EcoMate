@@ -22,14 +22,16 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
     return () => document.removeEventListener('scroll', onScroll)
   }, [])
 
-  // Canvas top bar: 56px, 1px hairline + 2px panel accent line under it.
-  // --panel-accent is inherited from the [data-panel] ancestor (set in the layout).
+  // Canvas top bar: 48px — the console reference height (platform-admin
+  // --em-topbar-height) — with a 1px hairline + 2px panel accent line
+  // under it. --panel-accent is inherited from the [data-panel] ancestor
+  // (set in the layout).
   const scrolling = offset > 10 && fixed
 
   return (
     <header
       className={cn(
-        'z-50 h-14 border-b border-border bg-background/80 backdrop-blur-md supports-[backdrop-filter]:bg-background/70',
+        'z-50 h-12 border-b border-border bg-background/80 backdrop-blur-md supports-[backdrop-filter]:bg-background/70',
         fixed && 'header-fixed peer/header sticky top-0 w-[inherit]',
         className
       )}

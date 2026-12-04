@@ -293,18 +293,9 @@
     color: var(--primary-ink) !important;
     font-weight: 600;
   }
-  .nav-chip {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 1.125rem; /* 18px */
-    height: 1.125rem;
-    border-radius: 4px;
-    flex-shrink: 0;
-    color: var(--chip-ink, var(--ink-muted));
-    background: transparent;
-    transition: color var(--duration-fast) var(--ease-out-expo);
-  }
+  /* .nav-chip lives in styles/admin-theme.css (single source — governance:
+     one implementation of a shared rule). The hover/active tint rules
+     below stay here because their selectors are more specific. */
   .nav-item:hover .nav-chip {
     color: var(--ink);
   }

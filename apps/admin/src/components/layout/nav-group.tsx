@@ -38,19 +38,45 @@ export function NavGroup({ title, items }: NavGroupProps) {
   const { state, isMobile } = useSidebar()
   const href = useLocation({ select: (location) => location.href })
 
-  // Smart accordion: one collapsible group open at a time per NavGroup.
-  // The group holding the current route is always open — on first load and
-  // on every navigation (the effect below re-opens it). Opening another
-  // group closes the previous one; the open group can still be closed
-  // manually and stays closed until the next navigation. The effect reads
-  // items through a ref so a parent re-render never yanks manual state.
-  const itemsRef = useRef(items)
-  itemsRef.current = items
-  const [openKey, setOpenKey] = useState<string | null>(() => activeCollapsibleKey(items, href))
+  // Accordion that never hides the current page (tenant-admin-redesign
+  // spec §4: "opening one group must not hide the page the user is on").
+  // Two bits of state replace the single openKey of the old accordion:
+  //  - openKey: the group the user opened by hand. The accordion applies
+  //    among MANUAL opens only (opening C closes a hand-opened B) and
+  //    never closes the group holding the current route.
+  //  - activeClosed: set when the user manually closes the group holding
+  //    the current route — it stays closed (manual close is kept) until
+  //    the next navigation.
+  // Openness of the active group is DERIVED (activeKey below), so it opens
+  // on first load, re-opens on every navigation, and any hand-opened group
+  // collapses on navigation — the accordion across navigation still holds.
+  const activeKey = activeCollapsibleKey(items, href)
+  const [openKey, setOpenKey] = useState<string | null>(null)
+  const [activeClosed, setActiveClosed] = useState(false)
   useEffect(() => {
-    const key = activeCollapsibleKey(itemsRef.current, href)
-    if (key) setOpenKey(key)
+    // Navigation resets manual state: the active group auto-opens again.
+    setOpenKey(null)
+    setActiveClosed(false)
   }, [href])
+
+  const isOpen = (item: NavCollapsible) =>
+    openKey === item.title ||
+    (item.title === activeKey && !activeClosed)
+
+  const onItemOpenChange = (item: NavCollapsible, next: boolean) => {
+    if (next) {
+      // Re-opening the active group clears its manual close; opening any
+      // other group must NOT resurrect a deliberately closed active group.
+      if (item.title === activeKey) setActiveClosed(false)
+      setOpenKey(item.title)
+      return
+    }
+    // Manual close: clear the hand-open flag when it was this item, and
+    // remember the close when it is the active group (the derived open
+    // would otherwise re-open it instantly).
+    setOpenKey((current) => (current === item.title ? null : current))
+    if (item.title === activeKey) setActiveClosed(true)
+  }
 
   const renderItem = (item: NavItem, key: string) => {
     if (!item.items) return <SidebarMenuLink key={key} item={item} href={href} />
@@ -62,8 +88,8 @@ export function NavGroup({ title, items }: NavGroupProps) {
         key={key}
         item={item}
         href={href}
-        open={openKey === item.title}
-        onOpenChange={(next) => setOpenKey(next ? item.title : null)}
+        open={isOpen(item)}
+        onOpenChange={(next) => onItemOpenChange(item, next)}
       />
     )
   }
@@ -91,14 +117,21 @@ export function NavGroup({ title, items }: NavGroupProps) {
       const s = item.section ?? null
       if (s !== currentSection) {
         flush()
+        // Console reference (platform-admin): a thin hairline separates
+        // nav blocks, so every section after the first content block gets
+        // a border-top — including the first section that follows the
+        // section-less Dashboard item.
+        const hasPreceding = blocks.length > 0
         currentSection = s
         if (s) {
           blocks.push(
             <SidebarGroupLabel
               key={`l-${n++}`}
               className={cn(
-                'px-2.5 text-[10px] font-semibold tracking-wider text-ink-muted/80 uppercase select-none transition-colors',
-                n > 1 ? 'pt-3 pb-1' : 'pt-1 pb-1'
+                // Console label style: 12px, normal case, muted — never
+                // uppercase. No hue: one tenant brand accent only.
+                'px-2.5 pb-1 pt-1 text-xs font-normal tracking-normal text-ink-muted normal-case select-none',
+                hasPreceding && 'mt-2 border-t border-border/70 pt-3',
               )}
             >
               {s}
@@ -112,10 +145,45 @@ export function NavGroup({ title, items }: NavGroupProps) {
     return blocks
   }
 
+  // Reveal-on-load and on every open: after the 180ms expand animation,
+  // scroll ONLY the sidebar's own scroll container by the exact delta that
+  // brings the relevant block into view — the group the user just opened,
+  // else the block/page holding the current route. This is what makes the
+  // active item visible on load instead of sitting below the fold (spec
+  // §4) and keeps hand-opened lower groups reachable. Hidden targets
+  // (icon-collapsed rail) measure 0×0, which sidebarRevealDelta treats as
+  // "already visible", so no scroll happens there.
+  const navRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (state !== 'expanded' && !isMobile) return
+    const timer = setTimeout(() => {
+      const root = navRef.current
+      if (!root) return
+      const scroller = root.closest<HTMLElement>("[data-slot='sidebar-content']")
+      if (!scroller) return
+      const key = openKey ?? activeKey
+      let target: HTMLElement | null = null
+      if (key) {
+        target =
+          Array.from(root.querySelectorAll<HTMLElement>('li[data-nav-key]')).find(
+            (li) => li.dataset.navKey === key,
+          ) ?? null
+      }
+      if (!target) target = root.querySelector<HTMLElement>('[aria-current="page"]')
+      if (!target) return
+      const delta = sidebarRevealDelta(
+        scroller.getBoundingClientRect(),
+        target.getBoundingClientRect(),
+      )
+      if (delta !== 0) scroller.scrollBy({ top: delta, behavior: 'smooth' })
+    }, 200)
+    return () => clearTimeout(timer)
+  }, [href, openKey, activeKey, activeClosed, state, isMobile])
+
   return (
-    <SidebarGroup className="py-1">
+    <SidebarGroup className="py-1" ref={navRef}>
       {title && (
-        <SidebarGroupLabel className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold tracking-wider text-ink-muted/80 uppercase select-none">
+        <SidebarGroupLabel className="px-2.5 pt-1.5 pb-1 text-xs font-normal tracking-normal text-ink-muted normal-case select-none">
           {title}
         </SidebarGroupLabel>
       )}
@@ -218,30 +286,7 @@ function SidebarMenuCollapsible({
 }) {
   const { setOpenMobile } = useSidebar()
   const isActive = checkIsActive(href, item)
-  const itemRef = useRef<HTMLLIElement>(null)
   const contentId = useId()
-  // Reveal the sub-items after expanding. The old code called
-  // scrollIntoView({block:'nearest'}) on the trigger <li> in the same
-  // commit that opened the group: the trigger was already visible and the
-  // CollapsibleContent height animation (180ms, overflow hidden) had not
-  // run yet, so 'nearest' scrolled nothing and the sub-items landed below
-  // the fold. Wait for the animation, then scroll ONLY the sidebar's own
-  // scroll container (never the page) by the exact delta that brings the
-  // expanded group's bottom into view.
-  useEffect(() => {
-    if (!open) return
-    const timer = setTimeout(() => {
-      const item = itemRef.current
-      const scroller = item?.closest<HTMLElement>("[data-slot='sidebar-content']")
-      if (!item || !scroller) return
-      const delta = sidebarRevealDelta(
-        scroller.getBoundingClientRect(),
-        item.getBoundingClientRect(),
-      )
-      if (delta !== 0) scroller.scrollBy({ top: delta, behavior: 'smooth' })
-    }, 200)
-    return () => clearTimeout(timer)
-  }, [open])
 
   return (
     <Collapsible
@@ -250,7 +295,10 @@ function SidebarMenuCollapsible({
       onOpenChange={onOpenChange}
       className="group/collapsible"
     >
-      <SidebarMenuItem ref={itemRef as never}>
+      {/* data-nav-key identifies the group's row for NavGroup's
+          reveal-on-open/load scroll (the effect lives in NavGroup, which
+          owns the scroll container context). */}
+      <SidebarMenuItem data-nav-key={item.title}>
         <CollapsibleTrigger asChild>
           <SidebarMenuButton
             tooltip={item.title}
@@ -314,7 +362,7 @@ function SidebarMenuCollapsedDropdown({
   const isActive = checkIsActive(href, item)
 
   return (
-    <SidebarMenuItem>
+    <SidebarMenuItem data-nav-key={item.title}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <SidebarMenuButton

@@ -1,6 +1,10 @@
 # Tenant Admin Redesign — Spec
 
-Status: **approved direction, not yet implemented** (Boss decision, 2026-12-04).
+Status: **implemented on staging, 2026-12-04** (sidebar + shell + gap log;
+admin gates green). Muse review, staging redeploy and the live §8/§10
+re-audit are still pending; the merge to `main` stays gated as before.
+Inner-page gaps found during the round are logged in §9
+(`docs/tenant-admin-gap-log.md`) and land in a follow-up round, P1 first.
 Scope owner: tenant admin app only (`apps/admin`). The SaaS console
 (`apps/platform-admin`) is the design reference — it is already designed the
 way we want; do not redesign it in this round.
@@ -202,9 +206,11 @@ under `docs/`) — page, gap, optimisation opportunity, severity,
 fixed now / later. Inner-page fixes may land later; the log may not be
 skipped.
 
-| Page / route | Gap found | Optimisation | Severity | Now / later |
-|---|---|---|---|---|
-| _(fill during implementation)_ | | | | |
+Filled 2026-12-04: **[`docs/tenant-admin-gap-log.md`](tenant-admin-gap-log.md)**
+— every `apps/admin/src/features` directory audited; 4×P1, 26×P2, 16×P3
+rows + audited-clean list. The sidebar/shell items of this round are fixed
+in this round's commit; all inner-page rows are "later" (P1 first). The
+live re-audit after redeploy may append rows.
 
 ## 10. Acceptance
 

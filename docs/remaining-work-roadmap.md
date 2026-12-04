@@ -19,9 +19,15 @@ Update this file in the same change whenever state below changes.
 Console-like sidebar + overall look; Sales Channels optimisation
 pattern; page-by-page gaps noted in the spec's gap log (inner-page
 fixes may follow later). Full requirements/do-nots:
-`docs/tenant-admin-redesign-spec.md`. Implemented on Boss's local
-machine by his local AI agent from `docs/local-agent-prompt.md`;
-Muse then reviews, redeploys staging, and live-verifies.
+`docs/tenant-admin-redesign-spec.md`. **Status 2026-12-04:
+implemented on staging by the local agent** — sidebar accordion now
+keeps the group holding the current page open (spec §4), active item
+revealed on load, console-style section labels + hairline dividers,
+no truncation in the top switcher/account footer, header at the
+console's 48px; inner-page gap log filled
+(`docs/tenant-admin-gap-log.md`: 4×P1, 26×P2, 16×P3). Admin gates
+green (typecheck/build/Vitest). Muse review + redeploy + live re-audit
+pending; inner-page fixes are the follow-up round, P1 first.
 
 ### 1. Re-audit staging until clear
 

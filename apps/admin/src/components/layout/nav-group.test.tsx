@@ -88,7 +88,7 @@ describe('NavGroup smart accordion', () => {
     await expect.element(trigger(screen, 'Settings')).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it('opening one group closes the previously open one (accordion)', async () => {
+  it('opening one group never closes the group holding the current route (spec §4)', async () => {
     hrefState.href = '/op/orders'
     const screen = await render(<NavGroup title="" items={ITEMS} />)
 
@@ -96,10 +96,26 @@ describe('NavGroup smart accordion', () => {
 
     await userEvent.click(trigger(screen, 'Products'))
 
+    // Products opens AND Orders — the page the user is on — stays open.
     await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'true')
-    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'false')
-    await expect.element(trigger(screen, 'Settings')).toHaveAttribute('aria-expanded', 'false')
+    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'true')
     await expect.element(screen.getByRole('link', { name: 'All Products' })).toBeVisible()
+    await expect.element(screen.getByRole('link', { name: 'All Orders' })).toBeVisible()
+  })
+
+  it('accordion still applies among manually opened groups, never the active one', async () => {
+    hrefState.href = '/op/orders'
+    const screen = await render(<NavGroup title="" items={ITEMS} />)
+    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'true')
+
+    await userEvent.click(trigger(screen, 'Products'))
+    await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'true')
+
+    await userEvent.click(trigger(screen, 'Settings'))
+    // Hand-opened Products collapses; the active Orders group stays open.
+    await expect.element(trigger(screen, 'Settings')).toHaveAttribute('aria-expanded', 'true')
+    await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'false')
+    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('clicking the open group closes it manually', async () => {
@@ -108,6 +124,19 @@ describe('NavGroup smart accordion', () => {
 
     await userEvent.click(trigger(screen, 'Orders'))
 
+    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('a manually closed active group stays closed when another group opens', async () => {
+    hrefState.href = '/op/orders'
+    const screen = await render(<NavGroup title="" items={ITEMS} />)
+
+    await userEvent.click(trigger(screen, 'Orders'))
+    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'false')
+
+    await userEvent.click(trigger(screen, 'Products'))
+    await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'true')
+    // The manual close of the active group is respected — not re-opened.
     await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'false')
   })
 
