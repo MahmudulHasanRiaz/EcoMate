@@ -1,10 +1,9 @@
 import {
-import { forbidden } from '../common/errors/forbidden';
   CanActivate,
   ExecutionContext,
-  ForbiddenException,
   Injectable,
 } from '@nestjs/common';
+import { forbidden } from '../common/errors/forbidden';
 import { Reflector } from '@nestjs/core';
 import { getTenantContext } from './tenant-context';
 import { SKIP_TENANT_KEY } from './skip-tenant.decorator';
