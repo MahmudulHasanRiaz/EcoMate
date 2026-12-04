@@ -6,7 +6,9 @@ staging → `main` **pending**; production deploy **OFF** (Boss order:
 full cleanup first, then merge, do not deploy main/production, continue
 remaining work on `staging`).
 
-Read with: `docs/tenant-admin-redesign-spec.md`,
+Read with: `docs/architecture-governance.md` (whole-project organised
+structure — binding on every agent/developer),
+`docs/tenant-admin-redesign-spec.md`,
 `docs/local-agent-prompt.md`, `docs/deployment-guide.md`.
 Update this file in the same change whenever state below changes.
 
@@ -226,6 +228,13 @@ that must be proven during implementation.
 
 ## Standing rules (apply to every step)
 
+- Architecture governance (`docs/architecture-governance.md`,
+  Boss 2026-12-04) binds every step and every agent/developer:
+  whole project stays organised, feature-first boundaries, one
+  shared core, explicit contracts/versioning, tenant isolation by
+  construction, future-proof + easy maintenance + scalability,
+  tests/gates, docs updated in the same change. Nobody may break
+  the structure to move faster.
 - Branches: `main` production + `staging` work only. No feature
   branches. Stay on staging; no prod deploy without Boss order.
 - CI: Build Images `runner=github` always; build only what changed.
