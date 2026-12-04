@@ -287,3 +287,96 @@ environment with production-shaped data volume:
 8. Cost per tenant/order/message measured against pricing.
 
 Missing evidence = not launch-ready, whatever the feature state.
+
+## 11. Database guide (Postgres)
+
+### Extensions — only where/when justified
+
+Extensions are installed by migration, per database, only when a
+feature actually needs them — never "just in case", never by hand
+on a live DB. Current state: backend baseline installs `pg_trgm`
+only. Roadmap for the rest:
+
+- `pgcrypto` — when DB-side UUID generation / digest / encryption
+  helpers are needed (e.g. `gen_random_uuid()` defaults,
+  token hashing at rest). App-side crypto stays preferred for
+  secrets; pgcrypto never becomes a reason to store plaintext.
+- `pg_trgm` — fuzzy/partial text search (product, customer,
+  order search): trigram GIN indexes on searched columns.
+  Already in backend baseline; use it instead of `ILIKE '%…%'`
+  table scans.
+- `unaccent` — only together with search that must ignore
+  accents/diacritics (pair with pg_trgm, e.g. an unaccented
+  generated/indexed search column). Not a standalone install.
+- `pg_stat_statements` — operations observability: enabled on
+  staging/production DBs (requires preload config + restart, so
+  plan it with the deploy), reviewed regularly for slow/heavy
+  queries. This is how index decisions get evidence (§10).
+- `pgvector` — only when AI/knowledge-base retrieval lands
+  (Unified Inbox V2): embeddings stored tenant-scoped, vector
+  index (HNSW/IVFFlat) sized/tuned by measured recall/latency,
+  never cross-tenant retrieval. Not before V2 needs it.
+- `PostGIS` — only if a real geo feature ships (delivery zones,
+  distance search, rider tracking). No geo feature, no PostGIS.
+- `TimescaleDB` — only if time-series volume (metrics, events,
+  analytics) is **measured** to outgrow plain Postgres with
+  partitioning/retention. Measured first, adopted second;
+  never pre-emptively.
+
+Adding any extension requires: migration, staging proof it
+installs on the real image/host, backup/restore compatibility
+check, and a docs note here.
+
+### Indexing rules
+
+- Tenant-first composites: on tenant-scoped tables, indexes lead
+  with `tenant_id` (or the tenant key), then the filter/sort
+  columns in query order — e.g. `(tenant_id, status, created_at)`.
+  A query that filters by tenant must never scan other tenants.
+- Every hot query ships with its index in the same change.
+  Prove it with `EXPLAIN (ANALYZE, BUFFERS)` on
+  production-shaped data volume: index scan, sane row estimates,
+  no sequential scan on a large table, no sort spill on hot
+  paths. Attach the plan evidence to the handoff for hot paths.
+- Partial indexes for hot subsets (open/pending/active rows,
+  non-null columns); GIN for trigram/JSONB/array containment;
+  expression indexes only when the query expression matches
+  exactly. Unique constraints double as indexes — do not
+  duplicate them.
+- Index cost is real: every index slows writes and takes space.
+  No speculative indexes; each one names the query it serves.
+- Foreign keys get indexes unless proven unnecessary; join and
+  cascade paths are checked, not assumed.
+
+### Migrations
+
+- Index creation on existing large tables uses
+  `CREATE INDEX CONCURRENTLY` (outside a transaction block;
+  Prisma migrations needing this are split accordingly) so
+  writes are not blocked. Small/new tables may index inline.
+- Migrations are backward-compatible within a release window
+  (expand → migrate → contract, §10), rehearsed on
+  staging-sized data, with lock time measured. Long locks on
+  hot tables in production are forbidden without a Boss-approved
+  maintenance window.
+- Data backfills are batched, idempotent, resumable and
+  tenant-fair; never one giant cross-tenant UPDATE (tenant
+  guard/RLS rules still apply — see the 2026-12-04 backfill
+  incident).
+
+### Maintenance
+
+- Autovacuum/autanalyze stay on and are tuned per hot table
+  (scale factors lowered where churn is high); vacuum/analyze
+  health, dead tuples, table/index bloat and transaction-id age
+  are monitored with alerts before they become incidents.
+- After bulk loads/backfills: `ANALYZE` affected tables; verify
+  planner stats before calling it done.
+- Unused-index review on a schedule (e.g. monthly, from
+  `pg_stat_user_indexes`): drop indexes with no scans over a
+  full business cycle, concurrently, one batch at a time, with
+  the review recorded. Duplicate/overlapping indexes are merged.
+- Slow-query review from `pg_stat_statements` on the same
+  cadence: top queries by total time get index/query fixes or a
+  written acceptance. Results feed §10 capacity evidence.
+

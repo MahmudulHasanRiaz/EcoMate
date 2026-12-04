@@ -29,7 +29,9 @@ by construction, future-proof/easy-maintenance/scalable design
 caching, DB indexes/pooling, tenant fairness/rate limits,
 observability/SLOs, failure isolation, rollback, backups/DR,
 security/abuse, cost guardrails, load/soak/chaos proof before
-launch — "works at test volume" is not done);
+launch — "works at test volume" is not done; DB guide §11:
+extensions only where/when justified, tenant-first indexes,
+EXPLAIN proof, concurrent migrations, vacuum/unused-index care);
 never break the structure to move faster — if it cannot fit, stop
 and report instead of improvising. Drop/rename/re-route nothing; keep every route, feature gate
 and permission; radius 4/2/6px; tenant brand accent with contrast in both

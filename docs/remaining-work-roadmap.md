@@ -1,6 +1,6 @@
 # EcoMate — Remaining Work Roadmap
 
-Snapshot: **2026-12-04**. Staging head `75e2a726` (docs on top of
+Snapshot: **2026-12-04**. Staging head `1cca9602` (docs on top of
 `719e59b5`, whose build/deploy was green). Merge
 staging → `main` **pending**; production deploy **OFF** (Boss order:
 full cleanup first, then merge, do not deploy main/production, continue
@@ -245,6 +245,15 @@ production-shaped data volume, for:
 - DB: indexes designed with queries, bounded connection pooling
   per service, online-migration discipline, written
   archival/partitioning trigger points before they are reached.
+  Full DB guide (governance §11): extensions only where/when
+  justified (`pgcrypto`, `pg_trgm` already baseline, `unaccent`
+  with search, `pg_stat_statements` for ops, `pgvector` only for
+  AI/KB V2, PostGIS only for real geo, TimescaleDB only when
+  measured), tenant-first composite indexes, partial/GIN where
+  they fit, `EXPLAIN (ANALYZE, BUFFERS)` proof on hot paths,
+  concurrent index builds, batched idempotent backfills,
+  vacuum/analyze health, scheduled unused-index + slow-query
+  review.
 - Tenant fairness: per-tenant rate limits/quotas/queue caps,
   console-configurable, tied to entitlements; abuse protection
   (auth/OTP/SMS burn, webhook signatures, payload limits, bots).
