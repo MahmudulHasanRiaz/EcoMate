@@ -113,11 +113,21 @@ export class InternalDomainsController {
       verified: result.verified,
       domain: this.toView(result.domain),
       checks: {
-        txt: { ok: result.checks.txt.ok },
+        // TXT stays value-less (the token is the expected value; found
+        // values must never echo back). `result`/`source` tell the UI
+        // whether a miss is a confident "not published yet" or a
+        // retryable lookup error.
+        txt: {
+          ok: result.checks.txt.ok,
+          result: result.checks.txt.result,
+          source: result.checks.txt.source,
+        },
         cname: {
           ok: result.checks.cname.ok,
           expected: result.checks.cname.expected,
           found: result.checks.cname.found,
+          result: result.checks.cname.result,
+          source: result.checks.cname.source,
         },
       },
       dns: result.dns,

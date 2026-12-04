@@ -121,6 +121,54 @@ describe('recheckSummary', () => {
       ),
     ).toContain('TXT record')
   })
+
+  it('missing records read as a waiting state, not a failure', () => {
+    const summary = recheckSummary(recheck())
+    expect(summary).toContain('not seen yet')
+    expect(summary).toContain('keeps rechecking automatically')
+  })
+
+  it('resolver errors read as a retryable lookup problem, never a record problem', () => {
+    const summary = recheckSummary(
+      recheck({
+        checks: {
+          txt: { ok: false, result: 'resolver-error' },
+          cname: { ok: false, expected: 'cname.ecomate.bd', found: [] },
+        },
+      }),
+    )
+    expect(summary).toContain('lookup had a problem on our side')
+    expect(summary).toContain('do not need a change right now')
+  })
+
+  it('a wrong CNAME target is a hard mismatch, not "not found"', () => {
+    const summary = recheckSummary(
+      recheck({
+        checks: {
+          txt: { ok: true },
+          cname: {
+            ok: false,
+            expected: 'cname.ecomate.bd',
+            found: ['wrong.example.net'],
+            result: 'found',
+          },
+        },
+      }),
+    )
+    expect(summary).toContain('CNAME record points to the wrong target')
+  })
+
+  it('a wrong TXT value is a hard mismatch, not "not found"', () => {
+    const summary = recheckSummary(
+      recheck({
+        checks: {
+          txt: { ok: false, result: 'found' },
+          cname: { ok: true, expected: 'cname.ecomate.bd', found: ['cname.ecomate.bd.'] },
+        },
+      }),
+    )
+    expect(summary).toContain('TXT record has the wrong value')
+  })
 })
 
 describe('errorMessage', () => {

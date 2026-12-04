@@ -657,6 +657,12 @@ services:
       SIGNUP_DISPOSABLE_DOMAINS: ${SIGNUP_DISPOSABLE_DOMAINS:-}
       CUSTOM_DOMAIN_POLL_MS: ${CUSTOM_DOMAIN_POLL_MS:-60000}
       CUSTOM_DOMAIN_POLL_ENABLED: ${CUSTOM_DOMAIN_POLL_ENABLED:-true}
+      # Cache-busting DNS lookups for custom-domain verification (comma-
+      # separated resolver IPs). Empty = 1.1.1.1 + 8.8.8.8; the checker
+      # escalates to the zone's authoritative nameservers on negative
+      # answers, so a fresh record verifies without waiting out a
+      # resolver's negative-cache TTL.
+      CUSTOM_DOMAIN_DNS_SERVERS: ${CUSTOM_DOMAIN_DNS_SERVERS:-}
       # Billing lifecycle jobs (Phase 7). In-process runner, single
       # instance only — never scale platform-api past 1 replica with
       # jobs enabled, or jobs double-run.
@@ -782,9 +788,10 @@ services:
       # (`https://<slug>.<domain>`). The platform's LIVE domain config
       # (registry `domains.primaryDomain`) wins; this is only the
       # fallback — staging must set `staging.faah.net` (production
-      # `faah.net`). Empty/invalid with no registry config = the handoff
-      # refuses with 503 instead of issuing an NXDOMAIN URL.
-      AUTH_TENANT_PRIMARY_DOMAIN: ${AUTH_TENANT_PRIMARY_DOMAIN:-faah.net}
+      # `faah.net`) via stack env. Default EMPTY: an unset fallback
+      # yields the safe `503 tenant_primary_domain_unconfigured`,
+      # never a wrong hardcoded host.
+      AUTH_TENANT_PRIMARY_DOMAIN: ${AUTH_TENANT_PRIMARY_DOMAIN:-}
       AUTH_SOCIAL_TOTP_STRICT: ${AUTH_SOCIAL_TOTP_STRICT:-false}
       AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}
       AUTH_GOOGLE_SECRET: ${AUTH_GOOGLE_SECRET:-}

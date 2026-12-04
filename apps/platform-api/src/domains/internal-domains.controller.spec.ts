@@ -161,12 +161,16 @@ describe('InternalDomainsController', () => {
         txt: {
           ok: false,
           expected: 'tok-secret-123',
-          found: [],
+          found: ['tok-secret-123', 'other-visitor-value'],
+          result: 'found',
+          source: 'public-resolver',
         },
         cname: {
           ok: true,
           expected: 'cname.ecomate.bd',
           found: ['cname.ecomate.bd.'],
+          result: 'found',
+          source: 'authoritative:ns1.zone.example',
         },
       },
       dns: {
@@ -182,13 +186,21 @@ describe('InternalDomainsController', () => {
 
     expect(domains.recheck).toHaveBeenCalledWith(DOMAIN_ID);
     expect(result.verified).toBe(false);
-    // TXT check keeps only the ok flag — the expected value IS the token.
-    expect(result.checks.txt).toEqual({ ok: false });
-    // CNAME data is public DNS, so it stays.
+    // TXT keeps the result class + source (honest UI states) but NEVER
+    // the found values or the expected value — those are the token.
+    expect(result.checks.txt).toEqual({
+      ok: false,
+      result: 'found',
+      source: 'public-resolver',
+    });
+    expect(JSON.stringify(result.checks.txt)).not.toContain('tok-secret-123');
+    // CNAME data is public DNS, so it stays (with the new classes).
     expect(result.checks.cname).toEqual({
       ok: true,
       expected: 'cname.ecomate.bd',
       found: ['cname.ecomate.bd.'],
+      result: 'found',
+      source: 'authoritative:ns1.zone.example',
     });
     expect(result.domain).not.toHaveProperty('verificationToken');
   });

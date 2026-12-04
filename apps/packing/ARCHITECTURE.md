@@ -510,6 +510,47 @@ class AppModuleDescriptor {
   (verified items > 0) — the lock is released only on confirm. Printing
   is always best effort and never blocks packing.
 
+### 5.1b Desktop shell — rail, master-detail, keyboard (foundation, 2026-12-04)
+
+- **Two shells, one registry.** `app_shell.dart` branches on
+  `DesignTokens.desktopRailMinWidth` (900 px): narrow = the original
+  bottom nav (unchanged, tests keep this path at the 800×600 default
+  surface); wide = a `NavigationRail` built from the SAME module
+  sections — the nav-from-registry plug-in contract (§5.1) is
+  preserved; a rail destination is never hard-coded.
+- **Master-detail Queue + order.** In the wide shell the packing
+  Queue section is a list pane (fixed `desktopListPaneWidth`) plus a
+  detail pane: an opened order renders `OrderPage(embedded: true)`
+  INSIDE the pane — no route push, the queue list stays put. The
+  embedded order page reports finish (packed/held/close) through
+  `onClose` instead of `Navigator.pop`, applies the same
+  leave-with-verified veto to the pane's close button, and releases
+  the pack lock best-effort in `dispose` if torn down without its own
+  finish path (section switch, window narrowed). `QueuePage
+  (openInPane: true)` hands the opened order to the host instead of
+  pushing.
+- **Keyboard.** `Ctrl/Cmd + 1..9` jumps to a section (both shells,
+  `CallbackShortcuts` at the shell root — modifier combos only, so
+  wedge digits and text fields are never swallowed). USB
+  keyboard-wedge scanners: `core/scanning/keyboard_wedge.dart`
+  (`WedgeScanListener`) ports the admin web algorithm — printable
+  burst accumulates, >200 ms inter-key gap resets (human typing never
+  commits), Enter commits — as a global `HardwareKeyboard` handler so
+  it works with no focused widget. Guards: the page's route must be
+  current (dialogs eat their own keys), the primary focus must not sit
+  in an `EditableText`, and modified keys are never scans. Wired on
+  Queue (order-reference lookup → open, same funnel as the search
+  submit) and Order (`scanProduct`) pages.
+- **Tenant-switch state reset.** Switching store replaces the route
+  stack (`/orgs` → `/app`), rebuilding the shell: rail selection,
+  detail pane and page cubits are discarded; the module-access gate
+  re-runs for the new tenant (UI gating) while every packing API stays
+  behind the backend's permission/feature enforcement (admin_packing +
+  manage_packing).
+- **Honest printer paths.** Desktop: network TCP printers work; USB
+  printers / system spooler are NOT built (help page says so);
+  iOS stays BLE/MFi-only (§5.5).
+
 ### 5.2 Layer rules (non-negotiable)
 
 - **No business logic in widgets.** Widgets render state and forward

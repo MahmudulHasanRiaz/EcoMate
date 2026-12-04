@@ -20,6 +20,7 @@ import '../../../core/api/api_exceptions.dart';
 import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
 import '../../../core/printing/sticker_printer.dart';
+import '../../../core/scanning/keyboard_wedge.dart';
 import '../../../shared/widgets/brand_mark.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/error_view.dart';
@@ -194,6 +195,7 @@ class QueuePage extends StatefulWidget {
     this.onOrderOpened,
     this.enableCamera = true,
     this.embedded = false,
+    this.openInPane = false,
     this.initialTab = 0,
   });
 
@@ -212,6 +214,11 @@ class QueuePage extends StatefulWidget {
   /// True when hosted as the shell's Queue tab: no AppBar and no tab
   /// bar — just the Scan list (the shell owns the nav).
   final bool embedded;
+
+  /// Desktop master-detail: report the opened order through
+  /// [onOrderOpened] and let the HOST render the detail pane — no
+  /// Navigator push. The host owns the pane's lifecycle.
+  final bool openInPane;
 
   /// Tab to show first (0 Scan, 1 Packed, 2 Held). Ignored when
   /// [embedded] is true (always the Scan list).
@@ -266,7 +273,19 @@ class _QueuePageState extends State<QueuePage>
   }) async {
     final opened = await _cubit.openOrder(item.id);
     if (opened == null || !mounted) return;
+    await _hostOrOpen(opened, entry: entry);
+  }
+
+  /// Shared finish for every open path (list tap, search submit, wedge
+  /// scan): hand the order to the host pane on desktop, or push the
+  /// full order page on mobile; refresh after returning.
+  Future<void> _hostOrOpen(
+    QueueItem opened, {
+    PackEntry entry = PackEntry.list,
+  }) async {
     widget.onOrderOpened?.call(opened);
+    if (widget.openInPane) return;
+    if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => OrderPage(
@@ -320,23 +339,23 @@ class _QueuePageState extends State<QueuePage>
     final opened = await _cubit.openByCode(code);
     if (opened == null || !mounted) return;
     _searchController.clear();
-    widget.onOrderOpened?.call(opened);
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => OrderPage(
-          order: opened,
-          repository: widget.repository,
-          printer: widget.printer,
-          enableCamera: widget.enableCamera,
-        ),
-      ),
-    );
-    if (mounted) _cubit.refresh();
+    await _hostOrOpen(opened);
+  }
+
+  /// Wedge scan commit — same funnel as the search submit (order
+  /// reference lookup → open), just without the text field.
+  Future<void> _handleWedgeScan(String code) async {
+    if (!mounted) return;
+    final opened = await _cubit.openByCode(code);
+    if (opened == null || !mounted) return;
+    await _hostOrOpen(opened);
   }
 
   @override
   Widget build(BuildContext context) {
-    return BlocProvider.value(
+    return WedgeScanListener(
+      onScan: _handleWedgeScan,
+      child: BlocProvider.value(
       value: _cubit,
       child: Scaffold(
         backgroundColor: PackingTokens.background(context),
@@ -558,24 +577,14 @@ class _QueuePageState extends State<QueuePage>
           },
         ),
       ),
+      ),
     );
   }
 
   Future<void> _openOrderFromHistory(HistoryEntry entry) async {
     final opened = await _cubit.openOrder(entry.id);
     if (opened == null || !mounted) return;
-    widget.onOrderOpened?.call(opened);
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => OrderPage(
-          order: opened,
-          repository: widget.repository,
-          printer: widget.printer,
-          enableCamera: widget.enableCamera,
-        ),
-      ),
-    );
-    if (mounted) _cubit.refresh();
+    await _hostOrOpen(opened);
   }
 }
 

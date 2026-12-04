@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,10 +8,12 @@ import '../core/printing/printer_service.dart';
 import '../core/printing/printer_settings.dart';
 import '../core/printing/sticker_printer.dart';
 import '../core/theme/design_tokens.dart';
+import '../features/packing/data/packing_models.dart';
 import '../features/packing/data/packing_repository.dart';
 import '../features/packing/presentation/history_page.dart';
 import '../features/packing/presentation/home_page.dart';
 import '../features/packing/presentation/more_page.dart';
+import '../features/packing/presentation/order_page.dart';
 import '../features/packing/presentation/queue_page.dart';
 import 'module_registry.dart';
 
@@ -135,16 +138,26 @@ class NoAccessPage extends StatelessWidget {
   }
 }
 
-/// Permission/module-aware shell: the bottom nav is built from the ACTIVE
+/// Permission/module-aware shell: the nav is built from the ACTIVE
 /// module's sections in the registry — never hard-coded here. Today the
 /// only live module is packing, so the nav is Home / Queue / My Hold /
 /// Done / More. When another module goes live, its descriptor's
 /// sections become the nav the moment the user switches to it (from a
 /// Home module tile); upcoming modules never appear in the nav.
 ///
-/// Tab bar height comes from tokens (43px) and safe-area insets are
-/// respected. The packing repository/printer are resolved from GetIt
-/// in production; tests inject them directly.
+/// Two shells from one registry (Desktop Packing foundation):
+/// - narrow (< [DesignTokens.desktopRailMinWidth]): the original bottom
+///   nav, unchanged.
+/// - wide (≥ the breakpoint): a NavigationRail sidebar from the SAME
+///   sections, and the packing Queue section renders master-detail —
+///   the order opens in a detail pane instead of a pushed route.
+/// `Ctrl+1..9` jumps to a section on either shell. Tenant switching
+/// rebuilds this whole widget (the org picker replaces the route), so
+/// rail selection and the detail pane never leak across tenants.
+///
+/// Tab bar height comes from tokens (60px) and safe-area insets are
+/// respected on mobile. The packing repository/printer are resolved
+/// from GetIt in production; tests inject them directly.
 class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
@@ -185,6 +198,10 @@ class _AppShellState extends State<AppShell> {
   late int _moduleIndex;
   int _sectionIndex = 0;
 
+  /// The order shown in the desktop detail pane (master-detail); null
+  /// shows the empty-state pane. Mobile never uses it.
+  QueueItem? _paneOrder;
+
   PackingRepository get _repository =>
       widget.repository ?? PackingRepository(GetIt.instance<PackingApi>());
 
@@ -218,7 +235,16 @@ class _AppShellState extends State<AppShell> {
 
   void _goToSection(String id) {
     final index = _sections.indexWhere((s) => s.id == id);
-    if (index >= 0) setState(() => _sectionIndex = index);
+    if (index >= 0) _selectSection(index);
+  }
+
+  void _selectSection(int index) {
+    setState(() {
+      _sectionIndex = index;
+      // Leaving the queue discards the detail pane; OrderPage's dispose
+      // releases the pack lock best-effort when it had no finish path.
+      _paneOrder = null;
+    });
   }
 
   void _selectModule(String id) {
@@ -227,8 +253,38 @@ class _AppShellState extends State<AppShell> {
       setState(() {
         _moduleIndex = index;
         _sectionIndex = 0;
+        _paneOrder = null;
       });
     }
+  }
+
+  static const List<LogicalKeyboardKey> _digitKeys = <LogicalKeyboardKey>[
+    LogicalKeyboardKey.digit1,
+    LogicalKeyboardKey.digit2,
+    LogicalKeyboardKey.digit3,
+    LogicalKeyboardKey.digit4,
+    LogicalKeyboardKey.digit5,
+    LogicalKeyboardKey.digit6,
+    LogicalKeyboardKey.digit7,
+    LogicalKeyboardKey.digit8,
+    LogicalKeyboardKey.digit9,
+  ];
+
+  /// Ctrl/Cmd + digit jumps to a section (both shells). VoidCallback
+  /// bindings — CallbackShortcuts in this Flutter version maps
+  /// activators straight to callbacks (no Intent plumbing needed).
+  Map<ShortcutActivator, VoidCallback> _sectionShortcuts(
+    List<ModuleSection> sections,
+  ) {
+    final bindings = <ShortcutActivator, VoidCallback>{};
+    for (var i = 0; i < sections.length && i < _digitKeys.length; i++) {
+      final index = i;
+      bindings[LogicalKeySet(LogicalKeyboardKey.control, _digitKeys[i])] =
+          () => _selectSection(index);
+      bindings[LogicalKeySet(LogicalKeyboardKey.meta, _digitKeys[i])] =
+          () => _selectSection(index);
+    }
+    return bindings;
   }
 
   @override
@@ -258,57 +314,219 @@ class _AppShellState extends State<AppShell> {
     final currentNavIndex = sections.isEmpty
         ? 0
         : _sectionIndex.clamp(0, sections.length - 1);
-    return Scaffold(
-      body: Column(
-        children: [
-          if (modules.length > 1)
-            SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                child: Row(
-                  children: [
-                    for (final item in modules)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          avatar: Icon(item.icon, size: 16),
-                          label: Text(item.title),
-                          selected: item.id == module.id,
-                          onSelected: (_) => _selectModule(item.id),
+
+    return CallbackShortcuts(
+      bindings: _sectionShortcuts(sections),
+      child: Focus(
+        autofocus: true,
+        child: LayoutBuilder(
+            builder: (context, constraints) {
+              final wide =
+                  constraints.maxWidth >= DesignTokens.desktopRailMinWidth;
+              return Scaffold(
+                body: wide
+                    ? _wideBody(module, sections, currentNavIndex)
+                    : _narrowBody(module, sections, currentNavIndex),
+                bottomNavigationBar: wide
+                    ? null
+                    : SafeArea(
+                        top: false,
+                        child: SizedBox(
+                          height: DesignTokens.tabBarHeight,
+                          child: BottomNavigationBar(
+                            type: BottomNavigationBarType.fixed,
+                            currentIndex: currentNavIndex,
+                            onTap: _selectSection,
+                            items: navItems,
+                          ),
                         ),
                       ),
-                  ],
+              );
+            },
+        ),
+      ),
+    );
+  }
+
+  Widget _moduleChipsRow() {
+    final modules = widget.modules;
+    final module = _module;
+    if (modules.length <= 1) return const SizedBox.shrink();
+    return SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+        child: Row(
+          children: [
+            for (final item in modules)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  avatar: Icon(item.icon, size: 16),
+                  label: Text(item.title),
+                  selected: item.id == module.id,
+                  onSelected: (_) => _selectModule(item.id),
                 ),
               ),
-            ),
-          Expanded(
-            child: _ModuleBody(
-              module: module,
-              sectionId: sections.isEmpty ? null : sections[currentNavIndex].id,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _narrowBody(
+    AppModuleDescriptor module,
+    List<ModuleSection> sections,
+    int currentNavIndex,
+  ) {
+    return Column(
+      children: [
+        _moduleChipsRow(),
+        Expanded(
+          child: _moduleBody(module, sections, currentNavIndex, openInPane: false),
+        ),
+      ],
+    );
+  }
+
+  /// Wide shell: rail sidebar (same registry sections) + content; the
+  /// packing Queue section becomes master-detail.
+  Widget _wideBody(
+    AppModuleDescriptor module,
+    List<ModuleSection> sections,
+    int currentNavIndex,
+  ) {
+    final content = _moduleBody(
+      module,
+      sections,
+      currentNavIndex,
+      openInPane: module.id == 'packing' &&
+          sections.isNotEmpty &&
+          sections[currentNavIndex].id == 'queue',
+    );
+    return Column(
+      children: [
+        _moduleChipsRow(),
+        Expanded(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (sections.isNotEmpty)
+                SizedBox(
+                  width: DesignTokens.desktopRailWidth,
+                  child: NavigationRail(
+                    selectedIndex: currentNavIndex,
+                    onDestinationSelected: _selectSection,
+                    labelType: NavigationRailLabelType.all,
+                    destinations: [
+                      for (final s in sections)
+                        NavigationRailDestination(
+                          icon: Icon(s.icon),
+                          selectedIcon: Icon(s.icon),
+                          label: Text(s.title),
+                        ),
+                    ],
+                  ),
+                ),
+              const VerticalDivider(width: 1, thickness: 1),
+              Expanded(child: content),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _moduleBody(
+    AppModuleDescriptor module,
+    List<ModuleSection> sections,
+    int currentNavIndex, {
+    required bool openInPane,
+  }) {
+    if (module.id == 'packing' &&
+        openInPane &&
+        sections.isNotEmpty &&
+        sections[currentNavIndex].id == 'queue') {
+      // Desktop master-detail: queue list pane + order detail pane.
+      final paneOrder = _paneOrder;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: DesignTokens.desktopListPaneWidth,
+            child: QueuePage(
               repository: _repository,
               printer: _printer,
-              printerService: _printerService,
-              settingsStore: _settingsStore,
-              authRepository: _authRepository,
               enableCamera: widget.enableCamera,
-              onGoToQueue: () => _goToSection('queue'),
-              onSelectModule: _selectModule,
-              modules: modules,
+              embedded: true,
+              openInPane: true,
+              onOrderOpened: (order) => setState(() => _paneOrder = order),
             ),
           ),
-        ],
-      ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: DesignTokens.tabBarHeight,
-          child: BottomNavigationBar(
-            type: BottomNavigationBarType.fixed,
-            currentIndex: currentNavIndex,
-            onTap: (i) => setState(() => _sectionIndex = i),
-            items: navItems,
+          const VerticalDivider(width: 1, thickness: 1),
+          Expanded(
+            child: paneOrder == null
+                ? const _EmptyDetailPane(key: ValueKey('queue-detail-empty'))
+                : OrderPage(
+                    // Rebuild the page when a different order opens.
+                    key: ValueKey(paneOrder.id),
+                    order: paneOrder,
+                    repository: _repository,
+                    printer: _printer,
+                    enableCamera: widget.enableCamera,
+                    embedded: true,
+                    onClose: () => setState(() => _paneOrder = null),
+                  ),
           ),
+        ],
+      );
+    }
+    return _ModuleBody(
+      module: module,
+      sectionId: sections.isEmpty ? null : sections[currentNavIndex].id,
+      repository: _repository,
+      printer: _printer,
+      printerService: _printerService,
+      settingsStore: _settingsStore,
+      authRepository: _authRepository,
+      enableCamera: widget.enableCamera,
+      onGoToQueue: () => _goToSection('queue'),
+      onSelectModule: _selectModule,
+      modules: widget.modules,
+    );
+  }
+}
+
+/// Detail-pane empty state — nothing opened yet from the queue.
+class _EmptyDetailPane extends StatelessWidget {
+  const _EmptyDetailPane({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ColoredBox(
+      color: theme.scaffoldBackgroundColor,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.inventory_2_outlined,
+              size: 40,
+              color: theme.colorScheme.primary,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Pick an order from the queue',
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'The order opens here — the list stays put.',
+              style: theme.textTheme.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+          ],
         ),
       ),
     );

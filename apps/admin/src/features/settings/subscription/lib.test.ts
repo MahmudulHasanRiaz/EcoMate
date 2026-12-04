@@ -27,8 +27,15 @@ describe('daysUntil', () => {
   })
 
   it('returns 0 for a renewal later today or just passed', () => {
-    expect(daysUntil(isoFromNow(2 * 60 * 60 * 1000))).toBe(0)
-    expect(daysUntil(isoFromNow(-60 * 60 * 1000))).toBe(0)
+    // Build both instants from TODAY'S local calendar day: "now ± small
+    // hours" crosses midnight when the suite runs near 00:00/24:00 and
+    // then reports 1/-1 for what is still the same calendar day.
+    const laterToday = new Date()
+    laterToday.setHours(23, 59, 0, 0)
+    const earlierToday = new Date()
+    earlierToday.setHours(0, 1, 0, 0)
+    expect(daysUntil(laterToday.toISOString())).toBe(0)
+    expect(daysUntil(earlierToday.toISOString())).toBe(0)
   })
 
   it('returns negative days once expired', () => {

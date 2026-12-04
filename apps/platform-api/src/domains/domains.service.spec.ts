@@ -1,25 +1,23 @@
-jest.mock('node:dns/promises', () => ({
-  resolveTxt: jest.fn(),
-  resolveCname: jest.fn(),
-}));
-
 import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { resolveCname, resolveTxt } from 'node:dns/promises';
 import { DomainsService } from './domains.service';
-
-const resolveTxtMock = resolveTxt as unknown as jest.Mock;
-const resolveCnameMock = resolveCname as unknown as jest.Mock;
+import type { DnsLookupResult } from './dns-lookup.service';
 
 const config = {
   primaryDomain: 'ecomate.bd',
   baseDomains: ['ecomate.bd', 'alias.example'],
   customDomainCname: 'cname.ecomate.bd',
 };
+
+function dnsResult(
+  overrides: Partial<DnsLookupResult> = {},
+): DnsLookupResult {
+  return { values: [], result: 'not-found', source: 'test-resolver', ...overrides };
+}
 
 function makeService(overrides: {
   tenant?: any;
@@ -59,11 +57,16 @@ function makeService(overrides: {
     resolveHost: jest.fn().mockReturnValue({ kind: 'custom', host: 'shop.example.com' }),
   };
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  const dnsLookup = {
+    lookupTxt: jest.fn().mockResolvedValue(dnsResult()),
+    lookupCname: jest.fn().mockResolvedValue(dnsResult()),
+  };
   return {
     prisma,
     domainConfig,
     audit,
-    service: new DomainsService(prisma, domainConfig as any, audit as any),
+    dnsLookup,
+    service: new DomainsService(prisma, domainConfig as any, audit as any, dnsLookup as any),
   };
 }
 
@@ -343,16 +346,15 @@ describe('DomainsService — verify', () => {
     isPrimary: false,
   };
 
-  beforeEach(() => {
-    resolveTxtMock.mockReset();
-    resolveCnameMock.mockReset();
-  });
-
   it('verifies ownership + routing and promotes the custom domain to primary', async () => {
-    const { service, prisma } = makeService();
+    const { service, prisma, dnsLookup } = makeService();
     prisma.tenantDomain.findFirst.mockResolvedValue(customDomain);
-    resolveTxtMock.mockResolvedValue([['abc', '123']]);
-    resolveCnameMock.mockResolvedValue(['cname.ecomate.bd.']);
+    dnsLookup.lookupTxt.mockResolvedValue(
+      dnsResult({ values: ['abc123'], result: 'found', source: 'public-resolver' }),
+    );
+    dnsLookup.lookupCname.mockResolvedValue(
+      dnsResult({ values: ['cname.ecomate.bd.'], result: 'found', source: 'public-resolver' }),
+    );
     prisma.tenantDomain.update.mockResolvedValue({
       ...customDomain,
       status: 'VERIFIED',
@@ -377,11 +379,39 @@ describe('DomainsService — verify', () => {
     });
   });
 
-  it('keeps the domain pending and records the check when DNS is incomplete', async () => {
-    const { service, prisma } = makeService();
+  it('verifies via the authoritative nameserver without waiting out a negative cache (live bug 2026-12-04)', async () => {
+    // The lookup service already did the cache-busting escalation: the
+    // public resolver negative-cached the pre-creation NXDOMAIN, the
+    // zone's authoritative nameserver answered. verify() must honour a
+    // found result regardless of which source answered.
+    const { service, prisma, dnsLookup } = makeService();
     prisma.tenantDomain.findFirst.mockResolvedValue(customDomain);
-    resolveTxtMock.mockResolvedValue([['wrong']]);
-    resolveCnameMock.mockRejectedValue(new Error('ENOTFOUND'));
+    dnsLookup.lookupTxt.mockResolvedValue(
+      dnsResult({ values: ['abc123'], result: 'found', source: 'authoritative:ns1.zone.example' }),
+    );
+    dnsLookup.lookupCname.mockResolvedValue(
+      dnsResult({ values: ['cname.ecomate.bd'], result: 'found', source: 'authoritative:ns1.zone.example' }),
+    );
+    prisma.tenantDomain.update.mockResolvedValue({
+      ...customDomain,
+      status: 'VERIFIED',
+      isPrimary: true,
+    });
+
+    const result = await service.verify('tenant-1', 'dom-1');
+
+    expect(result.verified).toBe(true);
+    expect(result.checks.txt.source).toBe('authoritative:ns1.zone.example');
+    expect(result.checks.cname.source).toBe('authoritative:ns1.zone.example');
+  });
+
+  it('keeps the domain pending and records the check when DNS is incomplete', async () => {
+    const { service, prisma, dnsLookup } = makeService();
+    prisma.tenantDomain.findFirst.mockResolvedValue(customDomain);
+    dnsLookup.lookupTxt.mockResolvedValue(
+      dnsResult({ values: ['wrong'], result: 'found' }),
+    );
+    dnsLookup.lookupCname.mockResolvedValue(dnsResult({ result: 'not-found' }));
     prisma.tenantDomain.update.mockResolvedValue(customDomain);
 
     const result = await service.verify('tenant-1', 'dom-1');
@@ -396,17 +426,62 @@ describe('DomainsService — verify', () => {
     expect(prisma.tenantDomain.updateMany).not.toHaveBeenCalled();
   });
 
-  it('requires both the TXT proof and the CNAME target', async () => {
-    const { service, prisma } = makeService();
+  it('surfaces a resolver error as a retryable checking state, never as verified', async () => {
+    const { service, prisma, dnsLookup } = makeService();
     prisma.tenantDomain.findFirst.mockResolvedValue(customDomain);
-    resolveTxtMock.mockResolvedValue([['abc123']]);
-    resolveCnameMock.mockResolvedValue(['other.example.com']);
+    dnsLookup.lookupTxt.mockResolvedValue(
+      dnsResult({ result: 'resolver-error', source: 'authoritative-unreachable' }),
+    );
+    dnsLookup.lookupCname.mockResolvedValue(
+      dnsResult({ result: 'resolver-error', source: 'authoritative-unreachable' }),
+    );
+    prisma.tenantDomain.update.mockResolvedValue(customDomain);
+
+    const result = await service.verify('tenant-1', 'dom-1');
+
+    expect(result.verified).toBe(false);
+    expect(result.checks.txt.result).toBe('resolver-error');
+    expect(result.checks.cname.result).toBe('resolver-error');
+    expect(prisma.tenantDomain.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('requires both the TXT proof and the CNAME target', async () => {
+    const { service, prisma, dnsLookup } = makeService();
+    prisma.tenantDomain.findFirst.mockResolvedValue(customDomain);
+    dnsLookup.lookupTxt.mockResolvedValue(
+      dnsResult({ values: ['abc123'], result: 'found' }),
+    );
+    dnsLookup.lookupCname.mockResolvedValue(
+      dnsResult({ values: ['other.example.com'], result: 'found' }),
+    );
     prisma.tenantDomain.update.mockResolvedValue(customDomain);
 
     const result = await service.verify('tenant-1', 'dom-1');
     expect(result.verified).toBe(false);
     expect(result.checks.txt.ok).toBe(true);
     expect(result.checks.cname.ok).toBe(false);
+  });
+
+  it('logs the result class and source but never the TXT token', async () => {
+    const { service, prisma, dnsLookup } = makeService();
+    prisma.tenantDomain.findFirst.mockResolvedValue(customDomain);
+    dnsLookup.lookupTxt.mockResolvedValue(
+      dnsResult({ values: ['abc123'], result: 'found', source: 'public-resolver' }),
+    );
+    dnsLookup.lookupCname.mockResolvedValue(
+      dnsResult({ values: ['cname.ecomate.bd.'], result: 'found', source: 'public-resolver' }),
+    );
+    prisma.tenantDomain.update.mockResolvedValue(customDomain);
+    const logSpy = jest.spyOn((service as any).logger, 'log').mockImplementation(() => {});
+
+    await service.verify('tenant-1', 'dom-1');
+
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    const message = logSpy.mock.calls[0][0] as string;
+    expect(message).toContain('txt=found');
+    expect(message).toContain('cname=found');
+    expect(message).not.toContain('abc123');
+    logSpy.mockRestore();
   });
 
   it('rejects an unknown tenant/domain pair', async () => {

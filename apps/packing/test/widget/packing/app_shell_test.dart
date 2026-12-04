@@ -6,6 +6,8 @@ library;
 import 'package:ecomate_packing/app/app_shell.dart';
 import 'package:ecomate_packing/app/module_registry.dart';
 import 'package:ecomate_packing/features/packing/data/packing_models.dart';
+import 'package:ecomate_packing/features/packing/presentation/order_page.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -137,5 +139,95 @@ void main() {
     expect(find.text('Switch store'), findsOneWidget);
     expect(find.text('Scan sticker'), findsNothing);
     expect(find.byType(BottomNavigationBar), findsNothing);
+  });
+
+  group('desktop shell (wide window ≥ 900px)', () {
+    Future<void> pumpWideShell(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await pumpShell(tester);
+    }
+
+    testWidgets('wide window shows the rail and no bottom nav', (
+      tester,
+    ) async {
+      await pumpWideShell(tester);
+
+      expect(find.byType(NavigationRail), findsOneWidget);
+      expect(find.byType(BottomNavigationBar), findsNothing);
+      // Same registry sections drive the rail.
+      final rail = tester.widget<NavigationRail>(
+        find.byType(NavigationRail),
+      );
+      expect(rail.destinations.length, packingSections.length);
+      // 'Queue' also appears in the Home page summary — scope to the rail.
+      expect(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('Queue'),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('queue section renders master-detail; opening an order '
+        'fills the detail pane without a route push', (tester) async {
+      await pumpWideShell(tester);
+
+      final rail = tester.widget<NavigationRail>(
+        find.byType(NavigationRail),
+      );
+      rail.onDestinationSelected!(1); // Queue
+      await tester.pumpAndSettle();
+
+      expect(find.text('Showing 2 of 2'), findsOneWidget);
+      expect(find.byKey(const ValueKey('queue-detail-empty')), findsOneWidget);
+
+      // Tap the first order card → detail pane shows the order page
+      // (displayId appears in both the list card and the pane title).
+      await tester.tap(find.text('ORD-261129-0001').first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('ORD-261129-0001'), findsNWidgets(2));
+      expect(find.byType(OrderPage), findsOneWidget);
+
+      // Close the pane → back to the empty detail hint, still no push.
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(OrderPage), findsNothing);
+      expect(find.byKey(const ValueKey('queue-detail-empty')), findsOneWidget);
+    });
+
+    testWidgets('Ctrl+1 jumps to Home, Ctrl+2 to Queue', (tester) async {
+      await pumpWideShell(tester);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.digit2);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.digit2);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Showing 2 of 2'), findsOneWidget);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.digit1);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.digit1);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Scan sticker'), findsOneWidget);
+    });
+
+    testWidgets('narrowing the window mid-session falls back to the '
+        'bottom nav', (tester) async {
+      await pumpWideShell(tester);
+
+      tester.view.physicalSize = const Size(600, 900);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(NavigationRail), findsNothing);
+      expect(find.byType(BottomNavigationBar), findsOneWidget);
+    });
   });
 }

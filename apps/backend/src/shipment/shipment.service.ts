@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import {
   CreateOrUpdateShipmentDto,
+  getAllowedTransitions,
   isValidTransition,
 } from './dto/shipment.dto';
 
@@ -63,7 +64,10 @@ export class ShipmentService {
     ]);
 
     return {
-      data,
+      data: data.map((shipment) => ({
+        ...shipment,
+        allowedTransitions: getAllowedTransitions(shipment.status),
+      })),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
   }
@@ -75,7 +79,7 @@ export class ShipmentService {
     });
     if (!shipment)
       throw new NotFoundException('Shipment not found for this order');
-    return shipment;
+    return { ...shipment, allowedTransitions: getAllowedTransitions(shipment.status) };
   }
 
   async createOrUpdate(orderId: string, dto: CreateOrUpdateShipmentDto) {
@@ -100,11 +104,12 @@ export class ShipmentService {
       Object.entries(dto).filter(([, v]) => v !== undefined),
     );
 
-    return this.prisma.shipment.upsert({
+    const saved = await this.prisma.shipment.upsert({
       where: { orderId },
       update: cleanDto,
       create: { orderId, ...cleanDto },
       include: { order: { include: orderInclude } },
     });
+    return { ...saved, allowedTransitions: getAllowedTransitions(saved.status) };
   }
 }

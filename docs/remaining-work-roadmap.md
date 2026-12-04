@@ -182,6 +182,90 @@ Local tested, errorless push only (gates at the end).
 deletion (no-drop rule). Record the decision request in the report;
 the truthful placeholder already shipped.
 
+**§0.2 round status (2026-12-04/05, CommandCode — all six items
+implemented; Muse to review, redeploy staging, live-verify):**
+
+1. **Shipments contract — DONE.** `allowedTransitions` derived from
+   the SAME `ALLOWED_TRANSITIONS` table the service enforces
+   (`getAllowedTransitions()` in `shipment.dto.ts`), returned
+   additively by list + by-order + update responses (unknown/legacy
+   statuses → `[]`). Admin dialog renders `[current, ...allowed]`
+   with labels, builds the payload omitting `status` when unchanged;
+   create flow unchanged; no route/permission/field touched. The
+   dead `in_transit`/`returned` options and label entries are gone.
+   Tests: backend `shipment.service.spec.ts` (12: transition table,
+   400 on invalid + same-status, allowedTransitions per response,
+   create path) + admin `shipments-edit-dialog.test.tsx` (5: options
+   per status, unchanged-status submits no `status`, changed status
+   submits it).
+2. **Compose auth fallback — DONE.** `docker-compose.yml`,
+   `portainer-stack.json`, both `.env.example`s and the auth-service
+   README snippet now default `AUTH_TENANT_PRIMARY_DOMAIN` EMPTY;
+   staging override note (`staging.faah.net`) kept. Guard test
+   `auth-service/tests/auth-tenant-primary-domain-default.test.ts`
+   (6 cases: unset env → `''`, compose/portainer/env-example
+   declarations all empty, config assignment free of faah.net) +
+   the existing 503 `tenant_primary_domain_unconfigured` behaviour
+   test.
+3. **Capacitor/mobile/PWA sweep — DONE** (survivors + justification
+   recorded in §2 above). Live fix: the storefront PWA had been
+   silently killed by the removed `mobile_distribution` gate — PWA is
+   now unconditional for every tenant; storefront tests + build green.
+4. **Notifications delete-confirm regression — DONE.** Admin test
+   (4 cases: dialog names type + channel, cancel deletes nothing,
+   confirm calls the delete mutation, failure toasts). No behaviour
+   change needed — the §0.1 implementation held.
+5. **Custom-domain DNS checker — DONE.** New
+   `DnsLookupService`: fresh explicit-server resolvers
+   (`CUSTOM_DOMAIN_DNS_SERVERS`, default 1.1.1.1/8.8.8.8) first, the
+   zone's AUTHORITATIVE nameservers on any negative answer (defeats
+   the OS resolver's ~30 min negative cache — the live bug); bounded
+   retries (1 in-call retry on resolver errors only, NS fan-out ≤ 2,
+   2s timeouts; poller pacing unchanged); lookups classified
+   found/not-found/resolver-error with answering source, logged
+   WITHOUT the TXT token; verify() comparison (exact CNAME target,
+   exact TXT token) unchanged — no faked passes. Recheck responses
+   add `result`/`source` per check (TXT stays value-less); tenant
+   admin recheck panel + summary now distinguish "not seen yet —
+   rechecking" (with last-checked time) from "lookup failed on our
+   side — no change needed" from hard mismatches (wrong CNAME target
+   / wrong TXT value). Tests: `dns-lookup.service.spec.ts` (12:
+   negative-then-positive verifies without waiting the TTL, dual
+   clean not-found, resolver-error stays retryable, bounds, env
+   servers), domains.service.spec reworked + 3 new cases (46 total in
+   the domains suites), admin lib tests for the four honest states.
+6. **Desktop Packing foundation — DONE.** apps/packing: two shells
+   from one registry — bottom nav < 900px (unchanged, mobile),
+   NavigationRail ≥ 900px built from the SAME sections; desktop Queue
+   = master-detail (list pane + embedded `OrderPage` detail pane with
+   the same leave-veto + best-effort lock release on teardown;
+   `QueuePage(openInPane)`); `Ctrl/Cmd+1..9` section shortcuts; USB
+   keyboard-wedge capture (`WedgeScanListener` — admin's 200ms-buffer
+   algorithm as a global handler, guarded against text fields and
+   pushed routes) wired on Queue + Order pages; honest printer paths
+   in Help (desktop network TCP only — USB/system spooler NOT built;
+   iOS BLE/MFi limit unchanged). No courier booking; module/package/
+   permission gating enforced in UI (registry) AND backend
+   (`admin_packing` feature + permissions) — unchanged. Documented in
+   packing ARCHITECTURE.md §5.1b. Flutter analyze clean + 220 tests
+   green (5 new shell/wedge tests). Order Management and POS NOT
+   started (placeholder pages unchanged).
+
+**Gates this round (local, staging worktree):** backend Jest
+**8330/8330** (590 suites, CI-parity unit gate — the 3 DB-requiring
+suites [2× marketing integration, tenant-runtime-isolation] are
+excluded by CI by design and fail-fast locally without a Postgres
+DSN) + `nest build` clean; platform-api typecheck + `nest build`
+clean, Jest **1914/1914** (137 suites); admin typecheck + build
+clean, Vitest **2098/2098** (231 files); storefront tsc clean, Vitest
+**858/858** (113 files), `next build` success; auth-service tests
+**176/176** + typecheck clean; packing `flutter analyze` clean +
+**220/220** tests. One pre-existing time-of-day flake fixed
+(admin `daysUntil` test built "now ± 2h" and failed when run within
+2h of local midnight — test now builds same-calendar-day instants;
+no behaviour change). Chats demo untouched — **Boss decision still
+needed** on deleting the unreferenced `features/chats/` demo.
+
 **Gates (all touched apps, local, before push):** targeted tests
 first, then full gates — backend Jest, platform-api
 `npm run typecheck`/`nest build` + Jest (never Jest alone), admin
@@ -228,10 +312,34 @@ removed (additive migrations, history/invoices untouched), admin
 Mobile App settings removed, admin+POS service worker/manifest/install
 removed with old-SW unregister, Capacitor/PWA deps removed.
 Storefront PWA preserved; footer app links only tenant-configured
-Play/App Store URLs. Remaining: one final reference sweep for
-Capacitor, mobile-builder, mobile-download, mobile_distribution,
-non-storefront PWA/SW/manifest/install — preserve storefront PWA and
-Flutter downloads. Dead-dependency removal is separate (see §6).
+Play/App Store URLs. Dead-dependency removal is separate (see §6).
+
+**Final reference sweep — DONE (2026-12-04, CommandCode round, §0.2
+item 3).** Terms: `capacitor`, `mobile-builder`, `mobile-download`,
+`mobile_distribution`, `mobile_builder`, `MobileBuild`, plus
+service-worker/manifest/install code outside the storefront PWA.
+Live-code fixes shipped: the storefront manifest/layout still gated
+the installable PWA on the deleted `mobile_distribution` feature —
+that gate could never be true again (PWA silently dead for every
+tenant); the PWA is now unconditional (standalone manifest + icons +
+apple meta + SW registration + install-prompt capture) per "storefront
+PWA stays". `.env.example` mobile-builder comment dropped; admin
+nginx sw.js/registerSW.js blocks re-commented as the retirement path
+(404 + no-store so stale workers unregister; index.html no-cache
+unchanged); client-onboarding-runbook banner now flags the Mobile
+Builder phases as doubly obsolete. **Survivors, each justified:**
+backend/platform-api migrations (`MobileBuild` table + `mobile_
+distribution*` feature rows) — immutable history, drop migrations
+exist; docs history (phase-8 progress, muse audit, superpowers plans,
+this roadmap, tenant-admin-redesign-spec do-not list,
+local-agent-prompt, deployment-guide workflow note); admin/POS
+`sw-cleanup` modules — purposeful PWA-removal uninstallers, wired in
+`main.tsx`; storefront `FooterAppLinks`/`Footer.test` comments +
+negative assertion — truthful regression guard for the removed
+fallback; google-product-taxonomy "Capacitors" — electronics
+category data, unrelated. Storefront PWA files (`sw.js`, dynamic
+manifest) and Flutter downloads (landing `/download`, compose
+`downloads-sync`) verified intact.
 
 ### 3. Pre-merge safety check
 

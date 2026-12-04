@@ -30,10 +30,26 @@ const shipmentsApi = {
 const SHIPMENT_STATUS_LABELS: Record<string, string> = {
   pending: 'Pending',
   shipped: 'Shipped',
-  in_transit: 'In transit',
   delivered: 'Delivered',
-  returned: 'Returned',
   cancelled: 'Cancelled',
+}
+
+// The API returns `allowedTransitions` per shipment (derived from the
+// same transition table the backend enforces), so the dialog renders
+// [current, ...allowed] and never offers a status the API would 400.
+interface ShipmentRow {
+  id: string
+  orderId: string
+  order?: { displayId?: string } | null
+  courier?: string | null
+  trackingNo?: string | null
+  status?: string | null
+  allowedTransitions?: string[]
+}
+
+function statusOptionsFor(row: ShipmentRow): string[] {
+  const options = [row.status || 'pending', ...(row.allowedTransitions ?? [])]
+  return [...new Set(options)]
 }
 
 function shipmentStatusLabel(status?: string | null): string {
@@ -51,7 +67,7 @@ interface ShipmentMeta {
 export function Shipments() {
   const queryClient = useQueryClient()
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 10 })
-  const [editShipment, setEditShipment] = useState<any>(null)
+  const [editShipment, setEditShipment] = useState<ShipmentRow | null>(null)
   const [form, setForm] = useState({ trackingNo: '', courier: '', status: '' })
 
   const { data, isLoading } = useQuery({
@@ -87,14 +103,14 @@ export function Shipments() {
             <TableHeader><TableRow><TableHead>Order</TableHead><TableHead>Courier</TableHead><TableHead>Tracking #</TableHead><TableHead>Status</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader>
             <TableBody>
               {isLoading ? <TableRow><TableCell colSpan={5} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow> :
-               shipments.length ? shipments.map((s: any) => (
+               shipments.length ? shipments.map((s: ShipmentRow) => (
                 <TableRow key={s.id}>
                   <TableCell className='font-mono text-sm'>{s.order?.displayId || s.orderId?.slice(0,8) || '—'}</TableCell>
                   <TableCell>{s.courier || '—'}</TableCell>
                   <TableCell className='font-mono text-sm'>{s.trackingNo || '—'}</TableCell>
                   <TableCell><Badge variant='outline'>{shipmentStatusLabel(s.status)}</Badge></TableCell>
                   <TableCell>
-                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => { setEditShipment(s); setForm({ trackingNo: s.trackingNo || '', courier: s.courier || '', status: s.status || 'pending' }) }}>
+                    <Button variant='ghost' size='icon' className='h-7 w-7' aria-label='Edit shipment' onClick={() => { setEditShipment(s); setForm({ trackingNo: s.trackingNo || '', courier: s.courier || '', status: s.status || 'pending' }) }}>
                       <Pencil className='h-3.5 w-3.5' />
                     </Button>
                   </TableCell>
@@ -129,12 +145,25 @@ export function Shipments() {
             </div>
             <div><Label>Tracking Number</Label><Input value={form.trackingNo} onChange={e => setForm({ ...form, trackingNo: e.target.value })} placeholder='TRK123456' /></div>
             <div><Label>Status</Label><select className='w-full rounded-md border px-3 py-2 text-sm bg-background' value={form.status} onChange={e => setForm({ ...form, status: e.target.value })}>
-              <option value='pending'>{shipmentStatusLabel('pending')}</option><option value='in_transit'>{shipmentStatusLabel('in_transit')}</option><option value='delivered'>{shipmentStatusLabel('delivered')}</option><option value='returned'>{shipmentStatusLabel('returned')}</option>
+              {editShipment && statusOptionsFor(editShipment).map((status) => (
+                <option key={status} value={status}>{shipmentStatusLabel(status)}</option>
+              ))}
             </select></div>
           </div>
           <DialogFooter>
             <Button variant='outline' onClick={() => setEditShipment(null)}>Cancel</Button>
-            <Button onClick={() => upsertMut.mutate({ orderId: editShipment.orderId, data: form })}>Save</Button>
+            <Button onClick={() => {
+              if (!editShipment) return
+              // Omit `status` when unchanged — the backend rejects
+              // same-status updates (400), so an untouched status must
+              // never be resubmitted.
+              const payload: { trackingNo: string; courier: string; status?: string } = {
+                trackingNo: form.trackingNo,
+                courier: form.courier,
+              }
+              if (form.status !== (editShipment.status || 'pending')) payload.status = form.status
+              upsertMut.mutate({ orderId: editShipment.orderId, data: payload })
+            }}>Save</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

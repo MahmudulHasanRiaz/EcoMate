@@ -28,6 +28,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../core/api/api_exceptions.dart';
 import '../../../core/printing/sticker_printer.dart';
+import '../../../core/scanning/keyboard_wedge.dart';
 import '../../../core/scanning/scan_router.dart';
 import '../../../shared/widgets/brand_mark.dart';
 import '../data/order_sticker.dart';
@@ -467,6 +468,8 @@ class OrderPage extends StatefulWidget {
     this.printer,
     this.enableCamera = true,
     this.entry = PackEntry.list,
+    this.embedded = false,
+    this.onClose,
   });
 
   final QueueItem order;
@@ -479,6 +482,16 @@ class OrderPage extends StatefulWidget {
   /// How the order was opened — decides the finish (see [PackEntry]).
   final PackEntry entry;
 
+  /// Desktop master-detail: hosted in the shell's detail pane instead
+  /// of a pushed route. The finish (pack/hold/close) reports through
+  /// [onClose] instead of Navigator.pop; the same leave-with-verified
+  /// veto applies to the pane's close action, and an unhosted removal
+  /// still releases the lock best-effort.
+  final bool embedded;
+
+  /// Called when the embedded page finished (packed/held/closed).
+  final VoidCallback? onClose;
+
   @override
   State<OrderPage> createState() => _OrderPageState();
 }
@@ -490,6 +503,11 @@ class _OrderPageState extends State<OrderPage> {
   /// Set once the packer confirms leaving a half-packed order — the
   /// vetoed pop may then go through instead of looping the dialog.
   bool _leaveConfirmed = false;
+
+  /// Set when the embedded page finished through its own close path —
+  /// a plain parent-removal (section switch, window resize) releases
+  /// the lock best-effort in dispose instead.
+  bool _finished = false;
 
   @override
   void initState() {
@@ -504,6 +522,13 @@ class _OrderPageState extends State<OrderPage> {
 
   @override
   void dispose() {
+    // Embedded pane torn down without its own finish path (section
+    // switch, window resize below the desktop breakpoint): release the
+    // pack lock best-effort — releaseLock is idempotent and swallows
+    // errors, and pack()/hold() already mark it released.
+    if (widget.embedded && !_finished) {
+      unawaited(_cubit.releaseLock());
+    }
     _cubit.close();
     super.dispose();
   }
@@ -546,92 +571,159 @@ class _OrderPageState extends State<OrderPage> {
     await _cubit.hold(submission.reason, submission.notes);
   }
 
+  /// Embedded-pane close: the same leave-with-verified veto as the
+  /// mobile back gesture, then finish through [widget.onClose] instead
+  /// of a Navigator pop.
+  Future<void> _requestEmbeddedClose() async {
+    if (!mounted || _finished) return;
+    final state = _cubit.state;
+    final canLeave =
+        _leaveConfirmed || state.verifiedCount == 0 || state.packed;
+    if (!canLeave) {
+      final leave = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Leave without packing?'),
+          content: Text(
+            'You have verified ${state.verifiedCount} of '
+            '${state.totalCount} items. Leaving releases the '
+            'lock and discards this progress.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Stay'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Leave'),
+            ),
+          ],
+        ),
+      );
+      if (leave != true) return;
+      if (!mounted) return;
+      setState(() => _leaveConfirmed = true);
+    }
+    await _cubit.releaseLock();
+    if (!mounted || _finished) return;
+    _finished = true;
+    widget.onClose?.call();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return BlocProvider.value(
-      value: _cubit,
-      child: BlocListener<OrderCubit, OrderState>(
-        listenWhen: (previous, current) =>
-            current.feedbackSeq != previous.feedbackSeq ||
-            current.shouldPop != previous.shouldPop,
-        listener: (context, state) {
-          if (state.feedback != null) _showFeedback(context, state);
-          if (state.shouldPop && mounted) {
-            if (state.printNotice != null) {
-              ScaffoldMessenger.of(context)
-                  .showSnackBar(SnackBar(content: Text(state.printNotice!)));
+    return WedgeScanListener(
+      onScan: (code) => _cubit.scanProduct(code),
+      child: BlocProvider.value(
+        value: _cubit,
+        child: BlocListener<OrderCubit, OrderState>(
+          listenWhen: (previous, current) =>
+              current.feedbackSeq != previous.feedbackSeq ||
+              current.shouldPop != previous.shouldPop,
+          listener: (context, state) {
+            if (state.feedback != null) _showFeedback(context, state);
+            if (state.shouldPop && mounted) {
+              if (state.printNotice != null) {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text(state.printNotice!)));
+              }
+              if (widget.embedded) {
+                // Pane host closes the detail — no Navigator pop.
+                _finished = true;
+                widget.onClose?.call();
+                return;
+              }
+              // Pop result: the scanner page reads it to know the order
+              // was packed (camera stays open for the next sticker).
+              Navigator.of(context).pop<bool>(state.packed);
             }
-            // Pop result: the scanner page reads it to know the order
-            // was packed (camera stays open for the next sticker).
-            Navigator.of(context).pop<bool>(state.packed);
-          }
-        },
-        child: BlocBuilder<OrderCubit, OrderState>(
-          builder: (context, state) {
-            // Leaving with verified items is vetoed until the packer
-            // confirms — an accidental swipe must never abandon a
-            // half-packed order and its lock silently.
-            final canLeave =
-                _leaveConfirmed ||
-                state.verifiedCount == 0 ||
-                state.shouldPop ||
-                state.packed;
-            return PopScope(
-              canPop: canLeave,
-              onPopInvokedWithResult: (didPop, _) async {
-                if (didPop) {
-                  // Back releases the lock (failure ignored).
-                  unawaited(_cubit.releaseLock());
-                  return;
-                }
-                // Capture the navigator before the async gap — no
-                // BuildContext use after an await.
-                final navigator = Navigator.of(context);
-                final leave = await showDialog<bool>(
-                  context: context,
-                  builder: (dialogContext) => AlertDialog(
-                    title: const Text('Leave without packing?'),
-                    content: Text(
-                      'You have verified ${state.verifiedCount} of '
-                      '${state.totalCount} items. Leaving releases the '
-                      'lock and discards this progress.',
+          },
+          child: BlocBuilder<OrderCubit, OrderState>(
+            builder: (context, state) {
+              final scaffold = _buildScaffold(context, state);
+              if (widget.embedded) return scaffold;
+              // Leaving with verified items is vetoed until the packer
+              // confirms — an accidental swipe must never abandon a
+              // half-packed order and its lock silently.
+              final canLeave =
+                  _leaveConfirmed ||
+                  state.verifiedCount == 0 ||
+                  state.shouldPop ||
+                  state.packed;
+              return PopScope(
+                canPop: canLeave,
+                onPopInvokedWithResult: (didPop, _) async {
+                  if (didPop) {
+                    // Back releases the lock (failure ignored).
+                    unawaited(_cubit.releaseLock());
+                    return;
+                  }
+                  // Capture the navigator before the async gap — no
+                  // BuildContext use after an await.
+                  final navigator = Navigator.of(context);
+                  final leave = await showDialog<bool>(
+                    context: context,
+                    builder: (dialogContext) => AlertDialog(
+                      title: const Text('Leave without packing?'),
+                      content: Text(
+                        'You have verified ${state.verifiedCount} of '
+                        '${state.totalCount} items. Leaving releases the '
+                        'lock and discards this progress.',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () =>
+                              Navigator.of(dialogContext).pop(false),
+                          child: const Text('Stay'),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.of(dialogContext).pop(true),
+                          child: const Text('Leave'),
+                        ),
+                      ],
                     ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.of(dialogContext).pop(false),
-                        child: const Text('Stay'),
-                      ),
-                      TextButton(
-                        onPressed: () => Navigator.of(dialogContext).pop(true),
-                        child: const Text('Leave'),
-                      ),
-                    ],
-                  ),
-                );
-                if (leave != true) return;
-                if (!mounted) return;
-                setState(() => _leaveConfirmed = true);
-                await _cubit.releaseLock();
-                if (mounted) navigator.pop<bool>(false);
-              },
-              child: Scaffold(
-                backgroundColor: PackingTokens.background(context),
-                appBar: AppBar(
-                  title: Text(state.order.displayId),
-                  actions: [
-                    // Sticker entry: the in-hand sticker may be damaged
-                    // or lost — reprint it any time during packing.
-                    if (widget.entry == PackEntry.sticker &&
-                        widget.printer != null)
-                      IconButton(
-                        icon: const Icon(Icons.print_outlined, size: 20),
-                        tooltip: 'Reprint sticker',
-                        onPressed: () => _cubit.reprint(),
-                      ),
-                  ],
-                ),
-                body: BlocBuilder<OrderCubit, OrderState>(
-                  builder: (context, state) {
+                  );
+                  if (leave != true) return;
+                  if (!mounted) return;
+                  setState(() => _leaveConfirmed = true);
+                  await _cubit.releaseLock();
+                  if (mounted) navigator.pop<bool>(false);
+                },
+                child: scaffold,
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context, OrderState state) {
+    return Scaffold(
+      backgroundColor: PackingTokens.background(context),
+      appBar: AppBar(
+        title: Text(state.order.displayId),
+        leading: widget.embedded
+            ? IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: 'Close',
+                onPressed: () => unawaited(_requestEmbeddedClose()),
+              )
+            : null,
+        actions: [
+          // Sticker entry: the in-hand sticker may be damaged
+          // or lost — reprint it any time during packing.
+          if (widget.entry == PackEntry.sticker && widget.printer != null)
+            IconButton(
+              icon: const Icon(Icons.print_outlined, size: 20),
+              tooltip: 'Reprint sticker',
+              onPressed: () => _cubit.reprint(),
+            ),
+        ],
+      ),
+      body: BlocBuilder<OrderCubit, OrderState>(
+        builder: (context, state) {
                     final order = state.order;
                     return Column(
                       children: [
@@ -854,11 +946,6 @@ class _OrderPageState extends State<OrderPage> {
                     );
                   },
                 ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
+              );
+ }
 }

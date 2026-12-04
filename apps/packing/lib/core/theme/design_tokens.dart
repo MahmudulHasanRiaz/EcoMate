@@ -61,4 +61,17 @@ class DesignTokens {
   /// Compact page padding (minimalist, less than a generic app).
   static const double pagePadding = 16.0;
   static const double cardPadding = 16.0;
+
+  // -- Desktop (Desktop Packing foundation) ---------------------------------
+  /// Min width for the desktop shell: rail sidebar + master-detail
+  /// instead of the bottom nav. Above the 800x600 default test surface
+  /// on purpose — mobile-shell tests keep their bottom-nav path.
+  static const double desktopRailMinWidth = 900.0;
+
+  /// Fixed width of the queue list pane in the desktop master-detail
+  /// layout (order detail fills the rest).
+  static const double desktopListPaneWidth = 420.0;
+
+  /// Width of the desktop rail sidebar.
+  static const double desktopRailWidth = 112.0;
 }

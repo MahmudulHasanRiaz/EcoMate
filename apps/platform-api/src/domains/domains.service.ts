@@ -3,11 +3,11 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { isIP } from 'net';
-import { resolveCname, resolveTxt } from 'node:dns/promises';
 import { AuditService } from '../common/audit.service';
 import { DomainConfigService } from '../config/domain-config.service';
 import {
@@ -16,6 +16,7 @@ import {
   effectiveTenantFeatures,
   unlockFeaturesOf,
 } from '../features/effective-features';
+import { DnsLookupService } from './dns-lookup.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { AddDomainDto } from '../tenants/dto/add-domain.dto';
 
@@ -27,10 +28,22 @@ export interface DomainDnsInstructions {
   txt: { name: string; value: string };
 }
 
+/**
+ * Result class of one DNS check (see DnsLookupService):
+ * - 'found' — records exist (ok says whether the value matches);
+ * - 'not-found' — confidently not published (fresh public resolver AND
+ *   the authoritative nameserver agree);
+ * - 'resolver-error' — the lookup itself failed (retryable; the UI must
+ *   never present this as a hard mismatch).
+ */
+export type DomainCheckResultClass = 'found' | 'not-found' | 'resolver-error';
+
 export interface DomainCheck {
   ok: boolean;
   expected: string;
   found: string[];
+  result: DomainCheckResultClass;
+  source: string;
 }
 
 export interface DomainVerificationResult {
@@ -68,10 +81,13 @@ function isInternalHost(host: string): boolean {
 
 @Injectable()
 export class DomainsService {
+  private readonly logger = new Logger(DomainsService.name);
+
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly domainConfig: DomainConfigService,
     private readonly audit: AuditService,
+    private readonly dnsLookup: DnsLookupService,
   ) {}
 
   async list(tenantId: string) {
@@ -263,8 +279,8 @@ export class DomainsService {
         verified: true,
         domain,
         checks: {
-          txt: { ok: true, expected: '', found: [] },
-          cname: { ok: true, expected: '', found: [] },
+          txt: { ok: true, expected: '', found: [], result: 'found', source: 'not-applicable' },
+          cname: { ok: true, expected: '', found: [], result: 'found', source: 'not-applicable' },
         },
         dns: null,
       };
@@ -279,26 +295,38 @@ export class DomainsService {
       throw new BadRequestException('This domain has no verification token');
     }
 
-    const [txtFound, cnameFound] = await Promise.all([
-      this.resolveTxtRecords(instructions.txt.name),
-      this.resolveCnameRecords(domain.host),
+    // Cache-busting lookups (public resolver + authoritative cascade).
+    // Never log TXT values — they carry the verification token; the
+    // result class + answering source are safe and are what operations
+    // needs to tell "not published yet" from "our lookup failed".
+    const [txtLookup, cnameLookup] = await Promise.all([
+      this.dnsLookup.lookupTxt(instructions.txt.name),
+      this.dnsLookup.lookupCname(domain.host),
     ]);
-    const txtOk = txtFound.some(
+    this.logger.log(
+      `custom-domain DNS check host=${domain.host} txt=${txtLookup.result} via ${txtLookup.source} cname=${cnameLookup.result} via ${cnameLookup.source}`,
+    );
+
+    const txtOk = txtLookup.values.some(
       (value) => value.trim() === domain.verificationToken,
     );
-    const cnameOk = cnameFound.some(
+    const cnameOk = cnameLookup.values.some(
       (value) => normaliseHost(value) === config.customDomainCname,
     );
     const checks = {
       txt: {
         ok: txtOk,
         expected: domain.verificationToken,
-        found: txtFound,
+        found: txtLookup.values,
+        result: txtLookup.result,
+        source: txtLookup.source,
       },
       cname: {
         ok: cnameOk,
         expected: config.customDomainCname,
-        found: cnameFound,
+        found: cnameLookup.values,
+        result: cnameLookup.result,
+        source: cnameLookup.source,
       },
     };
     const verified = txtOk && cnameOk;
@@ -460,22 +488,5 @@ export class DomainsService {
         value: token ?? '',
       },
     };
-  }
-
-  private async resolveTxtRecords(name: string): Promise<string[]> {
-    try {
-      const records = await resolveTxt(name);
-      return records.map((chunks) => chunks.join(''));
-    } catch {
-      return [];
-    }
-  }
-
-  private async resolveCnameRecords(name: string): Promise<string[]> {
-    try {
-      return await resolveCname(name);
-    } catch {
-      return [];
-    }
   }
 }

@@ -36,12 +36,25 @@ export interface AddDomainResult {
   dns: DnsInstructions | null
 }
 
+export type DnsCheckResultClass = 'found' | 'not-found' | 'resolver-error'
+
 export interface RecheckResult {
   verified: boolean
   domain: TenantDomain
   checks: {
-    txt: { ok: boolean }
-    cname: { ok: boolean; expected: string; found: string[] }
+    txt: {
+      ok: boolean
+      /** present on newer API responses: found | not-found | resolver-error */
+      result?: DnsCheckResultClass
+      source?: string
+    }
+    cname: {
+      ok: boolean
+      expected: string
+      found: string[]
+      result?: DnsCheckResultClass
+      source?: string
+    }
   }
   dns: DnsInstructions | null
 }
@@ -94,10 +107,33 @@ export function domainStatusMeta(status: TenantDomainStatus): {
   }
 }
 
-/** Plain-language summary of a recheck, for the toast + inline result. */
+/**
+ * Plain-language summary of a recheck, for the toast + inline result.
+ * Honest states: a lookup problem on our side and a wrong value are
+ * different from "not published yet" — they must never be presented as
+ * the same flat "not found".
+ */
 export function recheckSummary(result: RecheckResult): string {
   if (result.verified) {
     return 'Domain verified — your store is now live on this domain.'
+  }
+  const lookupProblem =
+    result.checks.txt.result === 'resolver-error' ||
+    result.checks.cname.result === 'resolver-error'
+  if (lookupProblem) {
+    return 'DNS lookup had a problem on our side — EcoMate keeps rechecking automatically. Your records do not need a change right now; try again in a few minutes.'
+  }
+  const wrong: string[] = []
+  // 'found' but !ok means the record EXISTS with the wrong value — a
+  // hard mismatch, not a waiting state.
+  if (!result.checks.txt.ok && result.checks.txt.result === 'found') {
+    wrong.push('TXT record has the wrong value')
+  }
+  if (!result.checks.cname.ok && result.checks.cname.found.length > 0) {
+    wrong.push('CNAME record points to the wrong target')
+  }
+  if (wrong.length > 0) {
+    return `${wrong.join(' and ')} — compare it with the values below and fix the record at your DNS provider.`
   }
   const missing: string[] = []
   if (!result.checks.txt.ok) missing.push('TXT record')
@@ -105,7 +141,7 @@ export function recheckSummary(result: RecheckResult): string {
   if (missing.length === 0) {
     return 'Verification is still pending.'
   }
-  return `${missing.join(' and ')} not found yet — check your DNS records and try again. DNS changes can take a few minutes to propagate.`
+  return `${missing.join(' and ')} not seen yet — EcoMate keeps rechecking automatically. Double-check the records at your DNS provider; new records can take a few minutes to appear.`
 }
 
 export function errorMessage(err: unknown, fallback: string): string {

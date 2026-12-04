@@ -350,6 +350,11 @@
     },
     {
       "default": "",
+      "label": "Cache-busting DNS resolvers for custom-domain verification (comma-separated IPs; empty = 1.1.1.1 + 8.8.8.8; authoritative nameservers used on negative answers)",
+      "name": "CUSTOM_DOMAIN_DNS_SERVERS"
+    },
+    {
+      "default": "",
       "label": "⭐ JWT Secret (strong random string)",
       "name": "JWT_SECRET"
     },
@@ -769,8 +774,8 @@
       "name": "AUTH_PUBLIC_URL"
     },
     {
-      "default": "faah.net",
-      "label": "Tenant base domain for impersonation/social handoff URLs (https://<slug>.<domain>). The platform's live domain config (registry domains.primaryDomain) wins; this is the fallback — staging must set staging.faah.net",
+      "default": "",
+      "label": "Tenant base domain for impersonation/social handoff URLs (https://<slug>.<domain>). The platform's live domain config (registry domains.primaryDomain) wins; this is the fallback — staging must set staging.faah.net. Leave empty for the safe 503 tenant_primary_domain_unconfigured when neither is configured",
       "name": "AUTH_TENANT_PRIMARY_DOMAIN"
     },
     {

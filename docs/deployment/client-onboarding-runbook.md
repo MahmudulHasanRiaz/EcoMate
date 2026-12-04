@@ -11,7 +11,9 @@
 > and `docs/portainer-deployment.md` for the live deploy procedure. The
 > steps below are kept for historical reference for the still-running
 > per-client stacks only, until the old-repo archive/LTS decision
-> (Phase 8 item 8) is made.
+> (Phase 8 item 8) is made. The Mobile Builder phases below are doubly
+> obsolete: Capacitor mobile distribution was removed 2026-12-04 (Boss)
+> — Flutter apps now ship via the landing `/download` page.
 
 Step-by-step guide for onboarding a new paid client from contract to live deployment.
 

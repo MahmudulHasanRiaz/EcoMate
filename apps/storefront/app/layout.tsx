@@ -13,7 +13,6 @@ import { Toaster } from "sonner";
 import { getStorefrontConfigServer, StorefrontConfigError } from "@/lib/api/storefront-config-server";
 import { pickCriticalConfig } from "@/lib/api/storefront-config-split";
 import { BUILD_ORIGIN_PLACEHOLDER, canonicalDomainFromConfig, envSiteUrl } from "@/lib/site-url";
-import { hasPlanFeature } from "@/lib/api/storefront-config";
 import type { CSSProperties } from "react";
 import type { StorefrontConfig } from "@/lib/api/storefront-config";
 import { stringifyForScript } from "@/lib/safe-json";
@@ -120,9 +119,9 @@ export default async function RootLayout({
     }
   }
 
-  const planFeatures: string[] = (initialConfig as any)?.planFeatures ?? [];
-  const hasMobileDistro = hasPlanFeature({ planFeatures }, 'mobile_distribution');
-
+  // Storefront PWA stays for every tenant (Boss 2026-12-04) — the old
+  // `mobile_distribution` plan gate was removed with the Capacitor
+  // distribution and could never be true again.
   const BASE_URL =
     canonicalDomainFromConfig(initialConfig) ||
     envSiteUrl() ||
@@ -168,15 +167,11 @@ export default async function RootLayout({
     >
       <head>
         <link rel="manifest" href="/manifest.webmanifest" />
-        {hasMobileDistro && (
-          <>
-            <meta name="theme-color" content={initialConfig?.branding?.colors?.primary || '#0089CD'} />
-            <meta name="apple-mobile-web-app-capable" content="yes" />
-            <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-            <meta name="apple-mobile-web-app-title" content={initialConfig?.store?.name || 'EcoMate'} />
-            <link rel="apple-touch-icon" href={initialConfig?.branding?.storefrontFavicon || '/favicon.svg'} />
-          </>
-        )}
+        <meta name="theme-color" content={initialConfig?.branding?.colors?.primary || '#0089CD'} />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+        <meta name="apple-mobile-web-app-title" content={initialConfig?.store?.name || 'EcoMate'} />
+        <link rel="apple-touch-icon" href={initialConfig?.branding?.storefrontFavicon || '/favicon.svg'} />
 
         {/* Preconnect to critical third-party origins */}
         <link rel="preconnect" href="https://static.cloudflareinsights.com" />
@@ -186,18 +181,16 @@ export default async function RootLayout({
         {/* DNS prefetch for faster connection setup */}
         <link rel="dns-prefetch" href="//static.cloudflareinsights.com" />
 
-        {hasMobileDistro && (
-          <script
-            dangerouslySetInnerHTML={{
-              __html: `
-                window.addEventListener('beforeinstallprompt', function(e) {
-                  e.preventDefault();
-                  window.__deferredPWAInstall = e;
-                });
-              `,
-            }}
-          />
-        )}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+              window.addEventListener('beforeinstallprompt', function(e) {
+                e.preventDefault();
+                window.__deferredPWAInstall = e;
+              });
+            `,
+          }}
+        />
 
         {/* P2: the full StorefrontConfig used to be serialized here as
             __INITIAL_CONFIG__ AND again as the provider prop below —
@@ -289,7 +282,7 @@ export default async function RootLayout({
             </WishlistProvider>
           </CartProvider>
         </AuthProvider>
-        {hasMobileDistro && process.env.NODE_ENV === 'production' && (
+        {process.env.NODE_ENV === 'production' && (
           <Script id="sw-register" strategy="afterInteractive">
             {`
               if ('serviceWorker' in navigator) {

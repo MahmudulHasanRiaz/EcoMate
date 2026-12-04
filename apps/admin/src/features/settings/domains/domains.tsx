@@ -418,7 +418,7 @@ export function DomainsSettings() {
                         : domain.status === 'VERIFIED' ||
                             domain.status === 'ACTIVE'
                           ? `Verified${domain.verifiedAt ? ` on ${new Date(domain.verifiedAt).toLocaleDateString()}` : ''}. Your store is live on this domain.`
-                          : 'Waiting for DNS verification.'}
+                          : `Waiting for DNS verification.${domain.lastCheckedAt ? ` Last checked ${new Date(domain.lastCheckedAt).toLocaleTimeString()}; EcoMate rechecks automatically.` : ''}`}
                     </p>
 
                     {domain.dns && !locked ? (
@@ -447,7 +447,13 @@ export function DomainsSettings() {
                               <span className='text-destructive'>✗</span>
                             )}
                             TXT record{' '}
-                            {recheck.checks.txt.ok ? 'found' : 'not found yet'}
+                            {recheck.checks.txt.ok
+                              ? 'found'
+                              : recheck.checks.txt.result === 'resolver-error'
+                                ? 'lookup failed on our side — we keep retrying, no change needed yet'
+                                : recheck.checks.txt.result === 'found'
+                                  ? 'has the wrong value — compare with the record below'
+                                  : 'not seen yet — we keep rechecking'}
                           </li>
                           <li className='flex items-center gap-2'>
                             {recheck.checks.cname.ok ? (
@@ -458,7 +464,11 @@ export function DomainsSettings() {
                             CNAME record{' '}
                             {recheck.checks.cname.ok
                               ? 'points to EcoMate'
-                              : `not pointing to ${recheck.checks.cname.expected} yet`}
+                              : recheck.checks.cname.result === 'resolver-error'
+                                ? 'lookup failed on our side — we keep retrying, no change needed yet'
+                                : (recheck.checks.cname.found?.length ?? 0) > 0
+                                  ? `points to ${recheck.checks.cname.found[0]} — expected ${recheck.checks.cname.expected}`
+                                  : `not pointing to ${recheck.checks.cname.expected} yet`}
                           </li>
                         </ul>
                       </div>

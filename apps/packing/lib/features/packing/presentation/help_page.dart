@@ -54,6 +54,26 @@ class HelpPage extends StatelessWidget {
                 'স্টিকার প্রিন্ট না হলে অর্ডার পেজ অথবা Printer settings '
                 'থেকে Reprint করুন। প্রিন্ট ব্যর্থ হলেও প্যাকিং সফল হয়।',
           ),
+          _HelpSection(
+            title: 'Desktop (Windows/macOS) / ডেস্কটপ',
+            body: 'Network (Wi-Fi/Ethernet TCP) printers work on desktop. '
+                'USB printers and the system print spooler are NOT '
+                'supported yet — if you need USB, print from a phone over '
+                'Bluetooth, or use a network printer.\n\n'
+                'USB barcode scanners work out of the box: they type like '
+                'a keyboard, so scan on the Queue or order page without '
+                'tapping a field first. Press Ctrl+1..9 to jump between '
+                'sections. On wide windows the queue and the order sit '
+                'side by side.\n\n'
+                'ডেস্কটপে নেটওয়ার্ক (Wi-Fi/Ethernet TCP) প্রিন্টার কাজ করে। '
+                'USB প্রিন্টার ও সিস্টেম প্রিন্ট স্পুলার এখনো সমর্থিত নয় — '
+                'USB দরকার হলে ফোন থেকে Bluetooth-এ প্রিন্ট করুন অথবা '
+                'নেটওয়ার্ক প্রিন্টার ব্যবহার করুন।\n\n'
+                'USB বারকোড স্ক্যানার সরাসরি কাজ করে: এটি কিবোর্ডের মতো '
+                'টাইপ করে — Queue বা অর্ডার পেজে কোনো ফিল্ডে ট্যাপ না '
+                'করেই স্ক্যান করুন। Ctrl+1..9 দিয়ে সেকশনে যান। চওড়া '
+                'উইন্ডোতে কিউ ও অর্ডার পাশাপাশি দেখা যায়।',
+          ),
         ],
       ),
     );
