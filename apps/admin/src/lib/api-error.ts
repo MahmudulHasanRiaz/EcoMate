@@ -1,6 +1,6 @@
 import { AxiosError } from 'axios'
 
-export type ApiErrorKind = 'offline'|'ip_blocked'|'session'|'org'|'feature'|'role'|'permission'|'tenant'|'waf'|'unknown'
+export type ApiErrorKind = 'offline'|'ip_blocked'|'session'|'org'|'feature'|'role'|'permission'|'tenant'|'waf'|'upstream'|'unknown'
 export interface ClassifiedApiError { kind: ApiErrorKind; message: string; code?: string; retryable: boolean }
 
 const MESSAGES: Record<ApiErrorKind,string> = {
@@ -13,12 +13,14 @@ const MESSAGES: Record<ApiErrorKind,string> = {
   permission: 'You do not have permission for this action.',
   tenant: 'This workspace is not available for this action.',
   waf: 'Request blocked by network security. Try again or contact support.',
+  upstream: 'Service temporarily unavailable. Try again in a moment.',
   unknown: 'Could not load data. Try again.',
 }
 const CODE_KIND: Record<string,ApiErrorKind> = {
   IP_BLOCKED:'ip_blocked', ORG_NOT_MEMBER:'org', FEATURE_NOT_INCLUDED:'feature',
   ROLE_DENIED:'role', PERMISSION_DENIED:'permission',
   TENANT_CONTEXT_REQUIRED:'tenant', TENANT_ACCESS_DENIED:'tenant',
+  AUTH_UPSTREAM_UNAVAILABLE:'upstream',
 }
 
 export function classifyApiError(error: unknown): ClassifiedApiError {
@@ -27,7 +29,7 @@ export function classifyApiError(error: unknown): ClassifiedApiError {
     if (!error.response) return { kind:'offline', message:MESSAGES.offline, retryable:true }
     const { status, data, headers } = error.response as any
     const code = typeof data?.code === 'string' ? data.code : undefined
-    if (code && CODE_KIND[code]) return { kind:CODE_KIND[code], code, message:MESSAGES[CODE_KIND[code]], retryable:false }
+    if (code && CODE_KIND[code]) return { kind:CODE_KIND[code], code, message:MESSAGES[CODE_KIND[code]], retryable:CODE_KIND[code]==='upstream' }
     if (status === 401) return { kind:'session', message:MESSAGES.session, retryable:false }
     const serverMsg = typeof data?.message === 'string' ? data.message : ''
     if (/ip has been blocked|ip.*blocked/i.test(serverMsg)) return { kind:'ip_blocked', message:MESSAGES.ip_blocked, retryable:false }
@@ -39,7 +41,7 @@ export function classifyApiError(error: unknown): ClassifiedApiError {
     const isHtml = typeof data === 'string' && /<html|cloudflare|attention required|access denied/i.test(data)
     if (status === 403 && (isHtml || /cloudflare/i.test(headerText))) return { kind:'waf', message:MESSAGES.waf, retryable:false }
     if (status === 403) return { kind:'permission', message:MESSAGES.permission, retryable:false }
-    if (status >= 500) return { kind:'unknown', message:MESSAGES.unknown, retryable:true }
+    if (status === 429 || status >= 500) return { kind:'upstream', message:MESSAGES.upstream, retryable:true }
   }
   if (!online) return { kind:'offline', message:MESSAGES.offline, retryable:true }
   return { kind:'unknown', message:MESSAGES.unknown, retryable:false }
@@ -51,7 +53,12 @@ export function shouldRetryQuery(failureCount: number, error: unknown): boolean 
   if (error instanceof AxiosError) {
     const s = error.response?.status
     if (s === 401 || s === 403) return false
-    return !s || s >= 500 || s === 429
+    // Auth-upstream 503/429: one retry only — parallel widgets retrying
+    // 3x each is what keeps the shared upstream bucket rate-limited;
+    // the 30 s polling refetch is the recovery path after that.
+    const code = (error.response?.data as any)?.code
+    if (code === 'AUTH_UPSTREAM_UNAVAILABLE' || s === 429) return failureCount < 1
+    return !s || s >= 500
   }
   return failureCount < 3
 }

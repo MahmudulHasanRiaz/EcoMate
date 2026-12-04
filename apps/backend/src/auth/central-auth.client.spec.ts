@@ -266,7 +266,7 @@ describe('CentralAuthClient', () => {
     };
     expect(
       await client.getOrganizationMember(
-        cookie,
+        sessionCookie('tok-member-403'),
         'tenant1.faah.net',
         'org-1',
         'user-1',
@@ -279,7 +279,7 @@ describe('CentralAuthClient', () => {
     };
     await expect(
       client.getOrganizationMember(
-        cookie,
+        sessionCookie('tok-member-500'),
         'tenant1.faah.net',
         'org-1',
         'user-1',
@@ -292,8 +292,48 @@ describe('CentralAuthClient', () => {
       res.end(JSON.stringify({ error: 'rate limited' }));
     };
     await expect(
-      client.getOrganizationMember(cookie, 'tenant1.faah.net', 'org-1', 'user-1'),
+      client.getOrganizationMember(sessionCookie('tok-member-429'), 'tenant1.faah.net', 'org-1', 'user-1'),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  it('membership is cached + in-flight deduped, stale-served on 429', async () => {
+    const client = new CentralAuthClient();
+    const cookie = sessionCookie('tok-member-cache');
+    // Parallel page queries share ONE upstream call.
+    const roles = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        client.getOrganizationMember(cookie, 'tenant1.faah.net', 'org-1', 'user-1'),
+      ),
+    );
+    expect(roles).toEqual(['owner', 'owner', 'owner', 'owner', 'owner']);
+    expect(requests).toHaveLength(1);
+    // Sequential call inside the TTL also hits the cache.
+    expect(
+      await client.getOrganizationMember(cookie, 'tenant1.faah.net', 'org-1', 'user-1'),
+    ).toBe('owner');
+    expect(requests).toHaveLength(1);
+
+    // Past the 45 s TTL, an upstream 429 serves the proven membership
+    // stale instead of failing every request…
+    const realNow = Date.now;
+    const t0 = realNow();
+    jest.spyOn(Date, 'now').mockImplementation(() => t0 + 46_000);
+    handler = (_req, res) => {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'rate limited' }));
+    };
+    try {
+      expect(
+        await client.getOrganizationMember(cookie, 'tenant1.faah.net', 'org-1', 'user-1'),
+      ).toBe('owner');
+      // …but stale is bounded (5 min): beyond it, fail closed.
+      jest.spyOn(Date, 'now').mockImplementation(() => t0 + 301_000);
+      await expect(
+        client.getOrganizationMember(cookie, 'tenant1.faah.net', 'org-1', 'user-1'),
+      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    } finally {
+      jest.restoreAllMocks();
+    }
   });
 
   it('listOrganizations returns [] on non-200 (no session / no orgs)', async () => {

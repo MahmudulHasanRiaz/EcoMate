@@ -21,6 +21,7 @@ import * as https from 'node:https';
 import {
   BadRequestException,
   Injectable,
+  Logger,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -115,6 +116,39 @@ export class CentralAuthClient {
     string,
     { session: CentralSession | null; expiresAt: number }
   >();
+  /**
+   * Org-membership cache (token-hash + org + user). The guard checks
+   * membership on EVERY staff request and dashboard/channel pages fire
+   * many parallel queries, while BA rate-limits per IP+path and every
+   * server-to-server call shares the backend's one bucket (100/min) —
+   * uncached, a normal page burst 429s and every widget fails. Positive
+   * 45 s (same as the session cache), negative 5 s, in-flight dedupe,
+   * and a positive entry may be served stale for up to 5 min when the
+   * upstream is unavailable (429/5xx/transport) instead of failing
+   * every request. A demotion therefore takes effect within 45 s
+   * normally, 5 min worst case during an auth outage.
+   */
+  private readonly memberCache = new Map<
+    string,
+    { role: string | null; expiresAt: number; staleUntil: number }
+  >();
+  private readonly memberInflight = new Map<
+    string,
+    Promise<string | null>
+  >();
+  private readonly orgListCache = new Map<
+    string,
+    {
+      orgs: Array<{ id: string; slug?: string; name?: string }>;
+      expiresAt: number;
+      staleUntil: number;
+    }
+  >();
+  private readonly orgListInflight = new Map<
+    string,
+    Promise<Array<{ id: string; slug?: string; name?: string }>>
+  >();
+  private readonly logger = new Logger(CentralAuthClient.name);
 
   private baseUrl(): string {
     const raw =
@@ -275,10 +309,14 @@ export class CentralAuthClient {
         `Central auth service unavailable: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    if (result.status >= 500) {
-      throw new ServiceUnavailableException(
-        `Central auth service error (HTTP ${result.status})`,
-      );
+    if (result.status >= 500 || result.status === 429) {
+      // 429 is an upstream limit, not an expired session — never cache
+      // it as a null session or the guard 401s a signed-in user.
+      throw new ServiceUnavailableException({
+        statusCode: 503,
+        code: 'AUTH_UPSTREAM_UNAVAILABLE',
+        message: 'Central auth service unavailable',
+      });
     }
     const session =
       result.json && typeof result.json === 'object' && result.json.session
@@ -296,10 +334,42 @@ export class CentralAuthClient {
 
   /**
    * List the orgs the session user belongs to (BA organization/list).
-   * Returns [] on 401/404 (no session / no orgs); throws
-   * ServiceUnavailableException on transport/5xx.
+   * Returns [] on 401 (no session); throws ServiceUnavailableException
+   * on transport/429/5xx/other non-200. Cached like membership (see
+   * memberCache) so a burst cannot 429 the shared upstream bucket.
    */
   async listOrganizations(
+    cookie: string | undefined,
+    host: string | undefined,
+  ): Promise<Array<{ id: string; slug?: string; name?: string }>> {
+    const token = this.sessionTokenFromCookie(cookie);
+    if (!token) return this.fetchOrganizations(cookie, host);
+    const key = this.cacheKey(token);
+    const cached = this.orgListCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.orgs;
+    const inflight = this.orgListInflight.get(key);
+    if (inflight) return inflight;
+    const promise = this.fetchOrganizations(cookie, host)
+      .then((orgs) => {
+        this.orgListCache.set(key, {
+          orgs,
+          expiresAt: Date.now() + (orgs.length ? 45_000 : 5_000),
+          staleUntil: Date.now() + 300_000,
+        });
+        return orgs;
+      })
+      .catch((err) => {
+        if (cached && cached.orgs.length && cached.staleUntil > Date.now()) {
+          return cached.orgs;
+        }
+        throw err;
+      })
+      .finally(() => this.orgListInflight.delete(key));
+    this.orgListInflight.set(key, promise);
+    return promise;
+  }
+
+  private async fetchOrganizations(
     cookie: string | undefined,
     host: string | undefined,
   ): Promise<Array<{ id: string; slug?: string; name?: string }>> {
@@ -314,13 +384,11 @@ export class CentralAuthClient {
         `Central auth service unavailable: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    if (result.status >= 500) {
-      throw new ServiceUnavailableException(
-        `Central auth service error (HTTP ${result.status})`,
-      );
-    }
     if (result.status === 401) return [];
     if (result.status !== 200 || !Array.isArray(result.json)) {
+      this.logger.warn(
+        `organization/list upstream HTTP ${result.status}`,
+      );
       throw new ServiceUnavailableException({ statusCode: 503, code: 'AUTH_UPSTREAM_UNAVAILABLE', message: 'Central auth service unavailable' });
     }
     return result.json as Array<{ id: string; slug?: string; name?: string }>;
@@ -330,10 +398,45 @@ export class CentralAuthClient {
    * Fetch one org's membership for a user (BA get-full-organization).
    * Returns the member's org role, or null when the user is not a member
    * (400 unknown org / 403 not-a-member). Throws ServiceUnavailableException
-   * on transport/5xx — membership is a sensitive check and must fail
-   * closed, never be treated as "not a member".
+   * on transport/429/5xx/other non-200 — membership is a sensitive check
+   * and must fail closed, never be treated as "not a member". Cached +
+   * in-flight deduped (see memberCache): the guard calls this on every
+   * staff request and parallel page queries must not 429 upstream.
    */
   async getOrganizationMember(
+    cookie: string | undefined,
+    host: string | undefined,
+    orgId: string,
+    userId: string,
+  ): Promise<string | null> {
+    const token = this.sessionTokenFromCookie(cookie);
+    if (!token) return this.fetchOrganizationMember(cookie, host, orgId, userId);
+    const key = `${this.cacheKey(token)}:${orgId}:${userId}`;
+    const cached = this.memberCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.role;
+    const inflight = this.memberInflight.get(key);
+    if (inflight) return inflight;
+    const promise = this.fetchOrganizationMember(cookie, host, orgId, userId)
+      .then((role) => {
+        this.memberCache.set(key, {
+          role,
+          expiresAt: Date.now() + (role ? 45_000 : 5_000),
+          staleUntil: Date.now() + 300_000,
+        });
+        return role;
+      })
+      .catch((err) => {
+        // Upstream unavailable (incl. 429): a recently-proven membership
+        // beats failing every dashboard/channel request; bounded stale.
+        if (cached?.role && cached.staleUntil > Date.now()) return cached.role;
+        throw err;
+      })
+      .finally(() => this.memberInflight.delete(key));
+    this.memberInflight.set(key, promise);
+    return promise;
+  }
+
+  private async fetchOrganizationMember(
     cookie: string | undefined,
     host: string | undefined,
     orgId: string,
@@ -350,13 +453,11 @@ export class CentralAuthClient {
         `Central auth service unavailable: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    if (result.status >= 500) {
-      throw new ServiceUnavailableException(
-        `Central auth service error (HTTP ${result.status})`,
-      );
-    }
     if (result.status === 400 || result.status === 403) return null;
     if (result.status !== 200 || !result.json?.members) {
+      this.logger.warn(
+        `organization/get-full-organization upstream HTTP ${result.status}`,
+      );
       throw new ServiceUnavailableException({ statusCode: 503, code: 'AUTH_UPSTREAM_UNAVAILABLE', message: 'Central auth service unavailable' });
     }
     const member = (result.json.members as Array<{

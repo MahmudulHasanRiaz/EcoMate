@@ -680,6 +680,15 @@ export function buildAuthOptions(deps: {
         // allowedAttempts: 5 is reachable within a minute.
         '/phone-number/send-otp': { window: 60, max: 3 },
         '/phone-number/verify': { window: 60, max: 10 },
+        // Server-to-server session/org reads: the tenant backend calls
+        // these on (nearly) every staff request from ONE source IP, so
+        // the general 100/min bucket is shared by every tenant/user and
+        // a normal dashboard burst 429s all widgets. Authenticated
+        // read-only paths; the backend also caches membership 45 s and
+        // dedupes in-flight calls. 600/min still bounds abuse.
+        '/get-session': { window: 60, max: 600 },
+        '/organization/list': { window: 60, max: 600 },
+        '/organization/get-full-organization': { window: 60, max: 600 },
       },
     },
     plugins: [
