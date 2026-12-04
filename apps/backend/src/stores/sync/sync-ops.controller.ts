@@ -404,8 +404,8 @@ export class SyncOpsController {
       categoryIds.length ? (this.prisma as any).category?.findMany?.({ where: { id: { in: categoryIds } }, select: { id: true, name: true } }).catch(() => []) : [],
       brandIds.length ? (this.prisma as any).brand?.findMany?.({ where: { id: { in: brandIds } }, select: { id: true, name: true } }).catch(() => []) : [],
     ]);
-    const catName = new Map((categories ?? []).map((c: any) => [c.id, c.name]));
-    const brandName = new Map((brands ?? []).map((b: any) => [b.id, b.name]));
+    const catName = new Map<string, string>((categories ?? []).map((c: any) => [String(c.id), String(c.name)]));
+    const brandName = new Map<string, string>((brands ?? []).map((b: any) => [String(b.id), String(b.name)]));
     // External category values are remote term ids — resolve through the
     // category mapping to the EcoMate category name instead of showing
     // a bare numeric id as the "store value".
