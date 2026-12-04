@@ -3,7 +3,7 @@ import { classifyApiError } from '@/lib/api-error'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { AlertTriangle, Check, ExternalLink, History, Minus, Play, Plus, RefreshCw, Send, X } from 'lucide-react'
-import { ChannelsBrandScope, Pill, cleanChannelText, fmtDateTime, humanize, isUuidLike, useChannelBrandStyle } from './channel-pages'
+import { ChannelsBrandScope, Pill, cleanChannelText, fmtDateTime, humanize, isStoreSyncStale, isUuidLike, useChannelBrandStyle } from './channel-pages'
 import { SafeImage } from '@/components/safe-image'
 import { mediaUrl } from '@/features/media/api'
 import { MediaPicker } from '@/components/media-picker'
@@ -232,11 +232,11 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                   <ExternalLink className="h-3.5 w-3.5" /></a>}
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                <Pill tone={store.status === 'CONNECTED' && store.autoSyncEnabled && store.healthState === 'HEALTHY' ? 'g'
-                  : store.status === 'PENDING' || (store.status === 'CONNECTED' && !store.autoSyncEnabled) ? 'a' : 'r'}>
+                <Pill tone={store.status === 'CONNECTED' && store.autoSyncEnabled && store.healthState === 'HEALTHY' && !(store.openIssues ?? 0) && !isStoreSyncStale(store) ? 'g'
+                  : store.status === 'PENDING' || (store.status === 'CONNECTED' && (!store.autoSyncEnabled || (store.openIssues ?? 0) > 0 || store.healthState === 'ATTENTION_REQUIRED' || isStoreSyncStale(store))) ? 'a' : 'r'}>
                   {store.status === 'PENDING' ? 'Pending'
                     : store.status === 'CONNECTED' && !store.autoSyncEnabled ? 'Sync off'
-                    : store.status === 'CONNECTED' && ((store.openIssues ?? 0) > 0 || store.healthState === 'ATTENTION_REQUIRED') ? 'Needs attention'
+                    : store.status === 'CONNECTED' && ((store.openIssues ?? 0) > 0 || store.healthState === 'ATTENTION_REQUIRED' || isStoreSyncStale(store)) ? 'Needs attention'
                     : store.status === 'CONNECTED' ? 'Connected' : humanize(store.status)}
                 </Pill>
                 <span className="flex-1" />
@@ -251,7 +251,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                   .then(() => { queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }); queryClient.invalidateQueries({ queryKey: STORES_KEYS.detail(id) }) }) }} />
               <div className="mt-3 grid grid-cols-2 gap-1.5">
                 <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="text-base font-extrabold leading-tight">{store.openIssues ?? 0}</div><div className="text-[11px] font-semibold text-muted-foreground">Open issues</div></div>
-                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="min-w-0 break-words text-base font-extrabold leading-tight" title={humanize(store.healthState)}>{humanize(store.healthState)}</div><div className="text-[11px] font-semibold text-muted-foreground">Health</div></div>
+                <div className="rounded-[4px] border bg-background px-2.5 py-2"><div className="min-w-0 break-words text-base font-extrabold leading-tight" title={humanize(store.healthState)}>{(store.openIssues ?? 0) > 0 || isStoreSyncStale(store) ? 'Needs attention' : humanize(store.healthState)}</div><div className="text-[11px] font-semibold text-muted-foreground">Health</div></div>
                 <div className="col-span-2 rounded-[4px] border bg-background px-2.5 py-2"><div className="min-w-0 break-words text-sm font-extrabold leading-tight">{fmtDateTime(store.lastSyncAt)}</div><div className="text-[11px] font-semibold text-muted-foreground">Last sync</div></div>
               </div>
               <div className="mt-2.5 rounded-[4px] border bg-background px-2.5 py-1">
@@ -342,7 +342,18 @@ interface ProductAvailabilityCell {
   loading: boolean
 }
 
-const cleanMsg = cleanChannelText
+const cleanMsg = (v?: string | null) => {
+  if (!v) return '—'
+  const override = v.match(/^override:(\w+)\s+actor=(\S+)(?:\s+prevExternal=.*)?$/)
+  if (override) {
+    const action = override[1] === 'reset' ? 'EcoMate value restored' : override[1] === 'keep' ? 'External value kept' : humanize(override[1])
+    const actor = override[2] === 'unknown' || isUuidLike(override[2]) ? 'System' : override[2]
+    return `${action} by ${actor}`
+  }
+  return cleanChannelText(v)
+    .replace(/\bactor=(?:unknown|[0-9a-f-]{36})\b/gi, 'by System')
+    .replace(/\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+\b/g, (code) => humanize(code))
+}
 function SyncChips({ value, onChange, counts, labels }: { value: string; onChange: (v: string) => void;
   counts: { synced: number; failed: number; pending: number }; labels?: Record<string,string> }) {
   const total = labels ? counts.synced : counts.synced + counts.failed + counts.pending
@@ -504,7 +515,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       cell: ({ row }) => { const state = row.original.syncState
         return <span className="block min-w-0 [&>span]:max-w-full"><Pill tone={state === 'synced' ? 'g' : state === 'failed' ? 'r' : 'a'}>
           {state[0].toUpperCase() + state.slice(1)}</Pill>
-          {row.original.reason && <span className="mt-0.5 block whitespace-normal break-words text-[11px] font-semibold leading-snug text-destructive">{cleanMsg(row.original.reason)}</span>}</span> } },
+          {row.original.reason && <span className="mt-0.5 block whitespace-normal break-words text-[11px] font-semibold leading-snug text-destructive">{cleanMsg(row.original.reason)}{(row.original as any).occurrences > 1 ? ` · ×${(row.original as any).occurrences}` : ''}</span>}</span> } },
     {
       id: 'actions',
       header: () => <div className="text-right">Actions</div>,
@@ -937,7 +948,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
           <Input type="search" name="store-orders-search" autoComplete="off" placeholder="Search orders…" value={search}
             onChange={(e) => setSearch(e.target.value)} className="h-8 w-44 min-w-0 rounded-[4px]" />
           <SyncChips value={chip} onChange={(v) => { setChip(v); setPage(1); setSel({}) }}
-            labels={{all:'All orders',synced:'Ingested',failed:'Failed deliveries',pending:'Sync pending'}} counts={syncStates?.orderCounts ?? { synced: 0, failed: 0, pending: 0 }} />
+            labels={{all:'Orders in EcoMate',synced:'Ingested',failed:'Failed deliveries',pending:'Sync pending'}} counts={syncStates?.orderCounts ?? { synced: 0, failed: 0, pending: 0 }} />
           <div className="w-40"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={sort} onChange={setSort} options={[
             { id: 'newest', label: 'Newest first' }, { id: 'oldest', label: 'Oldest first' },
             { id: 'total', label: 'Highest total' }]} /></div>
@@ -1345,14 +1356,34 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
     for (const issue of ((issues ?? []) as SyncIssueResponse[])) {
       const key = [issue.code, issue.storeId, issue.productId ?? issue.productSku ?? '', issue.field ?? '', cleanMsg(issue.message)].join('|')
       const prev = seen.get(key)
-      if (!prev || String(issue.lastSeenAt) > String(prev.lastSeenAt)) {
-        seen.set(key, prev ? { ...issue, occurrences: prev.occurrences + issue.occurrences } : issue)
-      }
+      if (!prev) seen.set(key, issue)
+      else if (String(issue.lastSeenAt) > String(prev.lastSeenAt)) seen.set(key, { ...issue, occurrences: prev.occurrences + issue.occurrences })
+      else seen.set(key, { ...prev, occurrences: prev.occurrences + issue.occurrences })
     }
     return [...seen.values()]
   }, [issues])
-  const historyRows = useMemo(() => ((history ?? []) as OverrideAuditItem[]), [history])
-  const attemptRows = useMemo(() => ((attempts ?? []) as { id: string; status: string; objectType: string; objectKey: string; errorCategory?: string | null; errorMessage?: string | null; createdAt: string }[]), [attempts])
+  const historyRows = useMemo(() => {
+    const seen = new Map<string, OverrideAuditItem & { occurrences?: number }>()
+    for (const row of ((history ?? []) as OverrideAuditItem[])) {
+      const key = [row.storeId ?? '', row.productId ?? row.productSku ?? '', row.field ?? row.objectType, row.status, cleanMsg(row.reason)].join('|')
+      const prev = seen.get(key)
+      if (!prev) seen.set(key, { ...row, occurrences: (row as any).occurrences ?? 1 })
+      else if (String(row.createdAt) > String(prev.createdAt)) seen.set(key, { ...row, occurrences: (prev.occurrences ?? 1) + ((row as any).occurrences ?? 1) })
+      else seen.set(key, { ...prev, occurrences: (prev.occurrences ?? 1) + ((row as any).occurrences ?? 1) })
+    }
+    return [...seen.values()]
+  }, [history])
+  const attemptRows = useMemo(() => {
+    const seen = new Map<string, any>()
+    for (const row of ((attempts ?? []) as any[])) {
+      const key = [row.status, row.objectType, row.objectKey, row.errorCategory ?? '', cleanMsg(row.errorMessage)].join('|')
+      const prev = seen.get(key)
+      if (!prev) seen.set(key, { ...row, occurrences: 1 })
+      else if (String(row.createdAt) > String(prev.createdAt)) seen.set(key, { ...row, occurrences: prev.occurrences + 1 })
+      else seen.set(key, { ...prev, occurrences: prev.occurrences + 1 })
+    }
+    return [...seen.values()]
+  }, [attempts])
 
   const issueColumns = useMemo<ColumnDef<SyncIssueResponse>[]>(() => [
     {
@@ -1415,7 +1446,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       accessorKey: 'reason',
       header: 'Reason',
       cell: ({ row }) => (
-        <span className="block min-w-0 whitespace-normal break-words text-xs leading-snug text-muted-foreground">{cleanMsg(row.original.reason)}</span>
+        <span className="block min-w-0 whitespace-normal break-words text-xs leading-snug text-muted-foreground">{cleanMsg(row.original.reason)}{(row.original as any).occurrences > 1 ? ` · ×${(row.original as any).occurrences}` : ''}</span>
       ),
     },
   ], [])
@@ -1436,7 +1467,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         header: 'Object',
         cell: ({ row }) => (
           <span className="whitespace-normal break-words text-sm text-muted-foreground">
-            {(!isUuidLike((row.original as any).productName) && (row.original as any).productName) || humanize(row.original.objectType)}{(row.original as any).productSku && !isUuidLike((row.original as any).productSku) ? ` · ${(row.original as any).productSku}` : ''}
+            {(!isUuidLike((row.original as any).productName) && (row.original as any).productName) || humanize(row.original.objectType)}{(row.original as any).productSku && !isUuidLike((row.original as any).productSku) ? ` · ${(row.original as any).productSku}` : ''}{(row.original as any).occurrences > 1 ? ` · ×${(row.original as any).occurrences}` : ''}
           </span>
         ),
       },

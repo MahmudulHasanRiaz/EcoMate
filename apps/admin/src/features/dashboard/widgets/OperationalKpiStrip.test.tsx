@@ -270,7 +270,7 @@ describe('OperationalKpiStrip', () => {
         .not.toBeInTheDocument()
     })
 
-    it('drops every card when no status has orders (never shows an empty strip)', async () => {
+    it('shows explicit zero for today when no status has orders', async () => {
       vi.mocked(dashboardApi.getOperationalKpis).mockResolvedValue({
         data: { ...KPIS, newOrders: 0, statusCounts: statusCounts({}) },
       } as any)
@@ -283,7 +283,9 @@ describe('OperationalKpiStrip', () => {
       const view = await wrap(makeClient(), RANGE_TODAY, 'today')
 
       await vi.waitFor(() => {
-        expect(view.container.querySelectorAll('.kpi-card').length).toBe(0)
+        expect(cardLabels(view)).toEqual(['Created Today', 'Currently Pending'])
+        expect(view.container.textContent).toContain('0')
+        expect(view.container.textContent).not.toContain('No KPI data')
       })
     })
 

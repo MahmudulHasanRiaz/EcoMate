@@ -268,7 +268,9 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
     })
     // A status with no orders in the selected period is not shown at all —
     // but only once its real (zero) value is known, never while loading.
-    .filter((t) => t.raw === null || t.raw > 0)
+    // Today is explicit: Created Today stays visible at 0 so an empty
+    // day reads as a real zero, not missing KPI data.
+    .filter((t) => t.raw === null || t.raw > 0 || (preset === 'today' && !isPipeline && t.statusName === 'Pending'))
 
   // Activity view only: "Currently Pending" next to "Created Today" — the
   // pipeline cohort's current Pending count, from the pipeline endpoint
@@ -314,12 +316,12 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
         }
       : null
   const allTiles = [
-    ...(totalTile && totalTile.raw !== null && totalTile.raw > 0 ? [totalTile] : []),
+    ...(totalTile && totalTile.raw !== null && (totalTile.raw > 0 || preset === 'today') ? [totalTile] : []),
     ...tiles,
   ]
   // Currently Pending sits directly after Created Today, so the two numbers
   // the owner compares are adjacent; a known-zero backlog stays hidden.
-  if (currentlyPendingTile && (currentlyPendingTile.raw === null || currentlyPendingTile.raw > 0)) {
+  if (currentlyPendingTile && (currentlyPendingTile.raw === null || currentlyPendingTile.raw > 0 || preset === 'today')) {
     const createdIdx = allTiles.findIndex((t) => t.statusName === 'Pending')
     allTiles.splice(createdIdx >= 0 ? createdIdx + 1 : 0, 0, currentlyPendingTile)
   }

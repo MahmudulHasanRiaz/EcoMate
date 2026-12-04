@@ -36,7 +36,12 @@ function makeService(overrides: Record<string, any> = {}) {
         payload: {}, firstSeenAt: new Date(), lastSeenAt: new Date() },
       { id: 'f-3', topic: 'orders/updated', reason: 'SIGNATURE_INVALID', occurrences: 1,
         payload: { externalOrderId: 'ext-3' }, firstSeenAt: new Date(), lastSeenAt: new Date() },
+      { id: 'f-1b', topic: 'orders/create', reason: 'INGEST_FAILED', occurrences: 3,
+        payload: { externalOrderId: 'ext-1' }, firstSeenAt: new Date(), lastSeenAt: new Date() },
+      { id: 'f-4', topic: 'orders/create', reason: 'INGEST_FAILED', occurrences: 1,
+        payload: { externalOrderId: 'ext-ingested' }, firstSeenAt: new Date(), lastSeenAt: new Date() },
     ]) },
+    storeOrderMapping: { findMany: jest.fn(async () => [{ externalOrderId: 'ext-ingested' }]) },
     syncAttempt: {
       count: jest.fn(async () => 1),
       findMany: jest.fn(async () => [
@@ -73,11 +78,11 @@ describe('storeProducts (server-side sync-state filter)', () => {
 });
 
 describe('orderSyncRows (Failed/Pending chips)', () => {
-  it('failed rows are OPEN order deliveries only, with reason + retryable flag', async () => {
+  it('failed rows are OPEN, deduped, not-yet-ingested order deliveries only', async () => {
     const svc = makeService();
     const res = await svc.orderSyncRows('store-1', { state: 'failed' });
     expect(res.meta.total).toBe(2);
-    expect(res.data[0]).toMatchObject({ id: 'f-1', externalOrderId: 'ext-1', reason: 'INGEST_FAILED', retryable: true });
+    expect(res.data[0]).toMatchObject({ id: 'f-1', externalOrderId: 'ext-1', reason: 'INGEST_FAILED', retryable: true, occurrences: 5 });
     expect(res.data[1]).toMatchObject({ id: 'f-3', reason: 'SIGNATURE_INVALID', retryable: false });
   });
 

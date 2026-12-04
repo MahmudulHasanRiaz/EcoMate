@@ -288,16 +288,23 @@ export class StoresService {
       if (arr.length < 14) arr.push(r.status);
       dots.set(r.storeId, arr);
     }
-    return stores.map((s) => ({ ...s,
-      ordersToday: oMap.get(s.id) ?? 0,
-      productsCount: pMap.get(s.id) ?? 0,
-      healthDots: (dots.get(s.id) ?? []).slice().reverse(),
-      openIssues: issueMap.get(s.id) ?? 0,
-      // Never HEALTHY while open issues exist (same rule as sync/health).
-      healthState: (issueMap.get(s.id) ?? 0) > 0 && s.healthState === 'HEALTHY' ? 'ATTENTION_REQUIRED' : s.healthState,
-      lastSyncAt: [s.lastSyncAt, lastRun.get(s.id)].filter(Boolean)
-        .sort((a: any, b: any) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null,
-    }));
+    return stores.map((s) => {
+      const lastSyncAt = [s.lastSyncAt, lastRun.get(s.id)].filter(Boolean)
+        .sort((a: any, b: any) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null;
+      const staleCutoff = Date.now() - 24 * 60 * 60 * 1000;
+      const staleSync = s.status === 'CONNECTED' && s.autoSyncEnabled !== false
+        && (lastSyncAt ? new Date(lastSyncAt).getTime() < staleCutoff
+          : !!s.createdAt && new Date(s.createdAt).getTime() < staleCutoff);
+      return { ...s,
+        ordersToday: oMap.get(s.id) ?? 0,
+        productsCount: pMap.get(s.id) ?? 0,
+        healthDots: (dots.get(s.id) ?? []).slice().reverse(),
+        openIssues: issueMap.get(s.id) ?? 0,
+        // Never HEALTHY while open issues exist or sync is stale.
+        healthState: ((issueMap.get(s.id) ?? 0) > 0 || staleSync) && s.healthState === 'HEALTHY' ? 'ATTENTION_REQUIRED' : s.healthState,
+        lastSyncAt,
+      };
+    });
   }
 
   /**
@@ -328,18 +335,42 @@ export class StoresService {
     return { states, assigned, mapped };
   }
 
-  /** OPEN webhook failures that are order deliveries (order topic or an external order id). */
+  /** OPEN webhook failures that are order deliveries not yet ingested.
+   *  A failure whose external order already reached EcoMate (reconcile /
+   *  later delivery) is not a failed delivery anymore, and repeated
+   *  failures for the same order/topic/reason collapse to one row with
+   *  summed occurrences — counts and rows must tell the same story. */
   private async openOrderFailures(id: string) {
     const rows = await this.prisma.storeWebhookFailure.findMany({
       where: { storeId: id, status: 'OPEN' },
       orderBy: { lastSeenAt: 'desc' },
     });
-    return (rows as any[]).filter((r) => {
+    const orderRows = (rows as any[]).filter((r) => {
       const topic = String(r.topic ?? '').trim().toLowerCase();
       const externalOrderId = (r.payload as any)?.externalOrderId;
       return topic === 'orders' || topic.startsWith('orders/') || topic.startsWith('order.')
         || (typeof externalOrderId === 'string' && !!externalOrderId);
     });
+    const externalIds = [...new Set(orderRows.map((r) => (r.payload as any)?.externalOrderId)
+      .filter((x) => typeof x === 'string' && !!x))];
+    let ingested = new Set<string>();
+    if (externalIds.length && this.prisma.storeOrderMapping?.findMany) {
+      const mappings = await this.prisma.storeOrderMapping.findMany({
+        where: { storeId: id, externalOrderId: { in: externalIds } },
+        select: { externalOrderId: true },
+      }).catch(() => []);
+      ingested = new Set((mappings as any[]).map((m) => String(m.externalOrderId)));
+    }
+    const seen = new Map<string, any>();
+    for (const r of orderRows) {
+      const externalOrderId = (r.payload as any)?.externalOrderId;
+      if (typeof externalOrderId === 'string' && ingested.has(externalOrderId)) continue;
+      const key = [externalOrderId ?? '', r.topic ?? '', r.reason ?? ''].join('|');
+      const prev = seen.get(key);
+      if (!prev) seen.set(key, r);
+      else seen.set(key, { ...prev, occurrences: (prev.occurrences ?? 1) + (r.occurrences ?? 1) });
+    }
+    return [...seen.values()];
   }
 
   /** Real per-product sync state + chip counts for Products/Orders tabs. */
@@ -347,7 +378,7 @@ export class StoresService {
     await this.requireStore(id);
     const [{ states }, orderTotal, failures, orderPending] = await Promise.all([
       this.productSyncStates(id),
-      this.prisma.order.count({ where: { storeId: id } }),
+      this.prisma.order.count({ where: { storeId: id, externalOrderId: { not: null }, trashedAt: null } }),
       this.openOrderFailures(id),
       this.prisma.syncAttempt.count({ where: { storeId: id, objectType: 'ORDER' as any, status: 'PENDING' } }),
     ]);

@@ -89,7 +89,19 @@ export const humanize = (v?: string | null) => {
   if (!v || isUuidLike(v)) return '—'
   const cleaned = cleanChannelText(v)
   if (cleaned === '—') return cleaned
-  return cleaned.replace(/_/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/\s{2,}/g,' ').trim().replace(/^./,c=>c.toUpperCase())
+  const acronyms: Record<string,string> = { api:'API', id:'ID', ip:'IP', sku:'SKU', url:'URL' }
+  return cleaned.replace(/[_-]+/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/\s{2,}/g,' ').trim()
+    .split(' ').map((w,i) => acronyms[w.toLowerCase()] ?? (i===0 ? w.charAt(0).toUpperCase()+w.slice(1).toLowerCase() : w.toLowerCase())).join(' ')
+}
+/** A connected, auto-syncing store with no sync in 24h (or none ever)
+ *  needs attention — "Connected" alone would hide a dead sync. */
+export const isStoreSyncStale = (s: { status?: string; autoSyncEnabled?: boolean; lastSyncAt?: string | Date | null; createdAt?: string | Date | null }) => {
+  if (s.status !== 'CONNECTED' || s.autoSyncEnabled === false) return false
+  const cutoff = Date.now() - 24*60*60*1000
+  if (s.lastSyncAt) { const t = new Date(s.lastSyncAt).getTime(); return Number.isNaN(t) || t < cutoff }
+  // No sync yet is only stale once the store itself is over a day old —
+  // a just-connected store is not a problem.
+  return !!s.createdAt && new Date(s.createdAt).getTime() < cutoff
 }
 
 /** Tenant brand_primary as the ONE Sales Channels accent, scoped via CSS

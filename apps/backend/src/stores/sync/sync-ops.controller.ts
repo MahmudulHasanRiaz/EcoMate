@@ -575,7 +575,50 @@ export class SyncOpsController {
       where: { ...(storeId ? { storeId } : {}), reason: { startsWith: 'override:' } },
       orderBy: { createdAt: 'desc' }, take: Math.min(Number(take ?? 100), 500),
     });
-    if ((rows as any[]).length) return this.namesFor(rows as any[]);
+    if ((rows as any[]).length) {
+      // Humanize the raw audit code, resolve the actor, dedupe repeats.
+      const parsed = (rows as any[]).map((r) => {
+        const m = String(r.reason ?? '').match(/^override:(\w+)\s+actor=(\S+)/);
+        return { row: r, action: m?.[1] ?? null, actorId: m?.[2] && m[2] !== 'unknown' ? m[2] : null };
+      });
+      const actorIds = [...new Set(parsed.map((x) => x.actorId).filter(Boolean))] as string[];
+      const actorNames = new Map<string, string>();
+      if (actorIds.length) {
+        const [profiles, authUsers] = await Promise.all([
+          this.prisma.userProfile?.findMany
+            ? this.prisma.userProfile.findMany({
+                where: { OR: [{ id: { in: actorIds } }, { betterAuthUserId: { in: actorIds } }] },
+                select: { id: true, betterAuthUserId: true, firstName: true, lastName: true, email: true },
+              }).catch(() => [])
+            : [],
+          this.prisma.betterAuthUser?.findMany
+            ? this.prisma.betterAuthUser.findMany({
+                where: { id: { in: actorIds } }, select: { id: true, name: true, email: true },
+              }).catch(() => [])
+            : [],
+        ]);
+        for (const u of profiles as any[]) {
+          const name = [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.email;
+          if (name) { actorNames.set(u.id, name); if (u.betterAuthUserId) actorNames.set(u.betterAuthUserId, name); }
+        }
+        for (const u of authUsers as any[]) {
+          const name = u.name || u.email;
+          if (name && !actorNames.has(u.id)) actorNames.set(u.id, name);
+        }
+      }
+      const seen = new Map<string, any>();
+      for (const { row, action, actorId } of parsed) {
+        const actorName = (actorId && actorNames.get(actorId)) || 'System';
+        const actionLabel = action === 'reset' ? 'EcoMate value restored'
+          : action === 'keep' ? 'External value kept' : 'Override applied';
+        const reason = `${actionLabel} by ${actorName}`;
+        const key = [row.storeId ?? '', row.productId ?? '', row.field ?? row.objectType, row.status, reason].join('|');
+        const prev = seen.get(key);
+        if (!prev) seen.set(key, { ...row, reason, actorName, occurrences: 1 });
+        else seen.set(key, { ...prev, occurrences: (prev.occurrences ?? 1) + 1 });
+      }
+      return this.namesFor([...seen.values()]);
+    }
     const states = await this.prisma.productStoreFieldState.findMany({
       where: { ...(storeId ? { storeId } : {}), ownership: { in: ['EXTERNAL', 'CONFLICT'] as any } },
       orderBy: { updatedAt: 'desc' }, take: Math.min(Number(take ?? 100), 500),

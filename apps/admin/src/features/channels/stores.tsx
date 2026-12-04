@@ -9,7 +9,7 @@ import { StoreConnectDialog } from './store-connect-dialog'
 import { StoreReconnectDialog } from './store-reconnect-dialog'
 import { ChannelStoreDetail } from './store-detail'
 import { SyncCenter } from './sync-center'
-import { ChannelsBrandScope, Pill, cleanChannelText, fmtDateTime, humanize, useChannelBrandStyle } from './channel-pages'
+import { ChannelsBrandScope, Pill, cleanChannelText, fmtDateTime, humanize, isStoreSyncStale, useChannelBrandStyle } from './channel-pages'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -24,7 +24,7 @@ import { MediaPicker } from '@/components/media-picker'
 import { SafeImage } from '@/components/safe-image'
 import { mediaUrl } from '@/features/media/api'
 
-const isProblem = (s: StoreResponse) => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (s.openIssues ?? 0) > 0
+const isProblem = (s: StoreResponse) => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (s.openIssues ?? 0) > 0 || isStoreSyncStale(s)
 const statusOf = (s: StoreResponse): { label: string; tone: 'g' | 'r' | 'a'; detail?: string } =>
   s.status === 'PENDING' ? { label: 'Pending', tone: 'a', detail: 'Setup not finished' }
   : s.status === 'DISCONNECTED' ? { label: 'Disconnected', tone: 'r', detail: s.lastError ? cleanChannelText(s.lastError) : undefined }
@@ -33,6 +33,7 @@ const statusOf = (s: StoreResponse): { label: string; tone: 'g' | 'r' | 'a'; det
   : s.healthState === 'ERROR' ? { label: 'Sync error', tone: 'r', detail: s.lastError ? cleanChannelText(s.lastError) : undefined }
   : (s.openIssues ?? 0) > 0 ? { label: 'Needs attention', tone: 'a', detail: `${s.openIssues} open issue${s.openIssues===1?'':'s'}` }
   : s.healthState === 'ATTENTION_REQUIRED' ? { label: 'Needs attention', tone: 'a', detail: s.lastError ? cleanChannelText(s.lastError) : undefined }
+  : isStoreSyncStale(s) ? { label: 'Needs attention', tone: 'a', detail: s.lastSyncAt ? `Last sync ${fmtDateTime(s.lastSyncAt)}` : 'No sync yet' }
   : { label: 'Connected', tone: 'g' }
 const providerLabel = (k: string) => k === 'WOOCOMMERCE' ? 'WooCommerce' : k === 'SHOPIFY' ? 'Shopify' : 'Custom'
 const tileCls = (k: string) => k === 'SHOPIFY' ? 'bg-emerald-600' : k === 'WOOCOMMERCE' ? 'bg-violet-700' : 'bg-slate-600'
@@ -104,7 +105,7 @@ export function ChannelsStores() {
             problems.filter(s => s.status === 'DISCONNECTED').length && `${problems.filter(s => s.status === 'DISCONNECTED').length} disconnected`,
             problems.filter(s => s.status !== 'CONNECTED' && s.status !== 'PENDING' && s.status !== 'DISCONNECTED').length && `${problems.filter(s => s.status !== 'CONNECTED' && s.status !== 'PENDING' && s.status !== 'DISCONNECTED').length} not connected`,
             problems.filter(s => s.status === 'CONNECTED' && !s.autoSyncEnabled).length && `${problems.filter(s => s.status === 'CONNECTED' && !s.autoSyncEnabled).length} sync off`,
-            problems.filter(s => s.healthState === 'ERROR').length && `${problems.filter(s => s.healthState === 'ERROR').length} sync error`, problems.reduce((a,s)=>a+(s.openIssues??0),0) && `${problems.reduce((a,s)=>a+(s.openIssues??0),0)} open issues`].filter(Boolean).join(', ') || 'check store status'}.</p>
+            problems.filter(s => s.healthState === 'ERROR').length && `${problems.filter(s => s.healthState === 'ERROR').length} sync error`, problems.filter(isStoreSyncStale).length && `${problems.filter(isStoreSyncStale).length} stale sync`, problems.reduce((a,s)=>a+(s.openIssues??0),0) && `${problems.reduce((a,s)=>a+(s.openIssues??0),0)} open issues`].filter(Boolean).join(', ') || 'check store status'}.</p>
         <Button size="sm" variant="outline" className="h-8 rounded-[4px]" onClick={() => setFilter('Problems')}>View problems</Button></div>}
       <div className="mb-2.5 flex flex-wrap items-center gap-2">
         <div className="flex rounded-[4px] border bg-background p-0.5">

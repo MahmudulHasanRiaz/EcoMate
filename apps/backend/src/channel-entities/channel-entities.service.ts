@@ -292,7 +292,7 @@ export class ChannelEntitiesService {
     const start = startOfDhakaDay();
     const [stores, showroomRows, messagingRows, phoneRows, ordersToday, terminals, openIssues] = await Promise.all([
       this.prisma.store.findMany({ where: { kind: { not: 'NATIVE' } },
-        select: { id: true, name: true, status: true, healthState: true, autoSyncEnabled: true, lastError: true } }),
+        select: { id: true, name: true, status: true, healthState: true, autoSyncEnabled: true, lastError: true, lastSyncAt: true, createdAt: true } }),
       // ALL showrooms, matching listShowrooms() — inactive ones count in
       // the total (shown closed there) but never in openNow.
       this.prisma.warehouse.findMany({ where: { type: 'showroom' },
@@ -309,6 +309,21 @@ export class ChannelEntitiesService {
         take: 500 }).catch(() => []),
     ]);
     const issueMap = dedupedIssueCountsByStore(openIssues as any[]);
+    const latestRuns = stores.length && this.prisma.syncRun?.findMany
+      ? await this.prisma.syncRun.findMany({ where: { storeId: { in: stores.map((x: any) => x.id) } },
+          orderBy: { startedAt: 'desc' }, select: { storeId: true, startedAt: true, finishedAt: true },
+          take: stores.length * 14 }).catch(() => [])
+      : [];
+    const lastRunAt = new Map<string, any>();
+    for (const r of latestRuns as any[]) if (!lastRunAt.has(r.storeId)) lastRunAt.set(r.storeId, r.finishedAt ?? r.startedAt);
+    const isStaleSync = (x: any) => {
+      const last = [x.lastSyncAt, lastRunAt.get(x.id)].filter(Boolean)
+        .sort((a: any, b: any) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null;
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      return x.status === 'CONNECTED' && x.autoSyncEnabled !== false
+        && (last ? new Date(last).getTime() < cutoff
+          : !!x.createdAt && new Date(x.createdAt).getTime() < cutoff);
+    };
     const onlineCutoff = Date.now() - 5 * 60000;
     const isOnline = (x: { lastSeenAt: Date | null }) => !!x.lastSeenAt && x.lastSeenAt.getTime() >= onlineCutoff;
     const showrooms = showroomRows.length;
@@ -319,14 +334,14 @@ export class ChannelEntitiesService {
     return {
       website: { total: stores.length, connected: stores.filter(s => s.status === 'CONNECTED').length,
         openIssues: [...issueMap.values()].reduce((a, b) => a + b, 0),
-        problems: stores.filter(s => s.status !== 'CONNECTED' || !s.autoSyncEnabled || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || (issueMap.get(s.id) ?? 0) > 0).length },
+        problems: stores.filter(s => s.status !== 'CONNECTED' || !s.autoSyncEnabled || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || (issueMap.get(s.id) ?? 0) > 0 || isStaleSync(s)).length },
       pos: { showrooms, openNow, terminalsOnline: terminals.filter(isOnline).length, terminalsTotal: terminals.length,
         offlineQueue: terminals.reduce((a, x) => a + x.offlineQueueCount, 0) },
       messaging: { entities: messagingRows.length, active: messaging, paused: messagingRows.length - messaging },
       phone: { entities: phoneRows.length, active: phone, paused: phoneRows.length - phone },
       attention: [
-        ...stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (issueMap.get(s.id) ?? 0) > 0)
-          .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${(issueMap.get(s.id) ?? 0) > 0 ? `${issueMap.get(s.id)} open issue${issueMap.get(s.id) === 1 ? '' : 's'}` : s.status === 'PENDING' ? 'Pending connection' : s.status !== 'CONNECTED' ? 'Disconnected' : !s.autoSyncEnabled ? 'Sync off' : s.healthState === 'ATTENTION_REQUIRED' ? 'Needs attention' : 'Sync error'}`,
+        ...stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (issueMap.get(s.id) ?? 0) > 0 || isStaleSync(s))
+          .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${(issueMap.get(s.id) ?? 0) > 0 ? `${issueMap.get(s.id)} open issue${issueMap.get(s.id) === 1 ? '' : 's'}` : s.status === 'PENDING' ? 'Pending connection' : s.status !== 'CONNECTED' ? 'Disconnected' : !s.autoSyncEnabled ? 'Sync off' : isStaleSync(s) ? 'Stale sync — needs attention' : s.healthState === 'ATTENTION_REQUIRED' ? 'Needs attention' : 'Sync error'}`,
             detail: s.lastError ?? '', href: '/op/channels/website?view=issues' })),
         ...terminals.filter(x => x.lastSeenAt && !isOnline(x))
           .map(x => ({ kind: 'terminal', id: x.id, title: `${x.name} offline — ${x.showroom.name}`,
