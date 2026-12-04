@@ -1,20 +1,24 @@
 # Tenant Admin — Inner-Page UI Gap Log
 
 Filled during the console-like redesign round (2026-12-04), as required by
-§9 of `docs/tenant-admin-redesign-spec.md`. **Status: CLOSED 2026-12-04** —
-all 4 P1 rows, all 28 P2 rows and all 15 P3 rows from this log were fixed in
-the same day's follow-up round (P1 → P2 → P3 order enforced, gates green
-between phases). Muse's live staging re-audit after redeploy may append new
-rows; the two flagged sub-items below are the only parts not fixed, both
-reported.
+§9 of `docs/tenant-admin-redesign-spec.md`. **Status 2026-12-04: all 47
+logged rows are fixed** — 4 P1, 28 P2 and 15 P3 in the same day's
+follow-up round (P1 → P2 → P3 order enforced, gates green between
+phases). **Four sub-items were reported open at that point; the
+backend/platform round later the same day closed two** (expenses filters
+— the API already supported them, so the console was wired with no
+backend/API change; notifications-settings delete confirm + onError).
+**Two remain open pending a decision**: the shipments-dialog status
+options and the chats demo deletion (details under "Still open").
+Muse's live staging re-audit after redeploy may append new rows.
 
 Method: three parallel code audits covering **every feature directory**
 under `apps/admin/src/features` (static code review), then a fix round of
 four parallel agents on disjoint file sets plus direct fixes — every diff
 reviewed, every touched file parse-checked, admin gates green
-(typecheck / Vitest 2085+/2085+ / build). Severity: **P1** untruthful state
-or crash (release-blocking class), **P2** real UX/truthfulness gap,
-**P3** polish.
+(typecheck / Vitest **2085/2085** / build). Severity: **P1** untruthful
+state or crash (release-blocking class), **P2** real UX/truthfulness
+gap, **P3** polish.
 
 Cross-cutting patterns fixed once and replicated:
 
@@ -46,7 +50,7 @@ Cross-cutting patterns fixed once and replicated:
 | Employees edit dialog | Department / Designation / Access Preset selects non-searchable | `SearchableSelect` | P2 | **Done** |
 | Convert lead | Native selects with 64 districts / 100+ thanas | `SearchableSelect` + real loading states; thana resets on district change (preserved) | P2 | **Done** |
 | Landing Pages editor | Native product `<select>`; Product Grid made operators paste raw UUIDs; UUID-fragment chips | `SearchableSelect` checkout-form picker; new debounced product-search picker for Product Grid; "Unknown product" instead of UUID fragments | P2 | **Done** |
-| Shipments | Fixed 10 rows ever visible, no pager; silent save failures; free-text courier input; raw status enums | Wired pager + `meta.total`; `onError` toast with classified message; fixed courier Select (shared `ALL_COURIERS` + dynamic legacy-value entry); `SHIPMENT_STATUS_LABELS`. Flagged: the dialog still offers `in_transit`/`returned` values beyond the backend status set — pre-existing data-flow, left unchanged per no-API-change rule | P2 | **Done** (data-flow note flagged) |
+| Shipments | Fixed 10 rows ever visible, no pager; silent save failures; free-text courier input; raw status enums | Wired pager + `meta.total`; `onError` toast with classified message; fixed courier Select (shared `ALL_COURIERS` + dynamic legacy-value entry); `SHIPMENT_STATUS_LABELS`. **Still open (decision, "Still open" item 1):** the dialog offers `in_transit`/`returned`, which the backend `@IsIn` rejects (400), and omits `shipped`/`cancelled`; the form also resubmits the unchanged status, which the backend transition check rejects (same-status 400) — so editing an existing shipment fails today. Investigated, not changed: the fix alters submitted values | P2 | **Done** (data-flow note flagged) |
 | Refunds ledger | Hardcoded 10 rows, no pager/total | `DataTablePagination` from API meta | P2 | **Done** |
 | HR Careers applications | Raw `NEW/SHORTLISTED/…` enums in filters/badges/stepper/buttons; 50 rows with no pager while the header showed `meta.total` | Shared `APPLICATION_STATUS_LABELS` map (api.ts — one map, no circular import); `DataTablePagination` + page reset on filter change | P2 | **Done** |
 | Destructive deletes: brands, attributes (+value removal), suppliers, coupons (+discounts), tags (incl. bulk) | Trash icon deleted permanently with no confirmation; several mutations had no `onError` | All routed through `ConfirmDialog` naming the item; missing `onError` toasts added | P2 | **Done** |
@@ -93,7 +97,7 @@ Cross-cutting patterns fixed once and replicated:
 | Orders custom-rows button, product form | `✓` / `⚠` text glyphs as icons | Lucide `Check` / `TriangleAlert` (+ aria-label added to the icon-only button) | P3 | **Done** |
 | Floating bars/chips: orders, incomplete leads, products, duplication review, customer detail | `rounded-2xl` inconsistency (both map to 6px via the token remap — consistency only, no visual change) | Normalized to `rounded-xl`; radius tokens untouched | P3 | **Done** |
 | Order statuses settings | Inline saves with no feedback; dead `GripVertical` implying reorder; no empty state | `onError` toast on the update mutation; grip removed; empty state added | P3 | **Done** |
-| Expenses list | No filters (category/date/status); summary showed an "Unknown" tile for a deactivated category | Tile now "Uncategorized". **Filters NOT added**: the expenses API exposes only `page/perPage/sort/order` — adding filters requires a backend/API-shape change, which needs explicit approval first (reported; do not add silently) | P3 | **Done** (filters sub-item flagged) |
+| Expenses list | No filters (category/date/status); summary showed an "Unknown" tile for a deactivated category | Tile now "Uncategorized". **Filters closed 2026-12-04**: the earlier note was wrong — the API already exposed `categoryId`/`fromDate`/`toDate` (validated, Dhaka-day range, RLS tenant-scoped, tenant-first indexes). The console now wires a category picker + date range + Clear filters, resetting to page 1. No backend/API change; `EXPLAIN (ANALYZE, BUFFERS)` proof in the round report | P3 | **Done** |
 | Commissions earnings table | Order cell truncated, no tooltip; raw UUID fallback | `title` with displayId/orderId; cell shows "—" instead of a UUID | P3 | **Done** |
 | Careers application detail | CV download failed silently (try/finally, no catch) | Catch + error toast; finally reset kept | P3 | **Done** |
 | POS reports/staff rows | Plausible-but-wrong "Staff member" on money rows | Neutral "—" with the raw id in `title` (DOM sites; CSV/terminal text gets "—" too) | P3 | **Done** |
@@ -108,10 +112,32 @@ Cross-cutting patterns fixed once and replicated:
 
 ## Still open (reported, needs a decision — not silently done)
 
-1. **Expenses list filters** — needs expense-list filter params on the backend (API-shape change; approval required).
-2. **Shipments dialog status options** — dialog offers `in_transit`/`returned` beyond the backend shipment status set (pre-existing data-flow; changing it alters submitted values).
-3. **Chats demo component deletion** — unreferenced dead code (`features/chats/`); removing files needs explicit approval per the no-drop rule.
-4. **Notifications settings delete** — still no confirmation/onError (same-class leftover observed late; same treatment as the other deletes is a one-file change, available next round).
+**Closed in the backend/platform round (2026-12-04):**
+
+- ~~Expenses list filters~~ — **DONE.** The API already supported
+  `categoryId`/`fromDate`/`toDate` (validated, Dhaka-day range, RLS
+  tenant-scoped); the console is now wired to them — no backend/API
+  change. PLAN evidence: `Expense_tenant_id_categoryId_idx` and
+  `Expense_tenant_id_expenseDate_idx` index scans with the RLS
+  predicate in the Index Cond, 300 000 synthetic rows, non-superuser
+  role (`EXPLAIN (ANALYZE, BUFFERS)`, max 2.3 ms).
+- ~~Notifications settings delete~~ — **DONE.** Trash opens the shared
+  `ConfirmDialog` naming the type + channel, with an `onError` toast;
+  the instant delete is gone.
+
+**Still open — needs a decision (reported, not silently done):**
+
+1. **Shipments dialog status options** — the dialog offers
+   `in_transit`/`returned` (rejected by the backend
+   `@IsIn(SHIPMENT_STATUSES)`, HTTP 400) and omits `shipped`/`cancelled`.
+   Independently, the form always resubmits the unchanged status, which
+   the backend transition map rejects (same-status 400) — so editing an
+   existing shipment fails today. Fix options (backend returns
+   `allowedTransitions` vs. an admin-mirrored map + omit-unchanged)
+   change submitted values, so this needs a decision before code.
+2. **Chats demo component deletion** — unreferenced dead code
+   (`features/chats/`); removing files needs explicit Boss approval per
+   the no-drop rule.
 
 ## Audited clean (no real gaps found)
 

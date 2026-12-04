@@ -201,10 +201,15 @@ export async function isHostOfOrganization(
   if (organizationId === CONSOLE_SOCIAL_ORG_ID) {
     return consoleHosts.some((h) => h.toLowerCase() === normalized);
   }
-  // Proof A — tenant subdomain: <slug>.<tenantPrimaryDomain> where the
-  // org slug matches the DB row (works with no registry available).
-  const suffix = `.${tenantPrimaryDomain.toLowerCase()}`;
-  if (normalized.endsWith(suffix)) {
+  // Proof A — tenant subdomain: <slug>.<base> where the org slug matches
+  // the DB row (works with no registry available). The base is the LIVE
+  // registry primaryDomain when the registry has one, else the env
+  // value — the same order the impersonation issue/consume sides use, so
+  // a staging (`staging.faah.net`) host is proven by the strict rule.
+  const registryBase = registry ? await registry.getPrimaryBaseDomain() : null;
+  const primaryBase = (registryBase ?? tenantPrimaryDomain).trim().toLowerCase();
+  const suffix = primaryBase ? `.${primaryBase}` : '';
+  if (suffix && normalized.endsWith(suffix)) {
     const slug = normalized.slice(0, -suffix.length);
     const org = await prisma.organization.findUnique({
       where: { id: organizationId },

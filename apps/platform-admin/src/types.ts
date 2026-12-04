@@ -1346,6 +1346,21 @@ export interface SubscriptionAddOn {
     total: string | number;
     status: string;
   } | null;
+  /**
+   * Attach result truth (add-on attach/detach honesty, 2026-12-04):
+   *   effectiveAt   — 'immediate' (row active now) | 'next_period'
+   *   effectiveFrom — the row's real start (now, or the future date)
+   *   noInvoiceReason — why an immediate attach created no prorated
+   *     invoice ('trial' | 'zero_price' | 'no_remaining_period' |
+   *     'next_period'). Absent when an invoice was created.
+   */
+  effectiveAt?: 'immediate' | 'next_period';
+  effectiveFrom?: string;
+  noInvoiceReason?: 'trial' | 'zero_price' | 'no_remaining_period' | 'next_period';
+  /** List state: ACTIVE now, SCHEDULED for a future start, ENDED. */
+  state?: 'ACTIVE' | 'SCHEDULED' | 'ENDED';
+  /** Detach result: true when a scheduled attach was cancelled. */
+  cancelledScheduled?: boolean;
 }
 
 /** Pricing preview (GET /plans/:id/versions/:versionId/pricing-preview). */

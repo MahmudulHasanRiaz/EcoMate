@@ -778,6 +778,12 @@ services:
       # (seconds) — the bridge-to-consume hop is an immediate redirect
       # chain, so 300 s is plenty (code default, clamp 60–900).
       SOCIAL_HANDOFF_TTL_SECONDS: ${SOCIAL_HANDOFF_TTL_SECONDS:-300}
+      # Tenant base domain for impersonation + social handoff URLs
+      # (`https://<slug>.<domain>`). The platform's LIVE domain config
+      # (registry `domains.primaryDomain`) wins; this is only the
+      # fallback — staging must set `staging.faah.net` (production
+      # `faah.net`). Empty/invalid with no registry config = the handoff
+      # refuses with 503 instead of issuing an NXDOMAIN URL.
       AUTH_TENANT_PRIMARY_DOMAIN: ${AUTH_TENANT_PRIMARY_DOMAIN:-faah.net}
       AUTH_SOCIAL_TOTP_STRICT: ${AUTH_SOCIAL_TOTP_STRICT:-false}
       AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}

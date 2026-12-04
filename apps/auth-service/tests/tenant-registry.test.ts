@@ -68,9 +68,16 @@ const registryTenants: RegistryTenant[] = [
   { id: 'org_other-tenant', slug: 'other-store', hosts: [SECOND_CUSTOM_HOST] },
 ];
 // Live domain config served alongside the tenants (the platform's
-// `GET /internal/tenants/registry` returns `domains` too). Null = the
-// section is absent, as in the original fake payload.
-let registryDomains: unknown = null;
+// `GET /internal/tenants/registry` returns `domains` too). Realistic
+// default: production ships `faah.net`; tests that need another base
+// (staging) override it. The impersonation issue endpoint builds the
+// handoff host from this live config (or AUTH_TENANT_PRIMARY_DOMAIN) and
+// fails closed with 503 when neither is present — so the stub must serve
+// it, exactly like the platform does.
+let registryDomains: unknown = {
+  primaryDomain: 'faah.net',
+  baseDomains: ['faah.net'],
+};
 let registryHits = 0;
 const fakeRegistry = http.createServer((req, res) => {
   if (req.url === '/internal/tenants/registry') {
@@ -182,6 +189,35 @@ test('parseRegistryPayload: derivation only for known single-label non-reserved 
     tenants: [{ id: 't1', slug: 'shop', hosts: [] }],
   });
   assert.deepEqual([...(alias.get('t1') ?? [])].sort(), ['shop.faah.net', 'shop.staging.faah.net']);
+});
+
+test('TenantRegistry.getPrimaryBaseDomain exposes the live base (MUST-3: never a hardcoded segment)', async () => {
+  // No usable domains section → null, so callers fall back to their env.
+  const noDomains = new TenantRegistry({
+    platformApiUrl: 'http://platform-api:4100/api',
+    internalSecret: 's3cret',
+    fetchFn: (async () =>
+      new Response(JSON.stringify({ tenants: [] }), { status: 200 })) as unknown as typeof fetch,
+  });
+  assert.equal(await noDomains.getPrimaryBaseDomain(), null);
+
+  // The live config (staging segment intact) is exposed as the base.
+  const registry = new TenantRegistry({
+    platformApiUrl: 'http://platform-api:4100/api',
+    internalSecret: 's3cret',
+    fetchFn: (async () =>
+      new Response(
+        JSON.stringify({
+          domains: {
+            primaryDomain: 'staging.faah.net',
+            baseDomains: ['staging.faah.net', 'faah.net'],
+          },
+          tenants: [{ id: 't1', slug: 'shop', hosts: ['shop.staging.faah.net'] }],
+        }),
+        { status: 200 },
+      )) as unknown as typeof fetch,
+  });
+  assert.equal(await registry.getPrimaryBaseDomain(), 'staging.faah.net');
 });
 
 test('TenantRegistry: fetch → cache → last-good on failure → null with no snapshot', async () => {

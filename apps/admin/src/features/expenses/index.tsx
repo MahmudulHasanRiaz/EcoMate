@@ -34,6 +34,11 @@ export function Expenses() {
   const queryClient = useQueryClient()
   const [page, setPage] = useState(1)
   const [perPage] = useState(10)
+  // Server-backed filters (the backend validates category + Dhaka-day
+  // range and scopes the query to the tenant).
+  const [categoryFilter, setCategoryFilter] = useState('')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<ExpenseResponse | null>(null)
   const [form, setForm] = useState({
@@ -74,8 +79,17 @@ export function Expenses() {
   })
 
   const { data, isLoading } = useQuery({
-    queryKey: ['expenses', page, perPage],
-    queryFn: () => expensesApi.list({ page, perPage }).then(r => r.data),
+    queryKey: ['expenses', page, perPage, categoryFilter, fromDate, toDate],
+    queryFn: () =>
+      expensesApi
+        .list({
+          page,
+          perPage,
+          categoryId: categoryFilter || undefined,
+          fromDate: fromDate || undefined,
+          toDate: toDate || undefined,
+        })
+        .then(r => r.data),
   })
 
   const createMut = useMutation({
@@ -184,6 +198,48 @@ export function Expenses() {
           <Button size='sm' onClick={openCreate}>
             <Plus className='h-4 w-4 mr-1' /> Add Expense
           </Button>
+        </div>
+
+        {/* Server-backed filters: category + Dhaka-day date range (the
+            backend validates both and keeps the query tenant-scoped). */}
+        <div className='flex flex-wrap items-center gap-2'>
+          <div className='w-56'>
+            <SearchableSelect
+              value={categoryFilter || undefined}
+              onChange={(v) => { setCategoryFilter(v || ''); setPage(1) }}
+              options={[
+                { id: '', label: 'All categories' },
+                ...allCategories.map((c) => ({ id: c.id, label: c.name })),
+              ]}
+              placeholder='All categories'
+              searchPlaceholder='Search categories…'
+              emptyMessage='No categories found'
+            />
+          </div>
+          <Input
+            type='date'
+            aria-label='Expenses from date'
+            value={fromDate}
+            onChange={(e) => { setFromDate(e.target.value); setPage(1) }}
+            className='h-9 w-40'
+          />
+          <span className='text-xs text-muted-foreground'>to</span>
+          <Input
+            type='date'
+            aria-label='Expenses to date'
+            value={toDate}
+            onChange={(e) => { setToDate(e.target.value); setPage(1) }}
+            className='h-9 w-40'
+          />
+          {(categoryFilter || fromDate || toDate) && (
+            <Button
+              variant='ghost'
+              size='sm'
+              onClick={() => { setCategoryFilter(''); setFromDate(''); setToDate(''); setPage(1) }}
+            >
+              Clear filters
+            </Button>
+          )}
         </div>
 
         {summaryLoading ? (

@@ -137,6 +137,15 @@ Names only — values live in Portainer, never in git. Grouped by purpose:
   `AUTH_HOST`, `AUTH_PUBLIC_URL`, `AUTH_TENANT_PRIMARY_DOMAIN`,
   `AUTH_PLATFORM_API_URL`, `AUTH_TRUSTED_PROXIES`, `ACME_EMAIL`,
   `MEDIA_PUBLIC_BASE_URL`, `SEO_INDEXING_ENABLED` (`false` on staging).
+
+`AUTH_TENANT_PRIMARY_DOMAIN` is a **fallback only**: impersonation and
+social handoff hosts are built from the platform's live domain config
+(`domains.primaryDomain` in the tenant registry), so staging resolves
+`<slug>.staging.faah.net` without an env change. Set it to
+`staging.faah.net` on staging (production `faah.net`) for the
+registry-unavailable case; with neither configured the issue endpoint
+answers `503 tenant_primary_domain_unconfigured` instead of minting a
+token for an NXDOMAIN host.
 - **Database:** `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`,
   `TENANT_APP_DB_PASSWORD` (no default — stack fails closed without it;
   must be URL-safe).

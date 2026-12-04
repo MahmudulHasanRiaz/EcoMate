@@ -279,7 +279,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AuthServiceCon
       60,
       900,
     ),
-    tenantPrimaryDomain: env.AUTH_TENANT_PRIMARY_DOMAIN || 'faah.net',
+    // The tenant base domain ("<slug>.<this>") — NEVER a hardcoded
+    // default: staging is `staging.faah.net`, production `faah.net`, and
+    // a wrong value builds NXDOMAIN handoff URLs (live bug 2026-12-04:
+    // impersonation opened `features-test-store.faah.net` — the `staging`
+    // segment dropped). Empty = derive from the live platform registry
+    // snapshot at request time (impersonation-issue / consume), which
+    // carries the console-configured primaryDomain.
+    tenantPrimaryDomain:
+      env.AUTH_TENANT_PRIMARY_DOMAIN?.trim().toLowerCase() || '',
     consoleHosts: splitList(env.AUTH_CONSOLE_HOSTS, [
       'saas.ecomate.bd',
       'saas.staging.em.commercians.com',

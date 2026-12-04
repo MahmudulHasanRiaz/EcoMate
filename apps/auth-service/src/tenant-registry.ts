@@ -78,6 +78,15 @@ export interface TenantRegistrySnapshot {
   hosts: Set<string>;
   /** Per-tenant hosts, keyed by tenant id (= organization id). */
   tenants: Map<string, Set<string>>;
+  /**
+   * The LIVE tenant base domains from the platform's domain config
+   * (`domains.primaryDomain` first, then `baseDomains`). Used to build
+   * tenant hosts WITHOUT a hardcoded env default — staging is
+   * `staging.faah.net`, production `faah.net` (impersonation handoff bug
+   * 2026-12-04: the URL dropped the staging segment). Empty = the
+   * payload carried no usable domain config.
+   */
+  domainBases: string[];
   fetchedAt: number;
 }
 
@@ -261,7 +270,12 @@ export class TenantRegistry {
       for (const set of tenants.values()) {
         for (const host of set) hosts.add(host);
       }
-      this.snapshot = { hosts, tenants, fetchedAt: Date.now() };
+      this.snapshot = {
+        hosts,
+        tenants,
+        domainBases: parseRegistryDomainBases(body),
+        fetchedAt: Date.now(),
+      };
       this.syncAllowedHosts();
       return this.snapshot;
     } catch (err) {
@@ -288,6 +302,18 @@ export class TenantRegistry {
     const snapshot = await this.getSnapshot();
     if (!snapshot) return false;
     return snapshot.hosts.has(normalizeRegistryHost(host));
+  }
+
+  /**
+   * The live tenant base domain (`domains.primaryDomain` from the
+   * platform's domain config), or null when the registry is unavailable
+   * or the payload carried no usable domain config. Callers fall back to
+   * their env value only when this is null.
+   */
+  async getPrimaryBaseDomain(): Promise<string | null> {
+    const snapshot = await this.getSnapshot();
+    if (!snapshot) return null;
+    return snapshot.domainBases[0] ?? null;
   }
 
   /**

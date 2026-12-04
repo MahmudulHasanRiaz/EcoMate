@@ -345,11 +345,34 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
           body: JSON.stringify({ effectiveAt: attachEffectiveAt }),
         },
       ).then((r) => readJson<SubscriptionAddOn>(r));
-      setNotice(
-        result.invoice
-          ? `Add-on attached — prorated invoice ${result.invoice.number} (${formatMoney(result.invoice.total, 'BDT')}) created for the rest of this period.`
-          : 'Add-on attached — it takes effect next period, so no proration invoice was created.',
-      );
+      // State follows the RESULT, never the invoice's presence: an
+      // immediate attach in a trial (or free add-on) is active now with
+      // no invoice — calling that "takes effect next period" was a lie
+      // (live bug 2026-12-04).
+      const effectiveAt = result.effectiveAt ?? attachEffectiveAt;
+      if (effectiveAt === 'next_period') {
+        setNotice(
+          `Add-on scheduled — it takes effect on ${formatDate(
+            result.effectiveFrom ?? result.startedAt,
+          )}. No invoice now.`,
+        );
+      } else if (result.invoice) {
+        setNotice(
+          `Add-on attached and active now — prorated invoice ${result.invoice.number} (${formatMoney(result.invoice.total, 'BDT')}) created for the rest of this period.`,
+        );
+      } else {
+        const reason =
+          result.noInvoiceReason === 'trial'
+            ? 'the tenant is in its trial period'
+            : result.noInvoiceReason === 'zero_price'
+              ? 'the add-on price is ৳0 — nothing to prorate'
+              : result.noInvoiceReason === 'no_remaining_period'
+                ? 'no time remains in the current period'
+                : 'no proration applies';
+        setNotice(
+          `Add-on attached and active now — no prorated invoice created (${reason}).`,
+        );
+      }
       setAttachAddOnId('');
       setReload((n) => n + 1);
     } catch (err) {
@@ -365,11 +388,15 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
     setError(null);
     setNotice(null);
     try {
-      await api(`/tenants/${tenantId}/add-ons/${detaching.addOnId}`, {
+      const result = await api(`/tenants/${tenantId}/add-ons/${detaching.addOnId}`, {
         method: 'DELETE',
         body: JSON.stringify({ effectiveAt: 'immediate' }),
-      }).then((r) => readJson(r));
-      setNotice(`Add-on "${detaching.addOn?.name ?? ''}" detached.`);
+      }).then((r) => readJson<SubscriptionAddOn>(r));
+      setNotice(
+        result.cancelledScheduled
+          ? `Scheduled add-on "${detaching.addOn?.name ?? ''}" cancelled — it never took effect.`
+          : `Add-on "${detaching.addOn?.name ?? ''}" detached.`,
+      );
       setDetaching(null);
       setReload((n) => n + 1);
     } catch (err) {
@@ -712,36 +739,48 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
                   <tr>
                     <th>Add-on</th>
                     <th>Price</th>
-                    <th>Since</th>
+                    <th>Effective</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
                   {attached
                     .filter((row) => !row.endedAt)
-                    .map((row) => (
-                      <tr key={row.id}>
-                        <td>{row.addOn?.name ?? row.addOnId}</td>
-                        <td>
-                          {row.addOn
-                            ? `${formatMoney(row.addOn.price, row.addOn.currency)}/${row.addOn.interval === 'YEARLY' ? 'yr' : 'mo'}`
-                            : '—'}
-                        </td>
-                        <td>{formatDate(row.startedAt)}</td>
-                        <td>
-                          {canWrite ? (
-                            <button
-                              type="button"
-                              className="button button--ghost button--sm"
-                              onClick={() => setDetaching(row)}
-                              disabled={!!busy}
-                            >
-                              Detach
-                            </button>
-                          ) : null}
-                        </td>
-                      </tr>
-                    ))}
+                    .map((row) => {
+                      // The list exposes the row's real state; older API
+                      // responses fall back to the start date.
+                      const scheduled =
+                        row.state === 'SCHEDULED' ||
+                        (!row.state &&
+                          new Date(row.startedAt).getTime() > Date.now());
+                      return (
+                        <tr key={row.id}>
+                          <td>{row.addOn?.name ?? row.addOnId}</td>
+                          <td>
+                            {row.addOn
+                              ? `${formatMoney(row.addOn.price, row.addOn.currency)}/${row.addOn.interval === 'YEARLY' ? 'yr' : 'mo'}`
+                              : '—'}
+                          </td>
+                          <td>
+                            {scheduled
+                              ? `Scheduled — starts ${formatDate(row.startedAt)}`
+                              : `Active since ${formatDate(row.startedAt)}`}
+                          </td>
+                          <td>
+                            {canWrite ? (
+                              <button
+                                type="button"
+                                className="button button--ghost button--sm"
+                                onClick={() => setDetaching(row)}
+                                disabled={!!busy}
+                              >
+                                {scheduled ? 'Cancel scheduled' : 'Detach'}
+                              </button>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
                 </tbody>
               </table>
             </div>

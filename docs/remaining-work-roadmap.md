@@ -1,10 +1,10 @@
 # EcoMate — Remaining Work Roadmap
 
-Snapshot: **2026-12-04**. Staging head `1cca9602` (docs on top of
-`719e59b5`, whose build/deploy was green). Merge
-staging → `main` **pending**; production deploy **OFF** (Boss order:
-full cleanup first, then merge, do not deploy main/production, continue
-remaining work on `staging`).
+Snapshot: **2026-12-04**. Staging head `30180203` (tenant-admin rounds
+`4c2dee0e` + `30180203` on top of the `1cca9602` snapshot) plus this
+backend/platform round's commit. Merge staging → `main` **pending**;
+production deploy **OFF** (Boss order: full cleanup first, then merge, do
+not deploy main/production, continue remaining work on `staging`).
 
 Read with: `docs/architecture-governance.md` (whole-project organised
 structure — binding on every agent/developer),
@@ -25,10 +25,62 @@ holding the current page open (spec §4), active item revealed on load,
 console-style section labels + hairline dividers, no truncation in the top
 switcher/account footer, header at the console's 48px. Inner-page gap log
 (`docs/tenant-admin-gap-log.md`) fixed in priority order the same day:
-4×P1, 28×P2, 15×P3 + one added row; four reported sub-items remain open
-(expenses filters = backend change; shipments status options; chats demo
-deletion; notifications settings delete). Admin gates green (typecheck /
-Vitest / build). Muse review + redeploy + live re-audit pending.
+4×P1, 28×P2, 15×P3 + one added row. Four sub-items were left open; the
+backend/platform round (§0.1, same day) closed two — expenses filters
+(the API already supported them; console wired, EXPLAIN-proven) and
+notifications-settings delete — leaving two decisions: shipments dialog
+status options and chats demo deletion. Admin gates green (typecheck /
+Vitest 2085/2085 / build). Muse review + redeploy + live re-audit
+pending.
+
+### 0.1 Backend/platform round — four MUST fixes (2026-12-04)
+
+Committed on `staging` with regression tests. Contracts below are
+additive; no route, permission or API shape was removed or renamed.
+
+1. **Custom-domain add-on entitlement (fixed).** Root cause: the
+   platform's custom-domain gate read PLAN features alone while the
+   registry unioned plan + active add-ons + feature unlocks — so an
+   add-on shown as "Attached" 403'd the very domain it grants. Fix: one
+   shared union (`apps/platform-api/src/features/effective-features.ts`)
+   used by both the registry payload and the gate. Attach results now
+   carry `effectiveAt` (`immediate` | `next_period`), `effectiveFrom`
+   (the row's real start) and `noInvoiceReason` (`trial` |
+   `zero_price` | `no_remaining_period` | `next_period`); the console
+   derives its notice from the RESULT, never from invoice presence, so
+   an immediate attach always reads "active now".
+2. **Scheduled add-on detach (fixed).** A next-period attach is a real
+   row with a future `startedAt`; the old `startedAt <= now` gate 404'd
+   "not attached" while the list showed it. Detach now cancels it
+   (`endedAt = startedAt`, zero-length window, audited
+   `tenant.addon.detach.scheduled`) and `GET …/add-ons` exposes
+   `state: ACTIVE | SCHEDULED | ENDED` (console button: "Cancel
+   scheduled"). List and detach now agree.
+3. **Impersonation host (fixed).** Root cause: auth-service defaulted
+   `AUTH_TENANT_PRIMARY_DOMAIN` to a hardcoded `faah.net`, dropping the
+   staging segment → NXDOMAIN. The handoff host is now built from the
+   LIVE platform domain config in the tenant-registry snapshot
+   (`domains.primaryDomain` → `<slug>.staging.faah.net`); env is only
+   the fallback, and with neither configured the issue endpoint answers
+   `503 tenant_primary_domain_unconfigured` BEFORE writing a handoff row
+   (no token for an unusable URL). Consume + social strict proofs use
+   the same base. **Staging env:** set
+   `AUTH_TENANT_PRIMARY_DOMAIN=staging.faah.net` for the
+   registry-unavailable fallback (companion files updated); the
+   registry-first rule makes the fix work without it.
+4. **Alias redirect (fixed).** `aliasRedirectTarget` kept the internal
+   hop (http + `:3000` behind Caddy) whenever NODE_ENV was not
+   "production", so an alias 301'd to `https://<canonical>:3000` → TLS
+   error. Public redirects are now always canonical `https://<host>`
+   with no port (loopback dev/E2E exempt). Code only — no DNS record
+   touched; existing single-tenant DNS on `ecomate.bd` untouched.
+
+Verification (2026-12-04, this tree): platform-api Jest 1899/1899 (136
+suites); admin typecheck + Vitest 2085/2085 (229 files) + build;
+platform-admin typecheck + 232/232 + build; storefront 858/858 (113
+files); auth-service typecheck + 170/170 (local Postgres). Backend
+source untouched — its full suite on this tree was 8314/8314 (589
+suites). Live staging proof is Muse's redeploy + the §1 checks.
 
 ### 1. Re-audit staging until clear
 
@@ -43,6 +95,15 @@ brand-accent contrast, low radius, truthful counts/status/last-sync,
 Issues/Overrides/Media, clipping, date formats. Loop on defects;
 do not call it clear until re-audit is clean. Known defect list:
 spec §6.
+
+Round 0.1 live re-checks (after redeploy): console Impersonate must open
+`https://features-test-store.staging.faah.net/api/better-auth/…` (never
+bare `faah.net`); attaching the custom-domain add-on "Immediately" must
+grant `custom_domain` at once (domain add succeeds without a plan save)
+and the console must say "active now"; a next-period attach must show
+its real start date and be cancellable ("Cancel scheduled"); and
+`features-test-store.staging.ecomate.bd` must 301 to
+`https://features-test-store.staging.faah.net/<path>` with no port.
 
 ### 2. Capacitor / dead-code sweep verification
 

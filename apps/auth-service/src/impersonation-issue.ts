@@ -37,6 +37,7 @@ import { timingSafeEqual } from 'node:crypto';
 import type { PrismaClient } from './generated/prisma/index.js';
 import type { AuthServiceConfig } from './config.js';
 import type { AuthInstance } from './server.js';
+import type { TenantRegistry } from './tenant-registry.js';
 import { logger } from './logger.js';
 import {
   encryptAdminSessionToken,
@@ -111,11 +112,38 @@ function secretsEqual(a: string, b: string): boolean {
   return timingSafeEqual(ba, bb);
 }
 
+/**
+ * A tenant base domain must be a real hostname with at least two labels —
+ * `staging.faah.net` is valid, a bare `faah.net` is valid, an empty or
+ * single-label value (a dropped segment) is not and must never be turned
+ * into a handoff URL.
+ */
+export function isValidHandoffBaseDomain(domain: string): boolean {
+  const value = domain.trim().toLowerCase();
+  if (value.length === 0 || value.length > 253) return false;
+  const labels = value.split('.');
+  if (labels.length < 2) return false;
+  return labels.every((label) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(label));
+}
+
 export async function handleImpersonationIssue(
-  deps: { auth: AuthInstance; prisma: PrismaClient; config: AuthServiceConfig },
+  deps: {
+    auth: AuthInstance;
+    prisma: PrismaClient;
+    config: AuthServiceConfig;
+    /**
+     * Live platform tenant registry. Its snapshot carries the
+     * console-configured tenant base domain (`domains.primaryDomain`), so
+     * the handoff host is built from the LIVE base — never from a
+     * hardcoded default that can drop a segment (staging:
+     * `features-test-store.staging.faah.net`, live bug 2026-12-04 the
+     * URL came out as `features-test-store.faah.net` → NXDOMAIN).
+     */
+    registry?: TenantRegistry | null;
+  },
   req: IssueRequest,
 ): Promise<IssueResult> {
-  const { auth, prisma, config } = deps;
+  const { auth, prisma, config, registry } = deps;
 
   // 1. Internal secret.
   if (!config.internalServiceSecret) {
@@ -256,6 +284,32 @@ export async function handleImpersonationIssue(
     };
   }
 
+  // The handoff URL always uses the slug host, never a custom domain.
+  //
+  // Base domain resolution order (never a hardcoded value):
+  //   1. the LIVE platform domain config from the registry snapshot
+  //      (console-editable; carries the staging/production segment),
+  //   2. the AUTH_TENANT_PRIMARY_DOMAIN env value,
+  //   3. nothing → refuse with a clear 503 instead of issuing an
+  //      NXDOMAIN handoff URL (resolved BEFORE the handoff row is
+  //      written — a token that can never be used must not exist).
+  const registryBase = registry ? await registry.getPrimaryBaseDomain() : null;
+  const baseDomain = (registryBase ?? config.tenantPrimaryDomain)
+    .trim()
+    .toLowerCase();
+  if (!baseDomain || !isValidHandoffBaseDomain(baseDomain)) {
+    logger.warn('auth.impersonation.base_domain_unconfigured', {
+      requestId: req.requestId,
+      organizationId,
+      registryBase,
+      configBase: config.tenantPrimaryDomain,
+    });
+    return {
+      status: 503,
+      json: { error: 'tenant_primary_domain_unconfigured' },
+    };
+  }
+
   // Effect: store the handoff row. No BA session is created at issue time.
   const rawToken = generateHandoffToken();
   const ttlSeconds = config.impersonationTtlSeconds;
@@ -285,7 +339,7 @@ export async function handleImpersonationIssue(
 
   // The handoff URL always uses the slug host, never a custom domain.
   const url =
-    `https://${org.slug}.${config.tenantPrimaryDomain}` +
+    `https://${org.slug}.${baseDomain}` +
     `/api/better-auth/impersonation/consume?token=${rawToken}`;
   return {
     status: 200,

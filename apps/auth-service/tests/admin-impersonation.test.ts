@@ -27,6 +27,10 @@ import { handleRoleSync } from '../src/internal-routes.js';
 const PORT = 4315;
 const INTERNAL_SECRET = 'test-internal-secret-phase1-followup';
 process.env['INTERNAL_SERVICE_SECRET'] = INTERNAL_SECRET;
+// The tenant base domain is explicit env (no hardcoded default anymore —
+// config.ts leaves it empty so the live platform registry supplies the
+// real base; these tests run with no registry, so they set the env).
+process.env['AUTH_TENANT_PRIMARY_DOMAIN'] = 'faah.net';
 // Consume host-check tests need *.faah.net to resolve in baseURL.
 process.env['AUTH_ALLOWED_HOSTS'] =
   `127.0.0.1:${PORT},localhost:${PORT},*.faah.net,faah.net`;

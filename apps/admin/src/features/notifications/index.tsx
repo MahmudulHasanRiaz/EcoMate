@@ -24,6 +24,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DataTablePagination } from '@/components/data-table'
 import { type PaginationState, getCoreRowModel, useReactTable } from '@tanstack/react-table'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageInfo } from '@/components/page-info'
 import { classifyApiError } from '@/lib/api-error'
 
@@ -60,6 +61,7 @@ export function Notifications() {
 
   const [showCreate, setShowCreate] = useState(false)
   const [editing, setEditing] = useState<NotificationSettingResponse | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<NotificationSettingResponse | null>(null)
   const [settingForm, setSettingForm] = useState({ channel: 'email', type: 'order_confirmation', enabled: true })
 
   const [sendForm, setSendForm] = useState({ channel: 'email', eventType: '', recipient: '', subject: '', content: '' })
@@ -106,7 +108,12 @@ export function Notifications() {
 
   const deleteMut = useMutation({
     mutationFn: notifApi.deleteSetting,
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['notif-settings'] }); toast.success('Deleted') },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['notif-settings'] })
+      setDeleteTarget(null)
+      toast.success('Deleted')
+    },
+    onError: (e: any) => toast.error(e.response?.data?.message || classifyApiError(e).message),
   })
 
   const sendMut = useMutation({
@@ -218,7 +225,7 @@ export function Notifications() {
                               <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(s)}>
                                 <Pencil className='h-3.5 w-3.5' />
                               </Button>
-                              <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => deleteMut.mutate(s.id)}>
+                              <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(s)}>
                                 <Trash2 className='h-3.5 w-3.5 text-destructive' />
                               </Button>
                             </div>
@@ -402,6 +409,25 @@ export function Notifications() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Destructive delete goes through the shared confirm dialog — the
+          trash icon used to delete a setting instantly (P3 leftover). */}
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
+        title='Delete notification setting'
+        desc={
+          <span>
+            Delete the{' '}
+            <strong className='capitalize'>{deleteTarget?.type.replace(/_/g, ' ')}</strong>{' '}
+            {deleteTarget?.channel} setting? Notifications using it will stop.
+          </span>
+        }
+        confirmText='Delete'
+        destructive
+        isLoading={deleteMut.isPending}
+        handleConfirm={() => { if (deleteTarget) deleteMut.mutate(deleteTarget.id) }}
+      />
     </>
   )
 }

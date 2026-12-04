@@ -227,8 +227,18 @@ export function createImpersonationHandoffPlugin(
       // missing registry can never break impersonation in dev.
       const host = ctx.headers?.get('host') ?? '';
       const bareHost = host.split(':')[0].toLowerCase();
-      const suffix = `.${config.tenantPrimaryDomain.toLowerCase()}`;
-      if (bareHost.endsWith(suffix)) {
+      // The strict subdomain proof uses the SAME live base the issue
+      // side builds the URL from (registry first, env fallback) — a
+      // hardcoded/env-only base failed this check on staging and the
+      // consume then depended on the registry proof (live bug 2026-12-04).
+      const registryBase = registry
+        ? await registry.getPrimaryBaseDomain()
+        : null;
+      const primaryBase = (registryBase ?? config.tenantPrimaryDomain)
+        .trim()
+        .toLowerCase();
+      const suffix = primaryBase ? `.${primaryBase}` : '';
+      if (suffix && bareHost.endsWith(suffix)) {
         const slug = bareHost.slice(0, -suffix.length);
         const org = await prisma.organization.findUnique({
           where: { id: row.organizationId },

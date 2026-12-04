@@ -151,13 +151,34 @@ export interface AliasRedirectOptions {
   port?: string;
 }
 
+/** True for loopback hosts (local dev / E2E only). */
+function isLocalRedirectHost(host: string): boolean {
+  const bare = host.split(':')[0].toLowerCase();
+  return (
+    bare === 'localhost' ||
+    bare === '127.0.0.1' ||
+    bare === '::1' ||
+    bare === '[::1]' ||
+    bare.endsWith('.localhost')
+  );
+}
+
 /**
- * Redirect origin for a target host. A standard port for the protocol
- * (80/http, 443/https) is never emitted — even when a caller passes one —
- * so a redirect can never point at `https://{host}:443/` or carry a
- * stray internal port through a standard-port public URL.
+ * Redirect origin for a target host.
+ *
+ * PUBLIC hosts (every non-loopback target) are ALWAYS canonical
+ * `https://{host}` with NO port. The request-derived scheme/port describe
+ * the INTERNAL hop (Caddy → storefront container on :3000) and must never
+ * leak into a public URL: on staging (NODE_ENV not "production") the old
+ * code kept them, so an alias 301'd visitors to
+ * `https://{canonical}:3000` — plain HTTP on 443-style expectations →
+ * TLS error (live bug 2026-12-04). Loopback targets keep the caller's
+ * scheme/port so local dev/E2E redirects stay reachable.
  */
 function redirectOrigin(protocol: string, host: string, port?: string): string {
+  if (!isLocalRedirectHost(host)) {
+    return `https://${host}`;
+  }
   const standard =
     (protocol === 'https:' && port === '443') ||
     (protocol === 'http:' && port === '80');

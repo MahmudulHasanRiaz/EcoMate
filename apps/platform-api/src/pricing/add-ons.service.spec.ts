@@ -314,6 +314,86 @@ describe('AddOnsService.attach confirms a re-attached trial row', () => {
       }),
     );
   });
+
+  it('reports an immediate attach as active now, with the reason when no invoice was created (trial)', async () => {
+    // Regression (live bug 2026-12-04): an immediate attach in a TRIAL
+    // creates no prorated invoice (trials are not billed) — the result
+    // must say it is effective NOW and why no invoice was created,
+    // instead of letting "no invoice" read as "takes effect next period".
+    const { service, prisma, invoiceService } = makeService();
+    const sub = { ...subscription(15, 30), status: 'TRIAL' };
+    jest.useFakeTimers();
+    jest.setSystemTime(sub._now);
+    prisma.tenant.findUnique.mockResolvedValue({ id: 'tenant-1', slug: 'acme' });
+    prisma.addOn.findUnique.mockResolvedValue(ADD_ON);
+    prisma.subscription.findUnique.mockResolvedValue(sub);
+    prisma.subscriptionAddOn.findUnique.mockResolvedValue(null);
+    prisma.subscriptionAddOn.create.mockResolvedValue({
+      id: 'sa-1',
+      addOnId: 'addon-1',
+      subscriptionId: 'sub-1',
+      startedAt: sub._now,
+    });
+
+    const result = await service.attach('tenant-1', 'addon-1', {
+      effectiveAt: 'immediate',
+    });
+
+    expect(invoiceService.createInvoice).not.toHaveBeenCalled();
+    expect(result.invoice).toBeNull();
+    expect(prisma.subscriptionAddOn.create).toHaveBeenCalledWith({
+      data: { subscriptionId: 'sub-1', addOnId: 'addon-1', startedAt: sub._now },
+    });
+    expect(result.effectiveAt).toBe('immediate');
+    expect(result.effectiveFrom).toBe(sub._now.toISOString());
+    expect(result.noInvoiceReason).toBe('trial');
+    jest.useRealTimers();
+  });
+
+  it('reports a free add-on attach as active now, with the zero-price reason', async () => {
+    const { service, prisma, invoiceService } = makeService();
+    const sub = subscription(15, 30);
+    jest.useFakeTimers();
+    jest.setSystemTime(sub._now);
+    prisma.tenant.findUnique.mockResolvedValue({ id: 'tenant-1', slug: 'acme' });
+    prisma.addOn.findUnique.mockResolvedValue({ ...ADD_ON, price: 0 });
+    prisma.subscription.findUnique.mockResolvedValue(sub);
+    prisma.subscriptionAddOn.findUnique.mockResolvedValue(null);
+    prisma.subscriptionAddOn.create.mockResolvedValue({
+      id: 'sa-1',
+      startedAt: sub._now,
+    });
+
+    const result = await service.attach('tenant-1', 'addon-1', {
+      effectiveAt: 'immediate',
+    });
+
+    expect(invoiceService.createInvoice).not.toHaveBeenCalled();
+    expect(result.effectiveAt).toBe('immediate');
+    expect(result.noInvoiceReason).toBe('zero_price');
+    jest.useRealTimers();
+  });
+
+  it('next_period reports the honest future effective date and no-invoice reason', async () => {
+    const { service, prisma } = makeService();
+    const sub = subscription(15, 30);
+    prisma.tenant.findUnique.mockResolvedValue({ id: 'tenant-1', slug: 'acme' });
+    prisma.addOn.findUnique.mockResolvedValue(ADD_ON);
+    prisma.subscription.findUnique.mockResolvedValue(sub);
+    prisma.subscriptionAddOn.findUnique.mockResolvedValue(null);
+    prisma.subscriptionAddOn.create.mockResolvedValue({
+      id: 'sa-1',
+      startedAt: sub.currentPeriodEnd,
+    });
+
+    const result = await service.attach('tenant-1', 'addon-1', {
+      effectiveAt: 'next_period',
+    });
+
+    expect(result.effectiveAt).toBe('next_period');
+    expect(result.effectiveFrom).toBe(sub.currentPeriodEnd.toISOString());
+    expect(result.noInvoiceReason).toBe('next_period');
+  });
 });
 
 describe('AddOnsService.detach', () => {
@@ -387,6 +467,99 @@ describe('AddOnsService.detach', () => {
     await expect(
       service.detach('tenant-1', 'addon-1', { effectiveAt: 'immediate' }),
     ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('cancels a SCHEDULED (next-period) attach instead of 404-ing', async () => {
+    // Regression (live bug 2026-12-04): a next-period attach left a row
+    // with a future startedAt; the old isActive gate (startedAt <= now)
+    // 404'd "not attached" while the console list still showed it as
+    // attached. Detach must cancel the future attach.
+    const { service, prisma, refresh, audit } = makeService();
+    const sub = subscription();
+    const futureStart = new Date(sub.currentPeriodEnd.getTime());
+    jest.useFakeTimers();
+    jest.setSystemTime(sub._now);
+    prisma.tenant.findUnique.mockResolvedValue({ id: 'tenant-1', slug: 'acme' });
+    prisma.subscription.findUnique.mockResolvedValue(sub);
+    prisma.subscriptionAddOn.findUnique.mockResolvedValue({
+      id: 'sa-1',
+      startedAt: futureStart,
+      endedAt: null,
+    });
+    prisma.subscriptionAddOn.update.mockResolvedValue({
+      id: 'sa-1',
+      startedAt: futureStart,
+      endedAt: futureStart,
+    });
+
+    const result = await service.detach('tenant-1', 'addon-1', {
+      effectiveAt: 'immediate',
+    });
+
+    // Zero-length window: the row never became effective.
+    expect(prisma.subscriptionAddOn.update).toHaveBeenCalledWith({
+      where: { id: 'sa-1' },
+      data: { endedAt: futureStart },
+    });
+    expect(result.cancelledScheduled).toBe(true);
+    expect(refresh.pushRefresh).toHaveBeenCalledWith('acme');
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'tenant.addon.detach.scheduled' }),
+    );
+    jest.useRealTimers();
+  });
+
+  it('still 404s when the row has already ended', async () => {
+    const { service, prisma } = makeService();
+    const sub = subscription();
+    prisma.tenant.findUnique.mockResolvedValue({ id: 'tenant-1', slug: 'acme' });
+    prisma.subscription.findUnique.mockResolvedValue(sub);
+    prisma.subscriptionAddOn.findUnique.mockResolvedValue({
+      id: 'sa-1',
+      startedAt: new Date('2026-10-01T00:00:00.000Z'),
+      endedAt: new Date('2026-10-15T00:00:00.000Z'),
+    });
+
+    await expect(
+      service.detach('tenant-1', 'addon-1', { effectiveAt: 'immediate' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('AddOnsService.listAttached', () => {
+  it('labels rows state (ACTIVE / SCHEDULED / ENDED) so the console list agrees with detach', async () => {
+    const { service, prisma } = makeService();
+    const now = Date.now();
+    prisma.tenant.findUnique.mockResolvedValue({ id: 'tenant-1' });
+    prisma.subscription.findUnique.mockResolvedValue({ id: 'sub-1' });
+    prisma.subscriptionAddOn.findMany.mockResolvedValue([
+      {
+        id: 'active',
+        startedAt: new Date(now - 86_400_000),
+        endedAt: null,
+        addOn: { id: 'a1', price: 100, features: [] },
+      },
+      {
+        id: 'scheduled',
+        startedAt: new Date(now + 86_400_000),
+        endedAt: null,
+        addOn: { id: 'a2', price: 100, features: [] },
+      },
+      {
+        id: 'ended',
+        startedAt: new Date(now - 172_800_000),
+        endedAt: new Date(now - 86_400_000),
+        addOn: { id: 'a3', price: 100, features: [] },
+      },
+    ]);
+
+    const rows = await service.listAttached('tenant-1');
+
+    expect(rows.map((row: any) => [row.id, row.state, row.active])).toEqual([
+      ['active', 'ACTIVE', true],
+      ['scheduled', 'SCHEDULED', false],
+      ['ended', 'ENDED', false],
+    ]);
   });
 });
 

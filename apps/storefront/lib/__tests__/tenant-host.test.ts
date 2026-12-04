@@ -151,13 +151,29 @@ describe('storefront base-domain alias resolution', () => {
     expect(aliasRedirectTarget('acme.ecomate.bd', '/products', '', outage)).toBeNull();
   });
 
-  it('keeps the request protocol and port for dev/E2E redirects', () => {
+  it('always uses canonical https with no port for public hosts, whatever the request hop was', () => {
+    // Behind Caddy the request arrives as http://…:3000 — an alias must
+    // never 301 a visitor to that internal hop (SSL error on staging).
     expect(
       aliasRedirectTarget('acme.alias.example', '/about', '?x=1', config, {
         protocol: 'http:',
         port: '3100',
       }),
-    ).toBe('http://acme.ecomate.bd:3100/about?x=1');
+    ).toBe('https://acme.ecomate.bd/about?x=1');
+  });
+
+  it('keeps protocol and port only for loopback dev/E2E targets', () => {
+    const localConfig = {
+      ...config,
+      primaryDomain: 'localhost',
+      baseDomains: ['localhost', 'alias.example'],
+    };
+    expect(
+      aliasRedirectTarget('acme.alias.example', '/about', '?x=1', localConfig, {
+        protocol: 'http:',
+        port: '3100',
+      }),
+    ).toBe('http://acme.localhost:3100/about?x=1');
   });
 
   it('drops standard ports (80/443) even when a caller passes them', () => {
@@ -172,7 +188,7 @@ describe('storefront base-domain alias resolution', () => {
         protocol: 'http:',
         port: '80',
       }),
-    ).toBe('http://acme.ecomate.bd/about');
+    ).toBe('https://acme.ecomate.bd/about');
   });
 });
 

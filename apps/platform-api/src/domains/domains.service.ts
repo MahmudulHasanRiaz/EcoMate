@@ -10,6 +10,12 @@ import { isIP } from 'net';
 import { resolveCname, resolveTxt } from 'node:dns/promises';
 import { AuditService } from '../common/audit.service';
 import { DomainConfigService } from '../config/domain-config.service';
+import {
+  activeAddOnWhere,
+  addOnFeaturesOf,
+  effectiveTenantFeatures,
+  unlockFeaturesOf,
+} from '../features/effective-features';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { AddDomainDto } from '../tenants/dto/add-domain.dto';
 
@@ -152,7 +158,22 @@ export class DomainsService {
         slug: true,
         planVersion: { select: { features: true } },
         subscription: {
-          select: { planVersion: { select: { features: true } } },
+          select: {
+            planVersion: { select: { features: true } },
+            // The gate reads the SAME effective union the registry
+            // enforces from (features/effective-features.ts): plan +
+            // active add-ons + applied feature-unlock purchases. Reading
+            // plan features alone made an "attached" custom-domain add-on
+            // 403 the very domain it grants (live bug 2026-12-04).
+            addOns: {
+              where: activeAddOnWhere(new Date()),
+              select: { addOn: { select: { features: true } } },
+            },
+          },
+        },
+        purchases: {
+          where: { status: 'APPLIED', type: 'FEATURE_UNLOCK' },
+          select: { type: true, effect: true },
         },
       },
     });
@@ -398,15 +419,29 @@ export class DomainsService {
 
   private assertCustomDomainFeature(tenant: {
     planVersion?: { features: string[] } | null;
-    subscription?: { planVersion?: { features: string[] } | null } | null;
+    subscription?: {
+      planVersion?: { features: string[] } | null;
+      addOns?: Array<{ addOn: { features: unknown } | null }> | null;
+    } | null;
+    purchases?: Array<{ type: string; effect: unknown }> | null;
   }) {
-    const features =
+    // Effective features = plan + ACTIVE add-ons + applied FEATURE_UNLOCK
+    // purchases — the same union the registry hands the tenant backend
+    // (features/effective-features.ts). A plan-only read let an attached
+    // custom-domain add-on flip the console to "Attached" while this gate
+    // still 403'd (live bug 2026-12-04).
+    const planFeatures =
       tenant.subscription?.planVersion?.features ??
       tenant.planVersion?.features ??
       null;
-    // No plan assigned yet: the platform operator may configure domains before
-    // a plan is chosen. With a plan, the feature is explicit.
-    if (!features) return;
+    // No plan assigned yet: the platform operator may configure domains
+    // before a plan is chosen. With a plan, the feature is explicit.
+    if (!planFeatures) return;
+    const features = effectiveTenantFeatures({
+      planFeatures,
+      addOnFeatures: addOnFeaturesOf(tenant.subscription?.addOns),
+      unlockFeatures: unlockFeaturesOf(tenant.purchases),
+    });
     if (!features.includes('*') && !features.includes('custom_domain')) {
       throw new ForbiddenException(
         'The current plan does not include custom domains',

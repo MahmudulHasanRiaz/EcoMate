@@ -625,6 +625,16 @@ Staging values: `AUTH_PUBLIC_URL=https://auth.staging.em.commercians.com`,
 service until the Phase 3 wiring lands; the backends keep their current
 auth until then.
 
+`AUTH_TENANT_PRIMARY_DOMAIN` is a **fallback, not the source of truth**:
+impersonation/social handoff hosts are built from the LIVE platform
+domain config (`domains.primaryDomain` in the tenant registry), so
+staging correctly issues `https://<slug>.staging.faah.net/...` with no
+env change. Set it to `staging.faah.net` on staging (production
+`faah.net`) for the registry-unavailable case. With neither configured
+the issue endpoint answers `503 tenant_primary_domain_unconfigured`
+instead of minting a token for an NXDOMAIN host (fail closed — it never
+hardcodes `faah.net` and never drops a domain segment).
+
 **Phase 3 deploy notes (2026-11-26):**
 
 - `AUTH_PLATFORM_API_URL` was corrected above to

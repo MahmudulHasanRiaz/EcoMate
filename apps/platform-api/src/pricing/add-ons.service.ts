@@ -196,12 +196,24 @@ export class AddOnsService {
       include: { addOn: true },
     });
     const now = new Date();
-    return rows.map((row) => ({
-      ...row,
-      addOn: { ...row.addOn, price: Number(row.addOn.price) },
-      active:
-        row.startedAt <= now && (row.endedAt === null || row.endedAt > now),
-    }));
+    return rows.map((row) => {
+      const active =
+        row.startedAt <= now && (row.endedAt === null || row.endedAt > now);
+      // A next-period attach is a real row whose start is in the future.
+      // The list must say so (scheduled, starts <date>) so the operator
+      // never reads it as active — and detach works for it (cancel).
+      const state: 'ACTIVE' | 'SCHEDULED' | 'ENDED' = active
+        ? 'ACTIVE'
+        : row.startedAt > now && row.endedAt === null
+          ? 'SCHEDULED'
+          : 'ENDED';
+      return {
+        ...row,
+        addOn: { ...row.addOn, price: Number(row.addOn.price) },
+        active,
+        state,
+      };
+    });
   }
 
   /**
@@ -291,12 +303,25 @@ export class AddOnsService {
         entityId: row.id,
         after: { addOnId, effectiveAt: startedAt.toISOString() },
       });
-      return { ...row, invoice: null };
+      return {
+        ...row,
+        invoice: null,
+        // Honest effective date: the row starts at the next period. The
+        // console states this date instead of calling it "attached now".
+        effectiveFrom: startedAt.toISOString(),
+        effectiveAt: 'next_period' as const,
+        noInvoiceReason: 'next_period' as const,
+      };
     }
 
     // Immediate: attach now + prorate the add-on fee for the rest of the
     // period (same proration helper as plan change).
     const price = Number(addOn.price);
+    let noInvoiceReason:
+      | 'trial'
+      | 'zero_price'
+      | 'no_remaining_period'
+      | undefined;
     if (
       price > 0 &&
       subscription.status !== 'TRIAL' &&
@@ -329,6 +354,16 @@ export class AddOnsService {
           actorId,
         );
       }
+    } else if (price <= 0) {
+      // A priced-at-zero add-on is deliberate: nothing to prorate.
+      noInvoiceReason = 'zero_price';
+    } else if (subscription.status === 'TRIAL') {
+      // Trials are not billed — the add-on still activates immediately.
+      noInvoiceReason = 'trial';
+    } else {
+      // The current period has already ended (renewal pending): nothing
+      // left to prorate. The row still starts now.
+      noInvoiceReason = 'no_remaining_period';
     }
 
     const row = existing
@@ -363,7 +398,16 @@ export class AddOnsService {
         `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
       );
     }
-    return { ...row, invoice };
+    return {
+      ...row,
+      invoice,
+      // The row really is effective NOW; say so explicitly and explain a
+      // missing invoice by reason — never let "no invoice" read as
+      // "takes effect next period" (live bug 2026-12-04).
+      effectiveFrom: row.startedAt.toISOString(),
+      effectiveAt: 'immediate' as const,
+      ...(invoice ? {} : { noInvoiceReason }),
+    };
   }
 
   /**
@@ -432,6 +476,13 @@ export class AddOnsService {
    * Detach: immediate ends billing at once (no refund of the current
    * period — stated in the console confirm); next-period sets endedAt =
    * period end and the renewal job skips it.
+   *
+   * A SCHEDULED row (next-period attach whose startedAt is still in the
+   * future) is detachable too — cancelling a future attach must work.
+   * It never became effective, so it is ended at its own start
+   * (`endedAt = startedAt`, a zero-length window) instead of 404-ing
+   * while the list keeps showing "Attached" (live bug 2026-12-04: the
+   * old isActive gate required startedAt <= now).
    */
   async detach(
     tenantId: string,
@@ -460,12 +511,40 @@ export class AddOnsService {
       },
     });
     const now = new Date();
-    const isActive =
-      existing &&
-      existing.startedAt <= now &&
-      (existing.endedAt === null || existing.endedAt > now);
-    if (!isActive || !existing) {
+    // "Not attached" = no row, or a row that already ended. A scheduled
+    // row (future startedAt) IS attached — it is a commit to pay later.
+    const alreadyEnded =
+      !existing ||
+      (existing.endedAt !== null && existing.endedAt <= now);
+    if (alreadyEnded || !existing) {
       throw new NotFoundException('This add-on is not attached');
+    }
+
+    if (existing.startedAt > now) {
+      // Cancel a scheduled attach: zero-length window, never effective.
+      const row = await this.prisma.subscriptionAddOn.update({
+        where: { id: existing.id },
+        data: { endedAt: existing.startedAt },
+      });
+      await this.audit.record({
+        actorId,
+        tenantId,
+        action: 'tenant.addon.detach.scheduled',
+        entity: 'SubscriptionAddOn',
+        entityId: row.id,
+        after: {
+          addOnId,
+          scheduledStart: existing.startedAt.toISOString(),
+          cancelledAt: now.toISOString(),
+        },
+      });
+      const pushed = await this.refresh.pushRefresh(tenant.slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
+        );
+      }
+      return { ...row, cancelledScheduled: true as const };
     }
 
     const effectiveAt = dto.effectiveAt ?? 'immediate';

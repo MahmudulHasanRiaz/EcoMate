@@ -41,6 +41,12 @@ import {
   resolveVersionPricing,
 } from '../pricing/pricing-document';
 import { resolveEffectivePricing } from '../pricing/pricing-engine';
+import {
+  activeAddOnWhere,
+  addOnFeaturesOf,
+  effectiveTenantFeatures,
+  unlockFeaturesOf,
+} from '../features/effective-features';
 import { mergePlanLimitsWithOverrides } from '../usage/usage.limits';
 import { ImpersonationConsumedDto } from './dto/impersonation-consumed.dto';
 import {
@@ -115,10 +121,7 @@ export class InternalController {
             currentPeriodStart: true,
             currentPeriodEnd: true,
             addOns: {
-              where: {
-                startedAt: { lte: now },
-                OR: [{ endedAt: null }, { endedAt: { gt: now } }],
-              },
+              where: activeAddOnWhere(now),
               select: {
                 addOn: { select: { features: true, limits: true } },
               },
@@ -182,23 +185,19 @@ export class InternalController {
         });
 
         // Features: plan + active add-ons + applied feature-unlock
-        // purchases (§10.3 step 4). The unlock lives on the purchase
-        // row, so it survives plan changes (which rewrite the snapshot).
-        const unlockFeatures: string[] = [];
+        // purchases (§10.3 step 4) — the ONE union in
+        // features/effective-features.ts, shared with the platform's own
+        // entitlement gates so a gate can never deny what the registry
+        // grants (custom-domain bug 2026-12-04).
+        const unlockFeatures = unlockFeaturesOf(tenant.purchases);
         const rateTierPurchases: Array<{
           feeKey: string;
           perOrderRate: number;
         }> = [];
         for (const purchase of tenant.purchases ?? []) {
           const effect = (purchase.effect ?? {}) as {
-            features?: unknown;
             perOrderRate?: unknown;
           };
-          if (purchase.type === 'FEATURE_UNLOCK' && Array.isArray(effect.features)) {
-            for (const feature of effect.features) {
-              if (typeof feature === 'string') unlockFeatures.push(feature);
-            }
-          }
           if (
             purchase.type === 'RATE_TIER' &&
             typeof effect.perOrderRate === 'number'
@@ -209,12 +208,9 @@ export class InternalController {
             });
           }
         }
-        const addOnFeatures: string[] = [];
+        const addOnFeatures = addOnFeaturesOf(tenant.subscription?.addOns);
         const addOnLimits: Record<string, unknown> = {};
         for (const row of tenant.subscription?.addOns ?? []) {
-          for (const feature of row.addOn.features ?? []) {
-            addOnFeatures.push(feature);
-          }
           const limits = row.addOn.limits as Record<string, unknown> | null;
           if (limits && typeof limits === 'object') {
             for (const [key, value] of Object.entries(limits)) {
@@ -229,13 +225,11 @@ export class InternalController {
             }
           }
         }
-        const features = [
-          ...new Set([
-            ...(tenant.planVersion?.features ?? []),
-            ...addOnFeatures,
-            ...unlockFeatures,
-          ]),
-        ];
+        const features = effectiveTenantFeatures({
+          planFeatures: tenant.planVersion?.features,
+          addOnFeatures,
+          unlockFeatures,
+        });
         const limits = mergePlanLimitsWithOverrides(
           tenant.planVersion?.limits,
           tenant.limitOverrides,

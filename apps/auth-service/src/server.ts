@@ -399,7 +399,7 @@ export function createServer(deps: ServerDeps): http.Server {
         const internalReqPost = { body: jsonBody, headers, ip, requestId };
         if (pathname === '/internal/impersonation/issue') {
           const result = await handleImpersonationIssue(
-            { auth, prisma, config },
+            { auth, prisma, config, registry: deps.registry },
             internalReqPost,
           );
           sendJson(result.status, result.json, result.headers);

@@ -769,6 +769,11 @@
       "name": "AUTH_PUBLIC_URL"
     },
     {
+      "default": "faah.net",
+      "label": "Tenant base domain for impersonation/social handoff URLs (https://<slug>.<domain>). The platform's live domain config (registry domains.primaryDomain) wins; this is the fallback — staging must set staging.faah.net",
+      "name": "AUTH_TENANT_PRIMARY_DOMAIN"
+    },
+    {
       "default": "",
       "label": "Social login (login round 3): Google OAuth client id — empty = Google button never renders",
       "name": "AUTH_GOOGLE_ID"

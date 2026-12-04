@@ -269,6 +269,67 @@ describe('DomainsService — add', () => {
       ).resolves.toMatchObject({ domain: expect.any(Object) });
     },
   );
+
+  it('allows custom domains when an ACTIVE add-on grants custom_domain (live bug 2026-12-04)', async () => {
+    // Regression: attaching the custom-domain add-on showed "Attached" in
+    // the console while this gate read PLAN features alone and 403'd the
+    // exact domain the add-on grants. The gate must use the same
+    // effective union (plan + active add-ons + feature unlocks) the
+    // registry enforces from.
+    const { service } = makeService({
+      tenant: {
+        id: 'tenant-1',
+        slug: 'acme',
+        planVersion: null,
+        subscription: {
+          planVersion: { features: ['admin_products'] },
+          addOns: [{ addOn: { features: ['custom_domain'] } }],
+        },
+        purchases: [],
+      },
+    });
+
+    await expect(
+      service.addDomain('tenant-1', { host: 'shop.example.com' } as any),
+    ).resolves.toMatchObject({ domain: expect.any(Object) });
+  });
+
+  it('allows custom domains when an APPLIED feature-unlock purchase grants custom_domain', async () => {
+    const { service } = makeService({
+      tenant: {
+        id: 'tenant-1',
+        slug: 'acme',
+        planVersion: null,
+        subscription: { planVersion: { features: ['admin_products'] } },
+        purchases: [
+          { type: 'FEATURE_UNLOCK', effect: { features: ['custom_domain'] } },
+        ],
+      },
+    });
+
+    await expect(
+      service.addDomain('tenant-1', { host: 'shop.example.com' } as any),
+    ).resolves.toMatchObject({ domain: expect.any(Object) });
+  });
+
+  it('still 403s when neither the plan nor any add-on grants custom_domain', async () => {
+    const { service } = makeService({
+      tenant: {
+        id: 'tenant-1',
+        slug: 'acme',
+        planVersion: null,
+        subscription: {
+          planVersion: { features: ['admin_products'] },
+          addOns: [{ addOn: { features: ['inbox'] } }],
+        },
+        purchases: [],
+      },
+    });
+
+    await expect(
+      service.addDomain('tenant-1', { host: 'shop.example.com' } as any),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
 });
 
 describe('DomainsService — verify', () => {
