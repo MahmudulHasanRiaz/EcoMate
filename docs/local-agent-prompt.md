@@ -1,0 +1,37 @@
+# Local Agent Prompt — Tenant Admin Redesign
+
+Boss: copy the block below to your local AI agent after it clones the
+repo. It is intentionally short; the detail lives in
+`docs/tenant-admin-redesign-spec.md` and
+`docs/remaining-work-roadmap.md`.
+
+```text
+Clone github.com/MahmudulHasanRiaz/EcoMate and work on branch `staging`
+only (never main, never a new branch, never deploy production).
+
+Task: tenant admin (apps/admin) console-like redesign, per
+docs/tenant-admin-redesign-spec.md — read it fully first, plus
+docs/remaining-work-roadmap.md for state/do-nots. Priority: (1) sidebar
+fully premium/UX (groups, +/− only, no chevrons, no clipping/truncation,
+Landing Pages stays in GROWTH outside Sales Channels), (2) overall shell
+look matching the SaaS console (apps/platform-admin is reference, do not
+redesign it), applying the Sales Channels optimisation pattern,
+(3) note every inner-page UI gap in the spec §9 gap log (fix later is OK,
+noting is mandatory).
+
+Hard rules: drop/rename/re-route nothing; keep every route, feature gate
+and permission; radius 4/2/6px; tenant brand accent with contrast in both
+themes (no white-on-white); theme-aware logo; one language per page;
+searchable dropdowns over ~5 items; unconfigured features built
+conditionally, never skipped; no Capacitor/PWA revival (storefront PWA
+stays); no secrets in commits.
+
+Before finishing run the full gates: apps/admin `npm run typecheck`,
+`npm run build`, `npm test` (bare `tsc --noEmit` checks nothing — do not
+use it as proof); backend Jest if backend touched; grep old expectations
+for changed behaviour. Fix failures, do not stop at a red build.
+
+Commit to staging with a clear message and report: what changed, gap log
+entries, exact gate results, and anything you could not verify. Muse
+will review, redeploy staging, and live-verify afterwards.
+```
