@@ -52,3 +52,15 @@ Update docs in the same commit when structure/contracts/decisions
 change. Muse
 will review, redeploy staging, and live-verify afterwards.
 ```
+
+
+## Current round — CommandCode (2026-12-04)
+
+The next code round is roadmap §0.2, assigned to CommandCode:
+shipments `allowedTransitions` contract fix, compose
+`AUTH_TENANT_PRIMARY_DOMAIN` empty default (registry-first),
+Capacitor/mobile/PWA final sweep (preserve storefront PWA + Flutter
+downloads), notifications delete-confirm regression test, then
+Desktop Packing foundation if cleanup is green. Chats demo: do not
+delete without Boss decision. Local tested, errorless push; full
+gates for every touched app including Flutter analyze/test.

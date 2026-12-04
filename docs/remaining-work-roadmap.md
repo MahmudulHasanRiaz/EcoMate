@@ -1,8 +1,9 @@
 # EcoMate — Remaining Work Roadmap
 
-Snapshot: **2026-12-04**. Staging head `30180203` (tenant-admin rounds
-`4c2dee0e` + `30180203` on top of the `1cca9602` snapshot) plus this
-backend/platform round's commit. Merge staging → `main` **pending**;
+Snapshot: **2026-12-04**. Staging head `c74bf9d7` (tenant-admin rounds
+`4c2dee0e` + `30180203`, backend/platform round `345637e6`, CI #151
+type fix `c74bf9d7`; Build Images #152 + Deploy SaaS #35 green,
+Impersonate + expenses filters live-pass). Merge staging → `main` **pending**;
 production deploy **OFF** (Boss order: full cleanup first, then merge, do
 not deploy main/production, continue remaining work on `staging`).
 
@@ -83,6 +84,85 @@ platform-admin typecheck + 232/232 + build; storefront 858/858 (113
 files); auth-service typecheck + 170/170 (local Postgres). Backend
 source untouched — its full suite on this tree was 8314/8314 (589
 suites). Live staging proof is Muse's redeploy + the §1 checks.
+
+### 0.2 Next code round — CommandCode (Boss, 2026-12-04)
+
+Local agent: **CommandCode** on Boss's Mac (use its limit before it
+expires). Work only on `staging`; never `main`, never a new branch,
+never deploy production. Read `docs/local-agent-prompt.md`,
+`docs/architecture-governance.md` (§10/§11) and this roadmap fully.
+Order below is mandatory; finish each item fully before the next.
+Local tested, errorless push only (gates at the end).
+
+1. **Shipments dialog contract fix.** Backend shipment statuses are
+   `pending | shipped | delivered | cancelled` with enforced
+   transitions; the admin dialog offers `in_transit`/`returned`
+   (400), omits `shipped`/`cancelled`, and resubmits unchanged status
+   (same-status 400), so editing a shipment fails today. Fix the
+   contract, not just labels: API returns `allowedTransitions` per
+   shipment (additive field, tenant-scoped, derived from the same
+   transition table the service enforces — one source of truth);
+   admin renders `[current, ...allowedTransitions]` with friendly
+   labels; update payload **omits `status` when unchanged**; create
+   flow unchanged. Regression tests: backend allowed-transitions per
+   status + invalid transition still rejected; admin dialog options
+   per status + unchanged-status edit submits no status. No route,
+   permission or existing field removed/renamed.
+2. **Compose auth fallback default.** `docker-compose.yml` (and
+   `portainer/portainer-stack.json` if it carries the default) still
+   defaults `AUTH_TENANT_PRIMARY_DOMAIN` to `faah.net`; registry-first
+   resolution is the truth and an unset fallback must yield the safe
+   `503 tenant_primary_domain_unconfigured`, never a wrong host.
+   Change the compose default to **empty**
+   (`${AUTH_TENANT_PRIMARY_DOMAIN:-}`), keep the staging stack-env
+   override note (`staging.faah.net`) in deployment guide/.env
+   examples, and add/adjust a config test or static guard proving no
+   hardcoded `faah.net` default remains in code or compose.
+3. **Capacitor / mobile / PWA final reference sweep** (§2 closure).
+   Sweep the whole repo for `capacitor`, `mobile-builder`,
+   `mobile-download`, `mobile_distribution`, `MobileBuild`,
+   `mobile_builder`, and non-storefront service-worker/manifest/
+   install code. Remove dead references only; **preserve storefront
+   PWA and Flutter app downloads** (`/download`, downloads-sync).
+   Report the sweep terms + remaining hits with justification for
+   every survivor (history/migration/docs mentions may stay if
+   truthful). If a hit is live code, remove or wire it correctly —
+   never leave a dead route/permission/catalogue entry.
+4. **Notifications delete-confirm regression test.** The confirm
+   dialog + onError shipped in §0.1 but live staging had no settings
+   rows to prove it. Add an admin test: trash opens ConfirmDialog
+   naming type + channel, cancel deletes nothing, confirm calls the
+   delete mutation, failure toasts. No behaviour change beyond the
+   test unless the test exposes a defect — then fix it.
+5. **Desktop Packing foundation** (§5 first step) — only if 1–4 are
+   green. Per multi-app decisions: `apps/packing` one codebase,
+   module/package/permission gating enforced in UI **and** backend,
+   desktop rail/sidebar at wide widths (bottom nav mobile only),
+   master-detail Queue + order page, keyboard shortcuts, USB
+   keyboard-wedge scanner capture, printer paths documented honestly
+   (BLE/network now; USB/system spooler if implemented, iOS BLE/MFi
+   limit in help). Accuracy over server savings; tenant-switch state
+   reset; no courier booking in Packing. Scope this round to the
+   foundation + desktop shell; do not half-build Order Management
+   or POS.
+
+**Chats demo — decision needed, do not delete.** The unreferenced
+`features/chats/` demo component stays until Boss explicitly decides
+deletion (no-drop rule). Record the decision request in the report;
+the truthful placeholder already shipped.
+
+**Gates (all touched apps, local, before push):** targeted tests
+first, then full gates — backend Jest, platform-api
+`npm run typecheck`/`nest build` + Jest (never Jest alone), admin
+typecheck + Vitest + build, platform-admin/storefront/auth-service
+gates if touched, Flutter `analyze` + `test` for `apps/packing`.
+Fix every red failure and re-run; do not push red or unverified
+work without an explicit report. Grep credential markers and old
+expectations. Update docs/roadmap/gap log in the same commit.
+Report: per-item root cause/fix, contracts touched, sweep survivors,
+exact commands with exact results, unverified items. Muse reviews,
+redeploys staging and live-verifies afterwards (incl. custom-domain
+tests with indexing OFF).
 
 ### 1. Re-audit staging until clear
 
