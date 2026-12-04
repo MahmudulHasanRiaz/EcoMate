@@ -265,16 +265,27 @@ export function syncItemReasonLabel(reason: string | null | undefined): string {
   // Backend reason codes ride as a `CODE: detail` prefix (the EMPTY_SWEEP
   // item carries the full sentence) — match on the code before the colon.
   const code = reason.split(':')[0]
+  // Same internal-reference stripping as cleanChannelText (channel-pages).
   const cleaned = reason
-    .replace(/\([^)]*\b(?:deviation|operator-directed)\b[^)]*\)/gi, '')
-    .replace(/\b(?:operator-directed\s+)?deviation\s+from\s*\/?\s*(?:per\b)?[^,.;|)]*/gi, '')
-    .replace(/\bdeviation\b[^,.;|)]*/gi, '')
-    .replace(/\b(?:BR|P)-?\d+\b/gi, '')
+    // Parenthetical internal asides, incl. one nesting level:
+    // "(operator-directed deviation from BR-13/BR-16)", "(BR-17)".
+    .replace(/\((?:[^()]|\([^()]*\))*\)/g, (m) =>
+      /\b(?:deviations?|operator[-\s]directed)\b/i.test(m) ||
+      /^\(\s*(?:BR|P)-?\d+(?:\s*[/,+]\s*(?:BR|P)-?\d+)*\s*\)$/i.test(m) ? '' : m)
+    // Standalone internal deviation phrase, bounded by its rule codes so
+    // the rest of the sentence survives (the old clause-eating regex left
+    // fragments like "Rejected per )" and deleted legitimate text such as
+    // "Stock deviation detected: quantity differs").
+    .replace(/\b(?:operator[-\s]directed\s+)?deviations?\s+from\s+(?:BR|P)-?\d+(?:\s*[/,+]\s*(?:BR|P)-?\d+)*/gi, '')
+    .replace(/\boperator[-\s]directed\s+deviations?\b/gi, '')
+    .replace(/\bper\s+deviation\s+note\b/gi, '')
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '')
     .replace(/\b[0-9a-f]{32,}\b/gi, '')
+    .replace(/\b(?:BR|P)-?\d+\b/g, '')
     .replace(/\(\s*\)/g, '')
     .replace(/\s{2,}/g, ' ')
     .replace(/\s+([,.;:])/g, '$1')
+    .replace(/([,.;:])\s*([,.;:])/g, '$1')
     .replace(/^[\s·—–-]+|[\s·—–-]+$/g, '')
     .trim()
   return SYNC_ITEM_REASON_LABELS[code] ?? SYNC_ITEM_REASON_LABELS[reason] ?? (cleaned || '—')

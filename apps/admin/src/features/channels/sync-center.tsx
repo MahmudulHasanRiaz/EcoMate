@@ -82,7 +82,7 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
       const key = [issue.code, issue.storeId, issue.productId ?? issue.productSku ?? '', issue.field ?? '', cleanChannelText(issue.message)].join('|')
       const prev = seen.get(key)
       if (!prev || String(issue.lastSeenAt) > String(prev.lastSeenAt)) {
-        seen.set(key, prev ? { ...issue, occurrences: Math.max(prev.occurrences, issue.occurrences) } : issue)
+        seen.set(key, prev ? { ...issue, occurrences: prev.occurrences + issue.occurrences } : issue)
       }
     }
     return [...seen.values()]
@@ -626,7 +626,7 @@ function IssueRow({ issue }: { issue: SyncIssueResponse }) {
         <span className="min-w-0 break-words text-sm leading-snug text-muted-foreground">{meta}</span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <input name="issue-resolution-note" autoComplete="off"
+        <input name="issue-resolution-note" aria-label="Resolution note (required)" autoComplete="off"
           className="h-9 min-w-52 flex-1 rounded-[4px] border px-2 text-sm"
           placeholder="Resolution note (required)…"
           value={note}

@@ -32,22 +32,54 @@ export const fmtDateTime = (v?: string | Date | null) => {
   const d = new Date(v)
   return Number.isNaN(d.getTime()) ? '—' : new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',hour12:true,timeZone:'Asia/Dhaka',timeZoneName:'short'}).format(d)
 }
+/** Date-only twin of fmtDateTime (same en-GB / Asia/Dhaka rendering, no
+ *  time or zone): for calendar-day values (report range, by-day rows,
+ *  Z-report date) that previously went through fmtDateTime at midnight and
+ *  showed a fake '12:00 am GMT+6' beside the native date input's own
+ *  locale format — three formats for one day. A bare 'YYYY-MM-DD' is read
+ *  as that Dhaka calendar day, never shifted by the browser timezone. */
+export const fmtDate = (v?: string | Date | null) => {
+  if (!v) return '—'
+  const d = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T00:00:00+06:00`) : new Date(v)
+  return Number.isNaN(d.getTime()) ? '—' : new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',year:'numeric',timeZone:'Asia/Dhaka'}).format(d)
+}
+/** Rewrite dates embedded in backend free text to the same formats:
+ *  ISO instants and DD/MM/YYYY[, ] HH:MM[:SS] (Dhaka wall time, the shape
+ *  the old one-off 'Last heartbeat' regex handled only at string start)
+ *  become fmtDateTime; bare YYYY-MM-DD becomes fmtDate. Anything else is
+ *  left untouched. */
+export const normalizeChannelDates = (s: string) => s
+  .replace(/\b(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)(Z|[+-]\d{2}:?\d{2})?\b/g,
+    (_m, day, time, zone) => fmtDateTime(`${day}T${time}${zone ?? '+06:00'}`))
+  .replace(/\b(\d{2})\/(\d{2})\/(\d{4}),? (\d{2}:\d{2}(?::\d{2})?)\b/g,
+    (_m, dd, mm, yyyy, time) => fmtDateTime(`${yyyy}-${mm}-${dd}T${time}+06:00`))
+  .replace(/\b\d{4}-\d{2}-\d{2}\b/g, (day) => fmtDate(day))
 export const isUuidLike = (v?: string | null) => !!v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.trim())
 /** Strip internal references (UUIDs, rule codes, deviation asides) from
  * operator-facing text. The old one-regex version left fragments such as
  * "(operator-directed" behind and ate the rest of unparenthesised clauses. */
 export const cleanChannelText = (v?: string | null) => {
   if (!v) return '—'
-  const cleaned = v
-    .replace(/\([^)]*\b(?:deviation|operator-directed)\b[^)]*\)/gi, '')
-    .replace(/\b(?:operator-directed\s+)?deviation\s+from\s*\/?\s*(?:per\b)?[^,.;|)]*/gi, '')
-    .replace(/\bdeviation\b[^,.;|)]*/gi, '')
+  const cleaned = normalizeChannelDates(v)
+    // Parenthetical internal asides, incl. one nesting level:
+    // "(operator-directed deviation from BR-13/BR-16)", "(BR-17)".
+    .replace(/\((?:[^()]|\([^()]*\))*\)/g, (m) =>
+      /\b(?:deviations?|operator[-\s]directed)\b/i.test(m) ||
+      /^\(\s*(?:BR|P)-?\d+(?:\s*[/,+]\s*(?:BR|P)-?\d+)*\s*\)$/i.test(m) ? '' : m)
+    // Standalone internal deviation phrase, bounded by its rule codes so
+    // the rest of the sentence survives (the old clause-eating regex left
+    // fragments like "Rejected per )" and deleted legitimate text such as
+    // "Stock deviation detected: quantity differs").
+    .replace(/\b(?:operator[-\s]directed\s+)?deviations?\s+from\s+(?:BR|P)-?\d+(?:\s*[/,+]\s*(?:BR|P)-?\d+)*/gi, '')
+    .replace(/\boperator[-\s]directed\s+deviations?\b/gi, '')
+    .replace(/\bper\s+deviation\s+note\b/gi, '')
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '')
     .replace(/\b[0-9a-f]{32,}\b/gi, '')
     .replace(/\b(?:BR|P)-?\d+\b/g, '')
     .replace(/\(\s*\)/g, '')
     .replace(/\s{2,}/g, ' ')
     .replace(/\s+([,.;:])/g, '$1')
+    .replace(/([,.;:])\s*([,.;:])/g, '$1')
     .replace(/^[\s·—–-]+|[\s·—–-]+$/g, '')
     .trim()
   return cleaned || '—'
@@ -77,18 +109,21 @@ export function useChannelBrandStyle(): CSSProperties {
     '--ring': vars['--ring'],
     '--accent': vars['--accent'],
     '--accent-foreground': vars['--accent-foreground'],
+    '--brand-accent': vars['--brand-accent'],
+    '--primary-ink': vars['--primary-ink'],
+    '--primary-soft': vars['--primary-soft'],
   } as CSSProperties
 }
 export function ChannelsBrandScope({ children }: { children: ReactNode }) {
   const style = useChannelBrandStyle()
-  return <div style={style} className="contents [accent-color:var(--channels-brand)] [&_[data-slot='tabs-trigger'][data-state='active']]:bg-primary/10 [&_[data-slot='tabs-trigger'][data-state='active']]:text-primary [&_th]:bg-primary/5">{children}</div>
+  return <div style={style} className="contents [accent-color:var(--channels-brand)] [&_[data-slot='tabs-trigger'][data-state='active']]:bg-primary/10 [&_[data-slot='tabs-trigger'][data-state='active']]:text-primary-ink [&_th]:bg-primary/5">{children}</div>
 }
 const plural=(n:number,one:string,many=one+'s')=>`${n} ${n===1?one:many}`
 const err = (e: any) => toast.error(e?.response?.data?.message ?? 'Failed')
 /** Loading placeholder for a count — never a false transient 0. */
 const CountSkeleton = () => <Skeleton className="inline-block h-3.5 w-6 align-middle" aria-label="Loading" />
 function Shell({ title, icon, children }: any) {
-  return (<ChannelsBrandScope><Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary">{icon}</span><h1 className="font-semibold">{title}</h1></div>
+  return (<ChannelsBrandScope><Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary-ink">{icon}</span><h1 className="font-semibold">{title}</h1></div>
     <div className="ml-auto flex items-center gap-2"><ThemeSwitch /><ProfileDropdown /></div></Header>
     <Main><div className="mx-auto w-full min-w-0 max-w-[1560px]">{children}</div></Main></ChannelsBrandScope>)
 }
@@ -185,9 +220,9 @@ export function ChannelsOverviewPage() {
     </div>
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {cards.map(c => <Link key={c.code} to={c.to as any} className="block h-full min-w-0">
-        <Card className="h-full min-w-0 rounded-[4px] shadow-none hover:border-primary"><CardContent className="min-w-0 p-4">
+        <Card className="h-full min-w-0 rounded-[4px] shadow-none hover:border-primary-ink"><CardContent className="min-w-0 p-4">
           <div className="flex items-center justify-between">
-            <span className="flex h-9 w-9 items-center justify-center rounded-[4px] bg-primary/10 text-primary">{c.icon}</span>
+            <span className="flex h-9 w-9 items-center justify-center rounded-[4px] bg-primary/10 text-primary-ink">{c.icon}</span>
             <span className="text-[10.5px] font-extrabold tracking-wider text-muted-foreground">{c.code}</span></div>
           <div className="mt-2.5 font-bold">{c.title}</div>
           <div className="text-2xl font-extrabold">{isLoading ? <Skeleton className="inline-block h-6 w-10 align-middle" aria-label="Loading" /> : c.count} <span className="text-[13px] font-semibold text-muted-foreground">{c.label}</span></div>
@@ -206,7 +241,7 @@ export function ChannelsOverviewPage() {
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] bg-destructive/15 text-destructive">
             <AlertTriangle className="h-3.5 w-3.5" /></span>
           <span className="min-w-0 flex-1"><span className="block min-w-0 break-words text-[13px] font-bold leading-snug">{cleanChannelText(a.title)}</span>
-            {!!a.detail && <span className="block min-w-0 break-words text-xs leading-snug text-muted-foreground">{cleanChannelText(a.detail.replace(/^(Last heartbeat) (\d{2})\/(\d{2})\/(\d{4}),? (\d{2}:\d{2}:\d{2})/, (_m, label, dd, mm, yyyy, time) => `${label} ${fmtDateTime(`${yyyy}-${mm}-${dd}T${time}+06:00`)}`))}</span>}</span>
+            {!!a.detail && <span className="block min-w-0 break-words text-xs leading-snug text-muted-foreground">{cleanChannelText(a.detail)}</span>}</span>
           <Link to={a.href as any}><Button size="sm" variant="ghost" className="h-8 rounded-[4px]">{a.kind === 'store' ? 'Open store' : 'View terminal'}</Button></Link>
         </div>)}
         {isLoading ? <div className="space-y-2 p-4" aria-label="Loading"><Skeleton className="h-4 w-2/3" /><Skeleton className="h-4 w-1/2" /></div> : !data?.attention.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">All clear — nothing needs attention.</p>}
@@ -263,9 +298,9 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
       </div>)}
       {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No ${isMsg ? 'accounts' : 'call centers'} match “${q}”.` : `No ${isMsg ? 'accounts' : 'call centers'} yet.`}</p>}
     </CardContent></Card>
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="rounded-[6px]">
-      <DialogHeader><DialogTitle>{edit ? 'Edit' : 'Add'} {isMsg ? 'account' : 'call center'}</DialogTitle></DialogHeader>
-      <div className="space-y-3">
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-[6px]">
+      <DialogHeader className="shrink-0"><DialogTitle>{edit ? 'Edit' : 'Add'} {isMsg ? 'account' : 'call center'}</DialogTitle></DialogHeader>
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {isMsg && <div><Label>Platform *</Label><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" options={PLATFORMS.map(p => ({ id: p, label: PLATFORM_LABELS[p] }))}
           value={form.platform} onChange={v => setForm({ ...form, platform: v, username:'', link:'', phone:'' })} /></div>}
         {[['name', isMsg?'Account name *':'Call center name *', isMsg?'e.g. EcoMate Facebook Page':'e.g. Dhaka Call Center'],
@@ -275,7 +310,10 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
         {isMsg && form.platform!=='whatsapp' && <p className="text-xs text-muted-foreground">Username or profile link is required.</p>}
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.isActive!==false} onChange={e=>setForm({...form,isActive:e.target.checked})} /> Active</label>
         <LogoField label={isMsg ? 'Profile picture' : 'Icon / picture'} value={form.logoUrl} onChange={v => setForm({ ...form, logoUrl: v })} />
-        <Button className="h-9 w-full rounded-[4px]" disabled={!valid || save.isPending} onClick={() => save.mutate()}>Save</Button>
+      </div>
+      <div className="flex shrink-0 gap-2 border-t pt-3">
+        <Button variant="outline" className="h-9 flex-1 rounded-[4px]" onClick={() => { setOpen(false); setEdit(null) }}>Cancel</Button>
+        <Button className="h-9 flex-1 rounded-[4px]" disabled={!valid || save.isPending} onClick={() => save.mutate()}>Save</Button>
       </div></DialogContent></Dialog>
     <ConfirmDialog open={!!deleteTarget} onOpenChange={v=>{if(!v)setDeleteTarget(null)}} destructive title={deleteTarget?`Delete ${deleteTarget.name}?`:'Delete?'} desc="This removes the channel entity. Past orders keep their history." confirmText="Delete" handleConfirm={()=>{if(deleteTarget)del.mutate(deleteTarget.id);setDeleteTarget(null)}} />
   </Shell>
@@ -321,9 +359,9 @@ export function PosPage() {
       {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No showrooms match “${q}”.` : 'No showrooms yet.'}</p>}
     </CardContent></Card>
 
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="rounded-[6px]">
-      <DialogHeader><DialogTitle>Add showroom</DialogTitle></DialogHeader>
-      <div className="space-y-3">
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-[6px]">
+      <DialogHeader className="shrink-0"><DialogTitle>Add showroom</DialogTitle></DialogHeader>
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {[['name','Showroom name *','e.g. Dhaka Flagship'],['city','City','e.g. Dhaka'],['address','Address','Street, area'],['phone','Phone','e.g. +8801XXXXXXXXX'],['hours','Hours','e.g. 10 AM – 10 PM']].map(([k, label, ph]) =>
           <div key={k}><Label>{label}</Label><Input autoComplete="off" type={k==='phone'?'tel':'text'} placeholder={ph} className="h-9 rounded-[4px]" value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value })} /></div>)}
         <LogoField label="Logo" value={form.logoUrl} onChange={v => setForm({ ...form, logoUrl: v })} />
@@ -334,7 +372,10 @@ export function PosPage() {
             options={(warehouses ?? []).map(w => ({ id: w.id, label: w.name, subLabel: w.type }))}
             value={form.warehouseId} onChange={v => setForm({ ...form, warehouseId: v })} /></div>}
         </div>
-        <Button className="h-9 w-full rounded-[4px]" disabled={!form.name?.trim() || (stockMode==='existing' && !form.warehouseId) || create.isPending} onClick={() => create.mutate()}>Save showroom</Button>
+      </div>
+      <div className="flex shrink-0 gap-2 border-t pt-3">
+        <Button variant="outline" className="h-9 flex-1 rounded-[4px]" onClick={() => setOpen(false)}>Cancel</Button>
+        <Button className="h-9 flex-1 rounded-[4px]" disabled={!form.name?.trim() || (stockMode==='existing' && !form.warehouseId) || create.isPending} onClick={() => create.mutate()}>Save showroom</Button>
       </div></DialogContent></Dialog>
 
     {current && <ShowroomModal s={current} tab={tab} setTab={setTab} close={() => setSel(null)} candidates={candidates ?? []} warehouses={warehouses ?? []} invalidate={invalidate} />}
@@ -466,10 +507,10 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
         <div className="flex items-center gap-1.5 border-b pl-3.5 pr-2.5">
           <nav className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto">
             {tabs.map(t => <button key={t} onClick={() => setTab(t)}
-              className={`h-[42px] whitespace-nowrap border-b-2 px-3.5 text-[13.5px] font-bold ${tab === t ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>{t}</button>)}
+              className={`h-[42px] whitespace-nowrap border-b-2 px-3.5 text-[13.5px] font-bold ${tab === t ? 'border-primary-ink text-primary-ink' : 'border-transparent text-muted-foreground'}`}>{t}</button>)}
           </nav>
           <button aria-label="Close showroom window" onClick={close}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:border-primary hover:text-primary"><X className="h-4 w-4" /></button>
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:border-primary-ink hover:text-primary-ink"><X className="h-4 w-4" /></button>
         </div>
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-5 py-4">
         {tab === 'Overview' && <div>
@@ -545,8 +586,8 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
         </div>}
         {tab === 'Reports' && <div className="space-y-3">
           <div className="flex flex-wrap items-end gap-2">
-            <div><Label>From</Label><Input type="date" lang="en-GB" className="h-9 w-40 rounded-[4px]" value={from} onChange={e => setFrom(e.target.value)} /><div className="mt-0.5 text-[11px] text-muted-foreground">{from ? fmtDateTime(`${from}T00:00:00+06:00`) : '—'}</div></div>
-            <div><Label>To</Label><Input type="date" lang="en-GB" className="h-9 w-40 rounded-[4px]" value={to} onChange={e => setTo(e.target.value)} /><div className="mt-0.5 text-[11px] text-muted-foreground">{to ? fmtDateTime(`${to}T00:00:00+06:00`) : '—'}</div></div>
+            <div><Label>From</Label><Input type="date" lang="en-GB" className="h-9 w-40 rounded-[4px]" value={from} onChange={e => setFrom(e.target.value)} /><div className="mt-0.5 text-[11px] text-muted-foreground">{fmtDate(from)}</div></div>
+            <div><Label>To</Label><Input type="date" lang="en-GB" className="h-9 w-40 rounded-[4px]" value={to} onChange={e => setTo(e.target.value)} /><div className="mt-0.5 text-[11px] text-muted-foreground">{fmtDate(to)}</div></div>
             <div className="min-w-48"><Label>Staff</Label><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" placeholder="All staff"
               options={[{ id: '', label: 'All staff' }, ...candidates.map((c: any) => ({ id: c.id, label: `${c.firstName} ${c.lastName}`, subLabel: c.email }))]}
               value={repStaff} onChange={setRepStaff} /></div>
@@ -564,13 +605,13 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
           </div>
           {!!report?.byDay.length && <div>{secT('By day')}
             {report.byDay.map(d => <div key={d.date} className="flex justify-between border-b py-1 text-sm">
-              <span className="min-w-0 break-words">{fmtDateTime(`${d.date}T00:00:00+06:00`)}</span><span>{d.orders} {d.orders===1?'order':'orders'}</span><span>৳{d.sales.toLocaleString()}</span></div>)}</div>}
+              <span className="min-w-0 break-words">{fmtDate(d.date)}</span><span>{d.orders} {d.orders===1?'order':'orders'}</span><span>৳{d.sales.toLocaleString()}</span></div>)}</div>}
           {!!report?.byStaff.length && <div>{secT('By staff')}
             {report.byStaff.map(x => <div key={x.staffId} className="flex justify-between border-b py-1 text-sm">
               <span>{x.staffId === 'unknown' ? '—' : staffName(x.staffId)}</span><span>{x.orders} {x.orders===1?'order':'orders'}</span><span>৳{x.sales.toLocaleString()}</span></div>)}</div>}
           {secT('Day close · Z report')}
           <div className="flex flex-wrap items-end gap-2">
-            <div><Label>Date</Label><Input type="date" lang="en-GB" className="h-9 w-40 rounded-[4px]" value={zDate} onChange={e => setZDate(e.target.value)} /><div className="mt-0.5 text-[11px] text-muted-foreground">{zDate ? fmtDateTime(`${zDate}T00:00:00+06:00`) : '—'}</div></div>
+            <div><Label>Date</Label><Input type="date" lang="en-GB" className="h-9 w-40 rounded-[4px]" value={zDate} onChange={e => setZDate(e.target.value)} /><div className="mt-0.5 text-[11px] text-muted-foreground">{fmtDate(zDate)}</div></div>
             <div><Label>Counted cash (optional)</Label><Input type="number" className="h-9 w-40 rounded-[4px]" value={closing} onChange={e => setClosing(e.target.value)} /></div>
             <Button size="sm" className="h-9 rounded-[4px]" disabled={!z?.openSessions || dayClose.isPending} title={!z?.openSessions?'No open POS sessions on this date':undefined} onClick={() => dayClose.mutate()}>
               Close day{z?.openSessions ? ` (${z.openSessions} open)` : ''}</Button>
@@ -617,13 +658,16 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
       </div>
     </div>
     </DialogContent>
-    <Dialog open={editOpen} onOpenChange={setEditOpen}><DialogContent style={brandStyle} className="rounded-[6px]">
-      <DialogHeader><DialogTitle>Edit showroom</DialogTitle></DialogHeader>
-      <div className="space-y-3">
+    <Dialog open={editOpen} onOpenChange={setEditOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-[6px]">
+      <DialogHeader className="shrink-0"><DialogTitle>Edit showroom</DialogTitle></DialogHeader>
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {[['name','Showroom name *','e.g. Dhaka Flagship'],['city','City','e.g. Dhaka'],['address','Address','Street, area'],['phone','Phone','e.g. +8801XXXXXXXXX'],['hours','Hours','e.g. 10 AM – 10 PM']].map(([k,label,ph])=>
           <div key={k}><Label>{label}</Label><Input autoComplete="off" placeholder={ph} className="h-9 rounded-[4px]" value={editForm[k]??''} onChange={e=>setEditForm({...editForm,[k]:e.target.value})} /></div>)}
         <LogoField label="Logo" value={editForm.logoUrl} onChange={v=>setEditForm({...editForm,logoUrl:v})} />
-        <Button className="h-9 w-full rounded-[4px]" disabled={!editForm.name?.trim()||saveShowroom.isPending} onClick={()=>saveShowroom.mutate()}>Save showroom</Button>
+      </div>
+      <div className="flex shrink-0 gap-2 border-t pt-3">
+        <Button variant="outline" className="h-9 flex-1 rounded-[4px]" onClick={() => setEditOpen(false)}>Cancel</Button>
+        <Button className="h-9 flex-1 rounded-[4px]" disabled={!editForm.name?.trim()||saveShowroom.isPending} onClick={()=>saveShowroom.mutate()}>Save showroom</Button>
       </div></DialogContent></Dialog>
   </Dialog>
 }

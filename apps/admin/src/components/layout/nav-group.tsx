@@ -220,8 +220,27 @@ function SidebarMenuCollapsible({
   const isActive = checkIsActive(href, item)
   const itemRef = useRef<HTMLLIElement>(null)
   const contentId = useId()
+  // Reveal the sub-items after expanding. The old code called
+  // scrollIntoView({block:'nearest'}) on the trigger <li> in the same
+  // commit that opened the group: the trigger was already visible and the
+  // CollapsibleContent height animation (180ms, overflow hidden) had not
+  // run yet, so 'nearest' scrolled nothing and the sub-items landed below
+  // the fold. Wait for the animation, then scroll ONLY the sidebar's own
+  // scroll container (never the page) by the exact delta that brings the
+  // expanded group's bottom into view.
   useEffect(() => {
-    if (open) itemRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    if (!open) return
+    const timer = setTimeout(() => {
+      const item = itemRef.current
+      const scroller = item?.closest<HTMLElement>("[data-slot='sidebar-content']")
+      if (!item || !scroller) return
+      const delta = sidebarRevealDelta(
+        scroller.getBoundingClientRect(),
+        item.getBoundingClientRect(),
+      )
+      if (delta !== 0) scroller.scrollBy({ top: delta, behavior: 'smooth' })
+    }, 200)
+    return () => clearTimeout(timer)
   }, [open])
 
   return (
@@ -359,6 +378,22 @@ function SidebarMenuCollapsedDropdown({
       </DropdownMenu>
     </SidebarMenuItem>
   )
+}
+
+/**
+ * How far the sidebar scroll container must scroll so an expanded group
+ * (trigger + sub-items) is fully visible: 0 when it already fits, the
+ * overflow amount when its bottom is below the fold, capped so the
+ * trigger itself never scrolls above the container top (a group taller
+ * than the container aligns its trigger to the top instead).
+ */
+export function sidebarRevealDelta(
+  scroller: { top: number; bottom: number },
+  item: { top: number; bottom: number },
+): number {
+  const belowFold = item.bottom - scroller.bottom
+  if (belowFold <= 0) return 0
+  return Math.min(belowFold, Math.max(0, item.top - scroller.top))
 }
 
 /** Title of the collapsible group holding the current route, if any. */

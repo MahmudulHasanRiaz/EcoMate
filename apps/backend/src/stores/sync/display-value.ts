@@ -6,10 +6,26 @@
  */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH_RE = /^[0-9a-f]{32,}$/i;
+const UUID_EMBEDDED_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const HASH_EMBEDDED_RE = /\b[0-9a-f]{32,}\b/gi;
+
+/** Strip embedded internal identifiers from display text (exact-id
+ * strings are nulled by the caller; ids inside a sentence must not
+ * leak either). */
+function stripIds(s: string): string {
+  return s.replace(UUID_EMBEDDED_RE, '').replace(HASH_EMBEDDED_RE, '')
+    .replace(/\(\s*\)/g, '').replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;:])/g, '$1').trim();
+}
+
+function humanizeKey(k: string): string {
+  return k.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/^./, (c) => c.toUpperCase());
+}
 const MAX = 160;
 
 function cleanText(s: string): string {
-  return s
+  return stripIds(s
     .replace(/<[^>]*>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
@@ -18,7 +34,7 @@ function cleanText(s: string): string {
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim());
 }
 
 function truncate(s: string): string {
@@ -37,21 +53,23 @@ function summariseObject(obj: Record<string, unknown>): string | null {
   const label = pick('name', 'title', 'label', 'sku', 'value', 'src', 'url');
   const price = pick('price', 'salePrice');
   if (label !== undefined && typeof label !== 'object') {
-    const base = cleanText(String(label));
-    if (UUID_RE.test(base) || HASH_RE.test(base)) return null;
+    const base = formatDisplayValue(label);
+    if (!base) return null;
     return price !== undefined && String(price) !== base ? `${base} · ${price}` : base;
   }
   const parts: string[] = [];
   for (const [k, v] of Object.entries(obj)) {
     if (v === null || v === undefined || v === '') continue;
     if (Array.isArray(v)) {
-      if (v.length) parts.push(`${k}: ${v.length} item${v.length === 1 ? '' : 's'}`);
+      if (v.length) parts.push(`${humanizeKey(k)}: ${v.length} item${v.length === 1 ? '' : 's'}`);
     } else if (typeof v === 'object') {
       const inner = summariseObject(v as Record<string, unknown>);
-      if (inner) parts.push(`${k}: ${inner}`);
+      if (inner) parts.push(`${humanizeKey(k)}: ${inner}`);
     } else {
-      const text = cleanText(String(v));
-      if (text && !UUID_RE.test(text) && !HASH_RE.test(text)) parts.push(`${k}: ${text}`);
+      // Route through formatDisplayValue so a JSON-stringified nested
+      // value is summarised, never embedded raw after the key.
+      const text = formatDisplayValue(v);
+      if (text) parts.push(`${humanizeKey(k)}: ${text}`);
     }
     if (parts.length >= 4) break;
   }
@@ -63,6 +81,11 @@ export function formatDisplayValue(v: unknown): string | null {
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
   if (typeof v === 'number' || typeof v === 'bigint') return String(v);
   if (typeof v === 'string') {
+    const raw = v.trim();
+    if ((raw.startsWith('{') && raw.endsWith('}')) || (raw.startsWith('[') && raw.endsWith(']'))) {
+      try { return formatDisplayValue(JSON.parse(raw)); } catch { return null; }
+    }
+    if (/^(true|false)$/i.test(raw)) return /^true$/i.test(raw) ? 'Yes' : 'No';
     const text = cleanText(v);
     if (!text || UUID_RE.test(text) || HASH_RE.test(text)) return null;
     return truncate(text);

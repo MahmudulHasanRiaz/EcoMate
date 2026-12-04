@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { AlertTriangle, ChevronRight, ExternalLink, Globe, Plus, RefreshCw, Search } from 'lucide-react'
+import { AlertTriangle, ExternalLink, Globe, Plus, RefreshCw, Search } from 'lucide-react'
 import { storesApi, type StoreResponse } from './api'
 import { STORES_KEYS, useStores } from './hooks'
 import { useSyncAll, useSyncIssues } from './sync-hooks'
@@ -77,7 +77,7 @@ export function ChannelsStores() {
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Disconnect failed'),
   })
   return (<ChannelsBrandScope>
-    <Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary"><Globe className="h-5 w-5" /></span><h1 className="font-semibold">Website</h1></div>
+    <Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary-ink"><Globe className="h-5 w-5" /></span><h1 className="font-semibold">Website</h1></div>
       <div className="ml-auto flex items-center gap-2"><ThemeSwitch /><ProfileDropdown /></div></Header>
     <Main><div className="mx-auto w-full max-w-[1560px]">
       <div className="mb-3 flex flex-wrap items-center gap-3">
@@ -140,7 +140,7 @@ export function ChannelsStores() {
               <span className="flex min-w-0 items-center gap-1.5 break-words text-sm font-bold leading-snug">{store.name}
                 {store.domainNormalised && <a href={`https://${store.domainNormalised}`} target="_blank" rel="noreferrer" title="Visit store"
                   onClick={e => e.stopPropagation()}
-                  className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] text-muted-foreground hover:bg-primary/10 hover:text-primary">
+                  className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] text-muted-foreground hover:bg-primary/10 hover:text-primary-ink">
                   <ExternalLink className="h-3.5 w-3.5" /></a>}
               </span>
               <span className="block min-w-0 break-all text-xs leading-snug text-muted-foreground">{store.domainNormalised ?? '—'} · {providerLabel(store.kind)}</span>
@@ -170,7 +170,6 @@ export function ChannelsStores() {
             {store.status === 'DISCONNECTED'
               ? <Button size="sm" className="h-8 rounded-[4px]" onClick={() => setReconnectStore(store)}>Reconnect</Button>
               : <Button size="sm" variant="ghost" className="h-8 rounded-[4px] text-destructive" onClick={() => setDisconnectStore(store)}>Disconnect</Button>}
-            <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
           </div>) })}
         {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">No stores match. Try a different search or filter.</p>}
         {!!rows.length && <div className="flex items-center border-t px-3 py-2">

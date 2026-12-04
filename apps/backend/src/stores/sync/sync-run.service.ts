@@ -225,7 +225,18 @@ export class SyncRunService {
     if (existing) {
       row = await this.prisma.storeSyncIssue.update({
         where: { id: existing.id },
-        data: { occurrences: { increment: 1 }, message: issue.message },
+        data: {
+          occurrences: { increment: 1 },
+          message: issue.message,
+          productId: issue.productId,
+          field: issue.field,
+          // A RESOLVED issue that recurs must reopen — otherwise the
+          // resolve note permanently hid a live failure. IGNORED stays
+          // ignored: that was an explicit operator decision.
+          ...(existing.status === 'RESOLVED'
+            ? { status: 'OPEN' as any, resolvedAt: null, resolveNote: null }
+            : {}),
+        },
       });
     } else {
       row = await this.prisma.storeSyncIssue.create({

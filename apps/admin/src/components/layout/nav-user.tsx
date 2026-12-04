@@ -140,19 +140,22 @@ export function NavUser(_props: NavUserProps) {
                     </AvatarFallback>
                   </Avatar>
                 </div>
-                {/* Single-line truncate + min-w-0: line-clamp-2 on both lines
-                    needed up to 4 lines inside the button's fixed height
-                    (base h-8 + overflow-hidden), clipping text top/bottom. */}
-                <div className='grid min-w-0 flex-1 text-start text-xs leading-[1.35]'>
-                  <span title={displayName} className='min-w-0 whitespace-normal break-words font-semibold text-ink text-[11.5px] leading-tight'>
+                {/* Single-line truncate + min-w-0 on BOTH lines: a wrapping
+                    name grew the footer button past its row and clipped
+                    against the sidebar bottom; the full name stays in the
+                    title tooltip and the account menu. Hidden entirely in
+                    icon-collapsed mode, where the button is size-8 and the
+                    text was squeezed/clipped beside the avatar. */}
+                <div className='grid min-w-0 flex-1 text-start text-xs leading-[1.35] group-data-[collapsible=icon]:hidden'>
+                  <span title={displayName} className='min-w-0 truncate font-semibold text-ink text-[11.5px] leading-tight'>
                     {displayName}
                   </span>
                   <span title={subtitle} className='min-w-0 truncate text-[10px] text-ink-muted font-medium'>
                     {subtitle}
                   </span>
                 </div>
-                <Plus className='ms-auto size-3.5 text-ink-muted/70 shrink-0 group-data-[state=open]:hidden' aria-hidden />
-                <Minus className='ms-auto hidden size-3.5 text-ink-muted/70 shrink-0 group-data-[state=open]:block' aria-hidden />
+                <Plus className='ms-auto size-3.5 text-ink-muted/70 shrink-0 group-data-[state=open]:hidden group-data-[collapsible=icon]:hidden!' aria-hidden />
+                <Minus className='ms-auto hidden size-3.5 text-ink-muted/70 shrink-0 group-data-[state=open]:block group-data-[collapsible=icon]:hidden!' aria-hidden />
               </SidebarMenuButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent
@@ -160,6 +163,7 @@ export function NavUser(_props: NavUserProps) {
               side={isMobile ? 'bottom' : 'right'}
               align='end'
               sideOffset={4}
+              collisionPadding={8}
             >
               <DropdownMenuLabel className='p-0 font-normal'>
                 {employee ? (

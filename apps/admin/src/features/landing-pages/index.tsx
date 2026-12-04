@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { landingPagesApi, type LandingPage } from './api'
 import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
 import { buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, getLandingPageStatus } from './helpers'
@@ -70,33 +71,14 @@ export function LandingPages() {
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null)
   const searchRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const productSearchRef = useRef<HTMLDivElement>(null)
-  const sectionAddRef = useRef<HTMLDivElement>(null)
-  const sectionMenuRef = useRef<HTMLDivElement>(null)
-  const editorScrollRef = useRef<HTMLDivElement>(null)
-  const [showSectionMenu, setShowSectionMenu] = useState(false)
-  const [sectionMenuUp, setSectionMenuUp] = useState(false)
-
-  // The Add Section menu is absolutely positioned inside the editor's
-  // overflow-y-auto container; scroll it fully into view on open so it is
-  // never clipped by the modal footer / container edge.
-  useEffect(() => {
-    if (showSectionMenu) {
-      sectionMenuRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    }
-  }, [showSectionMenu])
-
-  const toggleSectionMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
-    if (!showSectionMenu) {
-      // Flip upward when there is not enough room below the button inside
-      // the scroll container (menu is ~230px tall) and more room above.
-      const btn = e.currentTarget.getBoundingClientRect()
-      const box = editorScrollRef.current?.getBoundingClientRect()
-      const below = box ? box.bottom - btn.bottom : window.innerHeight - btn.bottom
-      const above = box ? btn.top - box.top : btn.top
-      setSectionMenuUp(below < 240 && above > below)
-    }
-    setShowSectionMenu(!showSectionMenu)
-  }
+  // Add Section uses the Radix DropdownMenu below: it portals out of the
+  // editor's overflow-y-auto container (and the dialog's overflow-hidden),
+  // so collision handling flips/shifts it instead of the old absolutely
+  // positioned menu being clipped by the scroll box / modal footer. The
+  // previous flip-up + scrollIntoView fix could not work: an absolute
+  // child of a scroll container is clipped to that container no matter
+  // which side it opens on, and its 240px guess was smaller than the
+  // menu's real max-height (min(320px, 50dvh)).
 
   const { data, isLoading } = useQuery({
     queryKey: ['landing-pages', page],
@@ -273,9 +255,6 @@ export function LandingPages() {
     const handler = (e: MouseEvent) => {
       if (productSearchRef.current && !productSearchRef.current.contains(e.target as Node)) {
         setShowProductDropdown(false)
-      }
-      if (sectionAddRef.current && !sectionAddRef.current.contains(e.target as Node)) {
-        setShowSectionMenu(false)
       }
     }
     document.addEventListener('mousedown', handler)
@@ -726,7 +705,7 @@ export function LandingPages() {
               <TabsTrigger value='products'>Products</TabsTrigger>
             </TabsList>
 
-            <div ref={editorScrollRef} className='flex-1 overflow-y-auto px-6 py-4'>
+            <div className='flex-1 overflow-y-auto px-6 py-4'>
               {/* General Tab */}
               <TabsContent value='general' className='mt-0 space-y-4'>
                 <div className='space-y-1.5'>
@@ -790,31 +769,31 @@ export function LandingPages() {
                   <div className='space-y-4'>
                     <div className='flex flex-wrap items-center justify-between gap-2'>
                       <p className='text-sm font-medium'>Template Sections ({sections.length})</p>
-                      <div className='relative' ref={sectionAddRef}>
-                        <Button variant='outline' size='sm' aria-haspopup='menu' aria-expanded={showSectionMenu} onClick={toggleSectionMenu}>
-                          <Plus className='h-4 w-4 mr-1' /> Add Section
-                        </Button>
-                        {showSectionMenu && (
-                          <div
-                            ref={sectionMenuRef}
-                            role='menu'
-                            className={`absolute right-0 z-20 grid max-h-[min(320px,50dvh)] w-[min(320px,80vw)] grid-cols-2 overflow-y-auto rounded-[4px] border bg-background shadow-lg ${sectionMenuUp ? 'bottom-full mb-2' : 'top-full mt-2'}`}
-                          >
-                            {Object.entries(SECTION_TYPES).map(([type, config]) => (
-                              <button
-                                key={type}
-                                type='button'
-                                role='menuitem'
-                                onClick={() => { addSection(type); setShowSectionMenu(false) }}
-                                className='w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-muted/50 text-left transition-colors'
-                              >
-                                <config.icon className='h-4 w-4 shrink-0 text-muted-foreground' />
-                                <span>{config.label}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant='outline' size='sm'>
+                            <Plus className='h-4 w-4 mr-1' /> Add Section
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                          align='end'
+                          side='bottom'
+                          sideOffset={8}
+                          collisionPadding={8}
+                          className='grid w-[min(320px,calc(100vw-16px))] grid-cols-2 rounded-[4px] p-1'
+                        >
+                          {Object.entries(SECTION_TYPES).map(([type, config]) => (
+                            <DropdownMenuItem
+                              key={type}
+                              onSelect={() => addSection(type)}
+                              className='flex items-center gap-2 px-3 py-2 text-sm'
+                            >
+                              <config.icon className='h-4 w-4 shrink-0 text-muted-foreground' />
+                              <span>{config.label}</span>
+                            </DropdownMenuItem>
+                          ))}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
                     {sections.length === 0 ? (
                       <div className='text-center py-12 text-muted-foreground border-2 border-dashed rounded-lg'>

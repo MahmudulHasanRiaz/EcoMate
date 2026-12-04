@@ -44,6 +44,7 @@ import type {
 } from './providers/provider.contract';
 import { resolveWebhookCallbackBase } from './webhooks/webhook-callback-base';
 import { SyncRunService } from './sync/sync-run.service';
+import { dedupedIssueCountsByStore } from './sync/issue-message';
 import {
   ProviderError,
   ProviderErrorCategory,
@@ -89,6 +90,10 @@ export interface WebhookEnsureOutcome {
 
 /** Backfill probe bounds: never hammer a provider from a list read. */
 export const PENDING_PROBE_COOLDOWN_MS = 10 * 60 * 1000;
+/** A CONNECTED store whose connection was last checked longer ago than
+ * this is stale: the hourly webhook sweep never records a health check,
+ * so without a re-probe "Checked <days ago>" sat next to a live store. */
+export const CONNECTED_CHECK_STALE_MS = 60 * 60 * 1000;
 export const PENDING_PROBE_MAX_PER_CALL = 3;
 export const PENDING_PROBE_TIMEOUT_MS = 8000;
 
@@ -140,7 +145,9 @@ export class StoresService {
     // test — they sat PENDING/DISCONNECTED with a stale checked-at
     // forever. Probe a bounded, throttled subset, then re-read so the
     // response carries the truthful post-probe status/healthState.
-    if (await this.probePendingStores(stores as any[])) {
+    const probedPending = await this.probePendingStores(stores as any[]);
+    const probedStale = await this.probeStaleConnectedStores(stores as any[]);
+    if (probedPending || probedStale) {
       stores = await this.prisma.store.findMany({
         orderBy: { createdAt: 'desc' },
         include: { _count: { select: { credentials: true, healthChecks: true } } },
@@ -151,12 +158,17 @@ export class StoresService {
 
   async detail(id: string) {
     let store = await this.requireStore(id);
-    if ((store as any).status === 'PENDING' && (store as any).kind !== NATIVE_STORE_KIND) {
+    if ((store as any).kind !== NATIVE_STORE_KIND
+      && ((store as any).status === 'PENDING' || (store as any).status === 'CONNECTED')) {
       const credCount = await this.prisma.storeCredential
         ?.count?.({ where: { storeId: id } })
         .catch(() => 0);
-      if (credCount > 0 && (await this.probePendingStores([{ ...store, _count: { credentials: credCount } }]))) {
-        store = await this.requireStore(id);
+      if (credCount > 0) {
+        const row = { ...store, _count: { credentials: credCount } };
+        const probed = (store as any).status === 'PENDING'
+          ? await this.probePendingStores([row])
+          : await this.probeStaleConnectedStores([row]);
+        if (probed) store = await this.requireStore(id);
       }
     }
     const [withAgg] = await this.withAggregates([sanitizeStore(store)]);
@@ -175,14 +187,27 @@ export class StoresService {
    * Returns true when at least one probe was attempted.
    */
   async probePendingStores(stores: any[]): Promise<boolean> {
+    return this.probeStores(stores, 'PENDING', PENDING_PROBE_COOLDOWN_MS);
+  }
+
+  /** Re-probe CONNECTED stores whose last connection check is stale
+   * (bounded + throttled like the PENDING backfill). A fresh check
+   * updates lastHealthCheckAt/healthState; status stays CONNECTED
+   * unless the probe itself proves otherwise via healthState. */
+  async probeStaleConnectedStores(stores: any[]): Promise<boolean> {
+    return this.probeStores(stores, 'CONNECTED', CONNECTED_CHECK_STALE_MS);
+  }
+
+  private async probeStores(stores: any[], status: string, staleMs: number): Promise<boolean> {
     const now = Date.now();
     const candidates = (stores ?? [])
-      .filter((s) => s?.status === 'PENDING' && s?.kind !== NATIVE_STORE_KIND)
+      .filter((s) => s?.status === status && s?.kind !== NATIVE_STORE_KIND)
       .filter((s) => (s?._count?.credentials ?? 0) > 0)
       .filter((s) => {
         const lastAttempt = this.pendingProbeAttempts.get(s.id) ?? 0;
         const lastCheck = s.lastHealthCheckAt ? new Date(s.lastHealthCheckAt).getTime() : 0;
-        return now - Math.max(lastAttempt, lastCheck) >= PENDING_PROBE_COOLDOWN_MS;
+        return now - lastCheck >= staleMs
+          && now - lastAttempt >= PENDING_PROBE_COOLDOWN_MS;
       })
       .slice(0, PENDING_PROBE_MAX_PER_CALL);
     if (!candidates.length) return false;
@@ -234,11 +259,17 @@ export class StoresService {
       (this.prisma.productStoreAssignment?.groupBy?.bind(this.prisma.productStoreAssignment) ?? (async () => []))({ by: ['storeId'], where: { storeId: { in: ids }, available: true }, _count: true }),
       (this.prisma.syncRun?.findMany?.bind(this.prisma.syncRun) ?? (async () => []))({ where: { storeId: { in: ids } }, orderBy: { startedAt: 'desc' },
         select: { storeId: true, status: true, startedAt: true, finishedAt: true }, take: ids.length * 14 }),
-      (this.prisma.storeSyncIssue?.groupBy?.bind(this.prisma.storeSyncIssue) ?? (async () => []))({ by: ['storeId'], where: { storeId: { in: ids }, status: 'OPEN' }, _count: true }),
+      // Deduped identity (issue-message), NOT a raw row count: the
+      // issues list collapses duplicates, so aggregates must too or
+      // the banner/store counts disagree with the Issues badge.
+      this.prisma.storeSyncIssue?.findMany
+        ? this.prisma.storeSyncIssue.findMany({ where: { storeId: { in: ids }, status: 'OPEN' },
+            select: { storeId: true, code: true, message: true, productId: true, field: true, status: true }, take: 500 })
+        : (async () => [])(),
     ]);
     const oMap = new Map(orders.map((o: any) => [o.storeId, o._count]));
     const pMap = new Map(assignments.map((a: any) => [a.storeId, a._count]));
-    const issueMap = new Map((issues as any[]).map((x) => [x.storeId, x._count]));
+    const issueMap = dedupedIssueCountsByStore(issues as any[]);
     const lastRun = new Map<string, any>();
     for (const r of runs as any[]) if (!lastRun.has(r.storeId)) lastRun.set(r.storeId, r.finishedAt ?? r.startedAt);
     const dots = new Map<string, string[]>();

@@ -31,7 +31,7 @@ vi.mock('@/components/ui/sidebar', () => ({
   useSidebar: () => ({ state: 'expanded', isMobile: false, setOpenMobile }),
 }))
 
-import { NavGroup } from './nav-group'
+import { NavGroup, sidebarRevealDelta } from './nav-group'
 
 const ITEMS: NavItem[] = [
   { title: 'Dashboard', url: '/op/overview' },
@@ -195,5 +195,18 @@ describe('NavGroup expand indicator (+/- only)', () => {
     const screen = await render(<NavGroup title="" items={items} />)
     await expect.element(screen.getByText('Sell')).toBeVisible()
     await expect.element(screen.getByText('Money')).toBeVisible()
+  })
+})
+
+describe('sidebarRevealDelta', () => {
+  const scroller = { top: 100, bottom: 600 }
+  it('is 0 when the expanded group already fits', () => {
+    expect(sidebarRevealDelta(scroller, { top: 200, bottom: 500 })).toBe(0)
+  })
+  it('scrolls exactly the below-fold overflow', () => {
+    expect(sidebarRevealDelta(scroller, { top: 400, bottom: 720 })).toBe(120)
+  })
+  it('caps at the trigger offset for a group taller than the container', () => {
+    expect(sidebarRevealDelta(scroller, { top: 300, bottom: 1200 })).toBe(200)
   })
 })

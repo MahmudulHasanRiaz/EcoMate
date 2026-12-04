@@ -31,7 +31,7 @@ function build(provider: any, storeOver: any = {}) {
     order: { groupBy: jest.fn(async () => []) },
     productStoreAssignment: { groupBy: jest.fn(async () => []) },
     syncRun: { findMany: jest.fn(async () => []) },
-    storeSyncIssue: { groupBy: jest.fn(async () => []) },
+    storeSyncIssue: { groupBy: jest.fn(async () => []), findMany: jest.fn(async () => []) },
   };
   const encryption: any = { encrypt: (s: string) => `enc:${s}`, decrypt: (s: string) => s.replace(/^enc:/, '') };
   const registry: any = { providerFor: jest.fn(() => provider) };
@@ -65,6 +65,25 @@ describe('PENDING store backfill probe', () => {
     expect(new Date(store.lastHealthCheckAt).getTime()).toBeGreaterThan(Date.now() - 60_000);
     await svc.list();
     expect(provider.testConnection).toHaveBeenCalledTimes(1); // cooldown
+  });
+
+  it('list() re-probes a CONNECTED store whose connection check is stale', async () => {
+    const provider: any = { testConnection: jest.fn(async () => ({
+      reachable: true, authenticated: true, permissionsOk: true, capabilities: {},
+    })) };
+    const stale = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+    const { svc, store } = build(provider, { status: 'CONNECTED', healthState: 'HEALTHY', lastHealthCheckAt: stale });
+    const rows: any[] = await svc.list();
+    expect(provider.testConnection).toHaveBeenCalledTimes(1);
+    expect(rows[0]).toMatchObject({ status: 'CONNECTED', healthState: 'HEALTHY' });
+    expect(new Date(store.lastHealthCheckAt).getTime()).toBeGreaterThan(Date.now() - 60_000);
+  });
+
+  it('does not re-probe a CONNECTED store with a fresh check', async () => {
+    const provider: any = { testConnection: jest.fn() };
+    const { svc } = build(provider, { status: 'CONNECTED', healthState: 'HEALTHY', lastHealthCheckAt: new Date() });
+    await svc.list();
+    expect(provider.testConnection).not.toHaveBeenCalled();
   });
 
   it('does not probe PENDING stores without credentials or with a fresh check', async () => {

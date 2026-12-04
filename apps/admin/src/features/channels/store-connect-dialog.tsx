@@ -355,8 +355,8 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           )}
 
           {(provider === 'CUSTOM' || manual) ? <>{manualBlock}
-            {provider !== 'CUSTOM' && <button type="button" className="text-left text-xs font-semibold text-primary" onClick={() => setManual(false)}>Use one-click instead</button>}</>
-          : <button type="button" className="text-left text-xs font-semibold text-primary" onClick={() => setManual(true)}>Use manual credentials instead</button>}
+            {provider !== 'CUSTOM' && <button type="button" className="text-left text-xs font-semibold text-primary-ink" onClick={() => setManual(false)}>Use one-click instead</button>}</>
+          : <button type="button" className="text-left text-xs font-semibold text-primary-ink" onClick={() => setManual(true)}>Use manual credentials instead</button>}
           {probe && (
             <div className="space-y-2 rounded-[4px] border p-3">
               <div className="flex flex-wrap gap-2">

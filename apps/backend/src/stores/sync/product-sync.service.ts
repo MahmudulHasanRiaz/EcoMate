@@ -308,6 +308,21 @@ export class ProductSyncService {
         currentOwnership: (st?.ownership as any) ?? 'ECOMATE',
       });
       if (decision.action === 'SKIP') {
+        // Legacy drift rows recorded before externalValue capture have
+        // a null store value and SKIP forever (adopted baseline ==
+        // external), so the queue said "value not recorded" permanently.
+        // Backfill from this sync's snapshot without changing ownership.
+        if (st && (st.ownership === 'EXTERNAL' || st.ownership === 'CONFLICT')
+          && (st as any).externalValue == null && extSnap?.value !== undefined) {
+          await this.upsertFieldState(storeId, productId, row.key, {
+            ownership: st.ownership,
+            baselineHash: baseline,
+            externalHash: extHash,
+            ecoMateHashAtRebase: (st as any).ecoMateHashAtRebase ?? undefined,
+            externalValue: extSnap.value,
+            evidence: caps.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
+          });
+        }
         skipped.push(row.key);
         continue;
       }

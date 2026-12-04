@@ -23,8 +23,10 @@ function formatOverrideValue(value: unknown, depth = 0): string | null {
     if (isUuidLike(text)) return 'Reference recorded'
     if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) return fmtDateTime(text)
     if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']'))) {
-      try { return formatOverrideValue(JSON.parse(text), depth) } catch { return cleanChannelText(text) }
+      // Unparseable (e.g. truncated upstream) JSON must never render raw.
+      try { return formatOverrideValue(JSON.parse(text), depth) } catch { return 'Value recorded' }
     }
+    if (text.startsWith('{') || text.startsWith('[')) return 'Value recorded'
     return cleanChannelText(text)
   }
   if (Array.isArray(value)) {

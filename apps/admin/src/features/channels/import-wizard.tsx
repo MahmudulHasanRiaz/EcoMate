@@ -1104,7 +1104,7 @@ function ReviewStep(props: ReviewStepProps) {
 
       {props.summary.selected > 0 && (
         <div className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-full border bg-popover/95 px-3.5 py-2 shadow-2xl backdrop-blur-md">
-          <span className="inline-flex items-center rounded-full border border-primary/20 bg-primary/15 px-2.5 py-0.5 text-xs font-bold whitespace-nowrap text-primary">
+          <span className="inline-flex items-center rounded-full border border-primary/20 bg-primary/15 px-2.5 py-0.5 text-xs font-bold whitespace-nowrap text-primary-ink">
             {props.summary.selected} selected
           </span>
           <Button className="rounded-[4px]" size="sm" variant="outline" disabled={props.bulkFetching} onClick={() => props.onBulkSelectAll('unmatched')}>

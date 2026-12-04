@@ -21,6 +21,31 @@
   --primary-soft: #4f6bf21f;
   --primary-ink: #3b54c4;
 
+  /* Selected / hover accent. MUST differ from --popover/--surface-raised:
+     when --color-accent also mapped to surface-raised, the selected item in
+     every menu/select/command list rendered surface-raised on surface-raised
+     (white-on-white). Brand accent (brand-accent.ts) overrides these inline. */
+  --accent: var(--primary-soft);
+  --accent-foreground: var(--primary-ink);
+  --ring: var(--primary);
+
+  /* Raw shadcn-style aliases: var(--background) etc. are consumed directly
+     (faded-bottom utility, dialog close ring-offset, inline styles), so the
+     raw names must exist, not only the @theme --color-* mappings. */
+  --background: var(--canvas);
+  --foreground: var(--ink);
+  --card: var(--surface);
+  --card-foreground: var(--ink);
+  --popover: var(--surface-raised);
+  --popover-foreground: var(--ink);
+  --secondary: var(--sunken);
+  --secondary-foreground: var(--ink);
+  --muted: var(--sunken);
+  --muted-foreground: var(--ink-muted);
+  --destructive: var(--danger);
+  --destructive-foreground: #ffffff;
+  --input: var(--border);
+
   /* ---- Semantic hues: solid / soft (12%) / border (25%) / ink ---- */
   --success: #10b981;
   --success-soft: #10b9811f;
@@ -82,8 +107,8 @@
   --sidebar-foreground: var(--ink);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: var(--surface-raised);
-  --sidebar-accent-foreground: var(--ink);
+  --sidebar-accent: var(--primary-soft);
+  --sidebar-accent-foreground: var(--primary-ink);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--primary);
 }
@@ -167,12 +192,27 @@
   --color-secondary-foreground: var(--ink);
   --color-muted: var(--sunken);
   --color-muted-foreground: var(--ink-muted);
-  --color-accent: var(--surface-raised);
-  --color-accent-foreground: var(--ink);
+  /* Wire accent/ring through the raw vars so the tenant brand overrides in
+     brand-accent.ts (--accent/--ring inline on :root) actually reach the
+     utilities; mapping straight to surface-raised/primary ignored them. */
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--danger);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--border);
-  --color-ring: var(--primary);
+  --color-ring: var(--ring);
+  /* Neutral token utilities used across components (bg-surface, bg-sunken,
+     text-ink, text-ink-muted, hover:bg-surface-raised, …). Without these
+     --color-* entries Tailwind v4 generates NOTHING for those classes, so
+     e.g. the active tab (bg-surface) and inputs (bg-sunken) were
+     transparent — selected states were invisible. */
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-sunken: var(--sunken);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
 
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);

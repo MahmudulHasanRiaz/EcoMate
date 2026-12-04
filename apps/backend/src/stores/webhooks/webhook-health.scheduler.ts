@@ -109,6 +109,16 @@ export class WebhookHealthScheduler implements OnModuleInit {
         take: 50,
       });
       await this.stores.probePendingStores(pending as any[]);
+      // CONNECTED stores: webhook ensure alone never records a health
+      // check, so lastHealthCheckAt went stale for days next to a live
+      // store. Re-probe the stale ones (bounded/throttled in service).
+      const connected = await this.prisma.store.findMany({
+        where: { status: 'CONNECTED', kind: { not: 'NATIVE' } },
+        select: { id: true, status: true, kind: true, lastHealthCheckAt: true,
+          _count: { select: { credentials: true } } },
+        take: 50,
+      });
+      await this.stores.probeStaleConnectedStores(connected as any[]);
     } catch (err) {
       this.logger.warn(`pending-store backfill probe skipped: ${err instanceof Error ? err.message : String(err)}`);
     }

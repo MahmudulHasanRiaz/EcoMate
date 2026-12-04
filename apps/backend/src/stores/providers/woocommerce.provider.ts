@@ -192,6 +192,17 @@ export function wooProductToSnapshots(body: Record<string, unknown>, fields: Fie
     brand: metaOf('_ecomate_brand'),
     tags: (Array.isArray(body.tags) ? body.tags : []).map((t: any) => t?.name ?? t),
     productType: body.type ?? null,
+    // Variants/attributes were missing from the snapshot, so every
+    // variable product read as drift with NO store value to record.
+    // Parent body carries variation ids (objects when embedded) and
+    // attribute definitions — record those truthfully.
+    variants: (Array.isArray(body.variations) ? body.variations : []).map((v: any) =>
+      v && typeof v === 'object'
+        ? { sku: v.sku ?? null, price: v.regular_price ?? v.price ?? null }
+        : { id: String(v) }),
+    variantAttributes: (Array.isArray(body.attributes) ? body.attributes : [])
+      .filter((a: any) => a?.variation !== false)
+      .map((a: any) => ({ name: a?.name ?? null, values: Array.isArray(a?.options) ? a.options : [] })),
     price: body.regular_price ?? null,
     salePrice: body.sale_price ?? null,
     weight: body.weight ?? null,

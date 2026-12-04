@@ -43,7 +43,7 @@ import { productSyncEnabled, stockSyncEnabled, storesEnabled } from '../store-fl
 import { canPush, readSyncDirection, readSyncScope } from '../store-sync-scope';
 import { formatDisplayValue } from './display-value';
 import { readEcoMateFields } from './field-matrix';
-import { dedupeIssues, sanitizeIssueMessage } from './issue-message';
+import { dedupeIssues, dedupedIssueCountsByStore, issueDedupeKey, sanitizeIssueMessage } from './issue-message';
 
 export class TriggerSyncDto {
   @IsOptional()
@@ -316,28 +316,50 @@ export class SyncOpsController {
     return this.namesFor(dedupeIssues(rows as any[]));
   }
 
+  /** Resolve/ignore the WHOLE deduped group the operator saw, not just
+   * the representative row: the list collapses duplicates, so closing
+   * one row left its twins OPEN and the issue (and badge) came straight
+   * back. Note gate first — no note, no write at all. */
+  private async closeIssueGroup(id: string, dto: ResolveIssueDto, status: 'RESOLVED' | 'IGNORED') {
+    gate();
+    const note = requireIssueNote(dto);
+    const target: any = await this.prisma.storeSyncIssue.findUnique({ where: { id } });
+    if (!target) {
+      // Preserve the old not-found behaviour of update() on a bad id.
+      const row: any = await this.prisma.storeSyncIssue.update({
+        where: { id },
+        data: { status: status as any, resolvedAt: new Date(), resolveNote: note },
+      });
+      return { ...row, message: sanitizeIssueMessage(row?.message), closedCount: 1 };
+    }
+    const candidates: any[] = await this.prisma.storeSyncIssue.findMany({
+      where: { storeId: target.storeId, code: target.code, status: target.status },
+      take: 500,
+    });
+    const key = issueDedupeKey(target);
+    const ids = candidates.filter((r) => issueDedupeKey(r) === key).map((r) => r.id);
+    const groupIds = ids.length ? ids : [id];
+    await this.prisma.storeSyncIssue.updateMany({
+      where: { id: { in: groupIds } },
+      data: { status: status as any, resolvedAt: new Date(), resolveNote: note },
+    });
+    return {
+      ...target, status, resolveNote: note,
+      message: sanitizeIssueMessage(target?.message),
+      closedCount: groupIds.length,
+    };
+  }
+
   @Post('sync/issues/:id/resolve')
   @Roles('superadmin', 'admin')
   async resolveIssue(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ResolveIssueDto) {
-    gate();
-    const note = requireIssueNote(dto);
-    const row: any = await this.prisma.storeSyncIssue.update({
-      where: { id },
-      data: { status: 'RESOLVED' as any, resolvedAt: new Date(), resolveNote: note },
-    });
-    return { ...row, message: sanitizeIssueMessage(row?.message) };
+    return this.closeIssueGroup(id, dto, 'RESOLVED');
   }
 
   @Post('sync/issues/:id/ignore')
   @Roles('superadmin', 'admin')
   async ignoreIssue(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ResolveIssueDto) {
-    gate();
-    const note = requireIssueNote(dto);
-    const row: any = await this.prisma.storeSyncIssue.update({
-      where: { id },
-      data: { status: 'IGNORED' as any, resolvedAt: new Date(), resolveNote: note },
-    });
-    return { ...row, message: sanitizeIssueMessage(row?.message) };
+    return this.closeIssueGroup(id, dto, 'IGNORED');
   }
 
   @Get('sync/product-history')
@@ -384,6 +406,28 @@ export class SyncOpsController {
     ]);
     const catName = new Map((categories ?? []).map((c: any) => [c.id, c.name]));
     const brandName = new Map((brands ?? []).map((b: any) => [b.id, b.name]));
+    // External category values are remote term ids — resolve through the
+    // category mapping to the EcoMate category name instead of showing
+    // a bare numeric id as the "store value".
+    const extCatRows = named.filter((x: any) => x.field === 'category' && x.externalValue != null);
+    const extCatName = new Map<string, string>();
+    if (extCatRows.length && (this.prisma as any).storeCategoryMapping?.findMany) {
+      const mappings = await (this.prisma as any).storeCategoryMapping.findMany({
+        where: { storeId: { in: [...new Set(extCatRows.map((x: any) => x.storeId))] } },
+        select: { storeId: true, categoryId: true, externalTermId: true },
+      }).catch(() => []);
+      const needCatIds = [...new Set((mappings ?? []).map((m: any) => m.categoryId).filter((id: any) => !catName.has(id)))];
+      if (needCatIds.length) {
+        const extra = await (this.prisma as any).category?.findMany?.({
+          where: { id: { in: needCatIds } }, select: { id: true, name: true },
+        }).catch(() => []);
+        for (const c of extra ?? []) catName.set(c.id, c.name);
+      }
+      for (const m of mappings ?? []) {
+        const name = catName.get(m.categoryId);
+        if (name) extCatName.set(`${m.storeId}\u0000${String(m.externalTermId)}`, name);
+      }
+    }
     return named.map(({ baselineHash, externalHash, ecoMateHashAtRebase, externalValue, ...x }: any) => {
       let eco = ecoRaw.get(x.id);
       if (x.field === 'category' && typeof eco === 'string') eco = catName.get(eco) ?? eco;
@@ -393,7 +437,9 @@ export class SyncOpsController {
         ecoMateValue: formatDisplayValue(eco),
         // Captured drift value (FieldSnapshot.value); rows recorded
         // before capture stay honest null — never invent one.
-        externalValue: formatDisplayValue(externalValue ?? null),
+        externalValue: x.field === 'category' && externalValue != null
+          ? (extCatName.get(`${x.storeId}\u0000${String(externalValue)}`) ?? formatDisplayValue(externalValue))
+          : formatDisplayValue(externalValue ?? null),
       };
     });
   }
@@ -487,7 +533,13 @@ export class SyncOpsController {
     for (const s of stores as any[]) {
       const [check, openIssues, activeRuns, lastRun] = await Promise.all([
         this.prisma.storeHealthCheck.findFirst({ where: { storeId: s.id }, orderBy: { checkedAt: 'desc' } }),
-        this.prisma.storeSyncIssue.count({ where: { storeId: s.id, status: 'OPEN' } }).catch(() => 0),
+        // Deduped count, same identity as the issues list — a raw row
+        // count here disagreed with the Issues badge (24 vs 21).
+        this.prisma.storeSyncIssue.findMany({
+          where: { storeId: s.id, status: 'OPEN' },
+          select: { storeId: true, code: true, message: true, productId: true, field: true, status: true },
+          take: 500,
+        }).then((rows: any[]) => dedupedIssueCountsByStore(rows).get(s.id) ?? 0).catch(() => 0),
         this.prisma.syncRun.count({ where: { storeId: s.id, status: 'RUNNING' } }).catch(() => 0),
         this.prisma.syncRun.findFirst({ where: { storeId: s.id }, orderBy: { startedAt: 'desc' },
           select: { startedAt: true, finishedAt: true } }).catch(() => null),

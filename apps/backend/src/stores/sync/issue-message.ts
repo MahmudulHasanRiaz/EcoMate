@@ -24,19 +24,45 @@ export function sanitizeIssueMessage(message: unknown): string {
     .replace(/:\s*:/g, ':')
     .replace(/=\s*=/g, '=')
     .replace(/([:=(])\s*([,.;)])/g, '$2')
+    // "product: failed" / "order: sync failed" — the identifier after the
+    // colon was stripped, so the dangling label colon goes too.
+    .replace(/\b(product|order|store|variant|category|id|key):\s+/gi, '')
+    .replace(/[:=]\s*$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
   return text || 'Sync issue';
+}
+
+/** Identity of one operator-facing issue: rows sharing it are duplicates
+ * of the same failure (uniqueness in the DB is per objectKey, so one
+ * failure fans out to many rows). Every count surface MUST use this key
+ * (via dedupeIssues / dedupedIssueCountsByStore) — raw row counts are
+ * what made the Issues badge read 21 while aggregates read 24. */
+export function issueDedupeKey(row: Record<string, any>): string {
+  return [
+    row.storeId ?? '', row.code ?? '', sanitizeIssueMessage(row.message),
+    row.productId ?? '', row.field ?? '', row.status ?? '',
+  ].join('\u0000');
+}
+
+/** Deduped OPEN-issue count per store, matching the issues list length. */
+export function dedupedIssueCountsByStore(rows: Record<string, any>[]): Map<string, number> {
+  const seen = new Set<string>();
+  const counts = new Map<string, number>();
+  for (const row of rows ?? []) {
+    const key = issueDedupeKey(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (row.storeId) counts.set(row.storeId, (counts.get(row.storeId) ?? 0) + 1);
+  }
+  return counts;
 }
 
 export function dedupeIssues<T extends Record<string, any>>(rows: T[]): T[] {
   const byKey = new Map<string, T>();
   for (const row of rows ?? []) {
     const message = sanitizeIssueMessage(row.message);
-    const key = [
-      row.storeId ?? '', row.code ?? '', message,
-      row.productId ?? '', row.field ?? '', row.status ?? '',
-    ].join('\u0000');
+    const key = issueDedupeKey(row);
     const existing = byKey.get(key);
     if (!existing) {
       byKey.set(key, { ...row, message });

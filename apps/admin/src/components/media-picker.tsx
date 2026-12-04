@@ -8,6 +8,7 @@ import {
   mediaApi,
   uploadApi,
   mediaUrl,
+  mediaDisplayName,
   type MediaResponse,
   type UploadResult,
 } from '@/features/media/api'
@@ -32,32 +33,6 @@ type PendingUpload = {
   status: 'uploading' | 'done' | 'error'
   error?: string
 }
-
-const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
-
-/**
- * Human-readable file label, or '' when the value carries no real name.
- * Filenames arrive as bare names, paths (`uploads/<uuid>.jpg`), URLs, or
- * `<uuid>-photo.jpg`; alt text is sometimes the UUID itself. The previous
- * version only stripped a UUID anchored at the very start and fell back to
- * `alt` unchecked, so path-prefixed names and UUID alt text showed raw.
- */
-const cleanName = (value: unknown): string => {
-  if (typeof value !== 'string') return ''
-  let name = value.trim().split(/[?#]/)[0]
-  try { name = decodeURIComponent(name) } catch { /* keep raw */ }
-  name = name.split(/[\\/]/).filter(Boolean).pop() ?? ''
-  name = name.replace(new RegExp(`^${UUID_RE.source}[-_]?`, 'i'), '')
-  if (UUID_RE.test(name)) {
-    name = name.replace(new RegExp(UUID_RE.source, 'gi'), '').replace(/^[-_.\s]+/, '').replace(/[-_\s]+(?=\.)/, '')
-  }
-  if (!name || /^\.[a-z0-9]+$/i.test(name)) return ''
-  if (/^[0-9a-f]{16,}(\.[a-z0-9]+)?$/i.test(name)) return '' // bare hash name
-  return name
-}
-
-const friendlyName = (m: any) =>
-  cleanName(m?.filename) || cleanName(m?.alt) || cleanName(m?.url) || 'Image'
 
 /**
  * Derivative manifest values are normally path strings, but legacy rows can
@@ -420,7 +395,7 @@ export function MediaPicker({
                 const broken = (m as any).processingStatus === 'FAILED'
                 const processing = (m as any).processingStatus === 'PROCESSING'
                 const unusable = broken || processing
-                const label = friendlyName(m)
+                const label = mediaDisplayName(m)
                 return (
                   <div
                     key={m.id}

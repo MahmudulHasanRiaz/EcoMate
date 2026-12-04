@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { AlertTriangle, Check, ExternalLink, History, Play, RefreshCw, Send, X } from 'lucide-react'
+import { AlertTriangle, Check, ExternalLink, History, Minus, Play, Plus, RefreshCw, Send, X } from 'lucide-react'
 import { ChannelsBrandScope, Pill, cleanChannelText, fmtDateTime, humanize, isUuidLike, useChannelBrandStyle } from './channel-pages'
 import { SafeImage } from '@/components/safe-image'
 import { mediaUrl } from '@/features/media/api'
@@ -76,9 +76,16 @@ function ImportProductsButton({ storeId, store, inMenu = false }: { storeId: str
   const canImport = store.kind === 'WOOCOMMERCE' && store.status === 'CONNECTED' && store.healthState !== 'ERROR'
     && !scopeOff && !pushOnly
   if (canImport) {
+    if (inMenu) {
+      return (
+        <DropdownMenuItem asChild className="min-w-0 whitespace-normal">
+          <Link to="/op/channels/stores/$id/import" params={{ id: storeId }} className="block w-full min-w-0">Import products</Link>
+        </DropdownMenuItem>
+      )
+    }
     return (
-      <Link to="/op/channels/stores/$id/import" params={{ id: storeId }} className={inMenu ? 'block w-full min-w-0' : undefined}>
-        <Button className={`rounded-[4px] ${inMenu ? 'w-full justify-start whitespace-normal' : ''}`} size="sm" variant="outline">Import products</Button>
+      <Link to="/op/channels/stores/$id/import" params={{ id: storeId }}>
+        <Button className="rounded-[4px]" size="sm" variant="outline">Import products</Button>
       </Link>
     )
   }
@@ -93,10 +100,12 @@ function ImportProductsButton({ storeId, store, inMenu = false }: { storeId: str
           : 'Product sync direction is push only — import needs pull.'
   if (inMenu) {
     return (
-      <span className="block w-full min-w-0 whitespace-normal">
-        <Button className="w-full justify-start whitespace-normal rounded-[4px]" size="sm" variant="outline" disabled>Import products</Button>
-        <span className="mt-1 block min-w-0 break-words text-xs leading-snug text-muted-foreground">{reason}</span>
-      </span>
+      <DropdownMenuItem disabled className="min-w-0 whitespace-normal">
+        <span className="block w-full min-w-0">
+          <span className="block font-medium">Import products</span>
+          <span className="mt-0.5 block min-w-0 break-words text-xs leading-snug text-muted-foreground">{reason}</span>
+        </span>
+      </DropdownMenuItem>
     )
   }
   return (
@@ -215,10 +224,10 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                   : <span className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[4px] bg-primary text-lg font-extrabold text-primary-foreground">{store.name.slice(0,1).toUpperCase()}</span>}
                 <div className="min-w-0 flex-1">
                   <div className="min-w-0 break-words text-[17px] font-extrabold leading-tight">{store.name}</div>
-                  <div className="mt-0.5 min-w-0 break-all text-[12.5px] leading-snug text-muted-foreground" title={store.domainNormalised ?? undefined}>{store.domainNormalised ?? '—'}</div>
+                  <div className="mt-0.5 min-w-0 truncate text-[12.5px] leading-snug text-muted-foreground" title={store.domainNormalised ?? undefined}>{store.domainNormalised ?? '—'}</div>
                 </div>
                 {store.domainNormalised && <a href={`https://${store.domainNormalised}`} target="_blank" rel="noreferrer" title="Visit store"
-                  className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:text-primary">
+                  className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:text-primary-ink">
                   <ExternalLink className="h-3.5 w-3.5" /></a>}
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
@@ -229,7 +238,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                     : store.status === 'CONNECTED' ? 'Connected' : humanize(store.status)}
                 </Pill>
                 <span className="flex-1" />
-                <button className="h-8 rounded-[4px] border bg-background px-2.5 text-xs font-bold hover:border-primary hover:text-primary" onClick={() => setLogoPicker(true)}>
+                <button className="h-8 rounded-[4px] border bg-background px-2.5 text-xs font-bold hover:border-primary-ink hover:text-primary-ink" onClick={() => setLogoPicker(true)}>
                   {store.logoUrl ? 'Change logo' : 'Add logo'}</button>
                 {!!store.logoUrl && <button className="h-8 rounded-[4px] border bg-background px-2.5 text-xs font-bold text-destructive hover:border-destructive"
                   onClick={() => storesApi.update(id, { logoUrl: '' }).then(() => queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }))}>Remove</button>}
@@ -245,9 +254,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
               </div>
               <div className="mt-2.5 rounded-[4px] border bg-background px-2.5 py-1">
                 {[['Platform', store.kind==='WOOCOMMERCE'?'WooCommerce':store.kind==='SHOPIFY'?'Shopify':'Custom'], ['Provider id', store.providerStoreId ?? '—'],
-                  ['Plugin', store.pluginVersion ?? 'not reported'],
-                  ['Auto-sync', store.autoSyncEnabled ? 'On' : 'Off'],
-                  ['Last health check', fmtDateTime(store.lastHealthCheckAt)]].map(([k, v]) =>
+                  ['Plugin', store.pluginVersion ?? 'not reported']].map(([k, v]) =>
                   <div key={k} className="flex items-baseline justify-between gap-3 border-b py-1.5 text-[12.5px] last:border-0">
                     <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
                     <span className="min-w-0 break-all text-right font-bold leading-snug" title={String(v)}>{v}</span></div>)}
@@ -261,9 +268,9 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                 <Button size="sm" variant="outline" className="h-9 w-full rounded-[4px]" onClick={handleProbe}>Test connection</Button>
                 {store.status !== 'DISCONNECTED' && <Button size="sm" variant="outline" className="h-9 w-full rounded-[4px]" onClick={() => {setDialogMode('reconnect');setRotateOpen(true)}}>Reconnect</Button>}
                 <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
-                  <DropdownMenuTrigger asChild><Button size="sm" variant="ghost" className="h-9 w-full rounded-[4px]" aria-expanded={moreOpen}>More actions</Button></DropdownMenuTrigger>
+                  <DropdownMenuTrigger asChild><Button size="sm" variant="ghost" className="h-9 w-full rounded-[4px]" aria-expanded={moreOpen}>{moreOpen ? <Minus className="mr-1 h-4 w-4" /> : <Plus className="mr-1 h-4 w-4" />}More actions</Button></DropdownMenuTrigger>
                   <DropdownMenuContent side="top" align="start" sideOffset={6} collisionPadding={12} className="w-[min(20rem,calc(100vw-24px))] max-w-[calc(100vw-24px)] rounded-[4px]">
-                    <DropdownMenuItem asChild className="min-w-0 whitespace-normal"><span className="block w-full min-w-0 whitespace-normal"><ImportProductsButton storeId={id} store={store} inMenu /></span></DropdownMenuItem>
+                    <ImportProductsButton storeId={id} store={store} inMenu />
                     <DropdownMenuItem className="min-w-0 whitespace-normal break-words" onSelect={() => {setDialogMode('rotate');setRotateOpen(true)}}>Rotate credentials</DropdownMenuItem>
                     {store.status !== 'DISCONNECTED' && <DropdownMenuItem className="min-w-0 whitespace-normal break-words text-destructive" onSelect={() => setDisconnectOpen(true)}>Disconnect store</DropdownMenuItem>}
                   </DropdownMenuContent>
@@ -274,10 +281,10 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
               <div className="flex items-center gap-1.5 border-b pl-3.5 pr-2.5">
                 <nav className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto">
                   {TABS.map(tabName => <button key={tabName} onClick={() => setTab(tabName)}
-                    className={`h-[42px] whitespace-nowrap border-b-2 px-3.5 text-[13.5px] font-bold ${tab === tabName ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>{tabName}</button>)}
+                    className={`h-[42px] whitespace-nowrap border-b-2 px-3.5 text-[13.5px] font-bold ${tab === tabName ? 'border-primary-ink text-primary-ink' : 'border-transparent text-muted-foreground'}`}>{tabName}</button>)}
                 </nav>
                 {onClose && <button aria-label="Close store window" onClick={onClose}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:border-primary hover:text-primary"><X className="h-4 w-4" /></button>}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:border-primary-ink hover:text-primary-ink"><X className="h-4 w-4" /></button>}
               </div>
               <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-5 py-4">
                 {justConnected && store.kind === 'WOOCOMMERCE' && (
@@ -345,7 +352,7 @@ function SyncChips({ value, onChange, counts, labels }: { value: string; onChang
 }
 function BulkBar({ count, failed, onPush, onRetry, onClear, busy }: any) {
   if (!count) return null
-  return <div className="flex flex-wrap items-center gap-2 rounded-[4px] border border-primary bg-primary/10 px-3 py-2 text-sm">
+  return <div className="flex flex-wrap items-center gap-2 rounded-[4px] border border-primary-ink/40 bg-primary/10 px-3 py-2 text-sm">
     <span className="font-semibold">{count} selected</span><span className="flex-1" />
     {onPush && <Button size="sm" className="h-8 rounded-[4px]" disabled={busy} onClick={onPush}>Push selected</Button>}
     {!!failed && onRetry && <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={busy} onClick={onRetry}>Retry failed ({failed})</Button>}
@@ -541,9 +548,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-5">
           <div className="min-w-0">
             <CardTitle className="text-base">Products on this store</CardTitle>
-            <CardDescription>
-              {counts.synced + counts.failed + counts.pending} product{counts.synced + counts.failed + counts.pending === 1 ? '' : 's'} on this store
-            </CardDescription>
+            <CardDescription>Sync state per assigned product</CardDescription>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Button size="sm" className="h-8 shrink-0 whitespace-nowrap rounded-[4px]" onClick={() => setAssignOpen(true)}>Assign products</Button>
@@ -579,7 +584,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
               } catch (e: any) { toast.error(e?.response?.data?.message ?? 'Retry failed') }
               finally { setBulkBusy(false) } }} />
           {isLoading ? <SkeletonRows /> : (
-            <Table className="w-full min-w-[720px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+            <Table className="w-full table-fixed [&_td]:min-w-0 [&_td]:whitespace-normal [&_td]:align-top [&_th]:whitespace-normal">
               <colgroup><col style={{ width: 32 }} /><col style={{ width: 156 }} /><col style={{ width: 84 }} />
                 <col style={{ width: 64 }} /><col style={{ width: 92 }} />
                 <col style={{ width: 108 }} /><col style={{ width: 184 }} /></colgroup>
@@ -644,7 +649,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       </Sheet>
 
       <Dialog open={assignOpen} onOpenChange={setAssignOpen}>
-        <DialogContent style={brandStyle} className="flex max-h-[90dvh] max-w-[720px] flex-col rounded-[6px]">
+        <DialogContent showCloseButton={false} style={brandStyle} className="flex max-h-[90dvh] max-w-[720px] flex-col rounded-[6px]">
           <DialogHeader><DialogTitle>Assign products</DialogTitle></DialogHeader>
           <Input type="search" name="assign-products-search" autoComplete="off" placeholder="Search name or SKU…" value={assignSearch} onChange={(e) => { setAssignSearch(e.target.value); setAssignPage(1) }} className="h-9 rounded-[4px]" />
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -663,6 +668,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
             <span className="min-w-40 flex-1 text-xs text-muted-foreground">Page {assignPage} of {catalogTotalPages} · {catalogTotal} products</span>
             <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={assignPage <= 1} onClick={() => setAssignPage(assignPage - 1)}>Prev</Button>
             <Button size="sm" variant="outline" className="h-8 rounded-[4px]" disabled={assignPage >= catalogTotalPages} onClick={() => setAssignPage(assignPage + 1)}>Next</Button>
+            <Button size="sm" variant="outline" className="h-9 rounded-[4px]" onClick={() => setAssignOpen(false)}>Cancel</Button>
             <Button size="sm" className="h-9 rounded-[4px]" disabled={!Object.values(assignSel).some(Boolean)}
               onClick={async () => {
                 const ids = Object.keys(assignSel).filter(k => assignSel[k])
@@ -912,7 +918,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-5">
         <div className="min-w-0">
           <CardTitle className="text-base">Orders from this store</CardTitle>
-          <CardDescription>{syncStates?.orderCounts.synced ?? total} ingested orders · {syncStates?.orderCounts.failed ?? 0} failed deliveries</CardDescription>
+          <CardDescription>Orders ingested from this store</CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Link to="/op/channels/sync-center">
@@ -948,7 +954,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             setSel({})
           } : handleSyncOrders} />
         {syncChip ? (syncRowsLoading ? <SkeletonRows /> : (
-          <Table className="w-full min-w-[680px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+          <Table className="w-full table-fixed [&_td]:min-w-0 [&_td]:whitespace-normal [&_td]:align-top [&_th]:whitespace-normal">
             <colgroup><col style={{ width: 32 }} /><col style={{ width: 168 }} /><col />
               <col style={{ width: 124 }} /><col style={{ width: 188 }} /><col style={{ width: 84 }} /></colgroup>
             <TableHeader><TableRow>
@@ -991,7 +997,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             </TableBody>
           </Table>
         )) : isLoading ? <SkeletonRows /> : (
-          <Table className="w-full min-w-[700px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+          <Table className="w-full table-fixed [&_td]:min-w-0 [&_td]:whitespace-normal [&_td]:align-top [&_th]:whitespace-normal">
             <colgroup><col style={{ width: 32 }} /><col style={{ width: 152 }} /><col />
               <col style={{ width: 92 }} /><col style={{ width: 112 }} />
               <col style={{ width: 96 }} /><col style={{ width: 188 }} /></colgroup>
@@ -1083,10 +1089,10 @@ function SyncSettingsRows({ storeId, store }: { storeId: string; store: StoreRes
         <option value="push">Push only</option></select>
       <button type="button" role="switch" aria-checked={!!scope[key]} aria-label={`Auto-sync ${title}`}
         disabled={busy}
-        className={`relative h-6 w-[42px] shrink-0 rounded-full transition-colors ${scope[key] ? 'bg-primary' : 'bg-muted'}`}
+        className={`relative h-6 w-[42px] shrink-0 rounded-full border border-black/15 transition-colors dark:border-white/20 ${scope[key] ? 'bg-primary' : 'bg-muted'}`}
         onClick={() => save({ syncScope: { [key]: !scope[key] } },
           `Auto-sync ${!scope[key] ? 'on' : 'off'} for ${key}`)}>
-        <span className={`absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white shadow transition-all ${scope[key] ? 'left-[21px]' : 'left-[3px]'}`} />
+        <span className={`absolute top-[2px] h-[18px] w-[18px] rounded-full border border-black/15 bg-white shadow transition-all dark:border-white/25 ${scope[key] ? 'left-[20px]' : 'left-[2px]'}`} />
       </button>
     </div>)}
   </div>
@@ -1249,7 +1255,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
               <EcoMateLoader size="sm" /> Loading runs…
             </div>
           ) : (
-            <Table className="w-full min-w-[680px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+            <Table className="w-full table-fixed [&_td]:min-w-0 [&_td]:whitespace-normal [&_td]:align-top [&_th]:whitespace-normal">
               <colgroup><col style={{ width: 104 }} /><col style={{ width: 112 }} />
                 <col style={{ width: 112 }} /><col style={{ width: 188 }} /><col style={{ width: 80 }} />
                 <col style={{ width: 84 }} /></colgroup>
@@ -1335,7 +1341,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
       const key = [issue.code, issue.storeId, issue.productId ?? issue.productSku ?? '', issue.field ?? '', cleanMsg(issue.message)].join('|')
       const prev = seen.get(key)
       if (!prev || String(issue.lastSeenAt) > String(prev.lastSeenAt)) {
-        seen.set(key, prev ? { ...issue, occurrences: Math.max(prev.occurrences, issue.occurrences) } : issue)
+        seen.set(key, prev ? { ...issue, occurrences: prev.occurrences + issue.occurrences } : issue)
       }
     }
     return [...seen.values()]
@@ -1478,7 +1484,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
           ) : issueRows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No issues for this store.</p>
           ) : (
-            <Table className="w-full min-w-[680px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+            <Table className="w-full table-fixed [&_td]:min-w-0 [&_td]:whitespace-normal [&_td]:align-top [&_th]:whitespace-normal">
               <colgroup><col style={{ width: 148 }} /><col /><col style={{ width: 40 }} />
                 <col style={{ width: 96 }} /><col style={{ width: 188 }} /></colgroup>
               <TableHeader>
@@ -1514,7 +1520,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
           ) : historyRows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No override actions recorded for this store yet.</p>
           ) : (
-            <Table className="w-full min-w-[640px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+            <Table className="w-full table-fixed [&_td]:min-w-0 [&_td]:whitespace-normal [&_td]:align-top [&_th]:whitespace-normal">
               <colgroup><col style={{ width: 104 }} /><col />
                 <col style={{ width: 188 }} /><col style={{ width: 196 }} /></colgroup>
               <TableHeader>
@@ -1550,7 +1556,7 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
           ) : attemptRows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No attempts in the 90-day window.</p>
           ) : (
-            <Table className="w-full min-w-[640px] table-fixed [&_td]:min-w-0 [&_td]:align-top">
+            <Table className="w-full table-fixed [&_td]:min-w-0 [&_td]:whitespace-normal [&_td]:align-top [&_th]:whitespace-normal">
               <colgroup><col style={{ width: 104 }} /><col />
                 <col style={{ width: 132 }} /><col style={{ width: 188 }} /></colgroup>
               <TableHeader>

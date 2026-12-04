@@ -80,6 +80,7 @@ describe('WebhookHealthScheduler', () => {
     const prisma: any = buildPrisma(['s-healed', 's-failed', 's-healthy']);
     const stores: any = {
       probePendingStores: jest.fn(async () => false),
+      probeStaleConnectedStores: jest.fn(async () => false),
       ensureStoreWebhooksBestEffort: jest.fn(async (storeId: string) => {
         if (storeId === 's-healed') return okOutcome(['order.created'], 2);
         if (storeId === 's-failed') {
@@ -110,12 +111,13 @@ describe('WebhookHealthScheduler', () => {
   it('unset PUBLIC_API_BASE_URL skips the webhook sweep (pending probe still runs)', async () => {
     delete process.env.PUBLIC_API_BASE_URL;
     const prisma: any = buildPrisma(['s-1']);
-    const stores: any = { ensureStoreWebhooksBestEffort: jest.fn(), probePendingStores: jest.fn(async () => false) };
+    const stores: any = { ensureStoreWebhooksBestEffort: jest.fn(), probePendingStores: jest.fn(async () => false), probeStaleConnectedStores: jest.fn(async () => false) };
     const scheduler = new WebhookHealthScheduler(buildQueue() as any, prisma, stores);
     const result = await scheduler.checkTenantStores();
     expect(result).toEqual({ checked: 0, healed: 0, failed: 0, skipped: true });
-    // Only the PENDING backfill-probe query ran; no CONNECTED webhook sweep.
-    expect(prisma.store.findMany).toHaveBeenCalledTimes(1);
+    // PENDING backfill + stale-CONNECTED probe queries ran; no webhook sweep.
+    expect(prisma.store.findMany).toHaveBeenCalledTimes(2);
+    expect(stores.probeStaleConnectedStores).toHaveBeenCalled();
     expect(prisma.store.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ status: 'PENDING' }),
     }));

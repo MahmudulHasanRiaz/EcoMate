@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { PrismaService } from '../prisma/prisma.service';
 import type { AssignStaffDto, CreateEntityDto, CreateShowroomDto, DayCloseDto, TerminalDto, TerminalHeartbeatDto, UpdateEntityDto, UpdateShowroomDto, UpdateTerminalDto } from './channel-entities.dto';
 import { MESSAGING_PLATFORMS } from './channel-entities.dto';
+import { dedupedIssueCountsByStore } from '../stores/sync/issue-message';
 
 const blank = (v: unknown) => (v === undefined ? undefined : v === '' || v === null ? null : v);
 function clean<T extends object>(dto: T, keys: string[]) {
@@ -301,9 +302,12 @@ export class ChannelEntitiesService {
       this.prisma.posTerminal.findMany({ where: { isActive: true },
         select: { id: true, name: true, showroomId: true, lastSeenAt: true, offlineQueueCount: true,
           showroom: { select: { name: true } } } }),
-      this.prisma.storeSyncIssue.groupBy({ by: ['storeId'], where: { status: 'OPEN' }, _count: true }).catch(() => []),
+      // Deduped count — same identity as the issues list/badge.
+      this.prisma.storeSyncIssue.findMany({ where: { status: 'OPEN' },
+        select: { storeId: true, code: true, message: true, productId: true, field: true, status: true },
+        take: 500 }).catch(() => []),
     ]);
-    const issueMap = new Map((openIssues as any[]).map((x) => [x.storeId, x._count]));
+    const issueMap = dedupedIssueCountsByStore(openIssues as any[]);
     const onlineCutoff = Date.now() - 5 * 60000;
     const isOnline = (x: { lastSeenAt: Date | null }) => !!x.lastSeenAt && x.lastSeenAt.getTime() >= onlineCutoff;
     const showrooms = showroomRows.length;

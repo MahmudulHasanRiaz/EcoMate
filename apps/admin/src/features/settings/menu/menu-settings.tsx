@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Separator } from '@/components/ui/separator'
 import {
   Save, Plus, Trash2, GripVertical, Link, FolderTree,
-  ChevronRight, ChevronDown, Edit2, X, Check, Smartphone, Layout, Columns3, List, CornerUpLeft
+  Minus, Edit2, X, Check, Smartphone, Layout, Columns3, List, CornerUpLeft
 } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 
@@ -610,7 +610,7 @@ function MenuItemRow({ item, onUpdate, onDelete, onChildrenChange, onExtractToRo
 
         {item.children.length > 0 ? (
           <button type="button" onClick={() => setExpanded(!expanded)} className="p-0.5 hover:bg-muted rounded shrink-0">
-            {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            {expanded ? <Minus className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
           </button>
         ) : (
           <div className="w-4 shrink-0" />

@@ -6,7 +6,7 @@ import { Upload, Trash2, Copy, Check, ImageIcon, Film, X, Search, Link2, Externa
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { SafeImage } from '@/components/safe-image'
-import { mediaApi, uploadApi, mediaUrl, type MediaResponse } from './api'
+import { mediaApi, uploadApi, mediaUrl, mediaDisplayName, type MediaResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -478,6 +478,7 @@ export function Media() {
                           position: 'absolute',
                           top: 0,
                           left: 0,
+                          width: '100%',
                           height: `${virtualRow.size}px`,
                           transform: `translateY(${virtualRow.start}px)`,
                           display: 'grid',
@@ -539,13 +540,21 @@ export function Media() {
                                 />
                               </div>
                               {m.mimeType.startsWith('image/') ? (
-                                <SafeImage src={mediaUrl(m.url)} variant='thumbnail' derivativeManifest={m.derivativeManifest} blurUrl={m.blurUrl} alt={m.alt || m.filename} className='w-full h-full object-cover' />
+                                <SafeImage src={mediaUrl(m.url)} variant='thumbnail' derivativeManifest={m.derivativeManifest} blurUrl={m.blurUrl} alt={mediaDisplayName(m)} className='w-full h-full object-cover' />
                               ) : (
                                 <div className='w-full h-full flex items-center justify-center'><Film className='h-8 w-8 text-muted-foreground' /></div>
                               )}
                               <div className='absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors' />
+                              {(m.processingStatus === 'FAILED' || m.processingStatus === 'PROCESSING') && (
+                                <div className={`absolute top-1 right-1 rounded-[2px] px-1.5 py-0.5 text-[10px] font-bold text-white ${m.processingStatus === 'FAILED' ? 'bg-destructive' : 'bg-amber-600'}`}>
+                                  {m.processingStatus === 'FAILED' ? 'Broken' : 'Processing'}
+                                </div>
+                              )}
+                              <div className='absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1.5 py-1 text-[10px] text-white truncate' title={mediaDisplayName(m)}>
+                                {mediaDisplayName(m)}
+                              </div>
                               {(m._count?.attachments ?? 0) > 0 && (
-                                <Badge className='absolute bottom-1 left-1 text-xs bg-primary/80'>{m._count?.attachments}</Badge>
+                                <Badge className='absolute bottom-6 left-1 text-xs bg-primary/80'>{m._count?.attachments}</Badge>
                               )}
                             </div>
                           )
@@ -597,7 +606,7 @@ export function Media() {
 
                 <div className='shrink-0'>
                   {selected.mimeType.startsWith('image/') ? (
-                    <SafeImage src={mediaUrl(selected.url)} variant='small' derivativeManifest={selected.derivativeManifest} blurUrl={selected.blurUrl} alt={selected.alt || selected.filename} className='h-14 w-14 sm:h-20 sm:w-20 rounded-lg object-cover border' />
+                    <SafeImage src={mediaUrl(selected.url)} variant='small' derivativeManifest={selected.derivativeManifest} blurUrl={selected.blurUrl} alt={mediaDisplayName(selected)} className='h-14 w-14 sm:h-20 sm:w-20 rounded-lg object-cover border' />
                   ) : (
                     <div className='h-14 w-14 sm:h-20 sm:w-20 rounded-lg border bg-muted flex items-center justify-center'><Film className='h-6 w-6 sm:h-8 sm:w-8 text-muted-foreground' /></div>
                   )}
@@ -606,7 +615,7 @@ export function Media() {
                 <div className='flex-1 min-w-0'>
                   <div className='flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 mb-2 sm:mb-3'>
                     <div className='min-w-0'>
-                      <h3 className='font-medium truncate'>{selected.filename}</h3>
+                      <h3 className='font-medium truncate' title={mediaDisplayName(selected)}>{mediaDisplayName(selected)}</h3>
                       <p className='text-xs text-muted-foreground'>{formatSize(selected.size)} · {selected.mimeType} · {selected.createdAt ? new Date(selected.createdAt).toLocaleDateString() : ''}</p>
                     </div>
                     <div className='flex gap-1.5 sm:ml-auto flex-wrap'>
@@ -653,7 +662,7 @@ export function Media() {
         )}
       </Main>
 
-      <ConfirmDialog open={!!deleteTarget} onOpenChange={() => setDeleteTarget(null)} title='Delete Media' desc={`Delete "${deleteTarget?.filename}"?`} confirmText='Delete' destructive handleConfirm={() => deleteTarget && deleteMut.mutate(deleteTarget.id)} />
+      <ConfirmDialog open={!!deleteTarget} onOpenChange={() => setDeleteTarget(null)} title='Delete Media' desc={`Delete "${deleteTarget ? mediaDisplayName(deleteTarget) : ''}"?`} confirmText='Delete' destructive handleConfirm={() => deleteTarget && deleteMut.mutate(deleteTarget.id)} />
       <ConfirmDialog
         open={bulkDeleteOpen}
         onOpenChange={(o) => { if (!o) setBulkDeleteOpen(false) }}

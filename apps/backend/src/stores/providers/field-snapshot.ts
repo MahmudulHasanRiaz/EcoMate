@@ -30,5 +30,10 @@ export function hashFieldValue(value: unknown): string {
 
 /** Build the snapshot the contract's `readProductFields` returns. */
 export function snapshotField(value: unknown): FieldSnapshot {
-  return { hash: hashFieldValue(value), value };
+  // Normalise undefined to an explicit null value: "snapshot carried no
+  // value" (undefined) meant capture kept the old null forever, so the
+  // overrides queue could never record the store value for fields a
+  // provider does not derive.
+  const v = value === undefined ? null : value;
+  return { hash: hashFieldValue(v), value: v };
 }

@@ -27,6 +27,21 @@ describe('sync-api helpers (P4 Sync Center)', () => {
     expect(syncItemReasonLabel(undefined)).toBe('—')
   })
 
+
+  it('syncItemReasonLabel strips internal deviation asides without eating the sentence', () => {
+    expect(syncItemReasonLabel('Order rejected: zero stock (operator-directed deviation from BR-13/BR-16)'))
+      .toBe('Order rejected: zero stock')
+    expect(syncItemReasonLabel('Order rejected (deviation (operator-directed) from BR-13) for zero stock'))
+      .toBe('Order rejected for zero stock')
+    expect(syncItemReasonLabel('Sync failed; deviation from BR-10 bound (operator review required)'))
+      .toBe('Sync failed; bound (operator review required)')
+    // Legitimate operator-facing "deviation" text is not an internal aside.
+    expect(syncItemReasonLabel('Stock deviation detected: quantity differs'))
+      .toBe('Stock deviation detected: quantity differs')
+    expect(syncItemReasonLabel('Price deviation from store value; kept EcoMate value'))
+      .toBe('Price deviation from store value; kept EcoMate value')
+  })
+
   it('syncPollInterval is 5s while a run is RUNNING, 30s otherwise', () => {
     expect(syncPollInterval(undefined)).toBe(30000)
     expect(syncPollInterval([])).toBe(30000)

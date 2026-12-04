@@ -116,7 +116,7 @@ describe('POS openNow consistency (overview vs listShowrooms)', () => {
       salesChannelEntity: { findMany: jest.fn(async () => []) },
       order: { groupBy: jest.fn(async () => []), aggregate: jest.fn(async () => ({ _count: 0, _sum: { total: null } })) },
       posTerminal: { findMany: jest.fn(async () => []) },
-      storeSyncIssue: { groupBy: jest.fn(async () => []) },
+      storeSyncIssue: { groupBy: jest.fn(async () => []), findMany: jest.fn(async () => []) },
     };
     const svc = new ChannelEntitiesService(prisma);
     const list: any[] = await svc.listShowrooms();

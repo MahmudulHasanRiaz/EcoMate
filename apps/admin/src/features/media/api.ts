@@ -113,4 +113,31 @@ export const uploadApi = {
     }),
 }
 
+
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+
+/**
+ * Human-readable file label, or '' when the value carries no real name.
+ * Filenames arrive as bare names, paths (`uploads/<uuid>.jpg`), URLs, or
+ * `<uuid>-photo.jpg`; alt text is sometimes the UUID itself. Shared by the
+ * Media Library and the media picker so neither shows raw UUID filenames.
+ */
+export function cleanMediaName(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  let name = value.trim().split(/[?#]/)[0]
+  try { name = decodeURIComponent(name) } catch { /* keep raw */ }
+  name = name.split(/[\\/]/).filter(Boolean).pop() ?? ''
+  name = name.replace(new RegExp(`^${UUID_RE.source}[-_]?`, 'i'), '')
+  if (UUID_RE.test(name)) {
+    name = name.replace(new RegExp(UUID_RE.source, 'gi'), '').replace(/^[-_.\s]+/, '').replace(/[-_\s]+(?=\.)/, '')
+  }
+  if (!name || /^\.[a-z0-9]+$/i.test(name)) return ''
+  if (/^[0-9a-f]{16,}(\.[a-z0-9]+)?$/i.test(name)) return '' // bare hash name
+  return name
+}
+
+export function mediaDisplayName(m: { filename?: unknown; alt?: unknown; url?: unknown } | null | undefined): string {
+  return cleanMediaName(m?.filename) || cleanMediaName(m?.alt) || cleanMediaName(m?.url) || 'Image'
+}
+
 export { appUrl as mediaUrl } from '@/lib/utils'

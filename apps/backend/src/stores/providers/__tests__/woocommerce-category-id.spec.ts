@@ -70,6 +70,18 @@ describe('wooProductToSnapshots category', () => {
     expect(snaps.category!.value).toBe('12');
   });
 
+  it('records variant ids and attribute definitions as store values', () => {
+    const snaps = wooProductToSnapshots(
+      { variations: [11, 12], attributes: [
+        { name: 'Size', options: ['S', 'M'], variation: true },
+        { name: 'Material', options: ['Cotton'], variation: false },
+      ] },
+      ['variants', 'variantAttributes'],
+    );
+    expect(snaps.variants!.value).toEqual([{ id: '11' }, { id: '12' }]);
+    expect(snaps.variantAttributes!.value).toEqual([{ name: 'Size', values: ['S', 'M'] }]);
+  });
+
   it('is null for an uncategorized remote product', () => {
     const snaps = wooProductToSnapshots({ categories: [] }, ['category']);
     expect(snaps.category!.value).toBeNull();

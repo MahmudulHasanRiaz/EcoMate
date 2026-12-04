@@ -177,7 +177,13 @@ export function useResolveIssue() {
   return useMutation({
     mutationFn: ({ id, note, ignore }: { id: string; note?: string; ignore?: boolean }) =>
       ignore ? syncApi.ignoreIssue(id, note) : syncApi.resolveIssue(id, note),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sync'] }),
+    // Stores list/detail carry openIssues aggregates — invalidate them
+    // too or the banner count stays stale after resolve/ignore.
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['sync'] })
+      queryClient.invalidateQueries({ queryKey: ['stores'] })
+      queryClient.invalidateQueries({ queryKey: ['channels-overview'] })
+    },
   })
 }
 
