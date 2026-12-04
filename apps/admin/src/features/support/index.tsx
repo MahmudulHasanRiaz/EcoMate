@@ -94,7 +94,7 @@ export function SupportEnquiries() {
                 list.map((e) => (
                   <TableRow key={e.id}>
                     <TableCell className='font-medium'>{e.name}</TableCell>
-                    <TableCell className='max-w-[240px] truncate'>{e.subject || '—'}</TableCell>
+                    <TableCell className='max-w-[240px] truncate' title={e.subject || undefined}>{e.subject || '—'}</TableCell>
                     <TableCell className='text-sm text-muted-foreground'>
                       {e.email || e.phone || '—'}
                     </TableCell>

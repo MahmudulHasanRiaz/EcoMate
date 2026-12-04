@@ -16,6 +16,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Checkbox } from '@/components/ui/checkbox'
 import { PageInfo } from '@/components/page-info'
 
@@ -137,7 +138,7 @@ export function ChartOfAccounts() {
     queryFn: () => accountingApi.listFinancialPeriods({ perPage: 50 }).then(r => r.data),
   })
 
-  const { data: flatAccounts } = useQuery({
+  const { data: flatAccounts, isLoading: flatAccountsLoading } = useQuery({
     queryKey: ['accounts-flat'],
     queryFn: () => accountingApi.listAccounts({ perPage: 200 }).then(r => r.data),
   })
@@ -412,20 +413,18 @@ export function ChartOfAccounts() {
             </div>
             <div className='grid gap-2'>
               <Label>Parent Account (optional)</Label>
-              <Select
-                value={accountForm.parentId}
-                onValueChange={v => setAccountForm(f => ({ ...f, parentId: v }))}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder='No parent' />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value=''>No parent</SelectItem>
-                  {flatAccountsList.map(a => (
-                    <SelectItem key={a.id} value={a.id}>{a.code} - {a.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={accountForm.parentId || ''}
+                onChange={v => setAccountForm(f => ({ ...f, parentId: v || '' }))}
+                options={[
+                  { id: '', label: 'No parent' },
+                  ...flatAccountsList.map(a => ({ id: a.id, label: `${a.code} - ${a.name}` })),
+                ]}
+                placeholder='No parent'
+                searchPlaceholder='Search accounts…'
+                emptyMessage='No accounts found'
+                loading={flatAccountsLoading}
+              />
             </div>
             <div className='flex items-center gap-2'>
               <Checkbox

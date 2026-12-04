@@ -219,40 +219,40 @@ export function SizeCharts() {
                   <thead>
                     <tr>
                       {columns.map((col, i) => (
-                        <th key={i} className='p-1 border border-gray-200 bg-gray-50 min-w-[100px]'>
+                        <th key={i} className='p-1 border border-border bg-muted/40 min-w-[100px]'>
                           <div className='flex items-center gap-1'>
                             <Input
                               value={col}
                               onChange={e => renameColumn(i, e.target.value)}
-                              className='h-7 text-xs font-medium px-2 border-0 bg-transparent focus:bg-white'
+                              className='h-7 text-xs font-medium px-2 border-0 bg-transparent focus:bg-background'
                               placeholder={`Col ${i + 1}`}
                             />
                             {columns.length > 1 && (
-                              <button onClick={() => removeColumn(i)} className='shrink-0 p-0.5 rounded hover:bg-red-100 text-muted-foreground hover:text-red-500'>
+                              <button onClick={() => removeColumn(i)} className='shrink-0 p-0.5 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive'>
                                 <X className='h-3 w-3' />
                               </button>
                             )}
                           </div>
                         </th>
                       ))}
-                      <th className='w-10 p-1 border border-gray-200 bg-gray-50' />
+                      <th className='w-10 p-1 border border-border bg-muted/40' />
                     </tr>
                   </thead>
                   <tbody>
                     {rows.map((row, rowIdx) => (
                       <tr key={rowIdx}>
                         {columns.map((col, colIdx) => (
-                          <td key={colIdx} className='p-1 border border-gray-200'>
+                          <td key={colIdx} className='p-1 border border-border'>
                             <Input
                               value={row[col] || ''}
                               onChange={e => updateCell(rowIdx, col, e.target.value)}
-                              className='h-8 text-xs px-2 border-0 focus:bg-white'
+                              className='h-8 text-xs px-2 border-0 focus:bg-background'
                               placeholder='—'
                             />
                           </td>
                         ))}
-                        <td className='p-1 border border-gray-200 text-center'>
-                          <button onClick={() => removeRow(rowIdx)} className='p-1 rounded hover:bg-red-100 text-muted-foreground hover:text-red-500'>
+                        <td className='p-1 border border-border text-center'>
+                          <button onClick={() => removeRow(rowIdx)} className='p-1 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive'>
                             <Trash2 className='h-3 w-3' />
                           </button>
                         </td>

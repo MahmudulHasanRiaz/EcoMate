@@ -122,24 +122,26 @@ describe('drill hrefs resolve to existing canonical routes', () => {
 })
 
 describe('AnalyticsHelp', () => {
+  // The help page is fully English (one-language-per-page rule) — these
+  // headings/questions lock the translated copy.
   const HEADINGS = [
-    'Analytics কী?',
-    'কোথা থেকে শুরু করবেন',
-    'কোন প্রশ্নের জন্য কোন page?',
-    'সমস্যা খোঁজার workflow',
-    'Data status কী বোঝায়?',
-    'Dashboard বনাম Analytics',
-    'শেষ কথা',
+    'What is Analytics?',
+    'Where to start',
+    'Which page answers which question?',
+    'Problem-tracing workflow',
+    'What do the data statuses mean?',
+    'Dashboard vs Analytics',
+    'Final note',
   ]
 
   const HELP_LINKS: [question: string, page: string, href: string][] = [
-    ['Business কেমন করেছে?', 'Business Overview', '/mon/analytics'],
+    ['How did the business do?', 'Business Overview', '/mon/analytics'],
     ['Sales/Return/Refund?', 'Sales & Orders', '/mon/analytics/sales'],
-    ['কোন Product লাভ?', 'Products', '/mon/analytics/products'],
+    ['Which products are profitable?', 'Products', '/mon/analytics/products'],
     ['Customer performance?', 'Customers', '/mon/analytics/customers'],
-    ['Marketing spend কাজ?', 'Marketing', '/mon/analytics/marketing'],
+    ['Is marketing spend working?', 'Marketing', '/mon/analytics/marketing'],
     ['Stock situation?', 'Inventory', '/mon/analytics/inventory'],
-    ['কোথায় খরচ?', 'Expenses', '/mon/analytics/expenses'],
+    ['Where is the money going?', 'Expenses', '/mon/analytics/expenses'],
   ]
 
   it('renders all 7 onboarding sections', async () => {
@@ -153,9 +155,9 @@ describe('AnalyticsHelp', () => {
 
   it('numbers the starter as exactly 5 steps', async () => {
     const { container } = await wrap(<AnalyticsHelp />)
-    const starter = container.querySelector('section[aria-label="কোথা থেকে শুরু করবেন"]')
+    const starter = container.querySelector('section[aria-label="Where to start"]')
     expect(starter?.querySelectorAll('li')).toHaveLength(5)
-    expect(starter?.textContent ?? '').toContain('Date Range')
+    expect(starter?.textContent ?? '').toContain('date range')
   })
 
   it('links every question row to its canonical route', async () => {
@@ -172,10 +174,11 @@ describe('AnalyticsHelp', () => {
   it('keeps English terminology and avoids forced translations', async () => {
     const { container } = await wrap(<AnalyticsHelp />)
     const text = container.textContent ?? ''
-    for (const term of ['Net Sales', 'Drill Down', 'ROAS', 'Business Overview', 'Date Range']) {
+    for (const term of ['Net Sales', 'Drill Down', 'ROAS', 'Business Overview']) {
       expect(text).toContain(term)
     }
-    expect(text).not.toContain('নিট বিক্রয়')
+    // One language per page: no Bengali script anywhere on the page.
+    expect(text).not.toMatch(/[\u0980-\u09FF]/)
   })
 
   it('names real badges and links instead of overpromising clicks', async () => {
@@ -191,9 +194,9 @@ describe('AnalyticsHelp', () => {
   it('states the delivered-only rule and keeps the Dashboard closer un-numbered', async () => {
     const { container, getByText } = await wrap(<AnalyticsHelp />)
 
-    await expect.element(getByText(/ডেলিভারির আগের অর্ডার এখনো বিক্রি নয়/)).toBeInTheDocument()
-    await expect.element(getByText(/লাভ-ক্ষতির সব প্রশ্ন Analytics-এ/)).toBeInTheDocument()
-    const closer = container.querySelector('section[aria-label="Dashboard বনাম Analytics"]')
+    await expect.element(getByText(/Only Delivered orders count as revenue/)).toBeInTheDocument()
+    await expect.element(getByText(/Take every profit-and-loss question to Analytics/)).toBeInTheDocument()
+    const closer = container.querySelector('section[aria-label="Dashboard vs Analytics"]')
     expect(closer?.querySelector('ol')).toBeNull()
     expect(closer?.querySelectorAll('p')).toHaveLength(2)
   })

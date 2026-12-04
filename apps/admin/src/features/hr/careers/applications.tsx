@@ -14,8 +14,11 @@ import {
 import {
   Table, TableHeader, TableRow, TableHead, TableBody, TableCell,
 } from '@/components/ui/table'
+import { DataTablePagination } from '@/components/data-table-pagination'
 import { PageInfo } from '@/components/page-info'
 import {
+  APPLICATION_STATUS_LABELS,
+  applicationStatusLabel,
   JOB_APPLICATION_STATUSES,
   type JobApplicationResponse,
 } from './api'
@@ -37,12 +40,14 @@ function formatDate(value: string): string {
 export function CareersApplicationsPage() {
   const [jobFilter, setJobFilter] = useState<string>('all')
   const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<JobApplicationResponse | null>(null)
 
   const { data: postings } = useJobPostingsQuery({ perPage: 100 })
   const { data, isLoading, isError, refetch } = useJobApplicationsQuery({
     jobId: jobFilter === 'all' ? undefined : jobFilter,
     status: statusFilter === 'all' ? undefined : statusFilter,
+    page,
     perPage: 50,
   })
 
@@ -57,10 +62,10 @@ export function CareersApplicationsPage() {
       </Header>
       <Main>
         <div className="mb-4">
-          <h1 className="flex items-center gap-2 text-2xl font-bold">
-            Careers — Applications
-            <PageInfo text="Every application moves NEW → SHORTLISTED → INTERVIEW → HIRED, or is rejected. Each change records who made it and when." />
-          </h1>
+            <h1 className="flex items-center gap-2 text-2xl font-bold">
+              Careers — Applications
+              <PageInfo text="Every application moves New → Shortlisted → Interview → Hired, or is rejected. Each change records who made it and when." />
+            </h1>
           <p className="text-sm text-muted-foreground">
             Review applications, move candidates through the pipeline, and manage CVs.
           </p>
@@ -74,7 +79,7 @@ export function CareersApplicationsPage() {
                 <CardDescription>{data?.meta.total ?? 0} applications</CardDescription>
               </div>
               <div className="flex gap-2">
-                <Select value={jobFilter} onValueChange={setJobFilter}>
+                <Select value={jobFilter} onValueChange={(v) => { setJobFilter(v); setPage(1) }}>
                   <SelectTrigger className="w-56"><SelectValue placeholder="All jobs" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All jobs</SelectItem>
@@ -83,12 +88,12 @@ export function CareersApplicationsPage() {
                     ))}
                   </SelectContent>
                 </Select>
-                <Select value={statusFilter} onValueChange={setStatusFilter}>
+                <Select value={statusFilter} onValueChange={(v) => { setStatusFilter(v); setPage(1) }}>
                   <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All statuses</SelectItem>
                     {JOB_APPLICATION_STATUSES.map((s) => (
-                      <SelectItem key={s} value={s}>{s}</SelectItem>
+                      <SelectItem key={s} value={s}>{applicationStatusLabel(s)}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -139,7 +144,7 @@ export function CareersApplicationsPage() {
                       <TableCell>{formatDate(app.createdAt)}</TableCell>
                       <TableCell>{app.cvUrl ? 'Attached' : 'Deleted'}</TableCell>
                       <TableCell>
-                        <Badge className={STATUS_BADGE[app.status]}>{app.status}</Badge>
+                        <Badge className={STATUS_BADGE[app.status]}>{applicationStatusLabel(app.status)}</Badge>
                       </TableCell>
                       <TableCell className="text-right">
                         <Button size="sm" variant="outline" onClick={() => setSelected(app)}>
@@ -150,6 +155,14 @@ export function CareersApplicationsPage() {
                   ))}
                 </TableBody>
               </Table>
+            )}
+            {data?.meta && (
+              <DataTablePagination
+                page={data.meta.page}
+                totalPages={data.meta.totalPages}
+                total={data.meta.total}
+                onPageChange={setPage}
+              />
             )}
           </CardContent>
         </Card>

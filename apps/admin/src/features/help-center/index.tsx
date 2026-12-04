@@ -23,9 +23,9 @@ export interface HelpSection {
 export const HELP_SECTIONS: HelpSection[] = [
   {
     id: 'shopify-connect',
-    title: 'Shopify store connect korben kivabe',
+    title: 'How to connect your Shopify store',
     summary:
-      'Shopify store one-click-e connect kora — Connect with Shopify, approve, ar Test Connection, dhap-e dhap-e.',
+      'Connect your Shopify store in one click — Connect with Shopify, approve, then Test Connection, step by step.',
     Content: ShopifyConnectTutorial,
   },
 ]
@@ -46,7 +46,7 @@ export function HelpCenterPage() {
       </Header>
       <Main>
         <p className="mb-4 text-sm text-muted-foreground">
-          EcoMate bebohar korar tutorial ar nirdeshona — ekhane paben.
+          Tutorials and guides for using EcoMate — you will find them here.
         </p>
         <div className="space-y-4">
           {HELP_SECTIONS.map(({ id, title, summary, Content }) => {
@@ -82,7 +82,7 @@ export function HelpCenterPage() {
           })}
         </div>
         <p className="mt-4 text-sm text-muted-foreground">
-          Aro tutorial ashle ekhane jog hobe.
+          More tutorials will be added here as they arrive.
         </p>
       </Main>
     </>

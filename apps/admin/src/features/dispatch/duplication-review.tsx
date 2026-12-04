@@ -47,7 +47,7 @@ export function DuplicationReviewPage() {
       )}
 
       {flagged?.map((d: any) => (
-        <Card key={d.id} className="chart-card rounded-2xl border-warning/30">
+        <Card key={d.id} className="chart-card rounded-xl border-warning/30">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between">
               <CardTitle className="text-base flex items-center gap-2">

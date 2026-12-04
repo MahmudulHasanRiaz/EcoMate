@@ -1,117 +1,126 @@
 # Tenant Admin — Inner-Page UI Gap Log
 
 Filled during the console-like redesign round (2026-12-04), as required by
-§9 of `docs/tenant-admin-redesign-spec.md`. This round fixed the sidebar and
-the shell (spec priorities 1–2); every inner-page gap below is **logged for
-a follow-up round** — spec: "fixing every inner page can come later; noting
-them now is mandatory".
+§9 of `docs/tenant-admin-redesign-spec.md`. **Status: CLOSED 2026-12-04** —
+all 4 P1 rows, all 28 P2 rows and all 15 P3 rows from this log were fixed in
+the same day's follow-up round (P1 → P2 → P3 order enforced, gates green
+between phases). Muse's live staging re-audit after redeploy may append new
+rows; the two flagged sub-items below are the only parts not fixed, both
+reported.
 
 Method: three parallel code audits covering **every feature directory**
-under `apps/admin/src/features` (static code review, not a live staging
-audit — the live re-audit after redeploy is Muse's step per spec §8 and may
-add rows). Severity: **P1** untruthful state or crash (release-blocking
-class), **P2** real UX/truthfulness gap, **P3** polish. "Later" rows are
-ordered P1 first in the follow-up round.
+under `apps/admin/src/features` (static code review), then a fix round of
+four parallel agents on disjoint file sets plus direct fixes — every diff
+reviewed, every touched file parse-checked, admin gates green
+(typecheck / Vitest 2085+/2085+ / build). Severity: **P1** untruthful state
+or crash (release-blocking class), **P2** real UX/truthfulness gap,
+**P3** polish.
 
-Cross-cutting patterns worth fixing once and replicating (agents' shared
-conclusion):
+Cross-cutting patterns fixed once and replicated:
 
-- **Error-as-zero lists** (row A4): many list pages render the empty state
-  ("No … yet") when the query *errors*, and a green pulsing "Live" chip
-  while failing. Fix once in the shared list pattern (the
-  `inventory/index.tsx` isError + Retry banner is the in-repo reference),
-  then replicate.
-- **Non-searchable dropdowns with dynamic >5 options** (rows B1–B4):
-  `SearchableSelect` already exists and is proven — swap-in work.
-- **Raw enum/UUID values in UI** (rows C1–C10): label maps exist in most
-  modules; missing ones need the same treatment.
+- **Error-as-zero lists** — every affected list now renders a classified,
+  retryable error state (`classifyApiError` + Retry) BEFORE any empty state,
+  and a stale-data banner when previous data exists. Reference pattern:
+  `inventory/index.tsx`.
+- **Searchable pickers** — every dynamic dropdown >~5 options now uses the
+  shared `SearchableSelect`; fixed ≤5-option lists untouched.
+- **Raw enum/UUID values** — label maps everywhere; ids only in `title`
+  tooltips; a UUID fragment never renders as a name ("Unknown product",
+  "Uncategorized", "Unmatched order", "—").
 
-## A. P1 — untruthful state / crash (fix first in the follow-up round)
+## A. P1 — untruthful state / crash — ALL DONE
 
-| Page / route | Gap found | Optimisation | Severity | Now / later |
+| Page / route | Gap found | Fix | Severity | Status |
 |---|---|---|---|---|
-| Payroll `/hr/payroll` (`features/payroll/index.tsx`) | Query error renders "No payslips generated yet" + empty summary — a payroll outage reads as "no data" | `isError` branch with retry banner before the empty state (inventory pattern) | P1 | later |
-| Dashboard → System Alerts widget (`features/dashboard/widgets/SystemAlerts.tsx`) | Hardcodes `error={undefined}`: failed payments/refunds/stock queries collapse to `[]` and the widget claims "System Healthy — All processes operating normally" | Pass query errors into the WidgetShell error path; show "Status unavailable" instead of a healthy claim | P1 | later |
-| Channels → store detail, Orders tab (`features/channels/store-detail.tsx`) | "Sync" column renders a hardcoded green "Synced" pill for every order, contradicting the page's own failed-delivery chips and `syncStates.orderCounts` | Bind to the real per-order delivery state or drop the column | P1 | later |
-| Dispatch `/op/dispatch` (`features/dispatch/dispatch-table.tsx`) | `useAuthStore` is called inside the row `cell` renderer — hook count changes with page row count (10-row page → last 4-row page) ⇒ React "Rendered more hooks" crash | Read the role once at component top, pass into the column def | P1 | later |
+| Payroll `/hr/payroll` | Query error rendered "No payslips generated yet" — a payroll outage read as "no data" | Classified error card + Retry before the empty state | P1 | **Done** |
+| Dashboard → System Alerts widget | Hardcoded `error={undefined}`: failed alert sources collapsed to `[]` and the widget claimed "System Healthy" | Real query errors through WidgetShell (banner-over-data / full error card + Retry); "System Healthy" only when every source succeeded; "Status unavailable" otherwise. Regression-tested (4 states) | P1 | **Done** |
+| Channels → store detail, Orders tab | Hardcoded green "Synced" pill for every order, contradicting the failed-delivery chips/table above | Column removed — the ingested-order list has no truthful per-order sync state (`syncStates.states` is product-keyed; adding one = API change, reported). Real signal stays in the Sync chips + Failed deliveries / Sync pending tables | P1 | **Done** |
+| Dispatch `/op/dispatch` | `useAuthStore` called inside the per-row actions cell — hook count changed with page row count ⇒ React crash on page-size change | Role read once at component top. Regression test renders 10 rows → re-renders 4 | P1 | **Done** |
 
-## B. P2 — controls that don't scale / behaviour gaps
+## B. P2 — controls that don't scale / behaviour gaps — ALL DONE
 
-| Page / route | Gap found | Optimisation | Severity | Now / later |
+| Page / route | Gap found | Fix | Severity | Status |
 |---|---|---|---|---|
-| Employee pickers: commissions earnings table, HR Leave (×2), HR Attendance (today state, adjustments, devices) | Non-searchable Radix Select fed with up to 100 employees (spec: >~5 options must be searchable) | Reuse the proven `SearchableSelect` | P2 | later |
-| Accounting account pickers: journal entries, chart of accounts, expenses, expense categories, accounting reports | Non-searchable account selects capped at 200 — accounts beyond 200 unpickable, silently | Shared searchable account combobox (group by type) | P2 | later |
-| Employees edit dialog (`employees/components/edit-employee-dialog.tsx`) | Department / Designation / Access Preset selects non-searchable dynamic lists (create form already uses SearchableSelect for manager) | Switch the three to `SearchableSelect` | P2 | later |
-| Convert lead (`orders/convert-lead.tsx`) | Native `<select>` with 64 districts / 100+ thanas — no search | `SearchableSelect` (already used elsewhere in the same flow) | P2 | later |
-| Landing Pages editor — checkout form (`landing-pages/index.tsx`) | Native `<select>` fed with assigned products (up to 20); Product Grid section makes operators paste raw product UUIDs, chips show `pid.slice(0,8)` as the name | `SearchableSelect` product picker (same as Template picker above); show "Unknown product" instead of a UUID fragment | P2 | later |
-| Shipments `/op/shipments` (`shipments/index.tsx`) | Pagination state fixed — only the first 10 shipments ever show, no pager/total; save mutation has no `onError` (silent failure); courier is a free-text input that breaks courier colour/filter mapping | Wire pager + meta.total; error toast; fixed courier Select like dispatch | P2 | later |
-| Refunds ledger (`refunds/index.tsx`) | Hardcoded `perPage: 10`, no pager/total — rows beyond 10 invisible in a "ledger" page | Pager + total (API meta already returned) | P2 | later |
-| Destructive deletes: brands, attributes, suppliers, coupons, tags (bulk) | Trash icon permanently deletes with no confirmation (inconsistent with products/combos/purchases); several delete mutations have no `onError` (silent failure) | Route through `ConfirmDialog`; add error toasts | P2 | later |
-| Customers expanded row (`customers/index.tsx`) | `CustomerDetail` handles only loading — a summary error renders ৳0.00 / 0 orders as authoritative figures | Error state with retry, distinct from empty/loading | P2 | later |
-| Security dashboard (`security/components/*`) | No error surfaces: on API failure `SummaryCards` returns null and Trends/Offenders/Timeline vanish — error-as-blank page | Thread `isError` into each component (WidgetShell banner + retry) | P2 | later |
-| Apps page (`apps/index.tsx`) | Whole catalog is a static hardcoded list with fake "Connected" states and dead Connect buttons — presented as live integrations | Wire real integration flows or gate behind a real app registry (untruthful today) | P2 | later |
-| Marketing dashboard KPI cards (`marketing/index.tsx`) | No loading/error state on the KPI query; `money(undefined)` renders fake "৳0.00" and "0 impressions · 0 clicks" while loading or on failure | Skeletons until resolved; error banner with Retry | P2 | later |
-| HR Careers applications (`hr/careers/*`) | Status filter options, badges, stepper pills and buttons show raw enums (`NEW`, `SHORTLISTED`…); `perPage: 50` with **no pager** — rows past 50 unreachable while the header shows `meta.total` | `STATUS_LABELS` map; add pagination | P2 | later |
-| Size Charts editor (`size-charts/index.tsx`) | Editor table uses hardcoded light styles (`bg-gray-50`, `focus:bg-white`, `hover:bg-red-100`) — in dark mode a focused cell is white bg + light text, invisible while typing | Theme tokens instead of gray/white literals | P2 | later |
-| Employee detail (`employees/components/employee-detail.tsx`) | Developer-facing label: "Employee.salary (mirror): 10,000 ৳" exposes an internal column name | User wording ("Recorded base salary") | P2 | later |
+| Employee pickers: commissions earnings, HR Leave (×2), HR Attendance (×3) | Non-searchable selects fed with up to 100 employees | `SearchableSelect` (loading states wired, value semantics preserved) | P2 | **Done** |
+| Accounting account pickers: journal entries, chart of accounts, reports, expenses, expense categories | Non-searchable selects capped at 200 — accounts beyond 200 unpickable | `SearchableSelect` with code·name labels (+ type subLabel where the old grouping showed it) | P2 | **Done** |
+| Employees edit dialog | Department / Designation / Access Preset selects non-searchable | `SearchableSelect` | P2 | **Done** |
+| Convert lead | Native selects with 64 districts / 100+ thanas | `SearchableSelect` + real loading states; thana resets on district change (preserved) | P2 | **Done** |
+| Landing Pages editor | Native product `<select>`; Product Grid made operators paste raw UUIDs; UUID-fragment chips | `SearchableSelect` checkout-form picker; new debounced product-search picker for Product Grid; "Unknown product" instead of UUID fragments | P2 | **Done** |
+| Shipments | Fixed 10 rows ever visible, no pager; silent save failures; free-text courier input; raw status enums | Wired pager + `meta.total`; `onError` toast with classified message; fixed courier Select (shared `ALL_COURIERS` + dynamic legacy-value entry); `SHIPMENT_STATUS_LABELS`. Flagged: the dialog still offers `in_transit`/`returned` values beyond the backend status set — pre-existing data-flow, left unchanged per no-API-change rule | P2 | **Done** (data-flow note flagged) |
+| Refunds ledger | Hardcoded 10 rows, no pager/total | `DataTablePagination` from API meta | P2 | **Done** |
+| HR Careers applications | Raw `NEW/SHORTLISTED/…` enums in filters/badges/stepper/buttons; 50 rows with no pager while the header showed `meta.total` | Shared `APPLICATION_STATUS_LABELS` map (api.ts — one map, no circular import); `DataTablePagination` + page reset on filter change | P2 | **Done** |
+| Destructive deletes: brands, attributes (+value removal), suppliers, coupons (+discounts), tags (incl. bulk) | Trash icon deleted permanently with no confirmation; several mutations had no `onError` | All routed through `ConfirmDialog` naming the item; missing `onError` toasts added | P2 | **Done** |
+| Customers expanded row | Summary error rendered ৳0.00 / 0 orders as authoritative; plain "Loading..." row | Error branch with classified message + Retry (full + stale-banner paths); loader row | P2 | **Done** |
+| Security dashboard | On API failure `SummaryCards` returned null and panels silently vanished | `WidgetError`/`StaleDataBanner` threaded into all 5 panels with refetch | P2 | **Done** |
+| Apps page | Static catalog presented as live integrations with dead Connect buttons and fake "Connected" states | Truthful: "Planned" badge, disabled Connect with "Integration coming soon", disclosure line under the title | P2 | **Done** (truthful-labeling fix; wiring real integrations is a product decision, not a UI fix) |
+| Marketing KPI cards | No loading/error state — `money(undefined)` rendered fake "৳0.00" / "0 impressions · 0 clicks" | Skeletons until resolved; classified error cards with Retry; stale-data banner | P2 | **Done** |
+| Size Charts editor | Hardcoded light styles — focused cell invisible in dark mode | Theme tokens (`bg-muted/40`, `border-border`, `focus:bg-background`, destructive-soft hover); zero gray/white literals left | P2 | **Done** |
+| Employee detail | "Employee.salary (mirror): …" developer label exposed an internal column name | "Recorded base salary: …" | P2 | **Done** |
 
-## C. P2 — raw technical values in the UI (one row per surface)
+## C. P2 — raw technical values in the UI — ALL DONE
 
-| Page / route | Gap found | Optimisation | Severity | Now / later |
+| Page / route | Gap found | Fix | Severity | Status |
 |---|---|---|---|---|
-| Courier Settlement → invoice detail, Activity tab | Raw `JSON.stringify(a.detail)` as activity detail + raw `a.action` badge + raw `accountingStatus` (e.g. `ACCOUNTING_POSTED`) in Overview figures | Label maps; render detail as key:value chips, JSON behind a tooltip | P2 | later |
-| Payroll list row badge | Raw payslip status code (`draft`/`approved`/…) while detail views already use proper labels | Reuse `PAYSLIP_STATUS_BADGE` | P2 | later |
-| HR Attendance → Devices tab | Raw device sync status badges (`IDLE`/`CONNECTED`/`FAILED`…) | Label map alongside the existing colours | P2 | later |
-| Commissions report | Raw order status in drilldown badge; raw transition codes (`CONFIRMED → PACKED`) as the audit "Action" | Humanize via label maps | P2 | later |
-| Expenses list & Courier Settlement import wizard | Raw 8-char UUID fallback chips when a relation is missing (`categoryId.slice(0,8)`, `orderId.slice(0,8)`) | "Uncategorized" / "Unmatched order" chips | P2 | later |
-| Returns list + detail | Raw status/type/source enums in filters and badges; bare UUID fragments for unresolvable rows | Label maps; friendly "—" or copyable-ID chip | P2 | later |
-| Exchanges list | Dispatch column renders raw courier status (`steadfast · HANDED_OVER`) while dispatch-table has a proper label map | Reuse `DISPATCH_STATUSES` labels | P2 | later |
-| Dispatch metrics strip | Chips show uppercase raw codes (`ASSIGNED TO RIDER`, `PICKUP FAILED`); on query error the whole strip silently disappears while the table still shows rows | Label map; skeleton/error chip instead of `return null` | P2 | later |
-| Dispatch table ID column | Row identity is a raw UUID fragment with no copy/tooltip | CopyButton + tooltip or the dispatch number | P2 | later |
-| Security timeline & top offenders | Raw event-type codes in `<code>` chips; raw `actorId` UUID as offender value | Event-type label map; resolve actor to name/email or mask | P2 | later |
-| Marketing list badges | Raw platform enums: `ACTIVE`/`PAUSED`, sync status `running`/`error`/`never` | Human labels ("Active", "Never synced") | P2 | later |
-| Dashboard System Alerts copy | Alert text embeds the raw enum: "payment status is PENDING (৳…)" | Humanize ("payment still awaiting confirmation") | P2 | later |
+| Courier Settlement → invoice detail, Activity tab | Raw `JSON.stringify(a.detail)` + raw `a.action` badge + raw `accountingStatus` in Overview | Label maps ("Accounting posted"…); detail as humanized key:value chips, raw JSON only in `title` | P2 | **Done** |
+| Payroll list row badge | Raw payslip status code | Shared `PAYSLIP_STATUS_BADGE` labels | P2 | **Done** |
+| HR Attendance → Devices tab | Raw device sync status badges | `SYNC_STATUS_LABELS` (Idle/Connected/…/Sync failed), tones unchanged | P2 | **Done** |
+| Commissions report | Raw order status badge + raw transition codes as audit "Action" | `ORDER_STATUS_LABELS` + humanizer; "Confirmed → Packed" style | P2 | **Done** |
+| Expenses list & Courier Settlement import wizard | Raw 8-char UUID fallback chips | "Uncategorized" (expenses, incl. the summary tile) / "Unmatched order" (import wizard, id in `title`) | P2 | **Done** |
+| Returns list + detail | Raw status/type/source enums; bare UUID fragments | Label maps (filters keep raw values — API shapes unchanged); "—"/"Unknown product" + id tooltips | P2 | **Done** |
+| Exchanges list | Raw courier status (`steadfast · HANDED_OVER`) | Local `DISPATCH_STATUS_LABELS` + `COURIER_LABELS` mirrors (no new cross-feature import); unknown values fall back to raw, never blank | P2 | **Done** |
+| Dispatch metrics strip | Uppercase raw codes; on error the whole strip silently vanished while the table showed rows | `DISPATCH_STATUSES` labels; explicit retryable error chip instead of `return null` | P2 | **Done** |
+| Dispatch table ID column | Raw UUID fragment as row identity, no tooltip | `title` with the full id on the ID cell | P2 | **Done** |
+| Security timeline & top offenders | Raw event-type codes; raw `actorId` UUID as offender value | `EVENT_TYPE_LABELS` + humanizer (raw code kept in `title`); actor renders "—" with id tooltip (no new API calls) | P2 | **Done** |
+| Marketing list badges | Raw platform enums (ACTIVE/PAUSED; running/error/never) | `campaignStatusLabel`/`syncStatusLabel` human maps, tones unchanged | P2 | **Done** |
+| Dashboard System Alerts copy | "payment status is PENDING (৳…)" raw enum in alert text | "payment is awaiting confirmation (…)" | P2 | **Done** |
 
-## D. P2 — language
+## D. P2 — language — DONE
 
-| Page / route | Gap found | Optimisation | Severity | Now / later |
+| Page / route | Gap found | Fix | Severity | Status |
 |---|---|---|---|---|
-| Purchases (invoice no. helper, supplier placeholder, Short Close dialog), Orders create/detail, Settings → shipping, Marketing help, Business-analytics help, Help Center, Settings → subscription quota banner | Bengali sentences mixed into otherwise-English pages — violates the one-language-per-page rule (whole-page Bengali pages such as HR Help are intentional) | Pick one language per page: translate the Bengali fragments to English (or ship a parallel bn locale) | P2 | later |
+| Purchases, Settings → shipping (incl. removing the Bengali district dataset — display/search use `name` only), Marketing help, Business-analytics help, Help Center (chrome **and** the Shopify tutorial body, incl. Banglish), Settings → subscription quota banner | Bengali/Banglish mixed into otherwise-English pages | Translated to English; verified 0 Bengali-script hits in all touched files (৳ retained). `orders/create.tsx` + `order-detail-page.tsx` verified to contain none (only ৳). Tests asserting the old copy updated in the same change (quota banner, analytics help, help-center) | P2 | **Done** |
 
-## E. P3 — polish
+## E. P3 — polish — ALL DONE (one flagged sub-item)
 
-| Page / route | Gap found | Optimisation | Severity | Now / later |
+| Page / route | Gap found | Fix | Severity | Status |
 |---|---|---|---|---|
-| Channels POS showroom modal | Stacked dialog ("Edit showroom") keeps the outer custom tab-bar X visible — two close X buttons | Hide the outer X while a nested dialog is open | P3 | later |
-| Errors page (`errors/general-error.tsx`) | Dumps raw `error.message` (axios/network internals) in a `<pre>` to users | Friendly message; details to console/telemetry only | P3 | later |
-| Media / feeds / notifications error toasts | Fallback `(err as Error)?.message` surfaces raw axios strings ("Request failed with status code 500") | `classifyApiError(e).message` as the single fallback | P3 | later |
-| Media gallery header | "{total \| 0} files" renders a fake "0 files" during load | CountSkeleton or "—" while loading | P3 | later |
-| Reviews list | Review text truncated at 250px with no tooltip and no detail view; empty-state row `colSpan={7}` in an 8-column table | Tooltip/expandable row; fix colSpan | P3 | later |
-| Refunds & support lists | Reason/Subject cells truncated without tooltip | `title={…}` tooltip | P3 | later |
-| Orders custom-rows input, product form | `✓` / `⚠` text glyphs used as icons | Lucide `Check` / `TriangleAlert` | P3 | later |
-| Floating bars/chips: orders, incomplete leads, products, dispatch duplication review, customer detail | `rounded-2xl` (16px) on small chips/bars — above the 6px token scale | `rounded-xl` (6px token) | P3 | later |
-| Order statuses settings | Inline saves have no `onError`; `GripVertical` implies drag-reorder with no handler; no empty state | Error toast; remove grip or implement reorder; empty state | P3 | later |
-| Expenses list | No filters (category/date/status/search); summary shows an "Unknown" tile when a category was deactivated after use | Add filters; label orphaned categories "Uncategorized" | P3 | later |
-| Commissions earnings table | Order cell `truncate` with no tooltip — clipped displayIds unrecoverable | Add `title` | P3 | later |
-| Careers application detail | CV download has `try/finally` with no `catch` — silent failure, no toast | Catch + toast error | P3 | later |
-| POS reports/staff rows | `staffName()` falls back to a plausible-but-wrong "Staff member" on money rows | Neutral "—" marker (removed staff) | P3 | later |
-| HR Help troubleshooting list | ❌ emoji used as bullet icons (page otherwise whole-page Bengali — intentional) | Lucide `AlertCircle` in muted tone | P3 | later |
-| Chats page (unrouted) | Static demo conversations (randomuser.me avatars, fake messages) with dead Video/Phone buttons; route renders a placeholder | Delete or wire to the real Unified Inbox before it ships | P3 | later |
+| Channels POS showroom modal | Stacked dialog kept the outer custom X visible — two close X buttons | Outer X hidden while a nested dialog is open (`nestedOpen` state) — exactly one close per level | P3 | **Done** |
+| Errors page | Raw `error.message` dumped in a `<pre>` | Friendly message; details to `console.error` only | P3 | **Done** |
+| Media / feeds / notifications error toasts | Raw axios strings ("Request failed with status code 500") | `classifyApiError(e).message` as the fallback everywhere | P3 | **Done** |
+| Media gallery header | Fake "0 files" during load | Count only when `meta` exists, otherwise "—" | P3 | **Done** |
+| Reviews list | Truncated review text with no tooltip; empty-state `colSpan={7}` in an 8-column table | `title` tooltip; colSpan 8 | P3 | **Done** |
+| Refunds & support lists | Reason/Subject truncated without tooltip | `title` tooltips (only when a value exists) | P3 | **Done** |
+| Orders custom-rows button, product form | `✓` / `⚠` text glyphs as icons | Lucide `Check` / `TriangleAlert` (+ aria-label added to the icon-only button) | P3 | **Done** |
+| Floating bars/chips: orders, incomplete leads, products, duplication review, customer detail | `rounded-2xl` inconsistency (both map to 6px via the token remap — consistency only, no visual change) | Normalized to `rounded-xl`; radius tokens untouched | P3 | **Done** |
+| Order statuses settings | Inline saves with no feedback; dead `GripVertical` implying reorder; no empty state | `onError` toast on the update mutation; grip removed; empty state added | P3 | **Done** |
+| Expenses list | No filters (category/date/status); summary showed an "Unknown" tile for a deactivated category | Tile now "Uncategorized". **Filters NOT added**: the expenses API exposes only `page/perPage/sort/order` — adding filters requires a backend/API-shape change, which needs explicit approval first (reported; do not add silently) | P3 | **Done** (filters sub-item flagged) |
+| Commissions earnings table | Order cell truncated, no tooltip; raw UUID fallback | `title` with displayId/orderId; cell shows "—" instead of a UUID | P3 | **Done** |
+| Careers application detail | CV download failed silently (try/finally, no catch) | Catch + error toast; finally reset kept | P3 | **Done** |
+| POS reports/staff rows | Plausible-but-wrong "Staff member" on money rows | Neutral "—" with the raw id in `title` (DOM sites; CSV/terminal text gets "—" too) | P3 | **Done** |
+| HR Help troubleshooting list | ❌ emoji as bullet icons (page intentionally whole-page Bengali — untouched) | Lucide `AlertCircle`, destructive tone | P3 | **Done** |
+| Chats page | Static demo conversations (randomuser.me avatars, fake messages) with dead buttons | Verified the demo component is unreferenced (no route renders it, no sidebar entry) — left in place per the no-drop rule; the route placeholder is now truthful: "Messaging inbox — Not available yet — the Unified Inbox Workplace is a planned add-on." Replace with the real Workplace in the Unified Inbox round (roadmap §7) | P3 | **Done** (truthful placeholder; demo deletion needs Boss approval) |
+
+## Added during the round (was missed in the original audit)
+
+| Page / route | Gap found | Fix | Severity | Status |
+|---|---|---|---|---|
+| Dispatch row menu | "View" menu item had no handler — dead affordance on every row | Link to the order detail for matched dispatches ("View order"); unmatched rows show "Assign to order…" | P2 | **Done** |
+
+## Still open (reported, needs a decision — not silently done)
+
+1. **Expenses list filters** — needs expense-list filter params on the backend (API-shape change; approval required).
+2. **Shipments dialog status options** — dialog offers `in_transit`/`returned` beyond the backend shipment status set (pre-existing data-flow; changing it alters submitted values).
+3. **Chats demo component deletion** — unreferenced dead code (`features/chats/`); removing files needs explicit approval per the no-drop rule.
+4. **Notifications settings delete** — still no confirmation/onError (same-class leftover observed late; same treatment as the other deletes is a one-file change, available next round).
 
 ## Audited clean (no real gaps found)
 
 `products`, `categories`, `combos`, `inventory` (all 13 pages — best in
-class: explicit isError + Retry everywhere), `payments`, `dispatch dialogs`
-(create/assign/pickers), `import-orders`, `import-products`, `purchases`
-(apart from D), `print`, `departments`, `designations`, `hr-dashboard`,
-`hr-performance`, `hr-shifts`, `hr-schedule`, `hr-ledgers`, `courier-settlement`
-panels (apart from C), `analytics` widgets, `commissions` index +
+class), `payments`, `dispatch dialogs`, `import-orders`, `import-products`,
+`purchases`, `print`, `departments`, `designations`, `hr-dashboard`,
+`hr-performance`, `hr-shifts`, `hr-schedule`, `hr-ledgers`,
+`courier-settlement` panels, `analytics` widgets, `commissions` index +
 rule dialog, `business-analytics`, `users`, `tasks`, `blocking`,
 `access-presets`, `gateways`, `cache-purge`, `my-profile`, `notifications`,
-`feeds`, `scanner`, `auth-settings`, `channels` (apart from A/B rows),
-`landing-pages` list/table, `campaigns`.
-
-Notes: no `window.alert/confirm/prompt` anywhere in the audited features;
-no radius violations beyond row E (the `admin-theme.css` remap keeps
-`rounded-xl/2xl` classes at 6px); Bengali-script hits in
-`channel-pages.tsx` are only the ৳ currency symbol, not text.
+`feeds`, `scanner`, `auth-settings`, `channels` (post-fix), `landing-pages`
+list/table, `campaigns`.

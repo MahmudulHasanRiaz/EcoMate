@@ -418,7 +418,7 @@ export function Products() {
 
         {/* Floating Bulk Action Bar */}
         {selectedIds.length > 0 && (
-          <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 dark:bg-card/95 backdrop-blur-md border border-border/80 dark:border-border shadow-2xl rounded-2xl px-3.5 py-2 flex items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
+          <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 dark:bg-card/95 backdrop-blur-md border border-border/80 dark:border-border shadow-2xl rounded-xl px-3.5 py-2 flex items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
             <Button variant='ghost' size='icon' className='h-7 w-7 rounded-lg text-muted-foreground hover:text-foreground' onClick={() => setSelectedIds([])} disabled={isBulkPending}>
               <X className='h-3.5 w-3.5' />
             </Button>

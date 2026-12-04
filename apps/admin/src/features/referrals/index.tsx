@@ -14,6 +14,7 @@ import { ChevronDown, ChevronRight, Gift } from 'lucide-react'
 
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { classifyApiError } from '@/lib/api-error'
 const referralsApi = {
   list: (params?: { page?: number; perPage?: number }) =>
     apiClient.get('/referrals', { params }),
@@ -26,7 +27,7 @@ export function Referrals() {
   const [page, setPage] = useState(1)
   const perPage = 20
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['referrals', page],
     queryFn: () => referralsApi.list({ page, perPage }).then(r => r.data),
   })
@@ -45,11 +46,21 @@ export function Referrals() {
         <div className='flex items-end justify-between'>
           <div><h2 className='text-2xl font-bold tracking-tight'>Referrals</h2><p className='text-muted-foreground'>Track customer referrals and rewards.</p></div>
         </div>
+        {isError && !!data && (
+          <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+            <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
+            <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+          </div>
+        )}
         <Card><CardContent className='p-0'>
           <Table>
             <TableHeader><TableRow><TableHead></TableHead><TableHead>Referrer</TableHead><TableHead>Email</TableHead><TableHead>Code</TableHead><TableHead>Referrals</TableHead><TableHead>Reward</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
             <TableBody>
               {isLoading ? <TableRow><TableCell colSpan={7} className='text-center py-8'><EcoMateLoader size="md" className="mx-auto" /></TableCell></TableRow> :
+               isError && !data ? <TableRow><TableCell colSpan={7} className='text-center py-8'>
+                  <p className='text-sm text-destructive mb-2'>{classifyApiError(error).message}</p>
+                  <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+                </TableCell></TableRow> :
                list.length ? list.map((r: Record<string, unknown>) => (
                 <ExpandedRow
                   key={r['id'] as string}
@@ -76,7 +87,7 @@ export function Referrals() {
 function ExpandedRow({ referral, expanded, onToggle }: { referral: Record<string, unknown>; expanded: boolean; onToggle: () => void }) {
   const ref = referral as { id: string; code: string; totalReferrals: number; totalReward: string; isActive: boolean; referrer: { id: string; firstName: string; lastName: string; email: string; phoneNumber: string }; _count: { leads: number } }
 
-  const { data: leadsData, isLoading: leadsLoading } = useQuery({
+  const { data: leadsData, isLoading: leadsLoading, isError: leadsError, error: leadsErrorObj, refetch: refetchLeads } = useQuery({
     queryKey: ['referral-leads', ref.id],
     queryFn: () => referralsApi.getLeads(ref.id).then(r => r.data),
     enabled: expanded,
@@ -104,6 +115,11 @@ function ExpandedRow({ referral, expanded, onToggle }: { referral: Record<string
               <p className='text-sm font-medium mb-2'>Referral Leads</p>
               {leadsLoading ? (
                 <EcoMateLoader size="sm" />
+              ) : leadsError && !leadsData ? (
+                <div className='flex flex-col items-start gap-2 py-1'>
+                  <p className='text-sm text-destructive'>{classifyApiError(leadsErrorObj).message}</p>
+                  <Button variant='outline' size='sm' onClick={() => refetchLeads()}>Retry</Button>
+                </div>
               ) : leadsList.length ? (
                 <div className='space-y-1'>
                   {leadsList.map((l: Record<string, unknown>) => (

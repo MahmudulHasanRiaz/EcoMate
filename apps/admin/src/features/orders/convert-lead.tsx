@@ -19,6 +19,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from '@/components/ui/command'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { PaymentGatewayAccountSelect } from '@/features/payments/components/payment-gateway-account-select'
 import { normalizeLegacyGatewayCode } from '@/features/payments/lib/gateway-normalize'
 import { gatewayApi } from '@/features/gateways/api'
@@ -72,7 +73,9 @@ export function ConvertLead({ id }: { id: string }) {
   const [thana, setThana] = useState('')
   const [allProducts, setAllProducts] = useState<any[]>([])
   const [districts, setDistricts] = useState<any[]>([])
+  const [districtsLoading, setDistrictsLoading] = useState(true)
   const [thanas, setThanas] = useState<any[]>([])
+  const [thanasLoading, setThanasLoading] = useState(false)
   const [productSearchQuery, setProductSearchQuery] = useState('')
   const [selectedProductForVariants, setSelectedProductForVariants] = useState<any>(null)
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({})
@@ -122,15 +125,19 @@ export function ConvertLead({ id }: { id: string }) {
     apiClient.get('/delivery-areas/districts')
       .then(r => setDistricts(r.data as any[]))
       .catch(() => toast.error('Failed to load districts'))
+      .finally(() => setDistrictsLoading(false))
   }, [])
 
   useEffect(() => {
     if (district) {
+      setThanasLoading(true)
       apiClient.get(`/delivery-areas/districts/${encodeURIComponent(district)}/thanas`)
         .then(r => setThanas(r.data as any[]))
         .catch(() => toast.error('Failed to load thanas'))
+        .finally(() => setThanasLoading(false))
     } else {
       setThanas([])
+      setThanasLoading(false)
     }
   }, [district])
 
@@ -395,17 +402,33 @@ export function ConvertLead({ id }: { id: string }) {
               <CardContent className='space-y-3'>
                 <div>
                   <Label className='text-xs'>District</Label>
-                  <select className='w-full h-9 rounded-md border border-input bg-background px-3 text-sm' value={district} onChange={e => { setDistrict(e.target.value); setThana('') }}>
-                    <option value=''>Select District...</option>
-                    {districts.map((d: any) => <option key={d.name} value={d.name}>{d.nameBn ? `${d.name} - ${d.nameBn}` : d.name}</option>)}
-                  </select>
+                  <SearchableSelect
+                    value={district || undefined}
+                    onChange={v => { setDistrict(v || ''); setThana('') }}
+                    options={districts.map((d: any) => ({
+                      id: d.name,
+                      label: d.nameBn ? `${d.name} - ${d.nameBn}` : d.name,
+                    }))}
+                    placeholder='Select District...'
+                    searchPlaceholder='Search districts…'
+                    emptyMessage='No districts found'
+                    loading={districtsLoading}
+                  />
                 </div>
                 <div>
                   <Label className='text-xs'>Thana / Zone</Label>
-                  <select className='w-full h-9 rounded-md border border-input bg-background px-3 text-sm' value={thana} onChange={e => setThana(e.target.value)}>
-                    <option value=''>Select Thana...</option>
-                    {thanas.map((t: any) => <option key={t.name} value={t.name}>{t.nameBn ? `${t.name} - ${t.nameBn}` : t.name}</option>)}
-                  </select>
+                  <SearchableSelect
+                    value={thana || undefined}
+                    onChange={v => setThana(v || '')}
+                    options={thanas.map((t: any) => ({
+                      id: t.name,
+                      label: t.nameBn ? `${t.name} - ${t.nameBn}` : t.name,
+                    }))}
+                    placeholder='Select Thana...'
+                    searchPlaceholder='Search thanas…'
+                    emptyMessage={district ? 'No thanas found' : 'Select a district first'}
+                    loading={thanasLoading}
+                  />
                 </div>
                 <div>
                   <Label className='text-xs'>Address</Label>

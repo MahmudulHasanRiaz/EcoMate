@@ -93,6 +93,17 @@ export const EMPLOYMENT_TYPES = ['Full-time', 'Part-time', 'Contract', 'Internsh
 export const JOB_POSTING_STATUSES = ['DRAFT', 'PUBLISHED', 'CLOSED'] as const
 export const JOB_APPLICATION_STATUSES = ['NEW', 'SHORTLISTED', 'INTERVIEW', 'REJECTED', 'HIRED'] as const
 
+// Human labels for the raw pipeline codes (single map — filters, badges,
+// stepper pills and action buttons never show the raw enum).
+export const APPLICATION_STATUS_LABELS: Record<string, string> = {
+  NEW: 'New',
+  SHORTLISTED: 'Shortlisted',
+  INTERVIEW: 'Interview',
+  REJECTED: 'Rejected',
+  HIRED: 'Hired',
+}
+export const applicationStatusLabel = (s: string) => APPLICATION_STATUS_LABELS[s] ?? s
+
 /** Statuses an application in `from` may move to (REJECTED / HIRED are terminal). */
 export const NEXT_APPLICATION_STATUSES: Record<JobApplicationResponse['status'], JobApplicationResponse['status'][]> = {
   NEW: ['SHORTLISTED', 'REJECTED'],

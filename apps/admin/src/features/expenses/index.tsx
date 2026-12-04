@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { PageInfo } from '@/components/page-info'
 
@@ -61,7 +62,7 @@ export function Expenses() {
   // accounting module (`{ data, meta }`) — never a bare array.
   const allAccounts = Array.isArray(accounts?.data) ? accounts.data : []
   // Also fetch account tree for structured view
-  const { data: accountTree } = useQuery({
+  const { data: accountTree, isLoading: accountTreeLoading } = useQuery({
     queryKey: ['accounts-tree'],
     queryFn: () => accountingApi.getAccountTree().then(r => r.data),
   })
@@ -162,7 +163,9 @@ export function Expenses() {
   const totalPages = data?.meta?.totalPages || 1
 
   const getCategoryInfo = (catId: string) => {
-    return allCategories.find(c => c.id === catId) || { name: 'Unknown', color: '#6B7280', slug: 'unknown' }
+    // Category deleted/deactivated after use: the tile must not read as a
+    // real category named "Unknown" — it is an orphaned reference.
+    return allCategories.find(c => c.id === catId) || { name: 'Uncategorized', color: '#6B7280', slug: 'uncategorized' }
   }
 
   return (
@@ -273,7 +276,7 @@ export function Expenses() {
                             borderColor: expense.category?.color || '#6B7280',
                           }}
                         >
-                          {expense.category?.name || expense.categoryId.slice(0, 8)}
+                          {expense.category?.name || 'Uncategorized'}
                         </Badge>
                       </TableCell>
                       <TableCell className='text-right font-mono'>{formatCurrency(expense.amount)}</TableCell>
@@ -415,21 +418,18 @@ export function Expenses() {
             <div className='grid gap-2'>
               <Label>Payment Account</Label>
               {paymentAccounts && paymentAccounts.length > 0 ? (
-                <Select
-                  value={form.paymentAccountId}
-                  onValueChange={v => setForm(f => ({ ...f, paymentAccountId: v }))}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder='Select account (source of funds)' />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(paymentAccounts || []).map((acct: any) => (
-                      <SelectItem key={acct.id} value={acct.id}>
-                        {acct.code} - {acct.name} ({acct.type})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  value={form.paymentAccountId || undefined}
+                  onChange={v => setForm(f => ({ ...f, paymentAccountId: v || '' }))}
+                  options={(paymentAccounts || []).map((acct: any) => ({
+                    id: acct.id,
+                    label: `${acct.code} - ${acct.name} (${acct.type})`,
+                  }))}
+                  placeholder='Select account (source of funds)'
+                  searchPlaceholder='Search accounts…'
+                  emptyMessage='No accounts found'
+                  loading={accountTreeLoading}
+                />
               ) : accountTree ? (
                 <p className='text-xs text-muted-foreground'>No asset accounts found. Create one in Chart of Accounts.</p>
               ) : (

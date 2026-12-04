@@ -45,6 +45,79 @@ type PickerTarget =
   | { kind: 'poster'; sectionIndex: number }
   | { kind: 'review-image'; sectionIndex: number; itemIndex: number }
 
+/**
+ * Product-search picker for the Product Grid section — the same debounced
+ * /products search used by the Products tab, so operators pick real products
+ * by name instead of pasting raw product UUIDs.
+ */
+function SectionProductPicker({ onAdd }: { onAdd: (p: any) => void }) {
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<any[]>([])
+  const [searching, setSearching] = useState(false)
+  const [open, setOpen] = useState(false)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => {
+    if (!query || query.length < 2) { setResults([]); setOpen(false); return }
+    clearTimeout(searchRef.current)
+    searchRef.current = setTimeout(() => {
+      setSearching(true)
+      apiClient.get('/products', { params: { search: query, perPage: 50, isActive: true } })
+        .then(res => {
+          const items = (res.data as any)?.data || []
+          setResults(items)
+          setOpen(items.length > 0)
+        })
+        .catch(() => {})
+        .finally(() => setSearching(false))
+    }, 300)
+    return () => { clearTimeout(searchRef.current) }
+  }, [query])
+
+  // Close the result dropdown on outside click (same behaviour as the
+  // Products tab picker).
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [])
+
+  return (
+    <div className='relative' ref={boxRef}>
+      <div className='flex items-center border rounded-md px-2 bg-background h-8'>
+        <Search className='h-3.5 w-3.5 text-muted-foreground mr-2 shrink-0' />
+        <input
+          type='search' autoComplete='off'
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          placeholder='Search products to add...'
+          className='flex-1 text-xs bg-transparent outline-none border-0 p-0'
+        />
+        {searching && <EcoMateLoader size='sm' />}
+      </div>
+      {open && (
+        <div className='absolute z-50 top-full mt-1 left-0 right-0 bg-background border rounded-md shadow-lg max-h-60 overflow-y-auto'>
+          {results.map((p: any) => (
+            <button
+              key={p.id}
+              type='button'
+              onClick={() => { onAdd(p); setQuery(''); setOpen(false) }}
+              className='w-full flex items-center gap-2 px-2.5 py-2 text-xs hover:bg-muted/50 text-left transition-colors'
+            >
+              <span className='min-w-0 flex-1 truncate font-medium'>{p.name}</span>
+              <span className='text-muted-foreground shrink-0'>{p.sku || 'No SKU'}</span>
+              <Plus className='h-3.5 w-3.5 shrink-0 text-muted-foreground' />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function LandingPages() {
   const queryClient = useQueryClient()
   const [formOpen, setFormOpen] = useState(false)
@@ -160,10 +233,10 @@ export function LandingPages() {
           const items = (res.data as any)?.data || []
           setSelectedProducts(pIds.map((id: string) => {
             const found = items.find((p: any) => p.id === id)
-            return { id, name: found?.name || id.slice(0, 8) + '...' }
+            return { id, name: found?.name || 'Unknown product' }
           }))
         })
-        .catch(() => setSelectedProducts(pIds.map((id: string) => ({ id, name: id.slice(0, 8) + '...' }))))
+        .catch(() => setSelectedProducts(pIds.map((id: string) => ({ id, name: 'Unknown product' }))))
     } else {
       setSelectedProducts([])
     }
@@ -440,18 +513,27 @@ export function LandingPages() {
     }
 
     if (sec.productId !== undefined) {
+      const productOptions: { id: string; label: string }[] = [
+        { id: '', label: 'None (use page-level products)' },
+        ...selectedProducts.map(p => ({ id: p.id, label: p.name })),
+      ]
+      // Keep a stored productId visible even when it is no longer in the
+      // assigned list (mirrors the old disabled option).
+      if (sec.productId && !selectedProducts.find(p => p.id === sec.productId)) {
+        productOptions.push({ id: sec.productId, label: 'Unavailable product' })
+      }
       fields.push(
         <div className='space-y-1' key='productId'>
           <Label className='text-xs'>Product</Label>
-          <select className='w-full rounded-md border px-2 py-1.5 text-xs bg-background h-8' value={sec.productId || ''} onChange={e => updateSection(i, 'productId', e.target.value)}>
-            <option value=''>None (use page-level products)</option>
-            {selectedProducts.map(p => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-            {sec.productId && !selectedProducts.find(p => p.id === sec.productId) && (
-              <option value={sec.productId} disabled>Unavailable product</option>
-            )}
-          </select>
+          <SearchableSelect
+            triggerClassName='h-8 text-xs rounded-[4px] shadow-none'
+            value={sec.productId || ''}
+            onChange={v => updateSection(i, 'productId', v || '')}
+            options={productOptions}
+            placeholder='Select a product'
+            searchPlaceholder='Search products…'
+            emptyMessage='No products found'
+          />
         </div>,
       )
     }
@@ -459,13 +541,13 @@ export function LandingPages() {
     if (sec.productIds !== undefined && Array.isArray(sec.productIds)) {
       fields.push(
         <div className='space-y-1 col-span-2' key='productIds'>
-          <Label className='text-xs'>Product IDs</Label>
+          <Label className='text-xs'>Products</Label>
           <div className='flex flex-wrap gap-1.5'>
             {sec.productIds.map((pid: string, pi: number) => {
               const p = selectedProducts.find(sp => sp.id === pid)
               return (
                 <Badge key={pi} variant='secondary' className='gap-1 pr-1 text-xs'>
-                  <span className='truncate max-w-[120px]'>{p?.name || pid.slice(0, 8) + '...'}</span>
+                  <span className='truncate max-w-[120px]'>{p?.name || 'Unknown product'}</span>
                   <button type='button' onClick={() => updateSection(i, 'productIds', sec.productIds.filter((_: any, j: number) => j !== pi))} className='ml-0.5 hover:text-destructive'>
                     <X className='h-3 w-3' />
                   </button>
@@ -473,20 +555,14 @@ export function LandingPages() {
               )
             })}
           </div>
-          <div className='relative'>
-            <input type='text' placeholder='Type product ID and press Enter...'
-              className='w-full rounded-md border px-2 py-1.5 text-xs bg-background h-8'
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  const val = (e.target as HTMLInputElement).value.trim()
-                  if (val && !sec.productIds.includes(val)) {
-                    updateSection(i, 'productIds', [...sec.productIds, val])
-                  }
-                  ;(e.target as HTMLInputElement).value = ''
-                }
-              }}
-            />
-          </div>
+          <SectionProductPicker
+            onAdd={(p) => {
+              if (!sec.productIds.includes(p.id)) {
+                updateSection(i, 'productIds', [...sec.productIds, p.id])
+                markDirty()
+              }
+            }}
+          />
         </div>,
       )
     }

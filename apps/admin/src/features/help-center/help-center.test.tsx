@@ -14,17 +14,19 @@ vi.mock('@/components/theme-switch', () => ({ ThemeSwitch: () => null }))
 import { HelpCenterPage } from './index'
 
 describe('HelpCenterPage (Shopify connect tutorial)', () => {
+  // Help Center is fully English (one language per page rule) — these
+  // assertions lock the translated chrome + tutorial headings.
   it('renders the Shopify tutorial section with its key step headings and labels', async () => {
     const ui = await render(<HelpCenterPage />)
     await expect
-      .element(ui.getByText('Shopify store connect korben kivabe', { exact: true }))
+      .element(ui.getByText('How to connect your Shopify store', { exact: true }))
       .toBeInTheDocument()
-    await expect.element(ui.getByText('Age ja lagbe', { exact: true })).toBeInTheDocument()
+    await expect.element(ui.getByText('Before you start', { exact: true })).toBeInTheDocument()
     await expect
-      .element(ui.getByText('EcoMate theke connect shuru koren', { exact: true }))
+      .element(ui.getByText('Start the connection from EcoMate', { exact: true }))
       .toBeInTheDocument()
     await expect
-      .element(ui.getByText('Shopify-te approve koren', { exact: true }))
+      .element(ui.getByText('Approve on Shopify', { exact: true }))
       .toBeInTheDocument()
     await expect
       .element(ui.getByText('WooCommerce store', { exact: true }))
@@ -32,27 +34,29 @@ describe('HelpCenterPage (Shopify connect tutorial)', () => {
     await expect
       .element(ui.getByText('Manual connect (fallback)', { exact: true }))
       .toBeInTheDocument()
-    await expect.element(ui.getByText('Test Connection chapen', { exact: true })).toBeInTheDocument()
+    await expect.element(ui.getByText('Run Test Connection', { exact: true })).toBeInTheDocument()
     await expect
-      .element(ui.getByText('Connect korar por ki hobe', { exact: true }))
+      .element(ui.getByText('After connecting', { exact: true }))
       .toBeInTheDocument()
-    await expect.element(ui.getByText('Somossha hole', { exact: true })).toBeInTheDocument()
+    await expect.element(ui.getByText('If something goes wrong', { exact: true })).toBeInTheDocument()
   })
 
   it('keeps the token-vs-secret warning in the manual fallback', async () => {
     const ui = await render(<HelpCenterPage />)
     await expect
-      .element(ui.getByText(/Client Secret-er jaygay Admin API access token bosaben NA/))
+      .element(
+        ui.getByText(/do NOT paste the\s+Admin API access token\s+in place of the\s+Client Secret/),
+      )
       .toBeInTheDocument()
   })
 
   it('collapses and re-opens the tutorial section', async () => {
     const ui = await render(<HelpCenterPage />)
-    const toggle = ui.getByRole('button', { name: /Shopify store connect korben kivabe/ })
-    await expect.element(ui.getByText('Age ja lagbe', { exact: true })).toBeInTheDocument()
+    const toggle = ui.getByRole('button', { name: /How to connect your Shopify store/ })
+    await expect.element(ui.getByText('Before you start', { exact: true })).toBeInTheDocument()
     await userEvent.click(toggle)
-    await expect.element(ui.getByText('Age ja lagbe', { exact: true })).not.toBeInTheDocument()
+    await expect.element(ui.getByText('Before you start', { exact: true })).not.toBeInTheDocument()
     await userEvent.click(toggle)
-    await expect.element(ui.getByText('Age ja lagbe', { exact: true })).toBeInTheDocument()
+    await expect.element(ui.getByText('Before you start', { exact: true })).toBeInTheDocument()
   })
 })

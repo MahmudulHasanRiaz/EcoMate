@@ -444,6 +444,9 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
   const today = new Date(); const isoDay=(d:Date)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dhaka',year:'numeric',month:'2-digit',day:'2-digit'}).format(d)
   const [from, setFrom] = useState(isoDay(new Date(today.getTime()-29*86400000))); const [to, setTo] = useState(isoDay(today))
   const [editOpen,setEditOpen]=useState(false); const [editForm,setEditForm]=useState<any>({}); const [confirmDelete,setConfirmDelete]=useState(false)
+  // Any nested dialog open over this modal — the custom tab-bar X hides while
+  // it is, so exactly one close affordance exists per stacking level.
+  const [nestedOpen, setNestedOpen] = useState(false)
   const [repStaff, setRepStaff] = useState(''); const [repPay, setRepPay] = useState('')
   const [zDate, setZDate] = useState(isoDay(new Date())); const [closing, setClosing] = useState('')
   const [xferProduct, setXferProduct] = useState<any>(null); const [xferTo, setXferTo] = useState(''); const [xferQty, setXferQty] = useState('1')
@@ -454,7 +457,11 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
       ...(repStaff ? { staffId: repStaff } : {}), ...(repPay ? { payment: repPay } : {}) }) })
   const { data: z } = useQuery({ queryKey: ['pos-day-close', s.id, zDate], enabled: tab === 'Reports',
     queryFn: () => channelEntitiesApi.dayCloseReport(s.id, zDate || undefined) })
-  const staffName = (id: string) => { const c = candidates.find((x: any) => x.id === id); return c ? `${c.firstName} ${c.lastName}` : 'Staff member' }
+  // Unknown/unresolvable staff ids render a neutral '—' (never a plausible
+  // "Staff member" that reads as a real person on money rows); DOM call sites
+  // attach the raw id as a title tooltip via staffIdTitle.
+  const staffName = (id: string) => { const c = candidates.find((x: any) => x.id === id); return c ? `${c.firstName} ${c.lastName}` : '—' }
+  const staffIdTitle = (id: string) => (candidates.some((x: any) => x.id === id) ? undefined : id)
   const exportCsv = () => {
     const esc = (v: unknown) => `"${String(v ?? '').split('"').join('""')}"`
     const lines = [['Order', 'Date', 'Staff', 'Payment', 'Total'],
@@ -527,8 +534,8 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
             {tabs.map(t => <button key={t} onClick={() => setTab(t)}
               className={`h-[42px] whitespace-nowrap border-b-2 px-3.5 text-[13.5px] font-bold ${tab === t ? 'border-primary-ink text-primary-ink' : 'border-transparent text-muted-foreground'}`}>{t}</button>)}
           </nav>
-          <button aria-label="Close showroom window" onClick={close}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:border-primary-ink hover:text-primary-ink"><X className="h-4 w-4" /></button>
+          {!nestedOpen && <button aria-label="Close showroom window" onClick={close}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] border text-muted-foreground hover:border-primary-ink hover:text-primary-ink"><X className="h-4 w-4" /></button>}
         </div>
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-5 py-4">
         {tab === 'Overview' && <div>
@@ -626,7 +633,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
               <span className="min-w-0 break-words">{fmtDate(d.date)}</span><span>{d.orders} {d.orders===1?'order':'orders'}</span><span>৳{d.sales.toLocaleString()}</span></div>)}</div>}
           {!!report?.byStaff.length && <div>{secT('By staff')}
             {report.byStaff.map(x => <div key={x.staffId} className="flex justify-between border-b py-1 text-sm">
-              <span>{x.staffId === 'unknown' ? '—' : staffName(x.staffId)}</span><span>{x.orders} {x.orders===1?'order':'orders'}</span><span>৳{x.sales.toLocaleString()}</span></div>)}</div>}
+              <span title={staffIdTitle(x.staffId)}>{x.staffId === 'unknown' ? '—' : staffName(x.staffId)}</span><span>{x.orders} {x.orders===1?'order':'orders'}</span><span>৳{x.sales.toLocaleString()}</span></div>)}</div>}
           {secT('Day close · Z report')}
           <div className="flex flex-wrap items-end gap-2">
             <div><Label>Date</Label><Input type="date" lang="en-GB" className="h-9 w-40 rounded-[4px]" value={zDate} onChange={e => setZDate(e.target.value)} /><div className="mt-0.5 text-[11px] text-muted-foreground">{fmtDate(zDate)}</div></div>
@@ -643,7 +650,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
             {kv('Opening balance', `৳${z.openingBalance.toLocaleString()}`)}
             {kv('Expected cash', `৳${z.expectedCash.toLocaleString()}`)}
             {z.sessions.map(x => <div key={x.id} className="flex flex-wrap justify-between gap-2 border-b py-1 text-sm last:border-0">
-              <span>{staffName(x.cashierId)} · {fmtDateTime(x.openedAt)}{x.closedAt ? ` – ${fmtDateTime(x.closedAt)}` : ''}</span>
+              <span title={staffIdTitle(x.cashierId)}>{staffName(x.cashierId)} · {fmtDateTime(x.openedAt)}{x.closedAt ? ` – ${fmtDateTime(x.closedAt)}` : ''}</span>
               <Pill tone={x.status === 'open' ? 'a' : 'g'}>{x.status}</Pill>
               <span>expected ৳{(x.expectedBalance ?? x.openingBalance).toLocaleString()}</span></div>)}
             {!z.sessions.length && <p className="text-sm text-muted-foreground">No POS sessions this day.</p>}
@@ -654,7 +661,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
           {(report?.rows ?? []).map(r => <div key={r.id} className="flex flex-wrap justify-between gap-2 border-b py-1.5 text-sm last:border-0">
             <span className="font-semibold">#{r.displayId}</span>
             <span className="text-muted-foreground">{fmtDateTime(r.createdAt)}</span>
-            <span className="text-muted-foreground">{r.staffId ? staffName(r.staffId) : '—'}</span>
+            <span className="text-muted-foreground" title={r.staffId ? staffIdTitle(r.staffId) : undefined}>{r.staffId ? staffName(r.staffId) : '—'}</span>
             <span className="text-muted-foreground">{r.paymentMethods.join(', ') || '—'}</span>
             <span className="font-bold">৳{r.total.toLocaleString()}</span></div>)}
           {!report?.rows.length && <p className="text-sm text-muted-foreground">No orders yet.</p>}
@@ -663,7 +670,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
           {secT('Recent POS sessions & events')}
           {s.posSessions.map((x: any) => <div key={x.id} className="flex gap-2.5 border-b py-[7px] text-sm last:border-0">
             <i className="mt-1.5 h-[9px] w-[9px] shrink-0 rounded-full bg-emerald-500" />
-            <span><span className="block font-semibold">Session open — {staffName(x.cashierId)}</span>
+            <span title={staffIdTitle(x.cashierId)}><span className="block font-semibold">Session open — {staffName(x.cashierId)}</span>
             <span className="block text-[11.5px] text-muted-foreground">Since {fmtDateTime(x.openedAt)}{x.terminalId ? '' : ' · counter not recorded'}</span></span></div>)}
           {s.posTerminals.map((t: any) => { const st = terminalStatus(t, s.posSessions); return (
             <div key={t.id} className="flex gap-2.5 border-b py-[7px] text-sm last:border-0">
@@ -676,7 +683,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
       </div>
     </div>
     </DialogContent>
-    <Dialog open={editOpen} onOpenChange={setEditOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-[6px]">
+    <Dialog open={editOpen} onOpenChange={v => { setEditOpen(v); setNestedOpen(v) }}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-[6px]">
       <DialogHeader className="shrink-0"><DialogTitle>Edit showroom</DialogTitle></DialogHeader>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {[['name','Showroom name *','e.g. Dhaka Flagship'],['city','City','e.g. Dhaka'],['address','Address','Street, area'],['phone','Phone','e.g. +8801XXXXXXXXX'],['hours','Hours','e.g. 10 AM – 10 PM']].map(([k,label,ph])=>

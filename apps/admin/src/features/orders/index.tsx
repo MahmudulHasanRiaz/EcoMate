@@ -9,6 +9,7 @@ import { SafeImage } from '@/components/safe-image'
 import { CustomerContactActions } from '@/components/customer-contact-actions'
 import { BlockPhoneDialog } from '@/features/orders/block-phone-dialog'
 import { apiClient } from '@/lib/api-client'
+import { classifyApiError } from '@/lib/api-error'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { useOrdersFilterStore } from '@/stores/orders-filter-store'
 import { copyToClipboard } from '@/lib/clipboard'
@@ -32,7 +33,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from '@/components/ui/label'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { ExternalLink, Printer, X, ChevronLeft, ChevronRight, ArrowUpDown, Truck, ChevronRight as ChevronRightIcon, Package, MapPin, Mail, Tag, Phone, Receipt, CreditCard, MessageCircle, FileText, ClipboardCopy, MoreHorizontal, Inbox, Eye, UserCheck, Calendar, Search as SearchIcon, Send, Plus, Upload, Trash2, Ban, RotateCcw, ArrowRightLeft } from 'lucide-react'
+import { ExternalLink, Printer, X, Check, ChevronLeft, ChevronRight, ArrowUpDown, Truck, ChevronRight as ChevronRightIcon, Package, MapPin, Mail, Tag, Phone, Receipt, CreditCard, MessageCircle, FileText, ClipboardCopy, MoreHorizontal, Inbox, Eye, UserCheck, Calendar, Search as SearchIcon, Send, Plus, Upload, Trash2, Ban, RotateCcw, ArrowRightLeft } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { SearchableSelect } from '@/components/ui/searchable-select'
@@ -149,7 +150,7 @@ function OrderRowSkeleton() {
 export function EmptyState({ hasActiveFilters, showTrashed, onClear }: { hasActiveFilters: boolean; showTrashed?: boolean; onClear: () => void }) {
   return (
     <div className='flex flex-col items-center justify-center py-20 px-4 text-center'>
-      <div className='h-14 w-14 rounded-2xl bg-surface-raised border border-border/70 flex items-center justify-center mb-3.5 shadow-2xs text-muted-foreground'>
+      <div className='h-14 w-14 rounded-xl bg-surface-raised border border-border/70 flex items-center justify-center mb-3.5 shadow-2xs text-muted-foreground'>
         <Inbox className='h-7 w-7' />
       </div>
       <h3 className='text-base font-semibold mb-1 text-foreground'>{showTrashed ? 'No trashed orders' : 'No orders found'}</h3>
@@ -711,7 +712,9 @@ export function Orders() {
   const { data: staffList } = useQuery({ queryKey: ['staff-list'], queryFn: () => apiClient.get('/orders/staff/list').then(r => r.data as any[]) })
   const staff = (Array.isArray(staffList) ? staffList : []) as any[]
 
-  const { data, isLoading, isFetching } = useQuery({
+  // isError/error/refetch: query failures must surface an explicit error
+  // state — never collapse into the "No orders yet" empty state.
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: showTrashed
       ? ['orders', 'trashed', page, perPage, debouncedSearch]
       : ['orders', page, perPage, debouncedSearch, statusFilter, courierFilter, assigneeFilter, sort, order, kindFilter],
@@ -884,12 +887,12 @@ export function Orders() {
                   <EcoMateLoader size="sm" />
                   <span>Refreshing</span>
                 </div>
-              ) : (
+              ) : !isError ? (
                 <div className='inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400'>
                   <span className='size-1.5 rounded-full bg-emerald-500 animate-pulse' />
                   <span>Live</span>
                 </div>
-              )}
+              ) : null}
             </div>
             <p className='text-muted-foreground text-xs mt-0.5'>
               <span className='font-semibold text-foreground'>{totalOrders}</span> {showTrashed ? 'trashed orders' : 'orders'} found{data?.data ? ` · ৳${fmt(totalRevenue)} total` : ''}
@@ -1010,7 +1013,7 @@ export function Orders() {
             {showCustomRows && (
               <div className='flex items-center gap-1 animate-in fade-in slide-in-from-left-2 duration-200'>
                 <Input type='number' min={1} max={1000} className='h-8.5 w-16 text-xs bg-background/80 rounded-lg' placeholder='#' value={customRows} onChange={e => setCustomRows(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') applyCustomRows() }} />
-                <Button size='sm' variant='ghost' className='h-8 w-8 px-0 hover:bg-background/70' onClick={applyCustomRows}>✓</Button>
+                <Button size='sm' variant='ghost' className='h-8 w-8 px-0 hover:bg-background/70' onClick={applyCustomRows} aria-label='Apply custom rows per page'><Check className='h-4 w-4' /></Button>
               </div>
             )}
 
@@ -1063,6 +1066,15 @@ export function Orders() {
           )}
         </div>
 
+        {/* Stale-data guard: a failed refetch must never read as fresh — keep
+            the last loaded rows but flag them under a retryable banner. */}
+        {isError && data ? (
+          <div className='flex items-center justify-between gap-2 rounded-[6px] border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs'>
+            <span>{classifyApiError(error).message} Showing last loaded data.</span>
+            <Button variant='outline' size='sm' className='shrink-0' onClick={() => refetch()}>Retry</Button>
+          </div>
+        ) : null}
+
         <Card className='rounded-xl border border-border/70 bg-card shadow-2xs overflow-hidden'>
           <CardContent className='p-0'>
             <div className='overflow-x-auto'>
@@ -1093,6 +1105,15 @@ export function Orders() {
                       <OrderRowSkeleton /><OrderRowSkeleton /><OrderRowSkeleton />
                       <OrderRowSkeleton /><OrderRowSkeleton /><OrderRowSkeleton />
                     </>
+                  ) : isError && !data ? (
+                    <TableRow>
+                      <TableCell colSpan={10} className='p-0 border-0'>
+                        <div className='m-4 rounded-[6px] border p-6 text-center text-sm'>
+                          <p className='mb-3 font-semibold'>{classifyApiError(error).message}</p>
+                          <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
                   ) : data?.data?.length ? data.data.flatMap((o: OrderResponse) => {
                     const isExpanded = expandedRows.has(o.id)
                     const addr = parseAddress(o.shippingAddress)
@@ -1567,7 +1588,7 @@ export function Orders() {
         )}
 
         {selected.length > 0 && (
-          <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 backdrop-blur-md border border-border/80 shadow-2xl rounded-2xl px-3.5 py-2 flex flex-wrap items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
+          <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 backdrop-blur-md border border-border/80 shadow-2xl rounded-xl px-3.5 py-2 flex flex-wrap items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
             <Button variant='ghost' size='icon' className='h-7 w-7 rounded-lg text-muted-foreground hover:text-foreground' onClick={() => setSelected([])}>
               <X className='h-3.5 w-3.5' />
             </Button>

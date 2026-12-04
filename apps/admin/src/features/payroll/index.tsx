@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, CheckCircle, FileText, X } from 'lucide-react'
+import { Plus, CheckCircle, FileText, X, AlertCircle, RefreshCw } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
@@ -19,16 +19,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { DataTablePagination } from '@/components/data-table-pagination'
 import { formatDhakaDate } from '@/lib/dhaka-time'
+import { classifyApiError } from '@/lib/api-error'
 import { payrollApi, type PayslipResponse } from './api'
 import { PayrollSummaryBar } from './components/payroll-summary-bar'
+import { PAYSLIP_STATUS_BADGE } from './components/payslip-status-badge'
 import { PageInfo } from '@/components/page-info'
-
-const statusVariant: Record<string, 'secondary' | 'default' | 'outline' | 'destructive'> = {
-  draft: 'secondary',
-  approved: 'default',
-  paid: 'outline',
-  cancelled: 'destructive',
-}
 
 export function Payroll() {
   const queryClient = useQueryClient()
@@ -36,7 +31,7 @@ export function Payroll() {
   const [perPage] = useState(20)
   const [periodFilter, setPeriodFilter] = useState('')
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['payroll-payslips', page, periodFilter],
     queryFn: () =>
       payrollApi
@@ -73,6 +68,18 @@ export function Payroll() {
 
         {isLoading ? (
           <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
+        ) : isError && !data ? (
+          // Error is never rendered as "no payslips" (gap-log P1): a payroll
+          // outage must show a classified, retryable failure instead.
+          <Card>
+            <CardContent className='flex flex-col items-center justify-center py-12 text-center'>
+              <AlertCircle className='mb-2 h-8 w-8 text-destructive' />
+              <p className='mb-3 text-sm text-muted-foreground'>{classifyApiError(error).message}</p>
+              <Button variant='outline' size='sm' onClick={() => refetch()}>
+                <RefreshCw className='mr-1 h-3 w-3' /> Retry
+              </Button>
+            </CardContent>
+          </Card>
         ) : (
           <>
             <PayrollSummaryBar summary={data?.meta?.summary} />
@@ -136,7 +143,21 @@ export function Payroll() {
                         <TableCell>{Number(ps.totalEarnings).toLocaleString()} ৳</TableCell>
                         <TableCell className='text-destructive'>{Number(ps.totalDeductions).toLocaleString()} ৳</TableCell>
                         <TableCell className='font-semibold'>{Number(ps.netPay).toLocaleString()} ৳</TableCell>
-                        <TableCell><Badge variant={statusVariant[ps.status] || 'secondary'}>{ps.status}</Badge></TableCell>
+                        <TableCell>
+                          {(() => {
+                            // Same labelled badge the detail views use — the
+                            // row cell never shows the raw status code.
+                            const badge = PAYSLIP_STATUS_BADGE[ps.status] ?? {
+                              label: ps.status,
+                              className: 'bg-muted text-muted-foreground',
+                            }
+                            return (
+                              <Badge variant='secondary' className={badge.className}>
+                                {badge.label}
+                              </Badge>
+                            )
+                          })()}
+                        </TableCell>
                         <TableCell>
                           <div className='flex gap-1'>
                             {ps.status === 'draft' && (

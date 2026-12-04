@@ -206,11 +206,12 @@ under `docs/`) — page, gap, optimisation opportunity, severity,
 fixed now / later. Inner-page fixes may land later; the log may not be
 skipped.
 
-Filled 2026-12-04: **[`docs/tenant-admin-gap-log.md`](tenant-admin-gap-log.md)**
-— every `apps/admin/src/features` directory audited; 4×P1, 26×P2, 16×P3
-rows + audited-clean list. The sidebar/shell items of this round are fixed
-in this round's commit; all inner-page rows are "later" (P1 first). The
-live re-audit after redeploy may append rows.
+Filled 2026-12-04 and **closed the same day**: **[`docs/tenant-admin-gap-log.md`](tenant-admin-gap-log.md)**
+— every `apps/admin/src/features` directory audited, then fixed in priority
+order (4×P1 → 28×P2 → 15×P3 + one added row), gates green between phases.
+The only open items are reported sub-items needing a decision (expenses
+list filters = backend API change; shipments status options; chats demo
+deletion; notifications settings delete) — see the log's "Still open".
 
 ## 10. Acceptance
 

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { X, Plus, Package, Image as ImageIcon, Pencil, Check, GripVertical, Star, Trash2 } from 'lucide-react'
+import { X, Plus, Package, Image as ImageIcon, Pencil, Check, GripVertical, Star, Trash2, TriangleAlert } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { appUrl } from '@/lib/utils'
@@ -1864,7 +1864,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                               </div>
                             ))}
                             {total > 50 && (
-                              <p className='text-xs text-amber-600 font-medium'>⚠ Large combination set ({total} variants). Consider narrowing your attribute selection.</p>
+                              <p className='text-xs text-amber-600 font-medium flex items-center gap-1.5'><TriangleAlert className='h-3.5 w-3.5 flex-none' /> Large combination set ({total} variants). Consider narrowing your attribute selection.</p>
                             )}
                           </div>
                         )
@@ -2150,7 +2150,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
         <div className='space-y-2'>
           {reviewGuardItems.map((item, i) => (
             <div key={i} className='flex items-center gap-2 text-sm border rounded-lg p-3'>
-              <span className='text-amber-500 font-bold'>⚠</span>
+              <TriangleAlert className='h-4 w-4 flex-none text-amber-500' />
               <span>{item}</span>
             </div>
           ))}

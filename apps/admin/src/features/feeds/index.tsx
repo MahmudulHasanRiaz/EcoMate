@@ -35,6 +35,7 @@ import { GlobalSearchBar } from '@/components/global-search-bar';
 import { ThemeSwitch } from '@/components/theme-switch';
 import { ProfileDropdown } from '@/components/profile-dropdown';
 import { PageInfo } from '@/components/page-info';
+import { classifyApiError } from '@/lib/api-error';
 
 const PLATFORM_LABELS: Record<string, string> = {
   meta: 'Meta (Facebook)',
@@ -69,10 +70,11 @@ export function FeedsPage() {
   const [copyLabel, setCopyLabel] = useState<string | null>(null);
   const [previewFeedId, setPreviewFeedId] = useState<string | null>(null);
 
-  const { data: feeds = [], isLoading } = useQuery({
+  const { data: feedsData, isLoading, isError: feedsError, error: feedsErrorObj, refetch: refetchFeeds } = useQuery({
     queryKey: ['feeds'],
     queryFn: feedsApi.list,
   });
+  const feeds = feedsData ?? [];
 
   const createMut = useMutation({
     mutationFn: (platform: string) => feedsApi.create({ platform }),
@@ -81,7 +83,7 @@ export function FeedsPage() {
       qc.invalidateQueries({ queryKey: ['feeds'] });
     },
     onError: (err: any) => {
-      toast.error(err?.response?.data?.message || 'Failed to create feed');
+      toast.error(err?.response?.data?.message || classifyApiError(err).message);
     },
   });
 
@@ -114,7 +116,7 @@ export function FeedsPage() {
     onError: () => toast.error('Failed to regenerate token'),
   });
 
-  const { data: logs, isLoading: logsLoading } = useQuery({
+  const { data: logs, isLoading: logsLoading, isError: logsError, error: logsErrorObj, refetch: refetchLogs } = useQuery({
     queryKey: ['feed-logs', expandedPlatform],
     queryFn: () => feedsApi.logs(expandedPlatform ?? undefined),
     enabled: !!expandedPlatform,
@@ -169,6 +171,32 @@ export function FeedsPage() {
     );
   }
 
+  // A failed feeds query must not read as "not configured" — every platform
+  // card would otherwise offer a false Create Feed action (gap-log row A4).
+  if (feedsError && !feedsData) {
+    return (
+      <>
+        <Header fixed>
+          <GlobalSearchBar className="me-auto" />
+          <ThemeSwitch />
+          <ProfileDropdown />
+        </Header>
+        <Main className="flex flex-col gap-4 sm:gap-6">
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-2xl font-semibold tracking-tight">Product Catalogs</h2>
+            <PageInfo text="Auto-generated product feeds for Meta, Google Merchant, and TikTok" />
+          </div>
+          <div className="flex flex-col items-center gap-2 py-16">
+            <p className="text-sm text-destructive">{classifyApiError(feedsErrorObj).message}</p>
+            <Button variant="outline" size="sm" onClick={() => refetchFeeds()}>
+              Retry
+            </Button>
+          </div>
+        </Main>
+      </>
+    );
+  }
+
   return (
     <>
       <Header fixed>
@@ -183,6 +211,15 @@ export function FeedsPage() {
         <h2 className="text-2xl font-semibold tracking-tight">Product Catalogs</h2>
         <PageInfo text="Auto-generated product feeds for Meta, Google Merchant, and TikTok" />
       </div>
+
+      {feedsError && !!feedsData && (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2">
+          <p className="text-sm text-destructive">{classifyApiError(feedsErrorObj).message} Showing stale data.</p>
+          <Button variant="outline" size="sm" onClick={() => refetchFeeds()}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
         {PLATFORM_ORDER.map((platform) => {
@@ -400,6 +437,13 @@ export function FeedsPage() {
                       <div className="flex items-center gap-2 text-xs text-muted-foreground py-2">
                         <EcoMateLoader size="sm" />
                         Loading logs...
+                      </div>
+                    ) : logsError && !logs ? (
+                      <div className="flex flex-col items-start gap-2 py-2">
+                        <p className="text-xs text-destructive">{classifyApiError(logsErrorObj).message}</p>
+                        <Button variant="outline" size="sm" className="text-xs" onClick={() => refetchLogs()}>
+                          Retry
+                        </Button>
                       </div>
                     ) : logs && logs.length > 0 ? (
                       <Table>

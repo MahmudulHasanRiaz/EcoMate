@@ -35,8 +35,8 @@ import { Route as AuthenticatedHrShiftsRouteImport } from './routes/_authenticat
 import { Route as AuthenticatedMonIndexRouteImport } from './routes/_authenticated/mon/index'
 import { Route as AuthenticatedMonBlockingSettingsRouteImport } from './routes/_authenticated/mon/blocking-settings'
 import { Route as AuthenticatedMonOverviewRouteImport } from './routes/_authenticated/mon/overview'
-import { Route as AuthenticatedMonSubscriptionRouteImport } from './routes/_authenticated/mon/subscription'
 import { Route as AuthenticatedMonSettingsRouteRouteImport } from './routes/_authenticated/mon/settings/route'
+import { Route as AuthenticatedMonSubscriptionRouteImport } from './routes/_authenticated/mon/subscription'
 import { Route as AuthenticatedOpIndexRouteImport } from './routes/_authenticated/op/index'
 import { Route as AuthenticatedOpMyProfileRouteImport } from './routes/_authenticated/op/my-profile'
 import { Route as AuthenticatedOpOverviewRouteImport } from './routes/_authenticated/op/overview'
@@ -172,12 +172,12 @@ import { Route as AuthenticatedMonSettingsSystemIndexRouteImport } from './route
 import { Route as AuthenticatedMonSettingsTrackingIndexRouteImport } from './routes/_authenticated/mon/settings/tracking/index'
 import { Route as AuthenticatedMonSettingsTrackingMonitoringRouteImport } from './routes/_authenticated/mon/settings/tracking/monitoring'
 import { Route as AuthenticatedOpAnalyticsProductsIdRouteImport } from './routes/_authenticated/op/analytics/products.$id'
-import { Route as AuthenticatedOpChannelsWebsiteIndexRouteImport } from './routes/_authenticated/op/channels/website/index'
-import { Route as AuthenticatedOpChannelsPosIndexRouteImport } from './routes/_authenticated/op/channels/pos/index'
 import { Route as AuthenticatedOpChannelsMessagingIndexRouteImport } from './routes/_authenticated/op/channels/messaging/index'
 import { Route as AuthenticatedOpChannelsPhoneIndexRouteImport } from './routes/_authenticated/op/channels/phone/index'
+import { Route as AuthenticatedOpChannelsPosIndexRouteImport } from './routes/_authenticated/op/channels/pos/index'
 import { Route as AuthenticatedOpChannelsStoresIndexRouteImport } from './routes/_authenticated/op/channels/stores/index'
 import { Route as AuthenticatedOpChannelsStoresIdRouteRouteImport } from './routes/_authenticated/op/channels/stores/$id/route'
+import { Route as AuthenticatedOpChannelsWebsiteIndexRouteImport } from './routes/_authenticated/op/channels/website/index'
 import { Route as AuthenticatedOpDispatchDuplicateReviewIndexRouteImport } from './routes/_authenticated/op/dispatch/duplicate-review/index'
 import { Route as AuthenticatedOpInventoryPhysicalIndexRouteImport } from './routes/_authenticated/op/inventory/physical/index'
 import { Route as AuthenticatedOpInventoryPhysicalReservationsRouteImport } from './routes/_authenticated/op/inventory/physical/reservations'
@@ -341,16 +341,16 @@ const AuthenticatedMonOverviewRoute =
     path: '/mon/overview',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedMonSubscriptionRoute =
-  AuthenticatedMonSubscriptionRouteImport.update({
-    id: '/mon/subscription',
-    path: '/mon/subscription',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
 const AuthenticatedMonSettingsRouteRoute =
   AuthenticatedMonSettingsRouteRouteImport.update({
     id: '/mon/settings',
     path: '/mon/settings',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedMonSubscriptionRoute =
+  AuthenticatedMonSubscriptionRouteImport.update({
+    id: '/mon/subscription',
+    path: '/mon/subscription',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedOpIndexRoute = AuthenticatedOpIndexRouteImport.update({
@@ -1158,18 +1158,6 @@ const AuthenticatedOpAnalyticsProductsIdRoute =
     path: '/$id',
     getParentRoute: () => AuthenticatedOpAnalyticsProductsRoute,
   } as any)
-const AuthenticatedOpChannelsWebsiteIndexRoute =
-  AuthenticatedOpChannelsWebsiteIndexRouteImport.update({
-    id: '/op/channels/website/',
-    path: '/op/channels/website/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedOpChannelsPosIndexRoute =
-  AuthenticatedOpChannelsPosIndexRouteImport.update({
-    id: '/op/channels/pos/',
-    path: '/op/channels/pos/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
 const AuthenticatedOpChannelsMessagingIndexRoute =
   AuthenticatedOpChannelsMessagingIndexRouteImport.update({
     id: '/op/channels/messaging/',
@@ -1182,6 +1170,12 @@ const AuthenticatedOpChannelsPhoneIndexRoute =
     path: '/op/channels/phone/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedOpChannelsPosIndexRoute =
+  AuthenticatedOpChannelsPosIndexRouteImport.update({
+    id: '/op/channels/pos/',
+    path: '/op/channels/pos/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedOpChannelsStoresIndexRoute =
   AuthenticatedOpChannelsStoresIndexRouteImport.update({
     id: '/op/channels/stores/',
@@ -1192,6 +1186,12 @@ const AuthenticatedOpChannelsStoresIdRouteRoute =
   AuthenticatedOpChannelsStoresIdRouteRouteImport.update({
     id: '/op/channels/stores/$id',
     path: '/op/channels/stores/$id',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedOpChannelsWebsiteIndexRoute =
+  AuthenticatedOpChannelsWebsiteIndexRouteImport.update({
+    id: '/op/channels/website/',
+    path: '/op/channels/website/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedOpDispatchDuplicateReviewIndexRoute =
@@ -1521,11 +1521,11 @@ export interface FileRoutesByFullPath {
   '/mon/settings/subscription/': typeof AuthenticatedMonSettingsSubscriptionIndexRoute
   '/mon/settings/system/': typeof AuthenticatedMonSettingsSystemIndexRoute
   '/mon/settings/tracking/': typeof AuthenticatedMonSettingsTrackingIndexRoute
-  '/op/channels/website/': typeof AuthenticatedOpChannelsWebsiteIndexRoute
-  '/op/channels/pos/': typeof AuthenticatedOpChannelsPosIndexRoute
   '/op/channels/messaging/': typeof AuthenticatedOpChannelsMessagingIndexRoute
   '/op/channels/phone/': typeof AuthenticatedOpChannelsPhoneIndexRoute
+  '/op/channels/pos/': typeof AuthenticatedOpChannelsPosIndexRoute
   '/op/channels/stores/': typeof AuthenticatedOpChannelsStoresIndexRoute
+  '/op/channels/website/': typeof AuthenticatedOpChannelsWebsiteIndexRoute
   '/op/dispatch/duplicate-review/': typeof AuthenticatedOpDispatchDuplicateReviewIndexRoute
   '/op/inventory/physical/': typeof AuthenticatedOpInventoryPhysicalIndexRoute
   '/op/marketing/ad-accounts/': typeof AuthenticatedOpMarketingAdAccountsIndexRoute
@@ -1716,11 +1716,11 @@ export interface FileRoutesByTo {
   '/mon/settings/subscription': typeof AuthenticatedMonSettingsSubscriptionIndexRoute
   '/mon/settings/system': typeof AuthenticatedMonSettingsSystemIndexRoute
   '/mon/settings/tracking': typeof AuthenticatedMonSettingsTrackingIndexRoute
-  '/op/channels/website': typeof AuthenticatedOpChannelsWebsiteIndexRoute
-  '/op/channels/pos': typeof AuthenticatedOpChannelsPosIndexRoute
   '/op/channels/messaging': typeof AuthenticatedOpChannelsMessagingIndexRoute
   '/op/channels/phone': typeof AuthenticatedOpChannelsPhoneIndexRoute
+  '/op/channels/pos': typeof AuthenticatedOpChannelsPosIndexRoute
   '/op/channels/stores': typeof AuthenticatedOpChannelsStoresIndexRoute
+  '/op/channels/website': typeof AuthenticatedOpChannelsWebsiteIndexRoute
   '/op/dispatch/duplicate-review': typeof AuthenticatedOpDispatchDuplicateReviewIndexRoute
   '/op/inventory/physical': typeof AuthenticatedOpInventoryPhysicalIndexRoute
   '/op/marketing/ad-accounts': typeof AuthenticatedOpMarketingAdAccountsIndexRoute
@@ -1914,11 +1914,11 @@ export interface FileRoutesById {
   '/_authenticated/mon/settings/subscription/': typeof AuthenticatedMonSettingsSubscriptionIndexRoute
   '/_authenticated/mon/settings/system/': typeof AuthenticatedMonSettingsSystemIndexRoute
   '/_authenticated/mon/settings/tracking/': typeof AuthenticatedMonSettingsTrackingIndexRoute
-  '/_authenticated/op/channels/website/': typeof AuthenticatedOpChannelsWebsiteIndexRoute
-  '/_authenticated/op/channels/pos/': typeof AuthenticatedOpChannelsPosIndexRoute
   '/_authenticated/op/channels/messaging/': typeof AuthenticatedOpChannelsMessagingIndexRoute
   '/_authenticated/op/channels/phone/': typeof AuthenticatedOpChannelsPhoneIndexRoute
+  '/_authenticated/op/channels/pos/': typeof AuthenticatedOpChannelsPosIndexRoute
   '/_authenticated/op/channels/stores/': typeof AuthenticatedOpChannelsStoresIndexRoute
+  '/_authenticated/op/channels/website/': typeof AuthenticatedOpChannelsWebsiteIndexRoute
   '/_authenticated/op/dispatch/duplicate-review/': typeof AuthenticatedOpDispatchDuplicateReviewIndexRoute
   '/_authenticated/op/inventory/physical/': typeof AuthenticatedOpInventoryPhysicalIndexRoute
   '/_authenticated/op/marketing/ad-accounts/': typeof AuthenticatedOpMarketingAdAccountsIndexRoute
@@ -2112,7 +2112,11 @@ export interface FileRouteTypes {
     | '/mon/settings/subscription/'
     | '/mon/settings/system/'
     | '/mon/settings/tracking/'
+    | '/op/channels/messaging/'
+    | '/op/channels/phone/'
+    | '/op/channels/pos/'
     | '/op/channels/stores/'
+    | '/op/channels/website/'
     | '/op/dispatch/duplicate-review/'
     | '/op/inventory/physical/'
     | '/op/marketing/ad-accounts/'
@@ -2303,7 +2307,11 @@ export interface FileRouteTypes {
     | '/mon/settings/subscription'
     | '/mon/settings/system'
     | '/mon/settings/tracking'
+    | '/op/channels/messaging'
+    | '/op/channels/phone'
+    | '/op/channels/pos'
     | '/op/channels/stores'
+    | '/op/channels/website'
     | '/op/dispatch/duplicate-review'
     | '/op/inventory/physical'
     | '/op/marketing/ad-accounts'
@@ -2496,7 +2504,11 @@ export interface FileRouteTypes {
     | '/_authenticated/mon/settings/subscription/'
     | '/_authenticated/mon/settings/system/'
     | '/_authenticated/mon/settings/tracking/'
+    | '/_authenticated/op/channels/messaging/'
+    | '/_authenticated/op/channels/phone/'
+    | '/_authenticated/op/channels/pos/'
     | '/_authenticated/op/channels/stores/'
+    | '/_authenticated/op/channels/website/'
     | '/_authenticated/op/dispatch/duplicate-review/'
     | '/_authenticated/op/inventory/physical/'
     | '/_authenticated/op/marketing/ad-accounts/'
@@ -2718,18 +2730,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMonOverviewRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/mon/subscription': {
-      id: '/_authenticated/mon/subscription'
-      path: '/mon/subscription'
-      fullPath: '/mon/subscription'
-      preLoaderRoute: typeof AuthenticatedMonSubscriptionRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/mon/settings': {
       id: '/_authenticated/mon/settings'
       path: '/mon/settings'
       fullPath: '/mon/settings'
       preLoaderRoute: typeof AuthenticatedMonSettingsRouteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/mon/subscription': {
+      id: '/_authenticated/mon/subscription'
+      path: '/mon/subscription'
+      fullPath: '/mon/subscription'
+      preLoaderRoute: typeof AuthenticatedMonSubscriptionRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/op/': {
@@ -3677,20 +3689,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedOpAnalyticsProductsIdRouteImport
       parentRoute: typeof AuthenticatedOpAnalyticsProductsRoute
     }
-    '/_authenticated/op/channels/website/': {
-      id: '/_authenticated/op/channels/website/'
-      path: '/op/channels/website'
-      fullPath: '/op/channels/website/'
-      preLoaderRoute: typeof AuthenticatedOpChannelsWebsiteIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/op/channels/pos/': {
-      id: '/_authenticated/op/channels/pos/'
-      path: '/op/channels/pos'
-      fullPath: '/op/channels/pos/'
-      preLoaderRoute: typeof AuthenticatedOpChannelsPosIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/op/channels/messaging/': {
       id: '/_authenticated/op/channels/messaging/'
       path: '/op/channels/messaging'
@@ -3705,6 +3703,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedOpChannelsPhoneIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/op/channels/pos/': {
+      id: '/_authenticated/op/channels/pos/'
+      path: '/op/channels/pos'
+      fullPath: '/op/channels/pos/'
+      preLoaderRoute: typeof AuthenticatedOpChannelsPosIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/op/channels/stores/': {
       id: '/_authenticated/op/channels/stores/'
       path: '/op/channels/stores'
@@ -3717,6 +3722,13 @@ declare module '@tanstack/react-router' {
       path: '/op/channels/stores/$id'
       fullPath: '/op/channels/stores/$id'
       preLoaderRoute: typeof AuthenticatedOpChannelsStoresIdRouteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/op/channels/website/': {
+      id: '/_authenticated/op/channels/website/'
+      path: '/op/channels/website'
+      fullPath: '/op/channels/website/'
+      preLoaderRoute: typeof AuthenticatedOpChannelsWebsiteIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/op/dispatch/duplicate-review/': {
@@ -4187,11 +4199,11 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpOrdersIdExchangeRoute: typeof AuthenticatedOpOrdersIdExchangeRoute
   AuthenticatedMonAnalyticsProductsIndexRoute: typeof AuthenticatedMonAnalyticsProductsIndexRoute
   AuthenticatedMonMarketingCatalogIndexRoute: typeof AuthenticatedMonMarketingCatalogIndexRoute
-  AuthenticatedOpChannelsWebsiteIndexRoute: typeof AuthenticatedOpChannelsWebsiteIndexRoute
-  AuthenticatedOpChannelsPosIndexRoute: typeof AuthenticatedOpChannelsPosIndexRoute
   AuthenticatedOpChannelsMessagingIndexRoute: typeof AuthenticatedOpChannelsMessagingIndexRoute
   AuthenticatedOpChannelsPhoneIndexRoute: typeof AuthenticatedOpChannelsPhoneIndexRoute
+  AuthenticatedOpChannelsPosIndexRoute: typeof AuthenticatedOpChannelsPosIndexRoute
   AuthenticatedOpChannelsStoresIndexRoute: typeof AuthenticatedOpChannelsStoresIndexRoute
+  AuthenticatedOpChannelsWebsiteIndexRoute: typeof AuthenticatedOpChannelsWebsiteIndexRoute
   AuthenticatedOpDispatchDuplicateReviewIndexRoute: typeof AuthenticatedOpDispatchDuplicateReviewIndexRoute
   AuthenticatedOpInventoryPhysicalIndexRoute: typeof AuthenticatedOpInventoryPhysicalIndexRoute
   AuthenticatedOpMarketingAdAccountsIndexRoute: typeof AuthenticatedOpMarketingAdAccountsIndexRoute
@@ -4381,16 +4393,15 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedMonAnalyticsProductsIndexRoute,
   AuthenticatedMonMarketingCatalogIndexRoute:
     AuthenticatedMonMarketingCatalogIndexRoute,
-  AuthenticatedOpChannelsWebsiteIndexRoute:
-    AuthenticatedOpChannelsWebsiteIndexRoute,
-  AuthenticatedOpChannelsPosIndexRoute:
-    AuthenticatedOpChannelsPosIndexRoute,
   AuthenticatedOpChannelsMessagingIndexRoute:
     AuthenticatedOpChannelsMessagingIndexRoute,
   AuthenticatedOpChannelsPhoneIndexRoute:
     AuthenticatedOpChannelsPhoneIndexRoute,
+  AuthenticatedOpChannelsPosIndexRoute: AuthenticatedOpChannelsPosIndexRoute,
   AuthenticatedOpChannelsStoresIndexRoute:
     AuthenticatedOpChannelsStoresIndexRoute,
+  AuthenticatedOpChannelsWebsiteIndexRoute:
+    AuthenticatedOpChannelsWebsiteIndexRoute,
   AuthenticatedOpDispatchDuplicateReviewIndexRoute:
     AuthenticatedOpDispatchDuplicateReviewIndexRoute,
   AuthenticatedOpInventoryPhysicalIndexRoute:

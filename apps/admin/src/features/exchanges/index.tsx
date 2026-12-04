@@ -3,6 +3,7 @@ import { useQuery, useQueries } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { exchangesApi, deriveExchangeType, type ExchangeListItem } from './api'
 import { apiClient } from '@/lib/api-client'
+import { classifyApiError } from '@/lib/api-error'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -23,6 +24,34 @@ interface LinkedReturn {
   status: string
   items: { productId: string; variantId?: string | null; quantity: number }[]
 }
+
+// Local mirror of the dispatch feature's DISPATCH_STATUSES labels — kept
+// inline to avoid a new cross-feature import; values must stay consistent
+// with apps/admin/src/features/dispatch/data/data.ts. Unknown values fall
+// back to the raw enum, never a blank.
+const DISPATCH_STATUS_LABELS: Record<string, string> = {
+  DISPATCHED: 'Dispatched',
+  HANDED_OVER: 'Handed Over',
+  PICKED_UP: 'Picked Up',
+  IN_TRANSIT: 'In Transit',
+  ASSIGNED_TO_RIDER: 'Assigned to Rider',
+  PICKUP_FAILED: 'Pickup Failed',
+  ASSIGNED_TO_HUB: 'At Last-Mile Hub',
+  HOLD: 'Hold',
+  DELIVERED: 'Delivered',
+  PARTIAL: 'Partial',
+  RETURN_PENDING: 'Return Pending',
+  RETURNED: 'Returned',
+  CANCELLED: 'Cancelled',
+}
+const COURIER_LABELS: Record<string, string> = {
+  steadfast: 'Steadfast',
+  pathao: 'Pathao',
+  redx: 'Redx',
+  carrybee: 'Carrybee',
+}
+const dispatchStatusLabel = (s: string) => DISPATCH_STATUS_LABELS[s] ?? s
+const courierLabel = (c: string) => COURIER_LABELS[c?.toLowerCase()] ?? c
 
 function useLinkedReturns(ids: string[]) {
   return useQueries({
@@ -85,7 +114,9 @@ export function ExchangesList() {
     queryFn: () => apiClient.get('/order-statuses').then((r) => r.data as { id: string; name: string }[]),
   })
 
-  const { data, isLoading } = useQuery({
+  // isError/error/refetch: query failures must surface an explicit error
+  // state — never collapse into the "No exchanges found" empty state.
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['exchanges', debounced, statusId, exType, dateFrom, dateTo, page],
     queryFn: () =>
       exchangesApi.list({
@@ -215,6 +246,15 @@ export function ExchangesList() {
           </div>
         </div>
 
+        {/* Stale-data guard: a failed refetch must never read as fresh — keep
+            the last loaded rows but flag them under a retryable banner. */}
+        {isError && data ? (
+          <div className='flex items-center justify-between gap-2 rounded-[6px] border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs'>
+            <span>{classifyApiError(error).message} Showing last loaded data.</span>
+            <Button variant='outline' size='sm' className='shrink-0' onClick={() => refetch()}>Retry</Button>
+          </div>
+        ) : null}
+
         <Card className='rounded-xl border border-border/70 bg-card shadow-2xs overflow-hidden'>
           <CardContent className='p-0'>
             <div className='overflow-x-auto'>
@@ -233,6 +273,13 @@ export function ExchangesList() {
                 <TableBody>
                   {isLoading ? (
                     <TableRow><TableCell colSpan={7} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
+                  ) : isError && !data ? (
+                    <TableRow>
+                      <TableCell colSpan={7} className='text-center py-8'>
+                        <p className='mb-2 text-sm font-semibold'>{classifyApiError(error).message}</p>
+                        <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+                      </TableCell>
+                    </TableRow>
                   ) : rows.length ? rows.map((o) => {
                     const linked = linkedById.get(o.id)
                     return (
@@ -256,7 +303,7 @@ export function ExchangesList() {
                         </TableCell>
                         <TableCell className='text-xs'>{typeById.get(o.id) ?? '—'}</TableCell>
                         <TableCell className='text-xs'>
-                          {o.dispatches?.[0] ? `${o.dispatches[0].courier} · ${o.dispatches[0].status}` : (o.courierService ?? '—')}
+                          {o.dispatches?.[0] ? `${courierLabel(o.dispatches[0].courier)} · ${dispatchStatusLabel(o.dispatches[0].status)}` : (o.courierService ? courierLabel(o.courierService) : '—')}
                         </TableCell>
                         <TableCell><Badge variant='outline' className='text-[11px]'>{o.status.name}</Badge></TableCell>
                         <TableCell>

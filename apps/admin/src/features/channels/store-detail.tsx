@@ -898,8 +898,11 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
         </Badge>
       ),
     },
-    { id: 'syncState', header: 'Sync',
-      cell: () => <Pill tone="g">Synced</Pill> },
+    // NO per-order "Sync" column: the ingested-order list has no truthful
+    // per-order sync state (syncStates.states is keyed by product), and the
+    // old hardcoded green "Synced" pill contradicted the failed-delivery
+    // chips/table directly above it (gap-log P1). Real sync signal lives in
+    // the Sync chips + the Failed deliveries / Sync pending tables.
     {
       accessorKey: 'createdAt',
       header: 'Placed',
@@ -1014,7 +1017,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
           <Table className="w-full table-fixed [&_td]:min-w-0 [&_td]:whitespace-normal [&_td]:align-top [&_th]:whitespace-normal">
             <colgroup><col style={{ width: 32 }} /><col style={{ width: 152 }} /><col />
               <col style={{ width: 92 }} /><col style={{ width: 112 }} />
-              <col style={{ width: 96 }} /><col style={{ width: 188 }} /></colgroup>
+              <col style={{ width: 188 }} /></colgroup>
             <TableHeader>
               {table.getHeaderGroups().map((hg) => (
                 <TableRow key={hg.id}>

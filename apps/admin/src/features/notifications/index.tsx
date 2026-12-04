@@ -25,6 +25,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DataTablePagination } from '@/components/data-table'
 import { type PaginationState, getCoreRowModel, useReactTable } from '@tanstack/react-table'
 import { PageInfo } from '@/components/page-info'
+import { classifyApiError } from '@/lib/api-error'
 
 const channelOptions = [
   { value: 'email', label: 'Email' },
@@ -52,7 +53,7 @@ export function Notifications() {
 
   const [activeTab, setActiveTab] = useState('settings')
 
-  const { data: settings, isLoading: settingsLoading } = useQuery({
+  const { data: settings, isLoading: settingsLoading, isError: settingsError, error: settingsErrorObj, refetch: refetchSettings } = useQuery({
     queryKey: ['notif-settings'],
     queryFn: () => notifApi.listSettings().then((r: any) => Array.isArray(r.data) ? r.data : r.data?.data || []),
   })
@@ -69,7 +70,7 @@ export function Notifications() {
 
   const logQueryKey = ['notif-logs', logPagination.pageIndex + 1, logPagination.pageSize, logChannel, logStatus]
 
-  const { data: logsData, isLoading: logsLoading } = useQuery({
+  const { data: logsData, isLoading: logsLoading, isError: logsError, error: logsErrorObj, refetch: refetchLogs } = useQuery({
     queryKey: logQueryKey,
     queryFn: () => notifApi.logs({
       page: logPagination.pageIndex + 1,
@@ -90,7 +91,7 @@ export function Notifications() {
       setSettingForm({ channel: 'email', type: 'order_confirmation', enabled: true })
       toast.success('Setting created')
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onError: (e: any) => toast.error(e.response?.data?.message || classifyApiError(e).message),
   })
 
   const updateMut = useMutation({
@@ -100,7 +101,7 @@ export function Notifications() {
       setEditing(null)
       toast.success('Setting updated')
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onError: (e: any) => toast.error(e.response?.data?.message || classifyApiError(e).message),
   })
 
   const deleteMut = useMutation({
@@ -114,7 +115,7 @@ export function Notifications() {
       toast.success('Notification sent')
       setSendForm({ channel: 'email', eventType: '', recipient: '', subject: '', content: '' })
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onError: (e: any) => toast.error(e.response?.data?.message || classifyApiError(e).message),
   })
 
   const toggleEnabled = (setting: NotificationSettingResponse) => {
@@ -182,7 +183,19 @@ export function Notifications() {
               <CardContent>
                 {settingsLoading ? (
                   <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
+                ) : settingsError && !settings ? (
+                  <div className='flex flex-col items-center gap-2 py-12'>
+                    <p className='text-sm text-destructive'>{classifyApiError(settingsErrorObj).message}</p>
+                    <Button variant='outline' size='sm' onClick={() => refetchSettings()}>Retry</Button>
+                  </div>
                 ) : (
+                  <>
+                    {settingsError && !!settings && (
+                      <div className='mb-2 flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+                        <p className='text-sm text-destructive'>{classifyApiError(settingsErrorObj).message} Showing stale data.</p>
+                        <Button variant='outline' size='sm' onClick={() => refetchSettings()}>Retry</Button>
+                      </div>
+                    )}
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -219,6 +232,7 @@ export function Notifications() {
                       )}
                     </TableBody>
                   </Table>
+                  </>
                 )}
               </CardContent>
             </Card>
@@ -299,8 +313,19 @@ export function Notifications() {
 
                 {logsLoading ? (
                   <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
+                ) : logsError && !logsData ? (
+                  <div className='flex flex-col items-center gap-2 py-12'>
+                    <p className='text-sm text-destructive'>{classifyApiError(logsErrorObj).message}</p>
+                    <Button variant='outline' size='sm' onClick={() => refetchLogs()}>Retry</Button>
+                  </div>
                 ) : (
                   <div className='space-y-4'>
+                    {logsError && !!logsData && (
+                      <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+                        <p className='text-sm text-destructive'>{classifyApiError(logsErrorObj).message} Showing stale data.</p>
+                        <Button variant='outline' size='sm' onClick={() => refetchLogs()}>Retry</Button>
+                      </div>
+                    )}
                     <Table>
                       <TableHeader>
                         <TableRow>

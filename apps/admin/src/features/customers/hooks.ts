@@ -3,20 +3,20 @@ import { customersApi, blockedIpsApi, blockedPhonesApi, type CustomersQuery } fr
 import { toast } from 'sonner'
 
 export function useCustomersQuery(query: CustomersQuery) {
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['customers', query],
     queryFn: () => customersApi.list(query).then((r) => r.data),
   })
-  return { data, isLoading, isError, error }
+  return { data, isLoading, isError, error, refetch }
 }
 
 export function useCustomerOrderSummary(phone: string | null) {
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['customer-order-summary', phone],
     queryFn: () => customersApi.getOrderSummary(phone!).then((r) => r.data),
     enabled: !!phone,
   })
-  return { data, isLoading, isError, error }
+  return { data, isLoading, isError, error, refetch }
 }
 
 export function useCustomerDetail(id: string) {

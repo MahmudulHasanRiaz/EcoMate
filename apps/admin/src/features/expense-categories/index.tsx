@@ -17,6 +17,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { PageInfo } from '@/components/page-info'
@@ -53,7 +54,7 @@ export function ExpenseCategories() {
 
   const categories = Array.isArray(data) ? data : []
 
-  const { data: accounts } = useQuery({
+  const { data: accounts, isLoading: accountsLoading } = useQuery({
     queryKey: ['accounts'],
     queryFn: () => accountingApi.getAccountTree().then(r => r.data),
   })
@@ -280,21 +281,18 @@ export function ExpenseCategories() {
             </div>
             <div className='grid gap-2'>
               <Label>Chart of Accounts Mapping (optional)</Label>
-              <Select
-                value={form.accountId}
-                onValueChange={v => setForm(f => ({ ...f, accountId: v }))}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder='No account mapped' />
-                </SelectTrigger>
-                <SelectContent>
-                  {expenseAccounts.map((a: any) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {a.code} - {a.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={form.accountId || undefined}
+                onChange={v => setForm(f => ({ ...f, accountId: v || '' }))}
+                options={expenseAccounts.map((a: any) => ({
+                  id: a.id,
+                  label: `${a.code} - ${a.name}`,
+                }))}
+                placeholder='No account mapped'
+                searchPlaceholder='Search accounts…'
+                emptyMessage='No accounts found'
+                loading={accountsLoading}
+              />
               <p className='text-xs text-muted-foreground'>Expense entries will auto-debit this account when accounting is enabled.</p>
             </div>
           </div>

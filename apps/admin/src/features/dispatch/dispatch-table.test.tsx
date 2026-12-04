@@ -102,4 +102,46 @@ describe('DispatchTable — panel cancellation pending', () => {
       page.container.textContent ?? '',
     ).not.toContain('Confirm panel cancellation')
   })
+
+  it('survives a page-size change (row count) without a hook-count crash', async () => {
+    // Regression for gap-log P1: useAuthStore used to be called inside the
+    // per-row actions cell, so a page with fewer rows changed the hook count
+    // and React threw "Rendered more hooks than during the previous render".
+    const tenRows = Array.from({ length: 10 }, (_, i) => ({
+      ...apiCancelled,
+      id: `dsp-row-${i}`,
+      consignmentId: `SF-${9000 + i}`,
+    }))
+    const fourRows = tenRows.slice(0, 4)
+
+    const page = await renderTable(tenRows)
+    await expect
+      .element(page.getByText('SF-9000'))
+      .toBeInTheDocument()
+
+    await page.rerender(
+      <DispatchTable
+        data={fourRows}
+        total={fourRows.length}
+        pagination={{ pageIndex: 0, pageSize: 10 }}
+        onPaginationChange={() => {}}
+        search=''
+        onSearchChange={() => {}}
+        statusFilter=''
+        onStatusFilterChange={() => {}}
+        courierFilter=''
+        onCourierFilterChange={() => {}}
+        activeFilterCount={0}
+        onResetFilters={() => {}}
+        onDelete={() => {}}
+        onSyncSelected={() => {}}
+        onConfirmPanelCancel={vi.fn()}
+        confirmingId={null}
+      />,
+    )
+    await expect
+      .element(page.getByText('SF-9003'))
+      .toBeInTheDocument()
+    expect(page.container.textContent ?? '').not.toContain('SF-9004')
+  })
 })

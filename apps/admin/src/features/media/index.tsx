@@ -7,6 +7,7 @@ import { Upload, Trash2, Copy, Check, ImageIcon, Film, X, Search, Link2, Externa
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { SafeImage } from '@/components/safe-image'
 import { mediaApi, uploadApi, mediaUrl, mediaDisplayName, type MediaResponse } from './api'
+import { classifyApiError } from '@/lib/api-error'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -108,7 +109,7 @@ export function Media() {
     onError: (err: unknown) => {
       const message =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-        (err as Error)?.message
+        classifyApiError(err).message
       toast.error(message || 'Delete failed')
     },
   })
@@ -122,7 +123,7 @@ export function Media() {
     onError: (err: unknown) => {
       const message =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-        (err as Error)?.message
+        classifyApiError(err).message
       toast.error(message || 'Migration failed')
     },
   })
@@ -142,7 +143,7 @@ export function Media() {
     onError: (err: unknown) => {
       const message =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-        (err as Error)?.message
+        classifyApiError(err).message
       toast.error(message || 'Bulk delete failed')
     },
   })
@@ -167,7 +168,7 @@ export function Media() {
           } catch (err: unknown) {
             const message =
               (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-              (err as Error)?.message
+              classifyApiError(err).message
             setPending((prev) =>
               prev.map((p) =>
                 p.id === entry.id ? { ...p, status: 'error', error: message || 'Failed' } : p,
@@ -274,7 +275,7 @@ export function Media() {
     } catch (err: unknown) {
       const message =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-        (err as Error)?.message
+        classifyApiError(err).message
       toast.error(message || 'Import failed')
     } finally {
       setUrlBusy(false)
@@ -307,7 +308,7 @@ export function Media() {
         <div className='flex flex-col md:flex-row md:items-end justify-between gap-3'>
           <div>
             <h2 className='text-2xl font-bold tracking-tight'>Media Gallery</h2>
-            <p className='text-muted-foreground'>{data?.meta?.total || 0} files</p>
+            <p className='text-muted-foreground'>{data?.meta ? `${data.meta.total} files` : '—'}</p>
           </div>
           <div className='flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin'>
             <div className='flex gap-1 border rounded-md p-0.5 shrink-0'>

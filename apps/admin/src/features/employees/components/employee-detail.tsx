@@ -222,7 +222,7 @@ function CompensationTab({ employeeId, mirrorSalary }: { employeeId: string; mir
           <div>
             <CardTitle>Current Salary Structure</CardTitle>
             <CardDescription>
-              Employee.salary (mirror): {mirrorSalary == null ? '—' : `${mirrorSalary.toLocaleString()} ৳`}
+              Recorded base salary: {mirrorSalary == null ? '—' : `${mirrorSalary.toLocaleString()} ৳`}
             </CardDescription>
           </div>
           <Button variant='outline' size='sm' onClick={openDialog}>

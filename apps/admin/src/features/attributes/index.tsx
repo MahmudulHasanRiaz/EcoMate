@@ -17,6 +17,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { SafeImage } from '@/components/safe-image'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { classifyApiError } from '@/lib/api-error'
 import { PageInfo } from '@/components/page-info'
 
 const COLOR_MAP: Record<string, string> = {
@@ -55,13 +57,15 @@ function hslToHex(h: number, s: number, l: number): string {
 
 export function Attributes() {
   const queryClient = useQueryClient()
-  const { data: attributes, isLoading } = useQuery({
+  const { data: attributes, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['attributes'],
     queryFn: () => attributesApi.list().then(r => r.data),
   })
 
   const [newName, setNewName] = useState('')
   const [editingAttr, setEditingAttr] = useState<AttributeResponse | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<AttributeResponse | null>(null)
+  const [valueTarget, setValueTarget] = useState<{ attr: AttributeResponse; valueId: string; valueName: string } | null>(null)
   const [valueInput, setValueInput] = useState('')
   const [hexInput, setHexInput] = useState('')
   const [imageInput, setImageInput] = useState('')
@@ -93,6 +97,7 @@ export function Attributes() {
     mutationFn: (id: string) => attributesApi.delete(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['attributes'] })
+      setDeleteTarget(null)
       toast.success('Deleted')
     },
     onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete'),
@@ -115,6 +120,7 @@ export function Attributes() {
     mutationFn: ({ attrId, valueId }: { attrId: string; valueId: string }) => attributesApi.removeValue(attrId, valueId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['attributes'] })
+      setValueTarget(null)
       toast.success('Value removed')
     },
     onError: (e: any) => toast.error(e.response?.data?.message || 'Failed'),
@@ -184,8 +190,20 @@ export function Attributes() {
           </form>
         </div>
 
+        {isError && !!attributes && (
+          <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+            <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
+            <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+          </div>
+        )}
+
         {isLoading ? (
           <div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div>
+        ) : isError && !attributes ? (
+          <div className='flex flex-col items-center gap-2 py-12'>
+            <p className='text-sm text-destructive'>{classifyApiError(error).message}</p>
+            <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+          </div>
         ) : attributes && attributes.length > 0 ? (
           <div className='grid gap-4 md:grid-cols-2 lg:grid-cols-3'>
             {attributes.map(attr => (
@@ -199,8 +217,7 @@ export function Attributes() {
                   <Button
                     variant='ghost'
                     size='icon'
-                    disabled={deleteAttr.isPending}
-                    onClick={(e) => { e.stopPropagation(); deleteAttr.mutate(attr.id) }}
+                    onClick={(e) => { e.stopPropagation(); setDeleteTarget(attr) }}
                   >
                     <Trash2 className='h-4 w-4 text-muted-foreground hover:text-destructive' />
                   </Button>
@@ -291,8 +308,7 @@ export function Attributes() {
                         <Button
                           variant='ghost'
                           size='icon'
-                          disabled={removeVal.isPending}
-                          onClick={() => removeVal.mutate({ attrId: editingAttr.id, valueId: v.id })}
+                          onClick={() => setValueTarget({ attr: editingAttr, valueId: v.id, valueName: v.value })}
                         >
                           <Trash2 className='h-3 w-3 text-muted-foreground hover:text-destructive' />
                         </Button>
@@ -398,6 +414,28 @@ export function Attributes() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        <ConfirmDialog
+          open={!!deleteTarget}
+          onOpenChange={() => setDeleteTarget(null)}
+          title='Delete Attribute'
+          desc={`Are you sure you want to delete the "${deleteTarget?.name || ''}" attribute and all of its values? This action cannot be undone.`}
+          confirmText='Delete'
+          destructive
+          isLoading={deleteAttr.isPending}
+          handleConfirm={() => deleteTarget && deleteAttr.mutate(deleteTarget.id)}
+        />
+
+        <ConfirmDialog
+          open={!!valueTarget}
+          onOpenChange={() => setValueTarget(null)}
+          title='Remove Value'
+          desc={`Are you sure you want to remove "${valueTarget?.valueName || ''}" from "${valueTarget?.attr?.name || ''}"? This action cannot be undone.`}
+          confirmText='Remove'
+          destructive
+          isLoading={removeVal.isPending}
+          handleConfirm={() => valueTarget && removeVal.mutate({ attrId: valueTarget.attr.id, valueId: valueTarget.valueId })}
+        />
       </Main>
     </>
   )

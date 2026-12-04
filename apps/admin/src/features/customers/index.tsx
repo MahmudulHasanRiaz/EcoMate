@@ -34,6 +34,7 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { useCustomersQuery, useCustomerOrderSummary } from './hooks'
 import { type CustomerResponse } from './api'
 import { PageInfo } from '@/components/page-info'
+import { classifyApiError } from '@/lib/api-error'
 
 function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<CustomerResponse>[] {
   return [
@@ -126,9 +127,8 @@ function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<Custom
 }
 
 function CustomerDetail({ customer }: { customer: CustomerResponse }) {
-  const { data: orderSummary, isLoading } = useCustomerOrderSummary(
-    customer.phoneNumber
-  )
+  const { data: orderSummary, isLoading, isError, error, refetch } =
+    useCustomerOrderSummary(customer.phoneNumber)
 
   if (isLoading) {
     return (
@@ -141,8 +141,34 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
     )
   }
 
+  // Summary failure must never fall through to the ৳0.00 / 0-orders cards —
+  // a failed query is not "no orders" (gap-log row: customers expanded row).
+  if (isError && !orderSummary) {
+    return (
+      <div className='flex flex-col items-center gap-2 px-4 py-8'>
+        <p className='text-sm text-destructive'>
+          {classifyApiError(error).message}
+        </p>
+        <Button variant='outline' size='sm' onClick={() => refetch()}>
+          Retry
+        </Button>
+      </div>
+    )
+  }
+
   return (
-    <div className='grid gap-4 px-4 py-4 md:grid-cols-3'>
+    <div className='flex flex-col gap-2 px-4 py-4'>
+      {isError && (
+        <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+          <p className='text-sm text-destructive'>
+            {classifyApiError(error).message} Showing the last loaded summary.
+          </p>
+          <Button variant='outline' size='sm' onClick={() => refetch()}>
+            Retry
+          </Button>
+        </div>
+      )}
+      <div className='grid gap-4 md:grid-cols-3'>
       <Card>
         <CardHeader className='flex flex-row items-center justify-between space-y-0 pb-2'>
           <CardTitle className='text-sm font-medium'>Total Orders</CardTitle>
@@ -250,6 +276,7 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
           </CardContent>
         </Card>
       )}
+      </div>
     </div>
   )
 }
@@ -264,7 +291,7 @@ export function Customers() {
   const [sorting, setSorting] = useState<SortingState>([])
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null)
 
-  const { data, isLoading } = useCustomersQuery({
+  const { data, isLoading, isError, error, refetch } = useCustomersQuery({
     page: pagination.pageIndex + 1,
     perPage: pagination.pageSize,
     search: search || undefined,
@@ -317,6 +344,16 @@ export function Customers() {
           </div>
 
         <div className='flex flex-1 flex-col gap-4'>
+          {isError && !!data && (
+            <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+              <p className='text-sm text-destructive'>
+                {classifyApiError(error).message} Showing stale data.
+              </p>
+              <Button variant='outline' size='sm' onClick={() => refetch()}>
+                Retry
+              </Button>
+            </div>
+          )}
           <div className='overflow-hidden rounded-md border'>
             <Table>
               <TableHeader>
@@ -342,7 +379,25 @@ export function Customers() {
                       colSpan={columns.length}
                       className='h-24 text-center'
                     >
-                      Loading...
+                      <EcoMateLoader size='sm' className='mx-auto' />
+                    </TableCell>
+                  </TableRow>
+                ) : isError && !data ? (
+                  <TableRow>
+                    <TableCell
+                      colSpan={columns.length}
+                      className='h-24 text-center'
+                    >
+                      <p className='text-sm text-destructive mb-2'>
+                        {classifyApiError(error).message}
+                      </p>
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        onClick={() => refetch()}
+                      >
+                        Retry
+                      </Button>
                     </TableCell>
                   </TableRow>
                 ) : table.getRowModel().rows?.length ? (

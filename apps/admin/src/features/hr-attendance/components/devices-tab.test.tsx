@@ -107,9 +107,10 @@ describe('DevicesTab', () => {
     const { getByText } = await wrap(<DevicesTab />)
 
     await expect.element(getByText('Front Scanner')).toBeInTheDocument()
-    await expect.element(getByText('CONNECTED', { exact: true })).toBeInTheDocument()
+    // Sync status renders the human label, not the raw code.
+    await expect.element(getByText('Connected', { exact: true })).toBeInTheDocument()
     await expect.element(getByText('Back Door')).toBeInTheDocument()
-    await expect.element(getByText('DISCONNECTED', { exact: true })).toBeInTheDocument()
+    await expect.element(getByText('Disconnected', { exact: true })).toBeInTheDocument()
     await expect.element(getByText('192.168.1.50:4370')).toBeInTheDocument()
     await expect.element(getByText('Connection timed out')).toBeInTheDocument()
   })
@@ -151,6 +152,26 @@ describe('DevicesTab', () => {
     })
   })
 
+  /**
+   * Pick an employee in the mappings dialog's `SearchableSelect` picker. Its
+   * options render as plain buttons inside a Popover (not an ARIA listbox),
+   * so an option is located by its visible name rather than `role="option"`.
+   */
+  async function pickMappingEmployee(label: string) {
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-slot="dialog-content"] [role="combobox"]')).toBeTruthy()
+    })
+    await userEvent.click(document.querySelector('[data-slot="dialog-content"] [role="combobox"]') as HTMLElement)
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-slot="popover-content"]')).toBeTruthy()
+    })
+    const option = [...document.querySelectorAll('[data-slot="popover-content"] button')].find(
+      (b) => (b.textContent || '').includes(label),
+    ) as HTMLElement
+    expect(option).toBeTruthy()
+    await userEvent.click(option)
+  }
+
   it('lists mappings, adds a new one and deletes one', async () => {
     const { getByRole, getByText, getByPlaceholder, getByTitle } = await wrap(<DevicesTab />)
 
@@ -159,8 +180,7 @@ describe('DevicesTab', () => {
     await expect.element(getByText('ENROLL-7', { exact: true })).toBeInTheDocument()
     await expect.element(getByText('EMP-001 · John Doe')).toBeInTheDocument()
 
-    await getByRole('combobox').click()
-    await getByRole('option', { name: /EMP-001 · John Doe/i }).click()
+    await pickMappingEmployee('EMP-001 · John Doe')
     await userEvent.fill(getByPlaceholder('Fingerprint enrolment ID'), 'ENROLL-99')
     await getByRole('button', { name: 'Add', exact: true }).click()
 

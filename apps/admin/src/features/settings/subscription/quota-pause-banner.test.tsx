@@ -112,10 +112,10 @@ describe('QuotaPauseBanner', () => {
 
     await waitFor(() =>
       expect(
-        screen.getByText(/প্যাকেজের কোটা শেষ হয়ে গেছে এবং POS বন্ধ হয়ে গেছে/),
+        screen.getByText(/package quota is used up and POS has been paused/),
       ).toBeTruthy(),
     )
-    expect(screen.queryByRole('link', { name: 'পেমেন্ট করুন' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Make payment' })).toBeNull()
   })
 
   it('shows the remaining grace orders while POS is still up', async () => {
@@ -124,7 +124,7 @@ describe('QuotaPauseBanner', () => {
 
     await waitFor(() =>
       expect(
-        screen.getByText(/POS-এ আরও 4টি অর্ডার নেওয়া যাবে/),
+        screen.getByText(/4 more orders can still be taken in POS/),
       ).toBeTruthy(),
     )
   })
@@ -135,10 +135,10 @@ describe('QuotaPauseBanner', () => {
     renderWithClient(<QuotaPauseBanner />)
 
     await waitFor(() =>
-      expect(screen.getByRole('link', { name: 'পেমেন্ট করুন' })).toBeTruthy(),
+      expect(screen.getByRole('link', { name: 'Make payment' })).toBeTruthy(),
     )
     expect(
-      screen.getByRole('link', { name: 'পেমেন্ট করুন' }).getAttribute('href'),
+      screen.getByRole('link', { name: 'Make payment' }).getAttribute('href'),
     ).toBe('/mon/subscription?tab=renew')
   })
 
@@ -148,7 +148,7 @@ describe('QuotaPauseBanner', () => {
     renderWithClient(<QuotaPauseBanner />)
 
     await waitFor(() =>
-      expect(screen.getByRole('link', { name: 'পেমেন্ট করুন' })).toBeTruthy(),
+      expect(screen.getByRole('link', { name: 'Make payment' })).toBeTruthy(),
     )
   })
 })

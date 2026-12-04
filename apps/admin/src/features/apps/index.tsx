@@ -2,6 +2,7 @@ import { type ChangeEvent, useState } from 'react'
 import { getRouteApi } from '@tanstack/react-router'
 import { SlidersHorizontal, ArrowUpAZ, ArrowDownAZ } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import {
   Select,
@@ -95,6 +96,9 @@ export function Apps() {
             App Integrations
           </h1>
           </div>
+          <p className='mt-1 text-sm text-muted-foreground'>
+            Integrations below are planned — not yet connectable.
+          </p>
         </div>
         <div className='my-4 flex items-end justify-between sm:my-0 sm:items-center'>
           <div className='flex flex-col gap-4 sm:my-4 sm:flex-row'>
@@ -151,13 +155,18 @@ export function Apps() {
                 >
                   {app.logo}
                 </div>
-                <Button
-                  variant='outline'
-                  size='sm'
-                  className={`${app.connected ? 'border border-blue-300 bg-blue-50 hover:bg-blue-100 dark:border-blue-700 dark:bg-blue-950 dark:hover:bg-blue-900' : ''}`}
-                >
-                  {app.connected ? 'Connected' : 'Connect'}
-                </Button>
+                {app.connected ? (
+                  <Badge variant='secondary'>Planned</Badge>
+                ) : (
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    disabled
+                    title='Integration coming soon'
+                  >
+                    Connect
+                  </Button>
+                )}
               </div>
               <div>
                 <h2 className='mb-1 font-semibold'>{app.name}</h2>

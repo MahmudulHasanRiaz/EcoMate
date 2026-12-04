@@ -19,6 +19,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Plus, Pencil, Trash2, Percent, DollarSign, Eye } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { classifyApiError } from '@/lib/api-error'
 
 const couponsApi = {
   list: () => apiClient.get('/coupons'),
@@ -37,8 +39,9 @@ export function Coupons() {
   const [usagePage, setUsagePage] = useState(1)
   const [form, setForm] = useState({ code: '', type: 'flat', value: '', minOrderValue: '', maxUses: '', maxUsesPerCustomer: '', percentageCap: '', startsAt: '', expiresAt: '' })
   const [tab, setTab] = useState('coupons')
+  const [deleteTarget, setDeleteTarget] = useState<Record<string, unknown> | null>(null)
 
-  const { data: coupons, isLoading } = useQuery({ queryKey: ['coupons'], queryFn: () => couponsApi.list().then(r => r.data) })
+  const { data: coupons, isLoading, isError, error, refetch } = useQuery({ queryKey: ['coupons'], queryFn: () => couponsApi.list().then(r => r.data) })
 
   const { data: usageData } = useQuery({
     queryKey: ['coupon-usage', usageCoupon?.id, usagePage],
@@ -53,7 +56,8 @@ export function Coupons() {
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => couponsApi.delete(id),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['coupons'] }); toast.success('Deleted') },
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['coupons'] }); setDeleteTarget(null); toast.success('Deleted') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete coupon'),
   })
 
   const resetForm = () => setForm({ code: '', type: 'flat', value: '', minOrderValue: '', maxUses: '', maxUsesPerCustomer: '', percentageCap: '', startsAt: '', expiresAt: '' })
@@ -96,11 +100,21 @@ export function Coupons() {
             <TabsTrigger value='discounts'>Automatic Discounts</TabsTrigger>
           </TabsList>
           <TabsContent value='coupons'>
+        {isError && !!coupons && (
+          <div className='mb-2 flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+            <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
+            <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+          </div>
+        )}
         <Card><CardContent className='p-0'>
           <Table>
             <TableHeader><TableRow><TableHead>Code</TableHead><TableHead>Type</TableHead><TableHead>Value</TableHead><TableHead>Min Order</TableHead><TableHead>Usage</TableHead><TableHead>Per Customer</TableHead><TableHead>Active</TableHead><TableHead></TableHead></TableRow></TableHeader>
             <TableBody>
               {isLoading ? <TableRow><TableCell colSpan={8} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow> :
+               isError && !coupons ? <TableRow><TableCell colSpan={8} className='text-center py-8'>
+                  <p className='text-sm text-destructive mb-2'>{classifyApiError(error).message}</p>
+                  <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+                </TableCell></TableRow> :
                list.length ? list.map((c: Record<string, unknown>) => (
                 <TableRow key={c['id'] as string}>
                   <TableCell className='font-mono font-medium'>{c['code'] as string}</TableCell>
@@ -113,7 +127,7 @@ export function Coupons() {
                   <TableCell className='flex gap-1'>
                     <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openUsage(c as Record<string, unknown>)} title='View usage'><Eye className='h-3.5 w-3.5' /></Button>
                     <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(c as Record<string, unknown>)}><Pencil className='h-3.5 w-3.5' /></Button>
-                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => deleteMut.mutate(c['id'] as string)}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
+                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(c as Record<string, unknown>)}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
                   </TableCell>
                 </TableRow>
               )) : <TableRow><TableCell colSpan={8} className='text-center py-8 text-muted-foreground'>No coupons yet</TableCell></TableRow>}
@@ -207,6 +221,17 @@ export function Coupons() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={() => setDeleteTarget(null)}
+        title='Delete Coupon'
+        desc={`Are you sure you want to delete coupon "${(deleteTarget?.['code'] as string) || ''}"? This action cannot be undone.`}
+        confirmText='Delete'
+        destructive
+        isLoading={deleteMut.isPending}
+        handleConfirm={() => deleteTarget && deleteMut.mutate(deleteTarget['id'] as string)}
+      />
     </>
   )
 }

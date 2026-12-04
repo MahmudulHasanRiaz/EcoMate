@@ -23,38 +23,38 @@ interface ShippingZoneGroup {
 }
 
 const BD_DISTRICTS = [
-  { name: 'Bagerhat', nameBn: 'বাগেরহাট' }, { name: 'Bandarban', nameBn: 'বান্দরবান' },
-  { name: 'Barguna', nameBn: 'বরগুনা' }, { name: 'Barishal', nameBn: 'বরিশাল' },
-  { name: 'Bhola', nameBn: 'ভোলা' }, { name: 'Bogura', nameBn: 'বগুড়া' },
-  { name: 'Brahmanbaria', nameBn: 'ব্রাহ্মণবাড়িয়া' }, { name: 'Chandpur', nameBn: 'চাঁদপুর' },
-  { name: 'Chattogram', nameBn: 'চট্টগ্রাম' }, { name: 'Chuadanga', nameBn: 'চুয়াডাঙ্গা' },
-  { name: "Cox's Bazar", nameBn: 'কক্সবাজার' }, { name: 'Cumilla', nameBn: 'কুমিল্লা' },
-  { name: 'Dhaka', nameBn: 'ঢাকা' }, { name: 'Dinajpur', nameBn: 'দিনাজপুর' },
-  { name: 'Faridpur', nameBn: 'ফরিদপুর' }, { name: 'Feni', nameBn: 'ফেনী' },
-  { name: 'Gaibandha', nameBn: 'গাইবান্ধা' }, { name: 'Gazipur', nameBn: 'গাজীপুর' },
-  { name: 'Gopalganj', nameBn: 'গোপালগঞ্জ' }, { name: 'Habiganj', nameBn: 'হবিগঞ্জ' },
-  { name: 'Jamalpur', nameBn: 'জামালপুর' }, { name: 'Jashore', nameBn: 'যশোর' },
-  { name: 'Jhalokati', nameBn: 'ঝালকাঠি' }, { name: 'Jhenaidah', nameBn: 'ঝিনাইদহ' },
-  { name: 'Joypurhat', nameBn: 'জয়পুরহাট' }, { name: 'Khagrachhari', nameBn: 'খাগড়াছড়ি' },
-  { name: 'Kushtia', nameBn: 'কুষ্টিয়া' }, { name: 'Khulna', nameBn: 'খুলনা' },
-  { name: 'Kishoreganj', nameBn: 'কিশোরগঞ্জ' }, { name: 'Lakshmipur', nameBn: 'লক্ষ্মীপুর' },
-  { name: 'Lalmonirhat', nameBn: 'লালমনিরহাট' }, { name: 'Madaripur', nameBn: 'মাদারীপুর' },
-  { name: 'Magura', nameBn: 'মাগুরা' }, { name: 'Manikganj', nameBn: 'মানিকগঞ্জ' },
-  { name: 'Meherpur', nameBn: 'মেহেরপুর' }, { name: 'Moulvibazar', nameBn: 'মৌলভীবাজার' },
-  { name: 'Munshiganj', nameBn: 'মুন্সিগঞ্জ' }, { name: 'Mymensingh', nameBn: 'ময়মনসিংহ' },
-  { name: 'Naogaon', nameBn: 'নওগাঁ' }, { name: 'Narail', nameBn: 'নড়াইল' },
-  { name: 'Narayanganj', nameBn: 'নারায়ণগঞ্জ' }, { name: 'Narsingdi', nameBn: 'নরসিংদী' },
-  { name: 'Natore', nameBn: 'নাটোর' }, { name: 'Nawabganj', nameBn: 'নবাবগঞ্জ' },
-  { name: 'Netrokona', nameBn: 'নেত্রকোনা' }, { name: 'Nilphamari', nameBn: 'নীলফামারী' },
-  { name: 'Noakhali', nameBn: 'নোয়াখালী' }, { name: 'Pabna', nameBn: 'পাবনা' },
-  { name: 'Panchagarh', nameBn: 'পঞ্চগড়' }, { name: 'Patuakhali', nameBn: 'পটুয়াখালী' },
-  { name: 'Pirojpur', nameBn: 'পিরোজপুর' }, { name: 'Rajbari', nameBn: 'রাজবাড়ী' },
-  { name: 'Rajshahi', nameBn: 'রাজশাহী' }, { name: 'Rangamati', nameBn: 'রাঙ্গামাটি' },
-  { name: 'Rangpur', nameBn: 'রংপুর' }, { name: 'Satkhira', nameBn: 'সাতক্ষীরা' },
-  { name: 'Shariatpur', nameBn: 'শরীয়তপুর' }, { name: 'Sherpur', nameBn: 'শেরপুর' },
-  { name: 'Sirajganj', nameBn: 'সিরাজগঞ্জ' }, { name: 'Sunamganj', nameBn: 'সুনামগঞ্জ' },
-  { name: 'Sylhet', nameBn: 'সিলেট' }, { name: 'Tangail', nameBn: 'টাঙ্গাইল' },
-  { name: 'Thakurgaon', nameBn: 'ঠাকুরগাঁও' },
+  { name: 'Bagerhat' }, { name: 'Bandarban' },
+  { name: 'Barguna' }, { name: 'Barishal' },
+  { name: 'Bhola' }, { name: 'Bogura' },
+  { name: 'Brahmanbaria' }, { name: 'Chandpur' },
+  { name: 'Chattogram' }, { name: 'Chuadanga' },
+  { name: "Cox's Bazar" }, { name: 'Cumilla' },
+  { name: 'Dhaka' }, { name: 'Dinajpur' },
+  { name: 'Faridpur' }, { name: 'Feni' },
+  { name: 'Gaibandha' }, { name: 'Gazipur' },
+  { name: 'Gopalganj' }, { name: 'Habiganj' },
+  { name: 'Jamalpur' }, { name: 'Jashore' },
+  { name: 'Jhalokati' }, { name: 'Jhenaidah' },
+  { name: 'Joypurhat' }, { name: 'Khagrachhari' },
+  { name: 'Kushtia' }, { name: 'Khulna' },
+  { name: 'Kishoreganj' }, { name: 'Lakshmipur' },
+  { name: 'Lalmonirhat' }, { name: 'Madaripur' },
+  { name: 'Magura' }, { name: 'Manikganj' },
+  { name: 'Meherpur' }, { name: 'Moulvibazar' },
+  { name: 'Munshiganj' }, { name: 'Mymensingh' },
+  { name: 'Naogaon' }, { name: 'Narail' },
+  { name: 'Narayanganj' }, { name: 'Narsingdi' },
+  { name: 'Natore' }, { name: 'Nawabganj' },
+  { name: 'Netrokona' }, { name: 'Nilphamari' },
+  { name: 'Noakhali' }, { name: 'Pabna' },
+  { name: 'Panchagarh' }, { name: 'Patuakhali' },
+  { name: 'Pirojpur' }, { name: 'Rajbari' },
+  { name: 'Rajshahi' }, { name: 'Rangamati' },
+  { name: 'Rangpur' }, { name: 'Satkhira' },
+  { name: 'Shariatpur' }, { name: 'Sherpur' },
+  { name: 'Sirajganj' }, { name: 'Sunamganj' },
+  { name: 'Sylhet' }, { name: 'Tangail' },
+  { name: 'Thakurgaon' },
 ]
 
 const api = {
@@ -166,8 +166,7 @@ export function ShippingSettings() {
   }
 
   const filteredDistricts = BD_DISTRICTS.filter(d =>
-    d.name.toLowerCase().includes(districtSearch.toLowerCase()) ||
-    d.nameBn.includes(districtSearch)
+    d.name.toLowerCase().includes(districtSearch.toLowerCase())
   )
 
   return (
@@ -189,11 +188,11 @@ export function ShippingSettings() {
               <div className="flex gap-4 mt-1">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="radio" name="mode" value="options" checked={shippingMode === 'options'} onChange={e => setShippingMode(e.target.value)} />
-                  <span>Shipping Options (কাস্টমার নিজে অপশন সিলেক্ট করবে)</span>
+                  <span>Shipping Options (customer picks the option)</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="radio" name="mode" value="auto_district" checked={shippingMode === 'auto_district'} onChange={e => setShippingMode(e.target.value)} />
-                  <span>Auto District (জেলা অনুযায়ী অটো চার্জ)</span>
+                  <span>Auto District (charge applied by district)</span>
                 </label>
               </div>
             </div>
@@ -245,7 +244,7 @@ export function ShippingSettings() {
             <Button size="sm" onClick={openNewZone}><Plus className="h-4 w-4 mr-1" /> Add Group</Button>
           </CardHeader>
           <CardContent>
-            <p className="text-sm text-muted-foreground mb-4">সকল জেলার জন্য ডিফল্ট চার্জ প্রযোজ্য। নিচের গ্রুপগুলোর জন্য ভিন্ন নিয়ম প্রযোজ্য হবে।</p>
+            <p className="text-sm text-muted-foreground mb-4">The default charge applies to all districts. The groups below can override it with different rules.</p>
             {zonesLoading ? <EcoMateLoader size="md" /> : (
               <Table>
                 <TableHeader><TableRow><TableHead>Label</TableHead><TableHead>Type</TableHead><TableHead>Amount</TableHead><TableHead>Districts</TableHead><TableHead>Active</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader>
@@ -277,7 +276,7 @@ export function ShippingSettings() {
         <DialogContent>
           <DialogHeader><DialogTitle>{editingOpt ? 'Edit Option' : 'New Shipping Option'}</DialogTitle></DialogHeader>
           <div className="space-y-4 py-2">
-            <div><Label>Name</Label><Input value={optName} onChange={e => setOptName(e.target.value)} placeholder="e.g. ঢাকা সিটি" /></div>
+            <div><Label>Name</Label><Input value={optName} onChange={e => setOptName(e.target.value)} placeholder="e.g. Dhaka City" /></div>
             <div><Label>Amount (৳)</Label><Input type="number" step="0.01" value={optAmount} onChange={e => setOptAmount(e.target.value)} /></div>
           </div>
           <DialogFooter>
@@ -321,7 +320,7 @@ export function ShippingSettings() {
                 {filteredDistricts.map(d => (
                   <label key={d.name} className="flex items-center gap-2 text-sm cursor-pointer hover:bg-muted p-1 rounded">
                     <input type="checkbox" checked={zoneDistricts.includes(d.name)} onChange={() => toggleDistrict(d.name)} />
-                    <span>{d.nameBn} ({d.name})</span>
+                    <span>{d.name}</span>
                   </label>
                 ))}
                 {filteredDistricts.length === 0 && <p className="text-xs text-muted-foreground col-span-2 p-2">No matching districts</p>}

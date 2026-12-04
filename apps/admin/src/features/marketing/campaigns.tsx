@@ -5,6 +5,7 @@ import { Search, Megaphone, Pause, Play } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { marketingApi, fmtDate } from './api'
+import { campaignStatusLabel } from './index'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -134,7 +135,7 @@ export function MarketingCampaigns() {
                     <TableCell className="text-sm">{c.objective ?? '—'}</TableCell>
                     <TableCell>
                       <Badge variant={c.isArchived ? 'secondary' : c.status === 'ACTIVE' ? 'default' : 'outline'}>
-                        {c.effectiveStatus ?? c.status}
+                        {campaignStatusLabel(c.effectiveStatus ?? c.status)}
                       </Badge>
                     </TableCell>
                     <TableCell className="tabular-nums">{c._count?.orderAttributions ?? 0}</TableCell>

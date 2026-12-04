@@ -14,6 +14,8 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Undo2 } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { DataTablePagination } from '@/components/data-table-pagination'
+import { classifyApiError } from '@/lib/api-error'
 
 interface RefundRow {
   id: string
@@ -39,10 +41,12 @@ interface RefundsListResponse {
 export function Refunds() {
   const queryClient = useQueryClient()
   const [orderPrefill, setOrderPrefill] = useState('')
+  const [page, setPage] = useState(1)
+  const perPage = 10
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['refunds'],
-    queryFn: () => refundsApi.list({ page: 1, perPage: 10 }).then((r) => r.data as RefundsListResponse),
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    queryKey: ['refunds', page],
+    queryFn: () => refundsApi.list({ page, perPage }).then((r) => r.data as RefundsListResponse),
   })
 
   const statusMut = useMutation({
@@ -52,6 +56,7 @@ export function Refunds() {
   })
 
   const refunds: RefundRow[] = data?.data || []
+  const meta = data?.meta
   const deepLink = orderPrefill.trim()
     ? `/op/payments?order=${encodeURIComponent(orderPrefill.trim())}`
     : '/op/payments'
@@ -74,16 +79,26 @@ export function Refunds() {
             </a>
           </div>
         </div>
+        {isError && !!data && (
+          <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+            <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
+            <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+          </div>
+        )}
         <Card><CardContent className='p-0'>
           <Table>
             <TableHeader><TableRow><TableHead>Amount</TableHead><TableHead>Order</TableHead><TableHead>Reason</TableHead><TableHead>Status</TableHead><TableHead>Date</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader>
             <TableBody>
               {isLoading ? <TableRow><TableCell colSpan={6} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow> :
+               isError && !data ? <TableRow><TableCell colSpan={6} className='text-center py-8'>
+                  <p className='text-sm text-destructive mb-2'>{classifyApiError(error).message}</p>
+                  <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+                </TableCell></TableRow> :
                refunds.length ? refunds.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className='font-medium'>৳{Number(r.amount).toFixed(2)}</TableCell>
                   <TableCell className='font-mono text-sm'>{r.order?.displayId || r.orderId?.slice(0, 8) || '—'}</TableCell>
-                  <TableCell className='text-sm max-w-48 truncate'>{r.reason || '—'}</TableCell>
+                  <TableCell className='text-sm max-w-48 truncate' title={r.reason || undefined}>{r.reason || '—'}</TableCell>
                   <TableCell>
                     <Badge className={r.status === 'approved' ? 'bg-green-500' : r.status === 'rejected' ? 'bg-destructive' : r.status === 'completed' ? 'bg-blue-500' : ''}>{r.status}</Badge>
                   </TableCell>
@@ -98,6 +113,14 @@ export function Refunds() {
             </TableBody>
           </Table>
         </CardContent></Card>
+        {meta && (
+          <DataTablePagination
+            page={meta.page}
+            totalPages={meta.totalPages}
+            total={meta.total}
+            onPageChange={setPage}
+          />
+        )}
       </Main>
     </>
   )

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
+  AlertCircle,
   ChevronDown,
   LifeBuoy,
   LayoutDashboard,
@@ -276,18 +277,18 @@ const SECTIONS: HelpSection[] = [
     id: 'troubleshooting',
     title: 'সমস্যা সমাধান (Troubleshooting)',
     steps: [
-      '❌ "Session expired" → আবার sign in করুন।',
-      '❌ "403 Forbidden" → আপনার role permission পরীক্ষা করুন।',
-      '❌ মেনু নেই → Permission নেই; HR অ্যাডমিনের কাছে অনুরোধ করুন।',
-      '❌ "No employee record" → আগে Employee তৈরি করুন।',
-      '❌ বেতন দেখা যাচ্ছে না → "Manage Payroll" permission লাগবে।',
-      '❌ Overtime ০ দেখাচ্ছে → কর্মীর শিফট বরাদ্দ আছে কিনা দেখুন; শিফট না থাকলে হিসাব হয় না।',
-      '❌ ওভারটাইম এলেও বেতনে যোগ হয়নি → এটি এখনো শুধু রিপোর্টিং; বেতন হিসাব আলাদাভাবে করতে হবে।',
-      '❌ Completion rate বদলে গেল → এটি সম্ভব হওয়ার কথা নয়; রিপোর্ট করুন।',
-      '❌ "Missing checkout badge" → Today ট্যাবে Close Session ব্যবহার করুন।',
-      '❌ "Unmapped events" → Devices → Mappings-এ নতুন ম্যাপিং তৈরি করে আবার Sync।',
-      '❌ "409 Overlapping leave" → আগের leave request cancel করে নতুন করুন।',
-      '❌ "Salary structure future" → Compensation ট্যাবে দেখুন (amber chip দেখাবে)।',
+      '"Session expired" → আবার sign in করুন।',
+      '"403 Forbidden" → আপনার role permission পরীক্ষা করুন।',
+      'মেনু নেই → Permission নেই; HR অ্যাডমিনের কাছে অনুরোধ করুন।',
+      '"No employee record" → আগে Employee তৈরি করুন।',
+      'বেতন দেখা যাচ্ছে না → "Manage Payroll" permission লাগবে।',
+      'Overtime ০ দেখাচ্ছে → কর্মীর শিফট বরাদ্দ আছে কিনা দেখুন; শিফট না থাকলে হিসাব হয় না।',
+      'ওভারটাইম এলেও বেতনে যোগ হয়নি → এটি এখনো শুধু রিপোর্টিং; বেতন হিসাব আলাদাভাবে করতে হবে।',
+      'Completion rate বদলে গেল → এটি সম্ভব হওয়ার কথা নয়; রিপোর্ট করুন।',
+      '"Missing checkout badge" → Today ট্যাবে Close Session ব্যবহার করুন।',
+      '"Unmapped events" → Devices → Mappings-এ নতুন ম্যাপিং তৈরি করে আবার Sync।',
+      '"409 Overlapping leave" → আগের leave request cancel করে নতুন করুন।',
+      '"Salary structure future" → Compensation ট্যাবে দেখুন (amber chip দেখাবে)।',
     ],
   },
 ]
@@ -308,8 +309,17 @@ export function HelpSection({ section, defaultOpen = false }: { section: HelpSec
       {open && (
         <ol className='grid gap-2 border-t px-4 py-3 text-sm text-muted-foreground'>
           {section.steps.map((step) => (
-            <li key={step} className='leading-relaxed'>
-              {step}
+            <li
+              key={step}
+              className={cn('leading-relaxed', section.id === 'troubleshooting' && 'flex gap-2')}
+            >
+              {section.id === 'troubleshooting' && (
+                <AlertCircle
+                  className='mt-1 h-3.5 w-3.5 shrink-0 text-destructive'
+                  aria-hidden='true'
+                />
+              )}
+              <span>{step}</span>
             </li>
           ))}
         </ol>

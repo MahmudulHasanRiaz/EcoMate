@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { employeesApi, type EmployeeResponse } from '@/features/employees/api'
 import {
@@ -44,6 +45,14 @@ const SYNC_BADGE: Record<DeviceSyncStatus, string> = {
   DISCONNECTED: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
   SYNCING: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300',
   FAILED: 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300',
+}
+
+const SYNC_STATUS_LABELS: Record<DeviceSyncStatus, string> = {
+  IDLE: 'Idle',
+  CONNECTED: 'Connected',
+  DISCONNECTED: 'Disconnected',
+  SYNCING: 'Syncing',
+  FAILED: 'Sync failed',
 }
 
 const CONNECTION_METHODS = ['API', 'PUSH']
@@ -208,7 +217,7 @@ function MappingsDialog({
   const createMut = useCreateMappingMutation(device?.id ?? '')
   const deleteMut = useDeleteMappingMutation(device?.id ?? '')
 
-  const { data: employees } = useQuery({
+  const { data: employees, isLoading: employeesLoading } = useQuery({
     queryKey: ['employees', 'attendance-device-mapping-picker'],
     queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
   })
@@ -244,16 +253,18 @@ function MappingsDialog({
           <div className='grid gap-2 sm:grid-cols-[1fr_1fr_auto]'>
             <div className='grid gap-2'>
               <Label>Employee</Label>
-              <Select value={employeeId} onValueChange={setEmployeeId}>
-                <SelectTrigger><SelectValue placeholder='Select employee' /></SelectTrigger>
-                <SelectContent>
-                  {(employees || []).map((e: EmployeeResponse) => (
-                    <SelectItem key={e.id} value={e.id}>
-                      {e.employeeId} · {e.betterAuthUser?.name || '—'}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={employeeId || undefined}
+                onChange={(v) => setEmployeeId(v || '')}
+                options={(employees || []).map((e: EmployeeResponse) => ({
+                  id: e.id,
+                  label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
+                }))}
+                placeholder='Select employee'
+                searchPlaceholder='Search employees…'
+                emptyMessage='No employees found'
+                loading={employeesLoading}
+              />
             </div>
             <div className='grid gap-2'>
               <Label>Device Employee ID</Label>
@@ -426,7 +437,9 @@ export function DevicesTab() {
                     )}
                   </TableCell>
                   <TableCell>
-                    <Badge className={`border-transparent ${SYNC_BADGE[d.syncStatus]}`}>{d.syncStatus}</Badge>
+                    <Badge className={`border-transparent ${SYNC_BADGE[d.syncStatus]}`}>
+                      {SYNC_STATUS_LABELS[d.syncStatus] ?? d.syncStatus}
+                    </Badge>
                     {d.lastSyncError && (
                       <div className='mt-0.5 max-w-[160px] truncate text-xs text-destructive' title={d.lastSyncError}>
                         {d.lastSyncError}

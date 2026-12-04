@@ -7,8 +7,9 @@
  * WooCommerce one-click works the same way (approve on WooCommerce).
  * Manual credential connect stays in the dialog as a fallback only.
  *
- * Language: simple Bangla, Smart Mix — Shopify/EcoMate UI terms stay in
- * ENGLISH exactly as they appear on screen.
+ * Language: English throughout (one language per page — the tenant-admin
+ * redesign spec). Shopify/EcoMate UI terms stay exactly as they appear on
+ * screen, in the <Ui> chips.
  */
 
 const WEBHOOK_TOPICS = [
@@ -67,63 +68,63 @@ export function ShopifyConnectTutorial() {
   return (
     <div className="space-y-6">
       <p className="text-sm leading-relaxed text-muted-foreground">
-        Shopify store ekhon one-click-e connect hoy — Shopify-te approve
-        korlei hobe. Kono key, secret ba token copy korte hobe na.
+        Your Shopify store now connects in one click — you only approve on
+        Shopify. No key, secret or token to copy.
       </p>
 
-      <section aria-label="Age ja lagbe" className="space-y-2">
-        <h3 className="text-base font-semibold">Age ja lagbe</h3>
+      <section aria-label="Before you start" className="space-y-2">
+        <h3 className="text-base font-semibold">Before you start</h3>
         <ul className="list-disc space-y-1 pl-5 text-sm leading-relaxed">
-          <li>Shopify store-er owner/admin access — Shopify admin-e dhukte parben</li>
+          <li>Owner/admin access to the Shopify store — you can sign in to the Shopify admin</li>
           <li>EcoMate tenant admin login</li>
           <li>
-            Shop domain — jemon <Ui>apnar-dokan.myshopify.com</Ui>
+            Shop domain — for example <Ui>your-shop.myshopify.com</Ui>
           </li>
         </ul>
       </section>
 
-      <Step n={1} title="EcoMate theke connect shuru koren">
+      <Step n={1} title="Start the connection from EcoMate">
         <Ordered>
           <li>
-            EcoMate admin-e jan: <Ui>Sales Channels</Ui> → <Ui>Stores</Ui>
+            In the EcoMate admin, go to <Ui>Sales Channels</Ui> → <Ui>Stores</Ui>
           </li>
           <li>
-            <Ui>Connect store</Ui> button chapen
+            Press the <Ui>Connect store</Ui> button
           </li>
           <li>
-            Provider theke <Ui>Shopify</Ui> select koren
+            Pick <Ui>Shopify</Ui> as the provider
           </li>
           <li>
-            <Ui>Store name</Ui> ar <Ui>Shop domain</Ui> boshan (
-            <Ui>apnar-dokan.myshopify.com</Ui>)
+            Fill in <Ui>Store name</Ui> and <Ui>Shop domain</Ui> (
+            <Ui>your-shop.myshopify.com</Ui>)
           </li>
           <li>
-            <Ui>Connect with Shopify</Ui> chapen
+            Press <Ui>Connect with Shopify</Ui>
           </li>
         </Ordered>
       </Step>
 
-      <Step n={2} title="Shopify-te approve koren">
+      <Step n={2} title="Approve on Shopify">
         <Ordered>
-          <li>Browser nije theke Shopify-te niye jabe — login chaile login koren</li>
+          <li>The browser takes you to Shopify — sign in if asked</li>
           <li>
-            Permission-er page ashle <Ui>Install app</Ui> / approve chapen
+            On the permissions page, press <Ui>Install app</Ui> / approve
           </li>
-          <li>Approve hole browser nije theke EcoMate-te fire asbe</li>
+          <li>Once approved, the browser returns to EcoMate on its own</li>
         </Ordered>
         <Note>
-          Custom app banano, scope set kora, key copy kora — egula ar lagbe
-          na. EcoMate app-ta Shopify-te already ready ache.
+          No custom app, scope setup or key copying is needed anymore — the
+          EcoMate app is already listed on Shopify.
         </Note>
       </Step>
 
-      <Step n={3} title="Test Connection chapen">
+      <Step n={3} title="Run Test Connection">
         <Ordered>
           <li>
-            Store-er page-e <Ui>Test connection</Ui> chapen
+            On the store's page, press <Ui>Test connection</Ui>
           </li>
           <li>
-            Connection check hobe, ar 4-ta webhook nije theke banabe:{' '}
+            The connection is checked, and 4 webhooks are created for you:{' '}
             {WEBHOOK_TOPICS.map((t) => (
               <Ui key={t}>{t}</Ui>
             )).reduce<React.ReactNode[]>(
@@ -131,10 +132,10 @@ export function ShopifyConnectTutorial() {
               [],
             )}
           </li>
-          <li>Shopify-te giye nije theke webhook banate hobe NA</li>
+          <li>You do NOT create the webhooks manually in Shopify</li>
           <li>
-            Sob thik thakle Sync configuration theke <Ui>Save &amp; Complete</Ui>{' '}
-            chapen.
+            If everything checks out, press <Ui>Save &amp; Complete</Ui> in the
+            sync configuration.
           </li>
         </Ordered>
       </Step>
@@ -142,73 +143,75 @@ export function ShopifyConnectTutorial() {
       <section aria-label="WooCommerce store" className="space-y-2">
         <h3 className="text-base font-semibold">WooCommerce store</h3>
         <p className="text-sm leading-relaxed">
-          WooCommerce-o one-click: <Ui>Connect store</Ui> → <Ui>WooCommerce</Ui>{' '}
-          → <Ui>Store name</Ui> ar <Ui>Store URL</Ui> boshan →{' '}
-          <Ui>Connect with WooCommerce</Ui> chapen → WooCommerce-e approve
-          koren. Consumer key/secret copy korte hobe na.
+          WooCommerce is also one-click: <Ui>Connect store</Ui> →{' '}
+          <Ui>WooCommerce</Ui> → fill in <Ui>Store name</Ui> and{' '}
+          <Ui>Store URL</Ui> → press <Ui>Connect with WooCommerce</Ui> →
+          approve on WooCommerce. No consumer key/secret to copy.
         </p>
       </section>
 
       <section aria-label="Manual connect (fallback)" className="space-y-2">
         <h3 className="text-base font-semibold">Manual connect (fallback)</h3>
         <p className="text-sm leading-relaxed">
-          One-click-e somossha hole manual connect-o ache, eki dialog-e:
-          Shopify-r jonno <Ui>Shop domain</Ui>, <Ui>Client ID</Ui>,{' '}
-          <Ui>Client Secret</Ui>; WooCommerce-er jonno <Ui>Store URL</Ui>,{' '}
-          <Ui>Consumer key</Ui>, <Ui>Consumer secret</Ui> bosiye{' '}
-          <Ui>Create store</Ui> chapen. Normal khetre one-click-ei use koren.
+          If one-click ever fails, manual connect is in the same dialog: for
+          Shopify fill in <Ui>Shop domain</Ui>, <Ui>Client ID</Ui>,{' '}
+          <Ui>Client Secret</Ui>; for WooCommerce fill in <Ui>Store URL</Ui>,{' '}
+          <Ui>Consumer key</Ui>, <Ui>Consumer secret</Ui> and press{' '}
+          <Ui>Create store</Ui>. In the normal case, use one-click.
         </p>
         <Note>
-          Manual Shopify connect-e <Ui>Client Secret</Ui>-er jaygay{' '}
-          <Ui>Admin API access token</Ui> bosaben NA — duita alada jinis,
-          token bosale connect hobe na.
+          In manual Shopify connect, do NOT paste the{' '}
+          <Ui>Admin API access token</Ui> in place of the{' '}
+          <Ui>Client Secret</Ui> — they are two different things; the connect
+          will fail with a token.
         </Note>
       </section>
 
-      <section aria-label="Connect korar por ki hobe" className="space-y-2">
-        <h3 className="text-base font-semibold">Connect korar por ki hobe</h3>
+      <section aria-label="After connecting" className="space-y-2">
+        <h3 className="text-base font-semibold">After connecting</h3>
         <ul className="list-disc space-y-1 pl-5 text-sm leading-relaxed">
           <li>
-            EcoMate theke product Shopify-te push kora jay (<Ui>Push to store</Ui>)
+            You can push products from EcoMate to Shopify (<Ui>Push to store</Ui>)
           </li>
           <li>
-            Shopify-te notun order hole EcoMate-te nije theke chole ashe,{' '}
-            <Ui>Pending</Ui> hoye thake — nije theke Confirmed hoy na
+            New Shopify orders arrive in EcoMate on their own and stay{' '}
+            <Ui>Pending</Ui> — they are never auto-confirmed
           </li>
           <li>
-            EcoMate-te order Cancel korle Shopify-teo Cancelled hoy
+            Cancelling an order in EcoMate also cancels it on Shopify
           </li>
           <li>
-            EcoMate-te order Delivered korle Shopify-te Fulfilled hoy
+            Delivering an order in EcoMate marks it Fulfilled on Shopify
           </li>
         </ul>
       </section>
 
-      <section aria-label="Somossha hole" className="space-y-2">
-        <h3 className="text-base font-semibold">Somossha hole</h3>
+      <section aria-label="If something goes wrong" className="space-y-2">
+        <h3 className="text-base font-semibold">If something goes wrong</h3>
         <ul className="space-y-2 text-sm leading-relaxed">
           <li>
             <span className="font-medium">
-              <Ui>Connect with Shopify</Ui> button kaj kore na:
+              The <Ui>Connect with Shopify</Ui> button does nothing:
             </span>{' '}
-            <Ui>Store name</Ui> ar <Ui>Shop domain</Ui> duitai bosano ache kina
-            dekhen — domain hobe <Ui>apnar-dokan.myshopify.com</Ui> format-e.
+            check that both <Ui>Store name</Ui> and <Ui>Shop domain</Ui> are
+            filled in — the domain must be in the{' '}
+            <Ui>your-shop.myshopify.com</Ui> format.
           </li>
           <li>
-            <span className="font-medium">Shopify approve page ashe na:</span>{' '}
-            Shopify admin-e owner/admin hishebe login ache kina dekhen, tarpor
-            abar try koren.
+            <span className="font-medium">The Shopify approval page never appears:</span>{' '}
+            check that you are signed in to the Shopify admin as owner/admin,
+            then try again.
           </li>
           <li>
-            <span className="font-medium">Test connection fail kore:</span>{' '}
-            Shop domain thik ache kina dekhen, tarpor abar{' '}
-            <Ui>Connect with Shopify</Ui> diye reconnect koren.
+            <span className="font-medium">Test connection fails:</span>{' '}
+            check the shop domain, then reconnect with{' '}
+            <Ui>Connect with Shopify</Ui>.
           </li>
           <li>
             <span className="font-medium">
-              Order Guest hoye ashe, naam/phone/thikana nai:
+              The order arrives as a guest, with no name/phone/address:
             </span>{' '}
-            EcoMate support-ke janan — customer data access check korte hobe.
+            contact EcoMate support — customer data access needs checking.
           </li>
         </ul>
       </section>

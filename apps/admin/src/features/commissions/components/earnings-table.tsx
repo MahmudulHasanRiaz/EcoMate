@@ -23,6 +23,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { employeesApi } from '@/features/employees/api'
 import {
   useCommissionEarningsQuery,
@@ -57,25 +58,28 @@ function EmployeeFilter({
   value: string
   onChange: (v: string) => void
 }) {
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['employees', 'earnings-filter'],
     queryFn: () => employeesApi.list({ perPage: 100 }).then((r) => r.data),
   })
   const employees = Array.isArray(data?.data) ? data.data : []
   return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger className='w-56' aria-label='Filter by employee'>
-        <SelectValue placeholder='All employees' />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value='all'>All employees</SelectItem>
-        {employees.map((e) => (
-          <SelectItem key={e.id} value={e.id}>
-            {e.employeeId} · {e.betterAuthUser?.name || '—'}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <SearchableSelect
+      triggerClassName='w-56'
+      value={value}
+      onChange={(v) => onChange(v || 'all')}
+      options={[
+        { id: 'all', label: 'All employees' },
+        ...employees.map((e) => ({
+          id: e.id,
+          label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
+        })),
+      ]}
+      placeholder='All employees'
+      searchPlaceholder='Search employees…'
+      emptyMessage='No employees found'
+      loading={isLoading}
+    />
   )
 }
 
@@ -305,8 +309,12 @@ export function EarningsTable({
                     <TableCell className='text-sm text-muted-foreground'>
                       {formatDate(row.createdAt)}
                     </TableCell>
-                    <TableCell className='font-medium truncate'>
-                      {row.order?.displayId || row.orderId}
+                    <TableCell
+                      className='font-medium truncate'
+                      title={row.order?.displayId || row.orderId}
+                    >
+                      {/* Never a raw UUID in the cell — the id stays in the tooltip. */}
+                      {row.order?.displayId || '—'}
                     </TableCell>
                     <TableCell className='text-sm text-muted-foreground'>
                       {ruleLabel(row.rule)}

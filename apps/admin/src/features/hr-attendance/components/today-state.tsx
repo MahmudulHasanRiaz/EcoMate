@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { DatePicker } from '@/components/date-picker'
 import { employeesApi, type EmployeeResponse } from '@/features/employees/api'
 import {
@@ -57,7 +57,7 @@ export function TodayState({
   const [date, setDate] = useState<Date>(() => dhakaTodayDate())
   const dateKey = toDateKey(date)
 
-  const { data: employees } = useQuery({
+  const { data: employees, isLoading: employeesLoading } = useQuery({
     queryKey: ['employees', 'hr-attendance-today-picker'],
     queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
   })
@@ -218,19 +218,18 @@ export function TodayState({
           {!hideEmployeeSelect && (
             <div className='grid gap-2'>
               <Label>Employee</Label>
-              <Select value={employeeId || 'none'} onValueChange={onEmployeeIdChange}>
-                <SelectTrigger>
-                  <SelectValue placeholder='Select employee' />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='none'>Select employee</SelectItem>
-                  {(employees || []).map((e: EmployeeResponse) => (
-                    <SelectItem key={e.id} value={e.id}>
-                      {e.employeeId} · {e.betterAuthUser?.name || '—'}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={employeeId || undefined}
+                onChange={onEmployeeIdChange}
+                options={(employees || []).map((e: EmployeeResponse) => ({
+                  id: e.id,
+                  label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
+                }))}
+                placeholder='Select employee'
+                searchPlaceholder='Search employees…'
+                emptyMessage='No employees found'
+                loading={employeesLoading}
+              />
             </div>
           )}
           <div className='grid gap-2'>

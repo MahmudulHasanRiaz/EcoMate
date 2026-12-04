@@ -467,8 +467,8 @@ export function ImportWizard({
                         <tbody>
                           {previous.map((p) => (
                             <tr key={p.orderId} className="transition-colors hover:bg-muted/50">
-                              <td className="border-b px-3 py-2 font-medium">
-                                {p.orderDisplayId ?? p.orderId.slice(0, 8)}
+                              <td className="border-b px-3 py-2 font-medium" title={p.orderId}>
+                                {p.orderDisplayId ?? 'Unmatched order'}
                               </td>
                               <td className="border-b px-3 py-2">
                                 {p.invoices.map((i) => (

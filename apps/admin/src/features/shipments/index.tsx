@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { apiClient } from '@/lib/api-client'
+import { classifyApiError } from '@/lib/api-error'
+import { ALL_COURIERS } from '@/features/dispatch/data/data'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -13,7 +15,9 @@ import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { DataTablePagination } from '@/components/data-table-pagination'
 import { Pencil } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import type { PaginationState } from '@tanstack/react-table'
@@ -23,9 +27,30 @@ const shipmentsApi = {
   upsert: (orderId: string, d: any) => apiClient.put(`/shipments/order/${orderId}`, d),
 }
 
+const SHIPMENT_STATUS_LABELS: Record<string, string> = {
+  pending: 'Pending',
+  shipped: 'Shipped',
+  in_transit: 'In transit',
+  delivered: 'Delivered',
+  returned: 'Returned',
+  cancelled: 'Cancelled',
+}
+
+function shipmentStatusLabel(status?: string | null): string {
+  if (!status) return '—'
+  return SHIPMENT_STATUS_LABELS[status] ?? status.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+}
+
+interface ShipmentMeta {
+  total: number
+  page: number
+  perPage: number
+  totalPages: number
+}
+
 export function Shipments() {
   const queryClient = useQueryClient()
-  const [pagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 10 })
+  const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 10 })
   const [editShipment, setEditShipment] = useState<any>(null)
   const [form, setForm] = useState({ trackingNo: '', courier: '', status: '' })
 
@@ -37,9 +62,20 @@ export function Shipments() {
   const upsertMut = useMutation({
     mutationFn: ({ orderId, data }: { orderId: string; data: any }) => shipmentsApi.upsert(orderId, data),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['shipments'] }); setEditShipment(null); toast.success('Saved') },
+    onError: (e: unknown) => toast.error(classifyApiError(e).message),
   })
 
   const shipments = (data as any)?.data || []
+  const meta = (data as any)?.meta as ShipmentMeta | undefined
+
+  // Fixed courier list (same as dispatch); keep a stored legacy free-text
+  // courier selectable so existing rows stay editable.
+  const courierOptions = [
+    ...ALL_COURIERS,
+    ...(editShipment?.courier && !ALL_COURIERS.some(c => c.value === editShipment.courier)
+      ? [{ value: editShipment.courier as string, label: editShipment.courier, color: '' }]
+      : []),
+  ]
 
   return (
     <>
@@ -56,7 +92,7 @@ export function Shipments() {
                   <TableCell className='font-mono text-sm'>{s.order?.displayId || s.orderId?.slice(0,8) || '—'}</TableCell>
                   <TableCell>{s.courier || '—'}</TableCell>
                   <TableCell className='font-mono text-sm'>{s.trackingNo || '—'}</TableCell>
-                  <TableCell><Badge variant='outline'>{s.status}</Badge></TableCell>
+                  <TableCell><Badge variant='outline'>{shipmentStatusLabel(s.status)}</Badge></TableCell>
                   <TableCell>
                     <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => { setEditShipment(s); setForm({ trackingNo: s.trackingNo || '', courier: s.courier || '', status: s.status || 'pending' }) }}>
                       <Pencil className='h-3.5 w-3.5' />
@@ -66,6 +102,12 @@ export function Shipments() {
               )) : <TableRow><TableCell colSpan={5} className='text-center py-8 text-muted-foreground'>No shipments yet</TableCell></TableRow>}
             </TableBody>
           </Table>
+          <DataTablePagination
+            page={pagination.pageIndex + 1}
+            totalPages={meta?.totalPages ?? 1}
+            total={meta?.total ?? 0}
+            onPageChange={(page) => setPagination((prev) => ({ ...prev, pageIndex: page - 1 }))}
+          />
         </CardContent></Card>
       </Main>
 
@@ -73,10 +115,21 @@ export function Shipments() {
         <DialogContent>
           <DialogHeader><DialogTitle>Update Shipment</DialogTitle></DialogHeader>
           <div className='space-y-3 py-2'>
-            <div><Label>Courier</Label><Input value={form.courier} onChange={e => setForm({ ...form, courier: e.target.value })} placeholder='RedX / Steadfast / Pathao' /></div>
+            <div>
+              <Label>Courier</Label>
+              <Select value={form.courier || 'none'} onValueChange={(v) => setForm({ ...form, courier: v === 'none' ? '' : v })}>
+                <SelectTrigger><SelectValue placeholder='Select courier' /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='none'>— None —</SelectItem>
+                  {courierOptions.map((c) => (
+                    <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             <div><Label>Tracking Number</Label><Input value={form.trackingNo} onChange={e => setForm({ ...form, trackingNo: e.target.value })} placeholder='TRK123456' /></div>
             <div><Label>Status</Label><select className='w-full rounded-md border px-3 py-2 text-sm bg-background' value={form.status} onChange={e => setForm({ ...form, status: e.target.value })}>
-              <option value='pending'>Pending</option><option value='in_transit'>In Transit</option><option value='delivered'>Delivered</option><option value='returned'>Returned</option>
+              <option value='pending'>{shipmentStatusLabel('pending')}</option><option value='in_transit'>{shipmentStatusLabel('in_transit')}</option><option value='delivered'>{shipmentStatusLabel('delivered')}</option><option value='returned'>{shipmentStatusLabel('returned')}</option>
             </select></div>
           </div>
           <DialogFooter>

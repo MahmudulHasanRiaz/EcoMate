@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { DotsHorizontalIcon, Cross2Icon, CheckIcon } from '@radix-ui/react-icons'
 import {
   type ColumnDef,
@@ -183,6 +184,14 @@ export function DispatchTable({
   const [sorting, setSorting] = useState<SortingState>([])
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
 
+  // Role is read ONCE here, not inside the per-row `cell` renderer below:
+  // cell renderers run during this component's render, once per visible row,
+  // so a hook inside them changes the hook count with the page's row count
+  // (10 rows → the 4-row last page) and crashes React with "Rendered more
+  // hooks than during the previous render" (gap-log P1).
+  const role = useAuthStore((s) => s.auth.user?.role)
+  const canDelete = role === 'superadmin' || role === 'admin'
+
   const columns: ColumnDef<DispatchResponse>[] = [
     {
       id: 'select',
@@ -213,7 +222,7 @@ export function DispatchTable({
       accessorKey: 'id',
       header: 'ID',
       cell: ({ row }) => (
-        <div className='w-24 font-mono text-sm'>
+        <div className='w-24 font-mono text-sm' title={row.original.id}>
           {row.original.id.slice(0, 8)}...
         </div>
       ),
@@ -405,8 +414,6 @@ export function DispatchTable({
       id: 'actions',
       cell: ({ row }) => {
         const dispatch = row.original
-        const role = useAuthStore((s) => s.auth.user?.role)
-        const canDelete = role === 'superadmin' || role === 'admin'
         return (
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
@@ -419,10 +426,16 @@ export function DispatchTable({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align='end' className='w-44'>
-              <DropdownMenuItem>
-                <Eye size={16} className='me-2' />
-                View
-              </DropdownMenuItem>
+              {/* "View" only when the dispatch belongs to an order — a dead
+                  menu item (no handler) used to render for every row. */}
+              {dispatch.orderId && (
+                <DropdownMenuItem asChild>
+                  <Link to="/op/orders/$id" params={{ id: dispatch.orderId }}>
+                    <Eye size={16} className='me-2' />
+                    View order
+                  </Link>
+                </DropdownMenuItem>
+              )}
               {!dispatch.orderId && (
                 <DropdownMenuItem onClick={() => onAssign(dispatch)}>
                   <Link2 size={16} className='me-2' />

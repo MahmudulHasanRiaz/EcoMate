@@ -153,7 +153,7 @@ export function CustomerDetailPage({ customerId }: { customerId: string }) {
         <Card className='shadow-2xs overflow-hidden'>
           <CardContent className='p-4 sm:p-5'>
             <div className='flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4'>
-              <div className='size-14 rounded-2xl bg-primary/10 text-primary hidden sm:flex items-center justify-center text-xl font-bold shrink-0'>
+              <div className='size-14 rounded-xl bg-primary/10 text-primary hidden sm:flex items-center justify-center text-xl font-bold shrink-0'>
                 {initials(customer.firstName, customer.lastName)}
               </div>
               <div className='min-w-0 flex-1 space-y-1.5'>

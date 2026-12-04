@@ -16,6 +16,8 @@ import { Switch } from '@/components/ui/switch'
 import { SafeImage } from '@/components/safe-image'
 import { Plus, Pencil, Trash2, Percent, DollarSign, Package, X } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { classifyApiError } from '@/lib/api-error'
 
 const errMsg = (e: unknown): string =>
   (e as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -126,13 +128,14 @@ export function Discounts() {
   // transient, but variant options + selected names must survive them).
   const [productCache, setProductCache] = useState<Record<string, ProductRow>>({})
   const [applicationsFor, setApplicationsFor] = useState<Discount | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Discount | null>(null)
 
   const updateForm = (patch: Partial<typeof emptyForm>) => {
     setForm((f) => ({ ...f, ...patch }))
     setErrors({})
   }
 
-  const { data: discounts, isLoading } = useQuery({
+  const { data: discounts, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['discounts'],
     queryFn: () => discountsApi.list().then((r) => r.data),
   })
@@ -244,6 +247,7 @@ export function Discounts() {
     mutationFn: (id: string) => discountsApi.delete(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['discounts'] })
+      setDeleteTarget(null)
       toast.success('Discount deleted')
     },
     onError: (e: unknown) => toast.error(errMsg(e)),
@@ -360,6 +364,12 @@ export function Discounts() {
           <Plus className='h-4 w-4 mr-1' /> Add Discount
         </Button>
       </div>
+      {isError && !!discounts && (
+        <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+          <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
+          <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+        </div>
+      )}
       <Card><CardContent className='p-0'>
         <Table>
           <TableHeader><TableRow>
@@ -369,6 +379,10 @@ export function Discounts() {
           </TableRow></TableHeader>
           <TableBody>
             {isLoading ? <TableRow><TableCell colSpan={9} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow> :
+             isError && !discounts ? <TableRow><TableCell colSpan={9} className='text-center py-8'>
+                <p className='text-sm text-destructive mb-2'>{classifyApiError(error).message}</p>
+                <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+              </TableCell></TableRow> :
              list.length ? list.map((d) => (
               <TableRow key={d.id}>
                 <TableCell className='font-medium'>{d.title}</TableCell>
@@ -422,7 +436,7 @@ export function Discounts() {
                 </TableCell>
                 <TableCell className='flex gap-1'>
                   <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(d)}><Pencil className='h-3.5 w-3.5' /></Button>
-                  <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => deleteMut.mutate(d.id)}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
+                  <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(d)}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
                 </TableCell>
               </TableRow>
             )) : <TableRow><TableCell colSpan={9} className='text-center py-8 text-muted-foreground'>No automatic discounts yet</TableCell></TableRow>}
@@ -697,6 +711,17 @@ export function Discounts() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={() => setDeleteTarget(null)}
+        title='Delete Discount'
+        desc={`Are you sure you want to delete the "${deleteTarget?.title || ''}" discount? This action cannot be undone.`}
+        confirmText='Delete'
+        destructive
+        isLoading={deleteMut.isPending}
+        handleConfirm={() => deleteTarget && deleteMut.mutate(deleteTarget.id)}
+      />
     </>
   )
 }

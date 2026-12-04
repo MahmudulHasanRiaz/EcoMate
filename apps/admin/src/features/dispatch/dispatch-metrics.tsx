@@ -1,7 +1,14 @@
 import { Skeleton } from '@/components/ui/skeleton'
+import { RefreshCw } from 'lucide-react'
+import { classifyApiError } from '@/lib/api-error'
 import { cn } from '@/lib/utils'
-import { getCourierColor } from './data/data'
+import { getCourierColor, DISPATCH_STATUSES } from './data/data'
 import { useDispatchMetrics } from './hooks'
+
+/** Human label for a dispatch status code — never a raw enum in the strip. */
+const statusLabel = (s: string) =>
+  DISPATCH_STATUSES.find((d) => d.value === s)?.label ??
+  s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' ')
 
 /**
  * Compact overview strip (owner rework, 2026-11-02): one slim row of
@@ -17,7 +24,7 @@ export function DispatchMetrics({
   params?: any
   filtered?: boolean
 }) {
-  const { data, isLoading } = useDispatchMetrics(params)
+  const { data, isLoading, isError, error, refetch } = useDispatchMetrics(params)
 
   if (isLoading) {
     return (
@@ -25,6 +32,25 @@ export function DispatchMetrics({
         {Array.from({ length: 6 }).map((_, i) => (
           <Skeleton key={i} className='h-8 w-28 rounded-md' />
         ))}
+      </div>
+    )
+  }
+
+  // A metrics failure must not silently blank the strip while the table
+  // below still shows rows — show an explicit retryable chip instead.
+  if (isError && !data) {
+    return (
+      <div className='flex flex-wrap items-center gap-2'>
+        <span className='inline-flex h-8 items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 text-sm text-destructive'>
+          {classifyApiError(error).message}
+          <button
+            type='button'
+            onClick={() => refetch()}
+            className='inline-flex items-center gap-1 font-semibold underline-offset-2 hover:underline'
+          >
+            <RefreshCw className='h-3 w-3' /> Retry
+          </button>
+        </span>
       </div>
     )
   }
@@ -68,9 +94,7 @@ export function DispatchMetrics({
             'inline-flex h-8 items-center gap-2 rounded-md bg-muted/60 px-3 text-sm',
           )}
         >
-          <span className='text-muted-foreground'>
-            {status.replace(/_/g, ' ')}
-          </span>
+          <span className='text-muted-foreground'>{statusLabel(status)}</span>
           <span className='font-semibold tabular-nums'>{count}</span>
         </span>
       ))}

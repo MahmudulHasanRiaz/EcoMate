@@ -39,8 +39,8 @@ export function QuotaPauseBanner() {
   const canPay = role ? PAYMENT_ROLES.has(role) : false
   const message =
     quota.graceRemaining > 0
-      ? `আপনার প্যাকেজের কোটা শেষ হয়ে গেছে। POS-এ আরও ${quota.graceRemaining}টি অর্ডার নেওয়া যাবে। পেমেন্ট ক্লিয়ার করুন অথবা এডমিনের সাথে যোগাযোগ করুন।`
-      : 'আপনার প্যাকেজের কোটা শেষ হয়ে গেছে এবং POS বন্ধ হয়ে গেছে। পেমেন্ট ক্লিয়ার করুন অথবা এডমিনের সাথে যোগাযোগ করুন।'
+      ? `Your package quota is used up. ${quota.graceRemaining} more orders can still be taken in POS. Clear the payment or contact the admin.`
+      : 'Your package quota is used up and POS has been paused. Clear the payment or contact the admin.'
 
   return (
     <div
@@ -52,7 +52,7 @@ export function QuotaPauseBanner() {
       {canPay ? (
         <Button asChild size="sm" className="h-7 shrink-0">
           <Link to="/mon/subscription" search={{ tab: 'renew' }}>
-            পেমেন্ট করুন
+            Make payment
           </Link>
         </Button>
       ) : null}

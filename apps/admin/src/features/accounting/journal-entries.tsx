@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Plus, Trash2, Eye, FileText, X } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
-import { accountingApi, type JournalEntryResponse, type JournalEntryLineResponse, type AccountResponse } from './api'
+import { accountingApi, type JournalEntryResponse, type JournalEntryLineResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -16,6 +16,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { PageInfo } from '@/components/page-info'
 
@@ -25,17 +26,6 @@ function formatCurrency(amount: number) {
 
 function formatDate(dateStr: string) {
   return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
-}
-
-function groupAccountsByType(accounts: AccountResponse[]) {
-  const groups: Record<string, AccountResponse[]> = {}
-  for (const a of accounts) {
-    if (!a.isGroup) {
-      if (!groups[a.type]) groups[a.type] = []
-      groups[a.type].push(a)
-    }
-  }
-  return groups
 }
 
 export function JournalEntries() {
@@ -64,7 +54,7 @@ export function JournalEntries() {
     queryFn: () => accountingApi.listFinancialPeriods({ perPage: 50 }).then(r => r.data),
   })
 
-  const { data: accountsData } = useQuery({
+  const { data: accountsData, isLoading: accountsLoading } = useQuery({
     queryKey: ['accounts-flat'],
     queryFn: () => accountingApi.listAccounts({ perPage: 200 }).then(r => r.data),
   })
@@ -73,7 +63,6 @@ export function JournalEntries() {
   const accountsList = Array.isArray(accountsData?.data) ? accountsData.data : []
   const entries = Array.isArray(entriesData?.data) ? entriesData.data : []
   const totalPages = entriesData?.meta?.totalPages || 1
-  const accountsByType = groupAccountsByType(accountsList)
 
   const createMut = useMutation({
     mutationFn: (d: Parameters<typeof accountingApi.createJournalEntry>[0]) => accountingApi.createJournalEntry(d),
@@ -324,25 +313,18 @@ export function JournalEntries() {
                   {form.lines.map((line, i) => (
                     <div key={i} className='grid grid-cols-12 gap-2 items-start'>
                       <div className='col-span-4'>
-                        <Select value={line.accountId} onValueChange={v => updateLine(i, 'accountId', v)}>
-                          <SelectTrigger className='h-8 text-xs'>
-                            <SelectValue placeholder='Account' />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {Object.entries(accountsByType).map(([type, accts]) => (
-                              <div key={type}>
-                                <div className='px-2 py-1 text-xs font-medium text-muted-foreground uppercase'>
-                                  {type}
-                                </div>
-                                {accts.map(a => (
-                                  <SelectItem key={a.id} value={a.id} className='text-xs'>
-                                    {a.code} - {a.name}
-                                  </SelectItem>
-                                ))}
-                              </div>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                        <SearchableSelect
+                          value={line.accountId || undefined}
+                          onChange={v => updateLine(i, 'accountId', v || '')}
+                          options={accountsList
+                            .filter(a => !a.isGroup)
+                            .map(a => ({ id: a.id, label: `${a.code} - ${a.name}`, subLabel: a.type }))}
+                          placeholder='Account'
+                          searchPlaceholder='Search accounts…'
+                          emptyMessage='No accounts found'
+                          loading={accountsLoading}
+                          triggerClassName='h-8 text-xs'
+                        />
                       </div>
                       <div className='col-span-2'>
                         <Input
