@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { isIP } from 'net';
 import { Resolver } from 'node:dns/promises';
 
@@ -92,7 +92,11 @@ function parentZoneOf(host: string): string | null {
 export class DnsLookupService {
   private readonly resolverFactory: ResolverFactory;
 
-  constructor(resolverFactory: ResolverFactory = defaultResolverFactory) {
+  // @Optional: the factory is a test seam, not a Nest provider. Without
+  // it Nest tries to resolve the bare Function type and crash-loops boot.
+  constructor(
+    @Optional() resolverFactory: ResolverFactory = defaultResolverFactory,
+  ) {
     this.resolverFactory = resolverFactory;
   }
 
