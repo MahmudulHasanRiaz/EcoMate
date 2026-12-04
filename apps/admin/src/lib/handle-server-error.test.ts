@@ -39,7 +39,7 @@ describe('handleServerError', () => {
     expect(toastError).toHaveBeenCalledWith('Validation failed')
   })
 
-  it('falls back to the classified message when response has no data.title', () => {
+  it('shows the upstream message for a 500 response with no data.title', () => {
     const error = new AxiosError('Request failed with status code 500')
     error.response = {
       status: 500,
@@ -48,7 +48,9 @@ describe('handleServerError', () => {
 
     handleServerError(error)
 
-    expect(toastError).toHaveBeenCalledWith('Could not load data. Try again.')
+    expect(toastError).toHaveBeenCalledWith(
+      'Service temporarily unavailable. Try again in a moment.',
+    )
   })
 
   it('falls back to the classified message when data.title is an empty string', () => {
