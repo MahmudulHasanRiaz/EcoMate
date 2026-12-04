@@ -39,8 +39,8 @@ describe('handleServerError', () => {
     expect(toastError).toHaveBeenCalledWith('Validation failed')
   })
 
-  it('falls back to the Axios error message when response has no data.title', () => {
-    const error = new AxiosError('Request failed')
+  it('falls back to the classified message when response has no data.title', () => {
+    const error = new AxiosError('Request failed with status code 500')
     error.response = {
       status: 500,
       data: {},
@@ -48,11 +48,11 @@ describe('handleServerError', () => {
 
     handleServerError(error)
 
-    expect(toastError).toHaveBeenCalledWith('Request failed')
+    expect(toastError).toHaveBeenCalledWith('Could not load data. Try again.')
   })
 
-  it('falls back to the Axios error message when data.title is an empty string', () => {
-    const error = new AxiosError('Bad request')
+  it('falls back to the classified message when data.title is an empty string', () => {
+    const error = new AxiosError('Request failed with status code 400')
     error.response = {
       status: 400,
       data: { title: '' },
@@ -60,7 +60,7 @@ describe('handleServerError', () => {
 
     handleServerError(error)
 
-    expect(toastError).toHaveBeenCalledWith('Bad request')
+    expect(toastError).toHaveBeenCalledWith('Could not load data. Try again.')
   })
 
   it('logs the error to the console in development', () => {
