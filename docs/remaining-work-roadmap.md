@@ -177,10 +177,11 @@ Local tested, errorless push only (gates at the end).
    foundation + desktop shell; do not half-build Order Management
    or POS.
 
-**Chats demo — decision needed, do not delete.** The unreferenced
-`features/chats/` demo component stays until Boss explicitly decides
-deletion (no-drop rule). Record the decision request in the report;
-the truthful placeholder already shipped.
+**Chats demo — DELETED (Boss decision, 2026-12-05).** Boss approved
+deleting the unreferenced `features/chats/` demo; it was verified
+unreferenced (no route/import/test references — the `/op/chats` route
+is an independent truthful placeholder, preserved) and removed. The
+placeholder stays until the Unified Inbox Workplace (§7) ships.
 
 **§0.2 round status (2026-12-04/05, CommandCode — all six items
 implemented; Muse to review, redeploy staging, live-verify):**
@@ -263,8 +264,9 @@ clean, Vitest **2098/2098** (231 files); storefront tsc clean, Vitest
 **220/220** tests. One pre-existing time-of-day flake fixed
 (admin `daysUntil` test built "now ± 2h" and failed when run within
 2h of local midnight — test now builds same-calendar-day instants;
-no behaviour change). Chats demo untouched — **Boss decision still
-needed** on deleting the unreferenced `features/chats/` demo.
+no behaviour change). Chats demo was left untouched in this round;
+Boss approved its deletion on 2026-12-05 and it has since been
+removed (see the chats note above).
 
 **Gates (all touched apps, local, before push):** targeted tests
 first, then full gates — backend Jest, platform-api
