@@ -32,6 +32,9 @@
 #     it (or every dependent table is empty), then the probe re-runs and the
 #     migration resolves as rolled back so deploy retries it. Anything unsafe or
 #     unlisted still aborts (fail safe, never guess).
+# v5: Probe for 20261204040000_external_order_channel_backfill (data-only,
+#     idempotent). Leftover rows -> rolled back so the corrected migration
+#     (tenant-guard-safe) re-applies; none left -> applied.
 
 set -e
 
@@ -813,6 +816,39 @@ probe_ddl() {
       if [ "$col_count" = "7" ]; then
         echo "APPLIED"
       elif [ "$col_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261204040000_external_order_channel_backfill)
+      # Data-only, idempotent backfill (no DDL). Its end state is exactly
+      # "no external-store order still has a NULL canonical channel".
+      # Leftover rows mean the update did not land (the original version
+      # tripped the tenant_id_guard trigger: a cross-tenant migrator update
+      # has no app.tenant_id) -> NOT_APPLIED, so the corrected migration
+      # re-applies on this boot. No leftovers -> APPLIED. Re-running is
+      # harmless either way: the WHERE clause only touches NULL rows.
+      # Order has FORCE RLS: only a superuser/BYPASSRLS migrator can see
+      # every tenant's rows. Without that, a 0 count would prove nothing,
+      # so refuse to classify instead of guessing APPLIED.
+      can_see_all="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT CASE WHEN rolsuper OR rolbypassrls THEN 1 ELSE 0 END
+           FROM pg_roles WHERE rolname = current_user;"
+      )"
+      leftover_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM \"Order\"
+           WHERE \"channel\" IS NULL
+             AND \"sourcePlatform\" = 'EXTERNAL_STORE';"
+      )"
+      if [ "$can_see_all" != "1" ]; then
+        echo "UNKNOWN"
+      elif [ "$leftover_count" = "0" ]; then
+        echo "APPLIED"
+      elif [ -n "$leftover_count" ]; then
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"
