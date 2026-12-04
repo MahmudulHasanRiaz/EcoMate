@@ -12,6 +12,7 @@ import {
 import { BILLING_AREA_KEY } from './billing-area.decorator';
 import { REVENUE_WRITE_KEY } from './revenue-write.decorator';
 import { SKIP_SUBSCRIPTION_KEY } from './skip-subscription.decorator';
+import { forbidden } from '../common/errors/forbidden';
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -101,15 +102,13 @@ export class TenantSubscriptionGuard implements CanActivate {
     // R-14: revenue writes are never blocked for usage/overage/unpaid.
     if (isRevenueWrite) {
       if (this.entitlements.isTerminallyClosed()) {
-        throw new ForbiddenException(this.messageFor('suspended'));
+        throw forbidden('TENANT_ACCESS_DENIED', this.messageFor('suspended'));
       }
       // C2b carve-out: POS blocks only once the grace orders are used up.
       if (areas.includes('pos')) {
         const quota = await this.entitlements.getQuotaState();
         if (quota?.exhausted && quota.graceRemaining <= 0) {
-          throw new ForbiddenException(
-            'Your plan quota has ended and the POS grace orders are used up. Please clear the payment or contact the admin to continue selling.',
-          );
+          throw forbidden('TENANT_ACCESS_DENIED', 'Your plan quota has ended and the POS grace orders are used up. Please clear the payment or contact the admin to continue selling.');
         }
       }
       return true;
@@ -124,7 +123,7 @@ export class TenantSubscriptionGuard implements CanActivate {
         .filter((area) => !FORBIDDEN_BLOCKING_AREAS.has(area));
       const hit = areas.find((area) => blocked.includes(area));
       if (hit) {
-        throw new ForbiddenException(this.areaMessage(hit));
+        throw forbidden('TENANT_ACCESS_DENIED', this.areaMessage(hit));
       }
     }
 
@@ -134,14 +133,12 @@ export class TenantSubscriptionGuard implements CanActivate {
       // the subscription state is still `full`.
       const quota = await this.entitlements.getQuotaState();
       if (quota?.exhausted) {
-        throw new ForbiddenException(
-          'Your plan quota has ended. Please clear the payment or contact the admin to continue using the workspace.',
-        );
+        throw forbidden('TENANT_ACCESS_DENIED', 'Your plan quota has ended. Please clear the payment or contact the admin to continue using the workspace.');
       }
       return true;
     }
 
-    throw new ForbiddenException(this.messageFor(state));
+    throw forbidden('TENANT_ACCESS_DENIED', this.messageFor(state));
   }
 
   private messageFor(state: TenantAccessState): string {

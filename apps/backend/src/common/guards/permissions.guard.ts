@@ -10,6 +10,7 @@ import {
   PERMISSIONS_ANY_KEY,
 } from '../decorators/permissions.decorator';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { forbidden } from '../errors/forbidden';
 
 @Injectable()
 export class PermissionsGuard implements CanActivate {
@@ -54,7 +55,7 @@ export class PermissionsGuard implements CanActivate {
         userPermissions.includes(perm),
       );
       if (!hasAll) {
-        throw new ForbiddenException('Insufficient permissions');
+        throw forbidden('PERMISSION_DENIED', 'Insufficient permissions');
       }
     }
 
@@ -63,7 +64,7 @@ export class PermissionsGuard implements CanActivate {
         userPermissions.includes(perm),
       );
       if (!hasAny) {
-        throw new ForbiddenException('Insufficient permissions');
+        throw forbidden('PERMISSION_DENIED', 'Insufficient permissions');
       }
     }
 

@@ -319,7 +319,10 @@ export class CentralAuthClient {
         `Central auth service error (HTTP ${result.status})`,
       );
     }
-    if (result.status !== 200 || !Array.isArray(result.json)) return [];
+    if (result.status === 401) return [];
+    if (result.status !== 200 || !Array.isArray(result.json)) {
+      throw new ServiceUnavailableException({ statusCode: 503, code: 'AUTH_UPSTREAM_UNAVAILABLE', message: 'Central auth service unavailable' });
+    }
     return result.json as Array<{ id: string; slug?: string; name?: string }>;
   }
 
@@ -352,7 +355,10 @@ export class CentralAuthClient {
         `Central auth service error (HTTP ${result.status})`,
       );
     }
-    if (result.status !== 200 || !result.json?.members) return null;
+    if (result.status === 400 || result.status === 403) return null;
+    if (result.status !== 200 || !result.json?.members) {
+      throw new ServiceUnavailableException({ statusCode: 503, code: 'AUTH_UPSTREAM_UNAVAILABLE', message: 'Central auth service unavailable' });
+    }
     const member = (result.json.members as Array<{
       userId: string;
       role: string;

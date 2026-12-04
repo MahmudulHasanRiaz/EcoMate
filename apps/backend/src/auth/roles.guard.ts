@@ -1,6 +1,7 @@
 import { Injectable, CanActivate, ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { ROLES_KEY } from '../common/decorators/roles.decorator';
+import { forbidden } from '../common/errors/forbidden';
 
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -18,6 +19,7 @@ export class RolesGuard implements CanActivate {
     if (user?.role === 'superadmin') {
       return true;
     }
-    return requiredRoles.includes(user?.role);
+    if (requiredRoles.includes(user?.role)) return true;
+    throw forbidden('ROLE_DENIED', 'Your role cannot access this area');
   }
 }

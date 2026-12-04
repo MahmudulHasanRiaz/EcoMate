@@ -1,6 +1,6 @@
 'use client'
 
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
   ShoppingCart,
@@ -155,6 +155,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
         ? dashboardApi.getOperationalPipelineKpis(startStr, endStr)
         : dashboardApi.getOperationalKpis(startStr, endStr),
     refetchInterval: 30_000,
+    placeholderData: keepPreviousData,
   })
 
   const kpi = kpiRes?.data
@@ -344,6 +345,9 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
           ? 'Pipeline basis: current status of orders created in the selected period. One count per order; tiles sum to Total Orders. Total Orders is the same total the Activity view shows as created orders.'
           : `Activity basis: orders entering each status in the selected period — except ${createdLabel}, which counts orders created in the period (all statuses). One order can appear under several statuses, so tiles do not sum to a total. ${createdLabel} is the same total Pipeline calls Total Orders.`}
       </p>
+      {!isLoading && !hasError && allTiles.length === 0 && (
+        <p className="rounded-[4px] border p-4 text-center text-sm text-muted-foreground">No KPI data for this period yet.</p>
+      )}
       {/* Every configured order status gets a card, so the row reflows with the
           filter: a status with no orders in the period is simply absent. */}
       <div key={view} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">

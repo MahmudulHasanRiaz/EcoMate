@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { classifyApiError } from '@/lib/api-error'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { AlertTriangle, Check, ExternalLink, History, Minus, Play, Plus, RefreshCw, Send, X } from 'lucide-react'
@@ -235,6 +236,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                   : store.status === 'PENDING' || (store.status === 'CONNECTED' && !store.autoSyncEnabled) ? 'a' : 'r'}>
                   {store.status === 'PENDING' ? 'Pending'
                     : store.status === 'CONNECTED' && !store.autoSyncEnabled ? 'Sync off'
+                    : store.status === 'CONNECTED' && ((store.openIssues ?? 0) > 0 || store.healthState === 'ATTENTION_REQUIRED') ? 'Needs attention'
                     : store.status === 'CONNECTED' ? 'Connected' : humanize(store.status)}
                 </Pill>
                 <span className="flex-1" />
@@ -769,7 +771,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
     ...((Array.isArray(statuses) ? statuses : []).map((s) => ({ id: s.id, label: s.name }))),
   ], [statuses])
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['orders', 'store', storeId, page, perPage, debounced, statusFilter],
     queryFn: () =>
       ordersApi
@@ -953,7 +955,8 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
             for (const row of syncRows.filter(r => sel[r.id] && r.retryable)) await retrySyncRow(row)
             setSel({})
           } : handleSyncOrders} />
-        {syncChip ? (syncRowsLoading ? <SkeletonRows /> : (
+        {isError && !data ? <div className="rounded-[4px] border p-4 text-center text-sm"><p className="mb-2 font-semibold">{classifyApiError(error).message}</p><Button size="sm" variant="outline" onClick={() => refetch()}>Retry</Button></div>
+        : syncChip ? (syncRowsLoading ? <SkeletonRows /> : (
           <Table className="w-full table-fixed [&_td]:min-w-0 [&_td]:whitespace-normal [&_td]:align-top [&_th]:whitespace-normal">
             <colgroup><col style={{ width: 32 }} /><col style={{ width: 168 }} /><col />
               <col style={{ width: 124 }} /><col style={{ width: 188 }} /><col style={{ width: 84 }} /></colgroup>
@@ -1101,7 +1104,7 @@ function SyncSettingsRows({ storeId, store }: { storeId: string; store: StoreRes
 function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreResponse }) {
   const brandStyle = useChannelBrandStyle()
   const queryClient = useQueryClient()
-  const { data: runs, isLoading } = useStoreSyncRuns(storeId)
+  const { data: runs, isLoading, isError: runsError, error: runsErr, refetch: refetchRuns } = useStoreSyncRuns(storeId)
   const [detailId, setDetailId] = useState<string | null>(null)
   const [pending, setPending] = useState<'PRODUCT' | 'ORDERS' | 'STOCK' | null>(null)
   const [runPage,setRunPage]=useState(1)
@@ -1254,6 +1257,8 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <EcoMateLoader size="sm" /> Loading runs…
             </div>
+          ) : runsError && !runs ? (
+            <div className="rounded-[4px] border p-4 text-center text-sm"><p className="mb-2 font-semibold">{classifyApiError(runsErr).message}</p><Button size="sm" variant="outline" onClick={() => refetchRuns()}>Retry</Button></div>
           ) : (
             <Table className="w-full table-fixed [&_td]:min-w-0 [&_td]:whitespace-normal [&_td]:align-top [&_th]:whitespace-normal">
               <colgroup><col style={{ width: 104 }} /><col style={{ width: 112 }} />
@@ -1331,7 +1336,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
 // ignore, retry or force anything.
 
 function StoreActivityTab({ storeId }: { storeId: string }) {
-  const { data: issues, isLoading: issuesLoading } = useStoreSyncIssues(storeId)
+  const { data: issues, isLoading: issuesLoading, isError: issuesError, error: issuesErr, refetch: refetchIssues } = useStoreSyncIssues(storeId)
   const { data: history, isLoading: historyLoading } = useStoreOverridesHistory(storeId)
   const { data: attempts, isLoading: attemptsLoading } = useStoreSyncAttempts(storeId)
 
@@ -1481,6 +1486,8 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
         <CardContent className="min-w-0 max-w-full">
           {issuesLoading ? (
             <p className="text-sm text-muted-foreground">Loading issues…</p>
+          ) : issuesError && !issues ? (
+            <div className="rounded-[4px] border p-4 text-center text-sm"><p className="mb-2 font-semibold">{classifyApiError(issuesErr).message}</p><Button size="sm" variant="outline" onClick={() => refetchIssues()}>Retry</Button></div>
           ) : issueRows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No issues for this store.</p>
           ) : (

@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import type { AssignStaffDto, CreateEntityDto, CreateShowroomDto, DayCloseDto, TerminalDto, TerminalHeartbeatDto, UpdateEntityDto, UpdateShowroomDto, UpdateTerminalDto } from './channel-entities.dto';
 import { MESSAGING_PLATFORMS } from './channel-entities.dto';
 import { dedupedIssueCountsByStore } from '../stores/sync/issue-message';
+import { startOfDhakaDay } from '../common/utils/dhaka-time';
 
 const blank = (v: unknown) => (v === undefined ? undefined : v === '' || v === null ? null : v);
 function clean<T extends object>(dto: T, keys: string[]) {
@@ -106,7 +107,7 @@ export class ChannelEntitiesService {
         posSessions: { where: { status: 'open' }, select: { id: true, cashierId: true, openedAt: true, terminalId: true } },
       },
     });
-    const start = new Date(); start.setHours(0, 0, 0, 0);
+    const start = startOfDhakaDay();
     return Promise.all(rows.map(async (w) => {
       const agg = await this.prisma.order.aggregate({
         where: { showroomId: w.id, createdAt: { gte: start } },
@@ -288,7 +289,7 @@ export class ChannelEntitiesService {
     return { closedSessions: open.length, z: await this.dayCloseReport(showroomId, dto.date) };
   }
   async overview() {
-    const start = new Date(); start.setHours(0, 0, 0, 0);
+    const start = startOfDhakaDay();
     const [stores, showroomRows, messagingRows, phoneRows, ordersToday, terminals, openIssues] = await Promise.all([
       this.prisma.store.findMany({ where: { kind: { not: 'NATIVE' } },
         select: { id: true, name: true, status: true, healthState: true, autoSyncEnabled: true, lastError: true } }),

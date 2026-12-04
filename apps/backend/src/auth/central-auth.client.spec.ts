@@ -285,6 +285,15 @@ describe('CentralAuthClient', () => {
         'user-1',
       ),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+    // Upstream 4xx that is not not-a-member must not masquerade as null.
+    handler = (_req, res) => {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'rate limited' }));
+    };
+    await expect(
+      client.getOrganizationMember(cookie, 'tenant1.faah.net', 'org-1', 'user-1'),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   it('listOrganizations returns [] on non-200 (no session / no orgs)', async () => {

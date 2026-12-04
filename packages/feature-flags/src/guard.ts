@@ -24,7 +24,7 @@ export class FeatureGuard implements CanActivate {
     if (!featureMeta) return true;
 
     if (!this.featureFlags.canUse(featureMeta.feature)) {
-      throw new ForbiddenException(`Feature "${featureMeta.feature}" is not included in your plan`);
+      throw new ForbiddenException({ statusCode: 403, code: 'FEATURE_NOT_INCLUDED', feature: featureMeta.feature, message: `Feature "${featureMeta.feature}" is not included in your plan` });
     }
 
     return true;

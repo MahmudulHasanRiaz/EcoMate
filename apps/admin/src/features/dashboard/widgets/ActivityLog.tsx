@@ -26,7 +26,7 @@ export function ActivityLog(_props: WidgetProps) {
       title="Activity Log"
       description="Live updates on order processing · Last 20 by updatedAt, ignores the date filter"
       isLoading={isLoading}
-      error={error ?? undefined}
+      error={error ?? undefined} hasData={data != null}
       onRetry={() => refetch()}
       icon={<Activity className="h-4 w-4" />}
       iconTone="violet"

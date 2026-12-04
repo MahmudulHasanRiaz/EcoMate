@@ -1,0 +1,58 @@
+import { AxiosError } from 'axios'
+
+export type ApiErrorKind = 'offline'|'ip_blocked'|'session'|'org'|'feature'|'role'|'permission'|'tenant'|'waf'|'unknown'
+export interface ClassifiedApiError { kind: ApiErrorKind; message: string; code?: string; retryable: boolean }
+
+const MESSAGES: Record<ApiErrorKind,string> = {
+  offline: 'Internet connection issue. Check your connection and try again.',
+  ip_blocked: 'Your IP address is blocked. Contact support to whitelist it.',
+  session: 'Your session has expired. Sign in again.',
+  org: 'You are not a member of this organization.',
+  feature: 'This feature is not included in your plan.',
+  role: 'Your role cannot access this area.',
+  permission: 'You do not have permission for this action.',
+  tenant: 'This workspace is not available for this action.',
+  waf: 'Request blocked by network security. Try again or contact support.',
+  unknown: 'Could not load data. Try again.',
+}
+const CODE_KIND: Record<string,ApiErrorKind> = {
+  IP_BLOCKED:'ip_blocked', ORG_NOT_MEMBER:'org', FEATURE_NOT_INCLUDED:'feature',
+  ROLE_DENIED:'role', PERMISSION_DENIED:'permission',
+  TENANT_CONTEXT_REQUIRED:'tenant', TENANT_ACCESS_DENIED:'tenant',
+}
+
+export function classifyApiError(error: unknown): ClassifiedApiError {
+  const online = typeof navigator === 'undefined' || navigator.onLine !== false
+  if (error instanceof AxiosError) {
+    if (!error.response) return { kind:'offline', message:MESSAGES.offline, retryable:true }
+    const { status, data, headers } = error.response as any
+    const code = typeof data?.code === 'string' ? data.code : undefined
+    if (code && CODE_KIND[code]) return { kind:CODE_KIND[code], code, message:MESSAGES[CODE_KIND[code]], retryable:false }
+    if (status === 401) return { kind:'session', message:MESSAGES.session, retryable:false }
+    const serverMsg = typeof data?.message === 'string' ? data.message : ''
+    if (/ip has been blocked|ip.*blocked/i.test(serverMsg)) return { kind:'ip_blocked', message:MESSAGES.ip_blocked, retryable:false }
+    if (/not a member of this organization/i.test(serverMsg)) return { kind:'org', message:MESSAGES.org, retryable:false }
+    if (/not included in your plan/i.test(serverMsg)) return { kind:'feature', message:MESSAGES.feature, retryable:false }
+    if (/insufficient permissions/i.test(serverMsg)) return { kind:'permission', message:MESSAGES.permission, retryable:false }
+    const h = headers ?? {}
+    const headerText = `${h['cf-ray']??''} ${h.server??''} ${h['x-amzn-requestid']??''}`
+    const isHtml = typeof data === 'string' && /<html|cloudflare|attention required|access denied/i.test(data)
+    if (status === 403 && (isHtml || /cloudflare/i.test(headerText))) return { kind:'waf', message:MESSAGES.waf, retryable:false }
+    if (status === 403) return { kind:'permission', message:MESSAGES.permission, retryable:false }
+    if (status >= 500) return { kind:'unknown', message:MESSAGES.unknown, retryable:true }
+  }
+  if (!online) return { kind:'offline', message:MESSAGES.offline, retryable:true }
+  return { kind:'unknown', message:MESSAGES.unknown, retryable:false }
+}
+
+/** React Query retry: never retry 401/403; network/5xx backoff (delay fn below). */
+export function shouldRetryQuery(failureCount: number, error: unknown): boolean {
+  if (failureCount >= 3) return false
+  if (error instanceof AxiosError) {
+    const s = error.response?.status
+    if (s === 401 || s === 403) return false
+    return !s || s >= 500 || s === 429
+  }
+  return failureCount < 3
+}
+export const queryRetryDelay = (attempt: number) => Math.min(1000 * 2 ** attempt, 8000)

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { forbidden } from '../common/errors/forbidden';
 import { ForbiddenException } from '@nestjs/common';
 
 export interface TenantContext {
@@ -40,7 +41,7 @@ export function getTenantContext(): TenantContext | undefined {
 export function requireTenant(): TenantContext {
   const context = tenantStorage.getStore();
   if (!context?.tenantId) {
-    throw new ForbiddenException('Tenant context is required');
+    throw forbidden('TENANT_CONTEXT_REQUIRED', 'Tenant context is required');
   }
   return context;
 }

@@ -27,6 +27,7 @@ export class IpBlockMiddleware implements NestMiddleware {
       res.end(
         JSON.stringify({
           statusCode: 403,
+          code: 'IP_BLOCKED',
           message: 'Access denied. Your IP has been blocked.',
         }),
       );

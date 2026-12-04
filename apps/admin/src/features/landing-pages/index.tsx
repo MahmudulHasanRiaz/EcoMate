@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import { classifyApiError } from '@/lib/api-error'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Plus, Globe, GlobeOff, Trash2, Pencil, ExternalLink, Code, Layout, Search, X, Copy, Eye, EyeOff, ChevronUp, ChevronDown, ImagePlus, LayoutPanelTop, Sparkles, FileText, LayoutGrid, ShoppingCart, ShieldCheck, Megaphone, Images, Video, Star, MessagesSquare, HelpCircle, type LucideIcon } from 'lucide-react'
@@ -80,7 +81,7 @@ export function LandingPages() {
   // which side it opens on, and its 240px guess was smaller than the
   // menu's real max-height (min(320px, 50dvh)).
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['landing-pages', page],
     queryFn: () => landingPagesApi.list({ page, perPage: 10 }).then(r => r.data),
   })
@@ -582,7 +583,7 @@ export function LandingPages() {
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
         <div className='flex flex-wrap items-end justify-between gap-2'>
           <div className='flex items-center gap-1.5'>
-            <h2 className='text-2xl font-bold tracking-tight'>Landing Pages</h2><span className='text-sm text-muted-foreground'>{pages.length} shown · {pages.filter((p:any)=>p.isActive&&!p.isDraft).length} published</span>
+            <h2 className='text-2xl font-bold tracking-tight'>Landing Pages</h2><span className='text-sm text-muted-foreground'>{isLoading ? 'Loading…' : isError ? 'Could not load' : `${pages.length} shown · ${pages.filter((p:any)=>p.isActive&&!p.isDraft).length} published`}</span>
             </div>
           <Button onClick={() => { reset(); setFormOpen(true); }}>
             <Plus className='h-4 w-4 mr-1' /> Add Landing Page
@@ -594,6 +595,11 @@ export function LandingPages() {
           {isLoading ? (
             <div className='flex items-center justify-center py-16 text-muted-foreground'>
               <EcoMateLoader size="md" className="mr-2" /> Loading...
+            </div>
+          ) : isError ? (
+            <div className='text-center py-16 text-muted-foreground'>
+              <p className='mb-3 font-semibold'>{classifyApiError(error).message}</p>
+              <Button size='sm' variant='outline' onClick={() => refetch()}>Retry</Button>
             </div>
           ) : pages.length === 0 ? (
             <div className='text-center py-16 text-muted-foreground'>

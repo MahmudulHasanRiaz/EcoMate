@@ -51,6 +51,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { getTenantContext } from '../../tenancy/tenant-context';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { loadEffectivePermissions } from '../permissions/permissions-loader';
+import { forbidden } from '../errors/forbidden';
 
 @Injectable()
 export class CentralSessionAuthGuard {
@@ -124,7 +125,8 @@ export class CentralSessionAuthGuard {
         centralUserId,
       );
       if (!orgRole) {
-        throw new ForbiddenException(
+        throw forbidden(
+          'ORG_NOT_MEMBER',
           'You are not a member of this organization',
         );
       }
@@ -208,7 +210,8 @@ export class CentralSessionAuthGuard {
       }
       role = mapped;
     } else if (orgs.length > 0) {
-      throw new ForbiddenException(
+      throw forbidden(
+        'ORG_NOT_MEMBER',
         'You are not a member of this organization',
       );
     }

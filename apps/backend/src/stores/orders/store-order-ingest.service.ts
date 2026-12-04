@@ -756,6 +756,8 @@ export class StoreOrderIngestService {
         // getUnverifiedCustomerPhone), never as a note.
         customerNotes:
           [normalized.customerNote].filter(Boolean).join('\n') || undefined,
+        channel: 'WEBSITE',
+        channelEntity: storeName,
         sourcePlatform: 'EXTERNAL_STORE',
         sourceType: `EXTERNAL_STORE:${storeKind}`,
         sourceEntity: storeName,

@@ -10,6 +10,7 @@ import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { handleServerError } from '@/lib/handle-server-error'
 import { handleQueryError } from '@/lib/query-error-handler'
+import { queryRetryDelay, shouldRetryQuery } from '@/lib/api-error'
 import { APP_BASEPATH } from '@/lib/app-href'
 import { cleanupOldServiceWorker } from '@/lib/sw-cleanup'
 import { initCacheVersionCheck } from '@/lib/cache-version'
@@ -37,7 +38,9 @@ const queryClient = new QueryClient({  defaultOptions: {
     queries: {
       staleTime: 30_000,
       gcTime: 5 * 60_000,
-      retry: import.meta.env.PROD ? 3 : 0,
+      retry: import.meta.env.PROD ? shouldRetryQuery : 0,
+      retryDelay: queryRetryDelay,
+      networkMode: 'online',
       refetchOnWindowFocus: import.meta.env.PROD,
     },
     mutations: {

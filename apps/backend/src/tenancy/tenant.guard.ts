@@ -1,4 +1,5 @@
 import {
+import { forbidden } from '../common/errors/forbidden';
   CanActivate,
   ExecutionContext,
   ForbiddenException,
@@ -21,6 +22,6 @@ export class TenantGuard implements CanActivate {
 
     if (getTenantContext()?.tenantId) return true;
 
-    throw new ForbiddenException('Tenant context is required');
+    throw forbidden('TENANT_CONTEXT_REQUIRED', 'Tenant context is required');
   }
 }

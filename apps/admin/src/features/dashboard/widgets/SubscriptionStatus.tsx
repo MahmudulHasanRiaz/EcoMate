@@ -44,7 +44,7 @@ export function SubscriptionStatus(_props: WidgetProps) {
       title='Subscription'
       description='Your plan and renewal'
       isLoading={isLoading}
-      error={error ?? undefined}
+      error={error ?? undefined} hasData={data != null}
       onRetry={() => refetch()}
       icon={<Gauge className='h-4 w-4' />}
       action={

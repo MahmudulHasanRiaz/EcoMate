@@ -1,4 +1,5 @@
 import { useState, type CSSProperties, type ReactNode } from 'react'
+import { classifyApiError } from '@/lib/api-error'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { toast } from 'sonner'
@@ -157,7 +158,7 @@ function LogoField({ label, value, onChange }: { label: string; value?: string |
 }
 
 export function ChannelsOverviewPage() {
-  const { data, isLoading } = useQuery({ queryKey: ['channels-overview'], queryFn: channelEntitiesApi.overview })
+  const { data, isLoading, isError, error, refetch } = useQuery({ queryKey: ['channels-overview'], queryFn: channelEntitiesApi.overview })
   const { data: stores } = useStores()
   const ordersFor = (keys: string[]) => (data?.ordersToday ?? [])
     .filter(o => keys.includes(String(o.channel ?? '').toUpperCase())).reduce((a, o) => a + o.orders, 0)
@@ -211,6 +212,11 @@ export function ChannelsOverviewPage() {
       orders: ordersFor(['PHONE_CALL', 'CALL']), foot: !data?.phone.entities ? <span className="font-bold text-muted-foreground">No call centers yet</span> : data?.phone.paused ? <span className="font-bold text-amber-600">{data.phone.paused} paused</span> : (data?.phone.active ?? 0) === data.phone.entities ? <span className="font-bold text-emerald-600">All lines active</span> : <span className="font-bold text-amber-600">Status mismatch</span> },
   ]
   const totalOrders = (data?.ordersToday ?? []).reduce((a, o) => a + o.orders, 0)
+  if (isError && !data) return <Shell title="Sales Channels" icon={<Store className="h-5 w-5" />}>
+    <div className="rounded-[4px] border p-6 text-center text-sm">
+      <p className="mb-3 font-semibold">{classifyApiError(error).message}</p>
+      <Button size="sm" variant="outline" className="h-8 rounded-[4px]" onClick={() => refetch()}>Retry</Button>
+    </div></Shell>
   return <Shell title="Sales Channels" icon={<Store className="h-5 w-5" />}>
     <div className="mb-3 flex flex-wrap gap-3 text-[13px] text-muted-foreground">
       <span><b className="text-foreground">{cards.length}</b> channel types</span><span>{isLoading ? <CountSkeleton /> : <b className="text-foreground">{cards.reduce((a, c) => a + c.count, 0)}</b>} total</span>
@@ -329,7 +335,7 @@ export function PosPage() {
   const { data, isLoading } = useQuery({ queryKey: ['pos-showrooms'], queryFn: channelEntitiesApi.showrooms })
   const { data: warehouses } = useQuery({ queryKey: ['pos-warehouses'], queryFn: channelEntitiesApi.warehouses })
   const { data: candidates } = useQuery({ queryKey: ['pos-candidates'], queryFn: channelEntitiesApi.staffCandidates })
-  const invalidate = () => qc.invalidateQueries({ queryKey: ['pos-showrooms'] })
+  const invalidate = () => { qc.invalidateQueries({ queryKey: ['pos-showrooms'] }); qc.invalidateQueries({ queryKey: ['channels-overview'] }) }
   const create = useMutation({ mutationFn: () => channelEntitiesApi.createShowroom({ ...form, warehouseId: stockMode === 'existing' ? form.warehouseId : undefined }),
     onSuccess: () => { toast.success('Showroom saved'); setOpen(false); invalidate() }, onError: err })
   const current = sel ? (data ?? []).find(s => s.id === sel.id) ?? sel : null

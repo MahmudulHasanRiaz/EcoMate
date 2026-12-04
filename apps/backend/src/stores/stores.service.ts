@@ -25,6 +25,7 @@ import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { EncryptionService } from '../common/utils/encryption';
+import { startOfDhakaDay } from '../common/utils/dhaka-time';
 import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
 import { TenantLimitsService } from '../entitlements/tenant-limits.service';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
@@ -253,10 +254,14 @@ export class StoresService {
   private async withAggregates(stores: any[]) {
     if (!stores.length) return stores;
     const ids = stores.map((s) => s.id);
-    const start = new Date(); start.setHours(0, 0, 0, 0);
-    const [orders, assignments, runs, issues] = await Promise.all([
+    const start = startOfDhakaDay();
+    const [orders, assignments, mappings, runs, issues] = await Promise.all([
       (this.prisma.order?.groupBy?.bind(this.prisma.order) ?? (async () => []))({ by: ['storeId'], where: { storeId: { in: ids }, createdAt: { gte: start } }, _count: true }),
-      (this.prisma.productStoreAssignment?.groupBy?.bind(this.prisma.productStoreAssignment) ?? (async () => []))({ by: ['storeId'], where: { storeId: { in: ids }, available: true }, _count: true }),
+      this.prisma.productStoreAssignment?.findMany ? this.prisma.productStoreAssignment.findMany({ where: { storeId: { in: ids }, available: true }, select: { storeId: true, productId: true }, take: 10000 }) : (async () => [])(),
+      // Products-tab universe is assigned-available ∪ mapped; count must match it.
+      this.prisma.storeProductMapping?.findMany
+        ? this.prisma.storeProductMapping.findMany({ where: { storeId: { in: ids } }, select: { storeId: true, productId: true }, take: 10000 })
+        : (async () => [])(),
       (this.prisma.syncRun?.findMany?.bind(this.prisma.syncRun) ?? (async () => []))({ where: { storeId: { in: ids } }, orderBy: { startedAt: 'desc' },
         select: { storeId: true, status: true, startedAt: true, finishedAt: true }, take: ids.length * 14 }),
       // Deduped identity (issue-message), NOT a raw row count: the
@@ -268,7 +273,12 @@ export class StoresService {
         : (async () => [])(),
     ]);
     const oMap = new Map(orders.map((o: any) => [o.storeId, o._count]));
-    const pMap = new Map(assignments.map((a: any) => [a.storeId, a._count]));
+    const productSets = new Map<string, Set<string>>();
+    for (const a of [...(assignments as any[]), ...(mappings as any[])]) {
+      if (!productSets.has(a.storeId)) productSets.set(a.storeId, new Set());
+      productSets.get(a.storeId)!.add(a.productId);
+    }
+    const pMap = new Map([...productSets].map(([k, v]) => [k, v.size]));
     const issueMap = dedupedIssueCountsByStore(issues as any[]);
     const lastRun = new Map<string, any>();
     for (const r of runs as any[]) if (!lastRun.has(r.storeId)) lastRun.set(r.storeId, r.finishedAt ?? r.startedAt);
@@ -283,6 +293,8 @@ export class StoresService {
       productsCount: pMap.get(s.id) ?? 0,
       healthDots: (dots.get(s.id) ?? []).slice().reverse(),
       openIssues: issueMap.get(s.id) ?? 0,
+      // Never HEALTHY while open issues exist (same rule as sync/health).
+      healthState: (issueMap.get(s.id) ?? 0) > 0 && s.healthState === 'HEALTHY' ? 'ATTENTION_REQUIRED' : s.healthState,
       lastSyncAt: [s.lastSyncAt, lastRun.get(s.id)].filter(Boolean)
         .sort((a: any, b: any) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null,
     }));

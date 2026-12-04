@@ -26,7 +26,7 @@ export function LowStockAlert(_props: WidgetProps) {
       title="Low Stock Alert"
       description="Products below threshold"
       isLoading={isLoading}
-      error={error ?? undefined}
+      error={error ?? undefined} hasData={data != null}
       onRetry={() => refetch()}
       icon={<Boxes className="h-4 w-4" />}
       iconTone="violet"

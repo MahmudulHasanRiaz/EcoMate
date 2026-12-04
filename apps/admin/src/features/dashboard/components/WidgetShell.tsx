@@ -4,6 +4,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { classifyApiError } from '@/lib/api-error'
 import { TONE_SOFT_BADGE, type StatusTone } from '@/components/ui/dashboard'
 
 interface WidgetShellProps {
@@ -11,6 +12,8 @@ interface WidgetShellProps {
   description?: string
   isLoading: boolean
   error?: Error
+  /** Previous data exists: keep showing it under a banner instead of blanking. */
+  hasData?: boolean
   onRetry?: () => void
   children: ReactNode
   className?: string
@@ -21,8 +24,8 @@ interface WidgetShellProps {
   iconTone?: StatusTone
 }
 
-export function WidgetShell({ title, description, isLoading, error, onRetry, children, className = '', action, icon, iconTone = 'info' }: WidgetShellProps) {
-  if (error) {
+export function WidgetShell({ title, description, isLoading, error, hasData, onRetry, children, className = '', action, icon, iconTone = 'info' }: WidgetShellProps) {
+  if (error && !hasData) {
     return (
       <Card className={className}>
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
@@ -31,7 +34,7 @@ export function WidgetShell({ title, description, isLoading, error, onRetry, chi
         <CardContent>
           <div className="flex flex-col items-center justify-center py-8 text-center">
             <AlertCircle className="h-8 w-8 text-destructive mb-2" />
-            <p className="text-sm text-muted-foreground mb-3">{error.message || 'Failed to load data'}</p>
+            <p className="text-sm text-muted-foreground mb-3">{classifyApiError(error).message}</p>
             {onRetry && (
               <Button variant="outline" size="sm" className="tap-h" onClick={onRetry}>
                 <RefreshCw className="h-3 w-3 mr-1" /> Retry
@@ -69,7 +72,15 @@ export function WidgetShell({ title, description, isLoading, error, onRetry, chi
         </div>
         {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
       </CardHeader>
-      <CardContent>{children}</CardContent>
+      <CardContent>
+        {error && hasData ? (
+          <div className="mb-3 flex items-center justify-between gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs">
+            <span>{classifyApiError(error).message} Showing last loaded data.</span>
+            {onRetry && <Button variant="outline" size="sm" className="tap-h shrink-0" onClick={onRetry}><RefreshCw className="h-3 w-3 mr-1" /> Retry</Button>}
+          </div>
+        ) : null}
+        {children}
+      </CardContent>
     </Card>
   )
 }
