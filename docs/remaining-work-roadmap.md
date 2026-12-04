@@ -1,8 +1,7 @@
 # EcoMate — Remaining Work Roadmap
 
-Snapshot: **2026-12-04**. Staging head `719e59b5`
-(`fix(channels): truthful store status, failed deliveries, activity,
-empty section, today KPI zero`), build/deploy green. Merge
+Snapshot: **2026-12-04**. Staging head `b3b48a46` (docs on top of
+`719e59b5`, whose build/deploy was green). Merge
 staging → `main` **pending**; production deploy **OFF** (Boss order:
 full cleanup first, then merge, do not deploy main/production, continue
 remaining work on `staging`).
@@ -120,57 +119,110 @@ spooler; iOS BLE/MFi only — document limits in help page).
   + OTP login → Canary, Change email, keyboard, app Google login;
   Canary Impersonate test.
 
-### 7. Future architecture — Unified Inbox, agentic AI, Rust/Go (DISCUSSION PENDING)
+### 7. Future architecture — Unified Inbox, agentic AI, Rust/Go (DECIDED 2026-12-04)
 
-Nothing in this section is final. Labels: **DECIDED** = Boss already
-decided; **RECOMMENDATION** = Muse's proposal, not approved;
-**PENDING** = needs Boss discussion before any build.
+Boss decisions below are final direction, not discussion placeholders.
+Implementation sequence still follows the order above unless Boss
+reorders it. Labels distinguish decided scope from architecture choices
+that must be proven during implementation.
 
-**Unified Inbox**
-- DECIDED (adjacent): Sales Channels entities (Website/POS/Messaging/
-  Phone Call) exist and feed order-creation selection; Messaging
-  entities carry platform + name + handle + link/number.
-- RECOMMENDATION: one inbox surface aggregating customer conversations
-  from messaging channels (WhatsApp/Messenger/Instagram first), tied to
-  customer + order context, assignment, canned replies, SLA/age
-  indicators, and the same truthful-status pattern as Sales Channels
-  (unread/awaiting/problem readable from the list). Sidebar placement
-  reserved during the tenant-admin redesign; do not build the inbox in
-  the redesign round.
-- PENDING: which channels first, provider/API route per channel
-  (official APIs vs aggregators), per-tenant credentials model
-  (platform-shared vs BYO, like SMTP/SMS), pricing/package gating,
-  message retention/privacy rules.
+**Unified Inbox V1 — admin Workplace first**
+- Channels are exactly **Messenger, Instagram, WhatsApp, TikTok, and
+  Website chat**. **No email in V1.** The channel model must remain
+  extensible for future platforms without redesigning conversations,
+  customers, assignments, or analytics.
+- Connection is platform-app **OAuth one-click** by default: tenant clicks
+  Connect and authorizes through the provider, with the fewest possible
+  links/steps. Tenant BYO app/credentials are a later advanced option,
+  never the primary flow. Provider credentials/tokens are encrypted,
+  never shown back, and configured through product UI—not Portainer env.
+- Build a full production-ready **Unified Inbox Workplace inside tenant
+  admin first**. This is the core UI. Its API/realtime/backend contracts
+  must be reusable unchanged by a later **EcoMate Inbox Flutter app**
+  (mobile + desktop, within the multi-app model); do not create a second
+  inbox backend or divergent feature set for Flutter.
+- UX target: chat and chat management like Meta Business Suite, but
+  materially easier, faster, and more effective. Conversation list/thread,
+  unread/awaiting/problem state readable from the list, assignment,
+  tags, internal notes, saved replies, search/filter/sort, and truthful
+  status/counts are core.
+- **Saved replies** are tenant-created or tenant-selected templates staff
+  choose manually. **Auto-reply** may send only replies/rules the tenant
+  explicitly configured, customized, and enabled. EcoMate-provided
+  templates/suggestions never auto-send without tenant choice/setting.
+  There is **no AI reply/suggestion in V1**.
+- Customer context is ERP-connected, not a standalone chat silo: profile,
+  phone, tags/notes, order summary and ratios (total, current states,
+  delivered, returned/cancelled/failed), plus **View history** opening the
+  full order list with each order's state. Product, stock, price, order,
+  payment, courier, and customer data come from EcoMate ERP truth.
+- Identity matching: exact/confirmed phone or platform identity may
+  auto-match one customer profile across channels; uncertain matches
+  require staff confirmation. Never merge customers on a guess.
+- Staff and conversation performance are **core V1**, not an afterthought:
+  first response, response time, waiting/age, assignment/takeover,
+  resolved/conversion outcomes, per-staff and per-conversation reports,
+  and management views that make coaching/action possible. Future AI
+  performance is reported separately from human staff analytics.
+- Include the good AiPraktor-class capabilities, integrated with EcoMate
+  ERP rather than copied as a standalone product: Facebook comment reply
+  and comment-to-inbox flow, image understanding/product matching, voice
+  note understanding/transcription, guided product discovery/cards,
+  follow-up/reminders within provider rules, chat order creation and
+  receipt, courier updates/tracking, review requests, human handover with
+  reason/notification/takeover/return-to-automation controls, lead
+  pipeline, broadcasts within provider policy, service bookings,
+  knowledge base, analytics, and agent training/configuration with test
+  preview, publish control, versioning, and rollback where applicable.
+  V1 items that depend on AI must have their data/API/UI foundations ready
+  without pretending AI is live before V2.
+- Reject competitor weaknesses: especially **unofficial WhatsApp QR /
+  linked-device connection** and its ban/policy risk. Use official,
+  supportable provider routes and obey messaging windows/policy. Do not
+  claim a channel is connected/healthy when provider state or issues say
+  otherwise.
 
-**Agentic AI (future)**
-- DECIDED: nothing yet.
-- RECOMMENDATION: tenant-scoped AI assistants as *tools with guardrails*,
-  not autonomous operators — read actions free, write actions
-  (reply to customer, change order, refund, courier booking) require
-  human approval by default; every action audited with actor = agent +
-  approver; strict tenant isolation (no cross-tenant data in prompts,
-  retrieval, or memory); cost metered per tenant like SMS/email balance;
-  provider/model configurable from console, never hardcoded keys in env
-  or code; graceful off state when unconfigured (feature built
-  conditionally, hidden at runtime).
-- PENDING: first use case (inbox reply drafting? order support?
-  catalogue/content help?), model/provider choice, approval policy per
-  action type, pricing/metering model, data-retention and training-use
-  policy, Bangla/English behaviour.
+**Agentic AI V2 — LangGraph**
+- V2 adds the agentic flow on top of V1; V1 architecture, events, tools,
+  permissions, audit, customer/order context, and handover state must be
+  **100% ready** for it.
+- Use **LangGraph** for stateful multi-step agent flow (LangChain may be
+  used for supporting integrations, but graph/state control is LangGraph).
+- Tenant-selectable modes: **Suggest only**, **Auto-reply**, and
+  **Auto order with human approval**. AI may converse, show products,
+  answer from ERP/knowledge truth, collect order details, and prepare or
+  create orders only within the selected mode and guardrails.
+- Never invent price/stock/policy. Uncertain, complaint, refund, sensitive,
+  or out-of-policy cases hand over to humans with reason and context.
+  Every AI action is audited; tenant isolation is absolute across prompts,
+  retrieval, memory, tools, and analytics.
+- AI analytics are separate from staff analytics: handled/resolved,
+  conversion, handover rate/reason, response time, errors, cost, and
+  approval outcomes.
 
-**Rust/Go optimisation**
-- DECIDED: current core stays NestJS 11 + Prisma/Postgres, React admin,
-  Next.js storefront, Flutter apps. No rewrite.
-- RECOMMENDATION: profile first, then extract only proven hot paths as
-  small services behind the existing APIs (strangler pattern) —
-  candidates: webhook ingest/fan-out at lakh-orders/day scale, sync
-  workers, media/image processing, realtime fan-out. Go vs Rust chosen
-  per service by benchmark + operability, not by preference; each
-  extraction needs measured before/after (latency, CPU, memory, cost)
-  and a rollback path. Accuracy rules unchanged: ERP/stock truth,
-  idempotency, tenant isolation.
-- PENDING: whether/when to start, first candidate service, language
-  choice, hosting/ops model, success metrics and thresholds.
+**Rust/Go optimisation rule**
+- NestJS with Fastify remains the main core where it is the right tool.
+  For **every feature scope**, before implementation, explicitly evaluate
+  whether Rust or Go would improve performance, accuracy, and/or server
+  resource savings across the whole feature—not only greenfield code.
+- If the benefit is real, rewrite/extract that scope in Rust or Go even
+  when it is already built in NestJS. "Already done" is never a reason to
+  skip the better implementation. Once a scope is taken up, finish it
+  fully; do not leave it half-migrated.
+- Likely candidates include webhook intake, realtime gateway/fan-out,
+  rate limiting, image proxy/media processing, bulk import/transform,
+  heavy search, sync workers, and ledger/aggregation computation. Final
+  language/placement is chosen per scope by measured benefit,
+  correctness, operability, and rollback safety. API contracts stay stable
+  for admin/Flutter clients; accuracy, idempotency, tenant isolation, and
+  ERP/stock truth are never traded for speed.
+
+**Pricing**
+- Unified Inbox is a separate add-on. Channel/account/staff and related
+  limits are console-configurable through the pricing/feature system.
+- V2 AI uses a **prepaid credit balance**: tenant recharges first, usage
+  deducts from balance, low/zero balance behaviour is explicit, and every
+  charge is auditable. No surprise postpaid AI bill by default.
 
 ## Standing rules (apply to every step)
 
@@ -191,6 +243,9 @@ decided; **RECOMMENDATION** = Muse's proposal, not approved;
   (4/2/6px), theme-aware logo, one language per page, searchable
   dropdowns >~5 items, config-gated features built not skipped,
   Smart UI (nothing unnecessary, nothing necessary lost).
+- Every feature scope gets an explicit Rust/Go evaluation; if it
+  improves performance, accuracy, or server-resource use, rewrite/extract
+  even existing code and finish that scope fully.
 - Orders come FROM Woo/Shopify into EcoMate, never TO them as new
   orders; EcoMate/ERP is source of truth (stock threshold five).
 - Secrets never in chat/files/commits; grep credential markers

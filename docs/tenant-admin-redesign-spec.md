@@ -102,9 +102,11 @@ Keep (behaviour contracts — do not break):
   expand anywhere in the sidebar.
 - Pinned header (store switcher) and footer (account) with scrolling nav
   between; no scroll-fade masks that clip first/last items.
-- Reserve a natural sidebar home for a future Unified Inbox (see
-  roadmap §7 — discussion pending, not built in this round); do not add
-  a dead menu item for it now.
+- Reserve a natural sidebar home for the decided future Unified Inbox
+  Workplace (roadmap §7): Messenger, Instagram, WhatsApp, TikTok, and
+  Website chat (no email in V1), full production-ready admin Workplace
+  first, later Flutter Inbox on the same backend. Do not add a dead menu
+  item for it in this redesign round.
 
 Fix / achieve:
 
