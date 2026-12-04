@@ -120,6 +120,58 @@ spooler; iOS BLE/MFi only — document limits in help page).
   + OTP login → Canary, Change email, keyboard, app Google login;
   Canary Impersonate test.
 
+### 7. Future architecture — Unified Inbox, agentic AI, Rust/Go (DISCUSSION PENDING)
+
+Nothing in this section is final. Labels: **DECIDED** = Boss already
+decided; **RECOMMENDATION** = Muse's proposal, not approved;
+**PENDING** = needs Boss discussion before any build.
+
+**Unified Inbox**
+- DECIDED (adjacent): Sales Channels entities (Website/POS/Messaging/
+  Phone Call) exist and feed order-creation selection; Messaging
+  entities carry platform + name + handle + link/number.
+- RECOMMENDATION: one inbox surface aggregating customer conversations
+  from messaging channels (WhatsApp/Messenger/Instagram first), tied to
+  customer + order context, assignment, canned replies, SLA/age
+  indicators, and the same truthful-status pattern as Sales Channels
+  (unread/awaiting/problem readable from the list). Sidebar placement
+  reserved during the tenant-admin redesign; do not build the inbox in
+  the redesign round.
+- PENDING: which channels first, provider/API route per channel
+  (official APIs vs aggregators), per-tenant credentials model
+  (platform-shared vs BYO, like SMTP/SMS), pricing/package gating,
+  message retention/privacy rules.
+
+**Agentic AI (future)**
+- DECIDED: nothing yet.
+- RECOMMENDATION: tenant-scoped AI assistants as *tools with guardrails*,
+  not autonomous operators — read actions free, write actions
+  (reply to customer, change order, refund, courier booking) require
+  human approval by default; every action audited with actor = agent +
+  approver; strict tenant isolation (no cross-tenant data in prompts,
+  retrieval, or memory); cost metered per tenant like SMS/email balance;
+  provider/model configurable from console, never hardcoded keys in env
+  or code; graceful off state when unconfigured (feature built
+  conditionally, hidden at runtime).
+- PENDING: first use case (inbox reply drafting? order support?
+  catalogue/content help?), model/provider choice, approval policy per
+  action type, pricing/metering model, data-retention and training-use
+  policy, Bangla/English behaviour.
+
+**Rust/Go optimisation**
+- DECIDED: current core stays NestJS 11 + Prisma/Postgres, React admin,
+  Next.js storefront, Flutter apps. No rewrite.
+- RECOMMENDATION: profile first, then extract only proven hot paths as
+  small services behind the existing APIs (strangler pattern) —
+  candidates: webhook ingest/fan-out at lakh-orders/day scale, sync
+  workers, media/image processing, realtime fan-out. Go vs Rust chosen
+  per service by benchmark + operability, not by preference; each
+  extraction needs measured before/after (latency, CPU, memory, cost)
+  and a rollback path. Accuracy rules unchanged: ERP/stock truth,
+  idempotency, tenant isolation.
+- PENDING: whether/when to start, first candidate service, language
+  choice, hosting/ops model, success metrics and thresholds.
+
 ## Standing rules (apply to every step)
 
 - Branches: `main` production + `staging` work only. No feature

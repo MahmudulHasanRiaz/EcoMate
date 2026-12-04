@@ -102,6 +102,9 @@ Keep (behaviour contracts — do not break):
   expand anywhere in the sidebar.
 - Pinned header (store switcher) and footer (account) with scrolling nav
   between; no scroll-fade masks that clip first/last items.
+- Reserve a natural sidebar home for a future Unified Inbox (see
+  roadmap §7 — discussion pending, not built in this round); do not add
+  a dead menu item for it now.
 
 Fix / achieve:
 
