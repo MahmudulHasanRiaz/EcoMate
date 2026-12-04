@@ -134,7 +134,38 @@ Local tested, errorless push only (gates at the end).
    naming type + channel, cancel deletes nothing, confirm calls the
    delete mutation, failure toasts. No behaviour change beyond the
    test unless the test exposes a defect — then fix it.
-5. **Desktop Packing foundation** (§5 first step) — only if 1–4 are
+5. **Custom-domain DNS checker negative-cache fix (live bug,
+   2026-12-04 22:53 +06).** During the staging custom-domain test
+   (`www.panjabiclub.com` + `www.zammam.com`, indexing OFF) the
+   Cloudflare records were correct and DNS-only, and public Google
+   DNS returned all 4 records (both CNAMEs + both verification
+   TXTs), yet EcoMate's recheck still reported TXT/CNAME not found.
+   Likely cause (not yet proven in code): the checker's resolver
+   negative-cached the pre-creation NXDOMAIN/NODATA answer — the
+   zones' SOA minimum is 1800s, so a cached negative can stick for
+   ~30 minutes even though Cloudflare itself propagated in seconds.
+   Root-fix the checker, not the symptom: a domain whose records
+   are publicly correct must not stay "not found" for ~30 minutes.
+   Requirements: (a) verify against a fresh/public resolver or the
+   zone's authoritative nameservers (cache-busting lookup), not
+   only a possibly negative-cached local resolver; (b) bounded
+   retries with backoff inside/across rechecks, respecting rate
+   limits and timeouts — no unbounded polling, no hammering
+   authoritative servers; (c) never fake a pass — VERIFIED still
+   requires the actual CNAME target and exact TXT token to match;
+   (d) log which resolver/source answered and the result class
+   (found / not-found / resolver-error) without logging the TXT
+   token value; (e) UI pending state tells the truth: distinguish
+   "records not seen yet — rechecking" (with last-checked time /
+   next retry) from a hard mismatch, instead of a flat
+   "TXT/CNAME not found" when public DNS already has them.
+   Regression tests: simulate resolver negative-then-positive
+   (first lookup NXDOMAIN/NODATA, later lookup returns correct
+   CNAME+TXT) and prove the domain verifies without waiting out a
+   negative-cache TTL; wrong-target/wrong-token still rejected;
+   resolver timeout/error surfaces as a retryable checking state,
+   never as verified and never as a permanent failure.
+6. **Desktop Packing foundation** (§5 first step) — only if 1–5 are
    green. Per multi-app decisions: `apps/packing` one codebase,
    module/package/permission gating enforced in UI **and** backend,
    desktop rail/sidebar at wide widths (bottom nav mobile only),
