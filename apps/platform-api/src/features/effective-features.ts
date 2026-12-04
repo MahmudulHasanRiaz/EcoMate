@@ -17,12 +17,28 @@
  * can never deny what the registry grants.
  */
 
-/** Prisma `where` for add-ons that are active at `now` — the single rule. */
-export function activeAddOnWhere(now: Date) {
+import type { Prisma } from '../generated/prisma';
+
+/**
+ * Prisma `where` for add-ons that are active at `now` — the single rule.
+ *
+ * Typed as the GENERATED Prisma input on purpose: an earlier version
+ * returned `as const`, whose deeply-readonly `OR` tuple Prisma rejects
+ * (`readonly [...]` is not assignable to the mutable
+ * `SubscriptionAddOnWhereInput[]`). The invalid argument also made the
+ * enclosing `findUnique`/`findMany` calls lose their select inference and
+ * fall back to the bare `Tenant` model — 25 `nest build` errors that
+ * `ts-jest` never showed because this app's tsconfig sets
+ * `isolatedModules` (transpile-only). CI caught it; this type makes the
+ * compiler catch it here first.
+ */
+export function activeAddOnWhere(
+  now: Date,
+): Prisma.SubscriptionAddOnWhereInput {
   return {
     startedAt: { lte: now },
     OR: [{ endedAt: null }, { endedAt: { gt: now } }],
-  } as const;
+  };
 }
 
 /** Feature keys carried by active add-on rows (non-string entries dropped). */

@@ -75,8 +75,10 @@ additive; no route, permission or API shape was removed or renamed.
    with no port (loopback dev/E2E exempt). Code only — no DNS record
    touched; existing single-tenant DNS on `ecomate.bd` untouched.
 
-Verification (2026-12-04, this tree): platform-api Jest 1899/1899 (136
-suites); admin typecheck + Vitest 2085/2085 (229 files) + build;
+Verification (2026-12-04, this tree): platform-api `nest build` clean +
+Jest 1899/1899 (136 suites) — re-verified from a clean `npm ci`
+checkout after the CI #151 build fix (`345637e6` + its follow-up); admin
+typecheck + Vitest 2085/2085 (229 files) + build;
 platform-admin typecheck + 232/232 + build; storefront 858/858 (113
 files); auth-service typecheck + 170/170 (local Postgres). Backend
 source untouched — its full suite on this tree was 8314/8314 (589
@@ -372,7 +374,11 @@ Boss orders it **and** this evidence exists.
   relevant Jest, admin `npm run typecheck` + `npm run build` +
   Vitest when deps allow, grep old expectations. Never bare
   `tsc --noEmit` in `apps/admin` (checks nothing), never esbuild
-  syntax as proof. Do not pause after a failed build — fix it.
+  syntax as proof. **platform-api: `npm run build` or `npm run
+  typecheck` — never Jest alone** (its tsconfig sets
+  `isolatedModules`, so ts-jest is transpile-only and cannot see type
+  errors; CI Build Images #151 failed exactly this way at `345637e6`).
+  Do not pause after a failed build — fix it.
 - Live proof before "done": tests + live staging verification +
   commit + push. Green build ≠ live; `:latest` services may not
   restart — verify Portainer task timestamps (endpoint 6 "KVM 4",
