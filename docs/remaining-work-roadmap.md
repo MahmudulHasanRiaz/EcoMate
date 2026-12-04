@@ -1,6 +1,6 @@
 # EcoMate — Remaining Work Roadmap
 
-Snapshot: **2026-12-04**. Staging head `b3b48a46` (docs on top of
+Snapshot: **2026-12-04**. Staging head `75e2a726` (docs on top of
 `719e59b5`, whose build/deploy was green). Merge
 staging → `main` **pending**; production deploy **OFF** (Boss order:
 full cleanup first, then merge, do not deploy main/production, continue
@@ -226,6 +226,51 @@ that must be proven during implementation.
   deducts from balance, low/zero balance behaviour is explicit, and every
   charge is auditable. No surprise postpaid AI bill by default.
 
+### 8. Launch readiness — scalability proof before aggressive launch
+
+Boss rule, 2026-12-04: 2026 market is aggressive; "launch, break,
+fix" is not the plan. Full requirements:
+`docs/architecture-governance.md` §10 (binding). Production launch
+and every major feature launch require recorded evidence, on
+production-shaped data volume, for:
+
+- Capacity targets stated first (tenants, concurrency, req/s,
+  orders/day, messages/day, webhook bursts, media) with a headroom
+  multiple over expected peak.
+- Queues with backpressure, bounded concurrency, retry/backoff,
+  dead-letter + backlog metrics; idempotency on every retryable
+  write (webhooks, payments, order ingest, messaging, AI actions).
+- Caching/CDN with tenant-scoped keys, TTLs and invalidation;
+  stock/price/balance/order truth never served wrong from cache.
+- DB: indexes designed with queries, bounded connection pooling
+  per service, online-migration discipline, written
+  archival/partitioning trigger points before they are reached.
+- Tenant fairness: per-tenant rate limits/quotas/queue caps,
+  console-configurable, tied to entitlements; abuse protection
+  (auth/OTP/SMS burn, webhook signatures, payload limits, bots).
+- Observability: structured logs/metrics/traces with tenant
+  correlation, SLOs + dashboards + alerts on core journeys,
+  honest health checks.
+- Failure isolation: timeouts, circuit breakers, per-provider
+  bulkheads, designed graceful degradation, classified errors.
+- Rollout/rollback: staged rollout + feature flags for risky
+  change, backward-compatible migrations, rehearsed rollback.
+- Backups/DR: encrypted backups, stated RPO/RTO, timed restore
+  drills, DR runbook.
+- Security: least privilege, encrypted secrets, tenant-isolation
+  negative tests, dependency/image scanning gates.
+- Cost guardrails: per-tenant/feature cost measurement and
+  anomaly alerts; prepaid caps fail closed; no unbounded
+  third-party spend.
+- Proof gates: load (peak × headroom), soak, burst, chaos/failure
+  drills, rollback + restore rehearsal, isolation/abuse tests,
+  alert firing tests, unit-cost vs pricing. Missing evidence =
+  not launch-ready.
+
+This section gates §4's production deploy decision: merge to
+`main` is not launch, and no production deploy happens until
+Boss orders it **and** this evidence exists.
+
 ## Standing rules (apply to every step)
 
 - Architecture governance (`docs/architecture-governance.md`,
@@ -235,6 +280,14 @@ that must be proven during implementation.
   construction, future-proof + easy maintenance + scalability,
   tests/gates, docs updated in the same change. Nobody may break
   the structure to move faster.
+- Scalability/launch readiness (governance §10, Boss 2026-12-04):
+  capacity targets with headroom, queues/backpressure/idempotency,
+  caching/CDN, DB indexes/pooling/partitioning path, tenant
+  fairness/rate limits, observability/SLO/alerts, failure
+  isolation, rollout/rollback, backups/DR, security/abuse, cost
+  guardrails, and load/soak/burst/chaos proof gates before launch.
+  "Works at test volume" is not done; missing evidence = not
+  launch-ready.
 - Branches: `main` production + `staging` work only. No feature
   branches. Stay on staging; no prod deploy without Boss order.
 - CI: Build Images `runner=github` always; build only what changed.

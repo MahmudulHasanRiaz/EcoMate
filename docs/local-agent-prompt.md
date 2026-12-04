@@ -24,7 +24,12 @@ Hard rules: architecture governance is binding — whole project stays
 organised, feature-first boundaries, one shared core (no duplicated
 helpers/types/rules), explicit contracts/versioning (no silent
 breaking changes; field Flutter apps keep working), tenant isolation
-by construction, future-proof/easy-maintenance/scalable design;
+by construction, future-proof/easy-maintenance/scalable design
+(governance §10: capacity targets, queues/backpressure/idempotency,
+caching, DB indexes/pooling, tenant fairness/rate limits,
+observability/SLOs, failure isolation, rollback, backups/DR,
+security/abuse, cost guardrails, load/soak/chaos proof before
+launch — "works at test volume" is not done);
 never break the structure to move faster — if it cannot fit, stop
 and report instead of improvising. Drop/rename/re-route nothing; keep every route, feature gate
 and permission; radius 4/2/6px; tenant brand accent with contrast in both

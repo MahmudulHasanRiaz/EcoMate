@@ -136,3 +136,154 @@ Read with: `docs/remaining-work-roadmap.md`,
   storefront PWA stays).
 - No dropping/renaming/re-routing existing features, routes,
   permissions or data without explicit Boss approval.
+
+## 10. Scalability and launch readiness (aggressive market, 2026)
+
+Boss rule, 2026-12-04: EcoMate launches into an aggressive market.
+"Launch first, break, then fix" is not acceptable. Scale, failure
+and cost behaviour are designed and proven **before** launch and
+before any feature is called production-ready. A feature that only
+works at test volume is not done.
+
+### Capacity targets first
+
+- Every launch/feature plan states explicit capacity targets before
+  building: tenants, concurrent users, requests/sec, orders/day,
+  messages/day, webhook bursts, media volume, and the headroom
+  multiple (design for a stated multiple of expected peak, not for
+  average load). Targets are recorded in the roadmap/spec, with
+  the assumptions behind them.
+- No unbounded work anywhere: every list is paginated (cursor
+  where volume demands), every query indexed for its access path,
+  every loop/batch bounded, every external call timed out.
+  "Works on test data" is never capacity proof.
+
+### Queues, backpressure, idempotency
+
+- Anything slow, bursty or third-party-bound (webhooks, sync,
+  messaging, media, imports, notifications, AI) goes through a
+  queue with bounded concurrency, retry with backoff + jitter,
+  dead-letter handling, and visible backlog/age metrics.
+- Backpressure is explicit: when downstream is saturated, shed or
+  defer load by policy (never unbounded in-memory growth, never
+  silent drops). Order intake and other revenue paths are the last
+  thing ever shed, and only by a written policy.
+- Every write that can be retried — webhooks, payments, order
+  ingest, message send, AI actions, job handlers — is idempotent
+  (dedupe keys, unique constraints, safe replays). Duplicate
+  delivery must never duplicate orders, charges or messages.
+
+### Caching and CDN
+
+- Cache deliberately: CDN/edge for storefront and media, HTTP
+  cache headers/ETags, app-level cache with tenant-scoped keys,
+  explicit TTLs and invalidation paths. A cache without an
+  invalidation story is a correctness bug.
+- Accuracy beats cache speed: stock, price, balance and order
+  state are never served wrong from cache; where caching is used,
+  staleness bounds are stated and enforced.
+
+### Database
+
+- Indexes are designed with the query, not added after pain:
+  every hot query has a supporting index; slow-query logging and
+  `pg_stat_statements`-style review are part of operations.
+- Connection pooling is sized and bounded per service; no service
+  may exhaust the pool for others. Long transactions and
+  lock-heavy migrations are planned (online/concurrent where
+  possible, rehearsed on staging-sized data).
+- Growth path is written down before it is needed: table-size
+  watchlist, archival/retention policy, and the partitioning/
+  sharding trigger points (by tenant/time) with the migration
+  approach. Reaching a trigger without a plan is a defect.
+
+### Tenant fairness and rate limits
+
+- One tenant must never starve or break others: per-tenant rate
+  limits, queue fairness/concurrency caps, and resource quotas on
+  every shared path (API, webhooks, sync, messaging, AI, media).
+- Limits are console-configurable and tied to plan/add-on
+  entitlements; limit behaviour (reject, defer, degrade) is
+  explicit and user-visible, never a mysterious failure.
+- Abuse protection is built in: auth throttling, OTP/SMS/email
+  burn protection, webhook signature verification, payload size
+  limits, bot/scraping controls on public surfaces.
+
+### Observability, SLOs, alerts
+
+- Every service emits structured logs, metrics and traces with
+  tenant/request correlation ids; secrets and PII never logged.
+- Core journeys (login, storefront browse, checkout/order,
+  webhook ingest, inbox send/receive, POS sale) have stated SLOs
+  (availability + latency) and dashboards; alerts fire on SLO
+  burn, queue age, error rate, saturation and cost anomalies —
+  before users report them.
+- Health/readiness checks reflect real dependencies; a green
+  process with a dead dependency must not report healthy.
+
+### Failure isolation and graceful degradation
+
+- Failure of one tenant, provider, channel or downstream service
+  must not cascade: timeouts, circuit breakers, bulkheads and
+  per-provider isolation on every integration.
+- Degradation is designed: stale-but-labelled data over raw
+  errors, queued retry over lost work, read-only over down.
+  Classified user-facing errors (offline / IP-block / session /
+  permission / upstream) — never raw status codes.
+
+### Rollout and rollback
+
+- Every release has a rollout plan (staged/canary where risk
+  warrants, feature flags for risky behaviour) and a rehearsed
+  rollback: previous image, config and migration state must be
+  restorable within a stated time. Migrations are
+  backward-compatible within a release window (expand → migrate →
+  contract) so rollback never requires data loss.
+- Deploys are verified live (service task timestamps, real user
+  journey), not assumed from a green pipeline.
+
+### Backups and disaster recovery
+
+- Automated encrypted backups with stated RPO/RTO, stored
+  separately from the primary, and **restore drills** actually
+  performed and recorded — an untested backup is not a backup.
+- DR runbook covers DB loss, host loss, provider loss and
+  credential compromise, with owners and order of operations.
+
+### Security
+
+- Least-privilege everywhere, encrypted secrets/tokens at rest,
+  never rendered back; tenant isolation negative tests (§5) are
+  part of launch gates, not optional.
+- Dependency and image vulnerability scanning in CI; critical/
+  high findings block release unless Boss accepts the risk in
+  writing. Auth/session/OTP flows get abuse-case tests.
+
+### Cost guardrails
+
+- Unit economics are measured per tenant/feature (compute, DB,
+  storage, bandwidth, SMS/email, AI): cost dashboards, per-tenant
+  cost attribution, and alerts on cost anomalies.
+- Prepaid balances/quotas fail closed with explicit behaviour;
+  no feature may create unbounded third-party spend (AI, SMS,
+  media processing) without a cap and an owner.
+
+### Pre-launch proof gates (all required)
+
+Before production launch — and before any major feature launch —
+record evidence for each, on staging or a staging-like
+environment with production-shaped data volume:
+
+1. Load test at stated peak × headroom multiple; latency/error
+   SLOs held.
+2. Soak test (sustained load) with no leak/degradation trend.
+3. Burst test (webhook/order/message spikes) with queue drain
+   time measured.
+4. Chaos/failure drills: kill a service, a worker, the DB
+   connection, a provider — isolation and recovery proven.
+5. Rollback rehearsal and backup restore drill, timed.
+6. Tenant-isolation and abuse/rate-limit tests passing.
+7. Dashboards/alerts verified by firing test alerts.
+8. Cost per tenant/order/message measured against pricing.
+
+Missing evidence = not launch-ready, whatever the feature state.
