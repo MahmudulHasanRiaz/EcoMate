@@ -88,6 +88,7 @@ import type {
   ProviderCapabilities,
   PushResult,
   RemoteRef,
+  RotatedOAuthTokens,
   StockState,
   StoreWithSecrets,
   TestConnectionResult,
@@ -460,6 +461,24 @@ export class ShopifyProvider extends BaseCommerceProvider {
   readonly slug = 'shopify' as const;
   private readonly logger = new Logger(ShopifyProvider.name);
 
+  /**
+   * Credential writer for rotated OAuth pairs (roadmap 2026-12-05).
+   * Optional — tests and contract suites construct the provider bare;
+   * production wires it in StoresService.onModuleInit so a rotated pair
+   * survives a restart (encrypted StoreCredential row, newest-wins).
+   */
+  private credentialWriter?: (
+    store: StoreWithSecrets,
+    rotated: RotatedOAuthTokens,
+  ) => Promise<void>;
+
+  /** Wire the persistence callback (StoresService owns the impl). */
+  setCredentialWriter(
+    writer?: (store: StoreWithSecrets, rotated: RotatedOAuthTokens) => Promise<void>,
+  ): void {
+    this.credentialWriter = writer;
+  }
+
   readonly declaredCapabilities: ProviderCapabilities = {
     products: true,
     variations: true,
@@ -725,11 +744,37 @@ export class ShopifyProvider extends BaseCommerceProvider {
       );
     }
     const ttl = Number(parsed?.expires_in);
+    const rotatedRefreshToken =
+      typeof parsed?.refresh_token === 'string' ? parsed.refresh_token : refreshToken;
+    const expiresAtMs = Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 3600) * 1000;
     this.oauthTokenCache.set(store.id, {
       token,
-      refreshToken: typeof parsed?.refresh_token === 'string' ? parsed.refresh_token : refreshToken,
-      expiresAtMs: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 3600) * 1000,
+      refreshToken: rotatedRefreshToken,
+      expiresAtMs,
     });
+    // Persist the rotated pair (roadmap 2026-12-05): the in-memory cache
+    // dies with the process, and the ORIGINAL refresh token in the last
+    // stored row was already presented for this rotation — a restart
+    // must find the ROTATED pair. Never logged (credentials), and a
+    // persistence failure never fails the customer call — but it is
+    // loud, because the fallback-after-restart is a reconnect.
+    if (this.credentialWriter) {
+      try {
+        await this.credentialWriter(store, {
+          oauthAccessToken: token,
+          ...(rotatedRefreshToken
+            ? { oauthRefreshToken: rotatedRefreshToken }
+            : {}),
+          oauthAccessTokenExpiresAt: new Date(expiresAtMs).toISOString(),
+        });
+      } catch (err) {
+        this.logger.error(
+          `[shopify] rotated OAuth pair could NOT be persisted store=${store.id} — a restart will need a store reconnect: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
     return token;
   }
 

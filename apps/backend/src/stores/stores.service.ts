@@ -18,6 +18,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -99,7 +100,7 @@ export const PENDING_PROBE_MAX_PER_CALL = 3;
 export const PENDING_PROBE_TIMEOUT_MS = 8000;
 
 @Injectable()
-export class StoresService {
+export class StoresService implements OnModuleInit {
   private readonly logger = new Logger(StoresService.name);
   /** storeId -> last backfill-probe attempt (in-process throttle). */
   private readonly pendingProbeAttempts = new Map<string, number>();
@@ -122,6 +123,74 @@ export class StoresService {
     @Optional() private readonly syncRuns?: SyncRunService,
     @Optional() private readonly entitlements?: TenantEntitlementsService,
   ) {}
+
+  /**
+   * Wire the Shopify rotated-token credential writer (roadmap
+   * 2026-12-05): the provider's refresh_token grant produces a rotated
+   * pair; without a writer it existed only in the provider's in-memory
+   * cache, so a restart fell back to the already-superseded refresh
+   * token in the last stored row. The writer merges the pair into the
+   * store's latest credential payload as a NEW append-only
+   * StoreCredential row (AES-256-GCM at rest — the MarketingConnection
+   * pattern), and `loadSecrets` decrypts newest-first, so the next
+   * process refreshes from the rotated pair.
+   */
+  onModuleInit(): void {
+    try {
+      const shopify = this.registry.providerBySlug('shopify') as unknown as {
+        setCredentialWriter?: (
+          writer: (
+            store: { id: string },
+            rotated: {
+              oauthAccessToken: string;
+              oauthRefreshToken?: string;
+              oauthAccessTokenExpiresAt: string;
+            },
+          ) => Promise<void>,
+        ) => void;
+      };
+      shopify.setCredentialWriter?.((store, rotated) =>
+        this.persistRotatedShopifyTokens(store.id, rotated),
+      );
+    } catch (err) {
+      // Wiring must never break boot — the provider simply stays
+      // in-memory-only (pre-roadmap behaviour) and the failure is loud.
+      this.logger.error(
+        `Shopify credential writer could not be wired: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  /**
+   * Persist a rotated Shopify OAuth pair (the credential writer the
+   * provider calls). Merge-then-append: the latest payload keeps every
+   * other key (shop, clientId, clientSecret, webhookSecret) and the
+   * rotated token fields overwrite theirs; a NEW row is written
+   * (append-only history — never update in place). Shopify-only by
+   * construction (the writer is only wired on the shopify provider).
+   */
+  async persistRotatedShopifyTokens(
+    storeId: string,
+    rotated: {
+      oauthAccessToken: string;
+      oauthRefreshToken?: string;
+      oauthAccessTokenExpiresAt: string;
+    },
+  ): Promise<void> {
+    const store = await this.requireStore(storeId);
+    if (store.kind !== 'SHOPIFY') return;
+    const current = (await this.loadSecrets(storeId)) ?? {};
+    await this.storeCredentialRow(storeId, {
+      ...current,
+      oauthAccessToken: rotated.oauthAccessToken,
+      ...(rotated.oauthRefreshToken
+        ? { oauthRefreshToken: rotated.oauthRefreshToken }
+        : {}),
+      oauthAccessTokenExpiresAt: rotated.oauthAccessTokenExpiresAt,
+    });
+  }
 
   // ── Reads (never secrets) ──────────────────────────────────────────
 

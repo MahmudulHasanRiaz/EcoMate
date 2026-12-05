@@ -65,6 +65,130 @@ const PAGE_CSS = `
 `;
 
 /**
+ * Client script shared shape: both pages fetch a JSON API and must
+ * never surface a raw `res.json()` SyntaxError when the service (or a
+ * proxy in front of it) answers empty/non-JSON — the body is read as
+ * TEXT and parsed defensively; any failure collapses to the page's
+ * friendly fallback message. Exported as consts so tests can execute
+ * the EXACT script served to browsers (see tests/social-pages.test.ts).
+ */
+
+const PARSE_RESPONSE_FN = `
+  function parseResponse(res) {
+    return res.text().then(function (text) {
+      var data = null;
+      if (text) {
+        try { data = JSON.parse(text); } catch (e) { data = null; }
+      }
+      return { res: res, data: data && typeof data === 'object' ? data : null };
+    });
+  }
+  function friendlyError(data, fallback, unavailable) {
+    if (data && typeof data.message === 'string' && data.message) return data.message;
+    if (data && data.error === 'auth_handler_error') return unavailable;
+    return fallback;
+  }
+`;
+
+export const SOCIAL_START_PAGE_SCRIPT = `(function () {
+  var body = {
+    provider: __PROVIDER__,
+    callbackURL: __CALLBACK_URL__,
+    errorCallbackURL: __ERROR_CALLBACK_URL__
+  };
+  var errorEl = document.getElementById('error');
+  var retryBtn = document.getElementById('retry');
+  ${PARSE_RESPONSE_FN}
+  function start() {
+    errorEl.textContent = '';
+    retryBtn.style.display = 'none';
+    fetch('/api/better-auth/sign-in/social', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+      .then(parseResponse)
+      .then(function (out) {
+        if (out.res.ok && out.data && out.data.url) {
+          window.location.href = out.data.url;
+          return;
+        }
+        throw new Error(friendlyError(
+          out.data,
+          'Sign-in failed. Please try again in a moment.',
+          'Sign-in is temporarily unavailable. Please try again in a moment.'
+        ));
+      })
+      .catch(function (err) {
+        errorEl.textContent = (err && err.message) || 'Could not start sign-in. Please try again.';
+        retryBtn.style.display = '';
+      });
+  }
+  retryBtn.addEventListener('click', start);
+  start();
+})();`;
+
+export const TWO_FACTOR_PAGE_SCRIPT = `(function () {
+  var returnTo = __RETURN_TO__;
+  var landing = '/api/better-auth/social/landing?rt=' + encodeURIComponent(returnTo);
+  var errorEl = document.getElementById('error');
+  var submitBtn = document.getElementById('submit');
+  ${PARSE_RESPONSE_FN}
+  function verify(path, code) {
+    errorEl.textContent = '';
+    submitBtn.disabled = true;
+    fetch(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: code })
+    })
+      .then(parseResponse)
+      .then(function (out) {
+        if (out.res.ok) {
+          window.location.href = landing;
+          return;
+        }
+        throw new Error(friendlyError(
+          out.data,
+          'Verification failed. Please try again in a moment.',
+          'Verification is temporarily unavailable. Please try again in a moment.'
+        ));
+      })
+      .catch(function (err) {
+        errorEl.textContent = (err && err.message) || 'Verification failed. Please try again.';
+        submitBtn.disabled = false;
+      });
+  }
+  document.getElementById('totp-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    verify('/api/better-auth/two-factor/verify-totp', document.getElementById('code').value.trim());
+  });
+  document.getElementById('backup-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    verify('/api/better-auth/two-factor/verify-backup-code', document.getElementById('backup-code').value.trim());
+  });
+  document.getElementById('backup-toggle').addEventListener('click', function () {
+    var f = document.getElementById('backup-form');
+    var show = f.style.display === 'none';
+    f.style.display = show ? '' : 'none';
+    document.getElementById('totp-form').style.display = show ? 'none' : '';
+    this.textContent = show ? 'Use authenticator code instead' : 'Use a backup code instead';
+  });
+})();`;
+
+/** Placeholder tokens the page renderer substitutes (already escaped). */
+function fillScript(
+  script: string,
+  values: Record<string, string>,
+): string {
+  let out = script;
+  for (const [token, value] of Object.entries(values)) {
+    out = out.split(token).join(value);
+  }
+  return out;
+}
+
+/**
  * Start page: fetched as a top-level navigation from the tenant login
  * (GET /auth/social/start?provider=google&rt=...). On load it POSTs
  * sign-in/social same-origin and navigates to the provider URL BA
@@ -79,6 +203,11 @@ export function renderSocialStartPage(opts: {
   returnTo: string;
 }): string {
   const { provider, providerLabel, callbackURL, errorCallbackURL, returnTo } = opts;
+  const script = fillScript(SOCIAL_START_PAGE_SCRIPT, {
+    __PROVIDER__: jsString(provider),
+    __CALLBACK_URL__: jsString(callbackURL),
+    __ERROR_CALLBACK_URL__: jsString(errorCallbackURL),
+  });
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -93,37 +222,7 @@ export function renderSocialStartPage(opts: {
 <p><a class="link" href="${escapeHtml(returnTo)}">Cancel — back to sign in</a></p>
 <p class="foot">Secured by EcoMate</p>
 </main>
-<script>
-(function () {
-  var body = {
-    provider: ${jsString(provider)},
-    callbackURL: ${jsString(callbackURL)},
-    errorCallbackURL: ${jsString(errorCallbackURL)}
-  };
-  var errorEl = document.getElementById('error');
-  var retryBtn = document.getElementById('retry');
-  function start() {
-    errorEl.textContent = '';
-    retryBtn.style.display = 'none';
-    fetch('/api/better-auth/sign-in/social', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body)
-    })
-      .then(function (res) { return res.json().then(function (data) { return { res: res, data: data }; }); })
-      .then(function (out) {
-        if (!out.res.ok || !out.data || !out.data.url) throw new Error((out.data && out.data.message) || 'Sign-in failed');
-        window.location.href = out.data.url;
-      })
-      .catch(function (err) {
-        errorEl.textContent = err && err.message ? err.message : 'Could not start sign-in. Please try again.';
-        retryBtn.style.display = '';
-      });
-  }
-  retryBtn.addEventListener('click', start);
-  start();
-})();
-</script></body></html>`;
+<script>${script}</script></body></html>`;
 }
 
 /**
@@ -135,6 +234,9 @@ export function renderSocialStartPage(opts: {
  */
 export function renderTwoFactorPage(opts: { returnTo: string }): string {
   const { returnTo } = opts;
+  const script = fillScript(TWO_FACTOR_PAGE_SCRIPT, {
+    __RETURN_TO__: jsString(returnTo),
+  });
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -158,45 +260,5 @@ export function renderTwoFactorPage(opts: { returnTo: string }): string {
 <p><a class="link" href="${escapeHtml(returnTo)}">Cancel — back to sign in</a></p>
 <p class="foot">Secured by EcoMate</p>
 </main>
-<script>
-(function () {
-  var returnTo = ${jsString(returnTo)};
-  var landing = '/api/better-auth/social/landing?rt=' + encodeURIComponent(returnTo);
-  var errorEl = document.getElementById('error');
-  var submitBtn = document.getElementById('submit');
-  function verify(path, code) {
-    errorEl.textContent = '';
-    submitBtn.disabled = true;
-    fetch(path, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code: code })
-    })
-      .then(function (res) { return res.json().then(function (data) { return { res: res, data: data }; }); })
-      .then(function (out) {
-        if (!out.res.ok) throw new Error((out.data && out.data.message) || 'Verification failed');
-        window.location.href = landing;
-      })
-      .catch(function (err) {
-        errorEl.textContent = err && err.message ? err.message : 'Verification failed. Please try again.';
-        submitBtn.disabled = false;
-      });
-  }
-  document.getElementById('totp-form').addEventListener('submit', function (e) {
-    e.preventDefault();
-    verify('/api/better-auth/two-factor/verify-totp', document.getElementById('code').value.trim());
-  });
-  document.getElementById('backup-form').addEventListener('submit', function (e) {
-    e.preventDefault();
-    verify('/api/better-auth/two-factor/verify-backup-code', document.getElementById('backup-code').value.trim());
-  });
-  document.getElementById('backup-toggle').addEventListener('click', function () {
-    var f = document.getElementById('backup-form');
-    var show = f.style.display === 'none';
-    f.style.display = show ? '' : 'none';
-    document.getElementById('totp-form').style.display = show ? 'none' : '';
-    this.textContent = show ? 'Use authenticator code instead' : 'Use a backup code instead';
-  });
-})();
-</script></body></html>`;
+<script>${script}</script></body></html>`;
 }

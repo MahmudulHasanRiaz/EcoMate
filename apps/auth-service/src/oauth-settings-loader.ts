@@ -55,6 +55,11 @@ export interface OAuthSettingsLoaderOptions {
   /** Env credentials (config.social). Defaults to empty = disabled. */
   env?: Partial<Record<OAuthProviderId, OAuthProviderCredentials>>;
   fetchFn?: typeof fetch;
+  /**
+   * Bypass the 60 s cache and fetch fresh. Used by the boot retry and
+   * the background refresher — never by request-time reads.
+   */
+  force?: boolean;
 }
 
 interface StoredOAuthProvider {
@@ -136,12 +141,61 @@ function mergeStored(
   return out;
 }
 
+/**
+ * One platform fetch attempt. Returns null when platform-api is
+ * unreachable, answers non-2xx, or the body is not a JSON object — the
+ * caller applies the cache/env fallback (never invents credentials).
+ */
+async function fetchPlatformSettings(
+  opts: OAuthSettingsLoaderOptions,
+): Promise<OAuthSettingsResolved | null> {
+  const platformApiUrl = opts.platformApiUrl || '';
+  const internalSecret = opts.internalSecret ?? undefined;
+  if (!platformApiUrl || !internalSecret) return null;
+  try {
+    const fetchFn = opts.fetchFn ?? fetch;
+    const res = await fetchFn(
+      `${platformApiUrl.replace(/\/$/, '')}/internal/settings/oauth`,
+      {
+        headers: { 'x-platform-service-token': internalSecret },
+        signal: AbortSignal.timeout(3000),
+      },
+    );
+    if (!res.ok) {
+      logger.warn('auth.oauth_settings.fetch_failed', {
+        status: res.status,
+      });
+      return null;
+    }
+    const body: unknown = await res.json();
+    if (!isRecord(body)) {
+      logger.warn('auth.oauth_settings.malformed', {});
+      return null;
+    }
+    return mergeStored(body as StoredOAuthSettings, opts.env ?? {});
+  } catch (err) {
+    logger.warn('auth.oauth_settings.fetch_error', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
+function storeInCache(resolved: OAuthSettingsResolved): void {
+  cachedResolved = resolved;
+  cachedAt = Date.now();
+}
+
 export async function getOAuthSettings(
   opts: OAuthSettingsLoaderOptions = {},
 ): Promise<OAuthSettingsResolved> {
   const env = opts.env ?? {};
   const now = Date.now();
-  if (cachedResolved !== null && now - cachedAt < OAUTH_SETTINGS_CACHE_TTL_MS) {
+  if (
+    !opts.force &&
+    cachedResolved !== null &&
+    now - cachedAt < OAUTH_SETTINGS_CACHE_TTL_MS
+  ) {
     return cachedResolved;
   }
   const platformApiUrl = opts.platformApiUrl || '';
@@ -150,43 +204,69 @@ export async function getOAuthSettings(
     // fallback rules. Not an error — the endpoint exists since the
     // console OAuth settings UI landed; this branch only fires when
     // the service is not configured to reach it.
-    cachedResolved = resolveFromEnv(env);
-    cachedAt = now;
-    return cachedResolved;
+    const resolved = resolveFromEnv(env);
+    storeInCache(resolved);
+    return resolved;
   }
-  try {
-    const fetchFn = opts.fetchFn ?? fetch;
-    const res = await fetchFn(
-      `${platformApiUrl.replace(/\/$/, '')}/internal/settings/oauth`,
-      {
-        headers: { 'x-platform-service-token': opts.internalSecret },
-        signal: AbortSignal.timeout(3000),
-      },
-    );
-    if (!res.ok) {
-      logger.warn('auth.oauth_settings.fetch_failed', {
-        status: res.status,
-      });
-      cachedResolved = cachedResolved ?? resolveFromEnv(env);
-      cachedAt = now;
-      return cachedResolved;
-    }
-    const body: unknown = await res.json();
-    if (!isRecord(body)) {
-      logger.warn('auth.oauth_settings.malformed', {});
-      cachedResolved = cachedResolved ?? resolveFromEnv(env);
-      cachedAt = now;
-      return cachedResolved;
-    }
-    cachedResolved = mergeStored(body as StoredOAuthSettings, env);
-    cachedAt = now;
-    return cachedResolved;
-  } catch (err) {
-    logger.warn('auth.oauth_settings.fetch_error', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    cachedResolved = cachedResolved ?? resolveFromEnv(env);
-    cachedAt = now;
-    return cachedResolved;
+  const fetched = await fetchPlatformSettings(opts);
+  const resolved = fetched ?? (cachedResolved ?? resolveFromEnv(env));
+  storeInCache(resolved);
+  return resolved;
+}
+
+export interface OAuthSettingsRetryOptions {
+  /** Total attempts (>= 1). Default 5. */
+  attempts?: number;
+  /** Backoff base in ms: attempt N waits base * 2^(N-2). Default 500. */
+  baseDelayMs?: number;
+  /** Injectable delay for tests (default setTimeout). */
+  delayFn?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Boot-time resolution with bounded retry/backoff (roadmap 2026-12-05,
+ * social sign-in fix): compose starts auth-service and platform-api
+ * together, and a single 3 s attempt baked empty provider credentials
+ * into the Better Auth instance whenever platform-api lost the race —
+ * OAuth stayed broken until a manual restart. Each attempt is forced
+ * (never served from cache); backoff doubles from the base delay.
+ *
+ * Bounded by design: after the last attempt the service boots with the
+ * cache/env fallback anyway (the background refresher converges the
+ * instance later — see src/oauth-settings-refresher.ts), so a long
+ * platform-api outage delays boot by the retry budget only.
+ *
+ * A service not configured to reach platform-api (no URL or secret)
+ * resolves from env immediately — there is nothing to wait for.
+ */
+export async function getOAuthSettingsWithRetry(
+  opts: OAuthSettingsLoaderOptions = {},
+  retry: OAuthSettingsRetryOptions = {},
+): Promise<OAuthSettingsResolved> {
+  const env = opts.env ?? {};
+  const configured = Boolean((opts.platformApiUrl || '') && opts.internalSecret);
+  if (!configured) {
+    const resolved = resolveFromEnv(env);
+    storeInCache(resolved);
+    return resolved;
   }
+  const attempts = Math.max(1, retry.attempts ?? 5);
+  const baseDelayMs = Math.max(0, retry.baseDelayMs ?? 500);
+  const delay =
+    retry.delayFn ??
+    ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (attempt > 1) {
+      await delay(baseDelayMs * 2 ** (attempt - 2));
+    }
+    const fetched = await fetchPlatformSettings(opts);
+    if (fetched) {
+      storeInCache(fetched);
+      return fetched;
+    }
+  }
+  // Exhausted: boot with the last cache or env — never fail startup.
+  const fallback = cachedResolved ?? resolveFromEnv(env);
+  storeInCache(fallback);
+  return fallback;
 }

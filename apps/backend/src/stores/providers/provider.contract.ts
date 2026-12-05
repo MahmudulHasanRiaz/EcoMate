@@ -83,6 +83,20 @@ export interface StoreWithSecrets {
   secrets?: Record<string, unknown> | null;
 }
 
+/**
+ * Rotated Shopify OAuth pair (roadmap 2026-12-05): produced by the
+ * provider's refresh_token grant, persisted by the credential writer
+ * StoresService wires in — without the writer a rotated pair died with
+ * the process and a restart fell back to the already-superseded
+ * refresh token.
+ */
+export interface RotatedOAuthTokens {
+  oauthAccessToken: string;
+  oauthRefreshToken?: string;
+  /** ISO timestamp — now + expires_in. */
+  oauthAccessTokenExpiresAt: string;
+}
+
 export interface TestConnectionResult {
   reachable: boolean;
   authenticated: boolean;

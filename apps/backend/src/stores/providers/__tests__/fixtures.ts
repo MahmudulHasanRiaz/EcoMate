@@ -314,6 +314,7 @@ export function mockShopifyTokenEndpoint(
   opts?: {
     shop?: string;
     accessToken?: string;
+    refreshToken?: string;
     expiresIn?: number;
     scope?: string;
     status?: number;
@@ -329,6 +330,9 @@ export function mockShopifyTokenEndpoint(
     }
     return jsonResponse(200, {
       access_token: opts?.accessToken ?? SHOPIFY_FAKE_ACCESS_TOKEN,
+      // Rotating offline tokens (roadmap 2026-12-05): present only when a
+      // test opts in — the client-credentials grant has no refresh token.
+      ...(opts?.refreshToken ? { refresh_token: opts.refreshToken } : {}),
       expires_in: opts?.expiresIn ?? 86399,
       scope: opts?.scope ?? 'write_products,write_inventory,write_orders',
     });

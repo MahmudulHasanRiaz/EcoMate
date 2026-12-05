@@ -165,6 +165,16 @@ export interface AuthServiceConfig {
    */
   socialTotpStrict: boolean;
   /**
+   * OAuth boot retry (roadmap 2026-12-05): bounded attempts + backoff
+   * base (ms) for resolving the platform OAuth settings at boot, so a
+   * platform-api that loses the compose startup race no longer bakes
+   * empty social credentials into the Better Auth instance. Tunable
+   * via AUTH_OAUTH_BOOT_RETRY_ATTEMPTS (1–20, default 5) and
+   * AUTH_OAUTH_BOOT_RETRY_BASE_MS (0–10000, default 500).
+   */
+  oauthBootRetryAttempts: number;
+  oauthBootRetryBaseDelayMs: number;
+  /**
    * Test-only fake generic-OAuth IdP (Q11 tests). Populated ONLY when
    * NODE_ENV=test AND both URLs are set; never in production. The
    * getUserInfo email is driven by src/test-fake-idp.ts.
@@ -293,6 +303,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AuthServiceCon
       'saas.staging.em.commercians.com',
     ]),
     socialTotpStrict: env.AUTH_SOCIAL_TOTP_STRICT === 'true',
+    oauthBootRetryAttempts: parseClampedIntEnv(
+      'AUTH_OAUTH_BOOT_RETRY_ATTEMPTS',
+      5,
+      1,
+      20,
+    ),
+    oauthBootRetryBaseDelayMs: parseClampedIntEnv(
+      'AUTH_OAUTH_BOOT_RETRY_BASE_MS',
+      500,
+      0,
+      10_000,
+    ),
     fakeIdp,
   };
 }

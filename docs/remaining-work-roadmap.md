@@ -135,36 +135,28 @@ Local tested, errorless push only (gates at the end).
    delete mutation, failure toasts. No behaviour change beyond the
    test unless the test exposes a defect — then fix it.
 5. **Custom-domain DNS checker negative-cache fix (live bug,
-   2026-12-04 22:53 +06).** During the staging custom-domain test
-   (`www.panjabiclub.com` + `www.zammam.com`, indexing OFF) the
-   Cloudflare records were correct and DNS-only, and public Google
-   DNS returned all 4 records (both CNAMEs + both verification
-   TXTs), yet EcoMate's recheck still reported TXT/CNAME not found.
-   Likely cause (not yet proven in code): the checker's resolver
-   negative-cached the pre-creation NXDOMAIN/NODATA answer — the
-   zones' SOA minimum is 1800s, so a cached negative can stick for
-   ~30 minutes even though Cloudflare itself propagated in seconds.
-   Root-fix the checker, not the symptom: a domain whose records
-   are publicly correct must not stay "not found" for ~30 minutes.
-   Requirements: (a) verify against a fresh/public resolver or the
-   zone's authoritative nameservers (cache-busting lookup), not
-   only a possibly negative-cached local resolver; (b) bounded
-   retries with backoff inside/across rechecks, respecting rate
-   limits and timeouts — no unbounded polling, no hammering
-   authoritative servers; (c) never fake a pass — VERIFIED still
-   requires the actual CNAME target and exact TXT token to match;
-   (d) log which resolver/source answered and the result class
-   (found / not-found / resolver-error) without logging the TXT
-   token value; (e) UI pending state tells the truth: distinguish
-   "records not seen yet — rechecking" (with last-checked time /
-   next retry) from a hard mismatch, instead of a flat
-   "TXT/CNAME not found" when public DNS already has them.
-   Regression tests: simulate resolver negative-then-positive
-   (first lookup NXDOMAIN/NODATA, later lookup returns correct
-   CNAME+TXT) and prove the domain verifies without waiting out a
-   negative-cache TTL; wrong-target/wrong-token still rejected;
-   resolver timeout/error surfaces as a retryable checking state,
-   never as verified and never as a permanent failure.
+   2026-12-04 22:53 +06) — DONE (2026-12-04/05, staging).** Root cause:
+   OS resolver negative-cached the pre-creation NXDOMAIN/NODATA answer
+   (SOA-minimum ~30 min) so correct public records still read "not
+   found". Fix (kept/audited this round): standard CNAME+TXT verification
+   (exact TXT token at `_ecomate-verify.<host>`, exact normalised CNAME
+   target at apex; BOTH required — no faked pass) with cache-busting
+   lookups via fresh public resolvers (`CUSTOM_DOMAIN_DNS_SERVERS`,
+   default 1.1.1.1/8.8.8.8) then the zone's authoritative nameservers on
+   a negative (authoritative answer defeats the negative cache). Bounded
+   retries (resolver-error only, 2s timeout, 2 tries, NS fan-out capped),
+   poller pacing unchanged. Result class + answering source logged;
+   TXT token value never logged. UI distinguishes "not seen yet —
+   rechecking" / lookup-failed-retryable / hard mismatch. DI crash-loop
+   regression (bare resolver-factory ctor param) fixed (`@Optional()`,
+   a7cae196) and guarded by a DomainsModule DI spec + a FULL
+   `AppModule` boot/DI smoke gate (`src/__tests__/app-module.boot.spec.ts`)
+   that compiles the whole Nest graph (the real boot path) with pollers
+   disabled/infra mocked. Regressions: negative-then-positive verifies
+   without TTL wait; wrong target/token rejected; resolver error stays
+   retryable (never verified). Local gates: platform-api typecheck +
+   build + Jest **1916/1916 (139 suites)** incl. boot smoke. Live
+   recheck vs real Cloudflare DNS remains a Muse redeploy+live-verify item.
 6. **Desktop Packing foundation** (§5 first step) — only if 1–5 are
    green. Per multi-app decisions: `apps/packing` one codebase,
    module/package/permission gating enforced in UI **and** backend,
@@ -399,15 +391,38 @@ spooler; iOS BLE/MFi only — document limits in help page).
   only (staging `auth.staging.em.commercians.com`, production
   `auth.em.commercians.com`); platform-level config default for all
   tenants; per-tenant custom OAuth is a future plan-gated feature.
-- Shopify: persist rotated token pair to DB (provider has no
-  credential writer yet).
+- Shopify rotated-token persistence — **DONE (2026-12-05, staging, this round).**
+  `ShopifyProvider.refreshOAuthToken()` now invokes a credential writer
+  (wired by `StoresService.onModuleInit`) that merges the rotated
+  `{oauthAccessToken, oauthRefreshToken?, oauthAccessTokenExpiresAt}`
+  into the latest decrypted store credential payload and appends a NEW
+  encrypted `StoreCredential` row (AES-256-GCM, append-only, newest-wins;
+  existing merge/write path; no migration). Restart survival proven:
+  a fresh provider built from the persisted pair force-refreshes with the
+  ROTATED refresh token (never the superseded original) after a 401.
+  Persistence failure is logged and never fails the customer call (the
+  in-memory pair carries the request). Regression: provider + service
+  specs (14/14) covering writer invocation, encrypted merge, non-Shopify
+  no-op, writer-failure safety, restart survival, no-writer back-compat.
 - Per-app Flutter icons (all share EcoMate mark today); Android
   release keystore/signing (debug signing ⇒ Play Protect friction);
   store listings later.
 - Terminal live Online/queue becomes real when POS app sends
   heartbeats (endpoint/UI already shipped).
-- Auth-service fragility: OAuth config resolved once at boot, no
-  retry — booting before platform-api leaves OAuth empty until restart.
+- Auth-service OAuth boot fragility — **DONE (2026-12-05, staging, this
+  round).** Boot resolves platform OAuth settings with bounded
+  retry/backoff (configurable attempts/base delay; default 5 / 500ms;
+  never hangs boot — falls back to last-good/env on exhaustion) and a
+  background refresher force-refetches + REBUILDS/swaps the Better Auth
+  instance when resolved creds change (BA memoizes context, so rebuild is
+  required). Convergence proven without restart (boot before platform-api
+  → platform arrives → refresher tick → sign-in/social returns provider
+  URL with stored client id). `/sign-in/social` JSON-API error bodies are
+  hardened (empty/non-JSON >=400 rewritten to the crash-guard JSON; valid
+  JSON/redirects untouched). Central social-start + 2FA pages parse
+  defensively and show friendly errors (never raw SyntaxError). Regressions:
+  loader retry/force (9), response hardening (6), page scripts (9),
+  convergence e2e (1); auth-service full **196/196 pass** + typecheck clean.
 - Boss retests pending: console Google + email-OTP login; APK install
   + OTP login → Canary, Change email, keyboard, app Google login;
   Canary Impersonate test.

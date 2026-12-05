@@ -10,6 +10,16 @@
 // (`npx auth generate`) can reuse the exact options with a scratch adapter
 // without importing the production Prisma client (see prisma/README note in
 // the service README).
+//
+// OAuth settings convergence (roadmap 2026-12-05): the platform OAuth
+// settings are resolved at boot WITH bounded retry/backoff, and a
+// background refresher REBUILDS the Better Auth instance whenever the
+// resolved credentials change — BA memoizes its context (social
+// provider configs are evaluated once at context creation), so without
+// the rebuild a boot before platform-api left OAuth empty until a
+// manual restart. The returned `auth` is a forwarding proxy over the
+// live instance, so server.ts keeps one reference for the process
+// lifetime and every swap is invisible to callers.
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { buildAuthOptions } from './auth-options.js';
@@ -18,9 +28,27 @@ import { getPrisma } from './prisma.js';
 import { createMailer } from './mailer.js';
 import { createSmsSender } from './sms-sender.js';
 import { createTenantRegistry } from './tenant-registry.js';
-import { getOAuthSettings } from './oauth-settings-loader.js';
+import {
+  getOAuthSettingsWithRetry,
+  type OAuthSettingsResolved,
+} from './oauth-settings-loader.js';
+import {
+  startOAuthSettingsRefresher,
+  type OAuthSettingsRefresher,
+} from './oauth-settings-refresher.js';
 
-export async function createAuth(config: AuthServiceConfig) {
+/** The live Better Auth instance (betterAuth() return shape). */
+type AuthInstance = ReturnType<typeof betterAuth>;
+
+export async function createAuth(config: AuthServiceConfig): Promise<{
+  auth: AuthInstance;
+  prisma: ReturnType<typeof getPrisma>;
+  mailer: ReturnType<typeof createMailer>;
+  smsSender: ReturnType<typeof createSmsSender>;
+  config: AuthServiceConfig;
+  registry: ReturnType<typeof createTenantRegistry>;
+  oauthRefresher: OAuthSettingsRefresher;
+}> {
   const prisma = getPrisma(config);
   const mailer = createMailer(config);
   // Live platform tenant registry (Phase 3): null when the platform-api
@@ -40,29 +68,67 @@ export async function createAuth(config: AuthServiceConfig) {
   // (Origin) + user + membership before spending an SMS (see
   // src/sms-sender.ts header).
   const smsSender = createSmsSender({ config, prisma, registry });
-  // Platform OAuth provider settings (console OAuth settings UI,
-  // 2026-11-30): resolve the stored settings over the env fallback
-  // (config.social) once at boot, and hand the RESOLVED credentials to
-  // Better Auth. BA holds provider config in the auth instance, so a
-  // settings change needs an auth-service restart to take effect. Env
-  // wins per provider when both its id and secret are set; a stored
-  // `enabled: false` disables the provider even with env present (see
-  // src/oauth-settings-loader.ts — the export is getOAuthSettings and
-  // its token option is `internalSecret`).
-  const social = await getOAuthSettings({
-    platformApiUrl: config.platformApiUrl,
-    internalSecret: config.internalServiceSecret,
-    env: config.social,
-  });
-  const auth = betterAuth(
-    buildAuthOptions({
-      config: { ...config, social },
-      database: prismaAdapter(prisma, { provider: 'postgresql' }),
-      mailer,
-      smsSender,
-      prisma,
-      registry,
-    }),
+  // Platform OAuth provider settings (console OAuth settings UI):
+  // resolve the stored settings over the env fallback (config.social)
+  // WITH bounded retry/backoff — compose starts auth-service and
+  // platform-api together, and the old single 3 s attempt baked empty
+  // provider credentials into the instance whenever platform-api lost
+  // the race. Env wins per provider when both its id and secret are
+  // set; a stored `enabled: false` disables the provider even with env
+  // present (see src/oauth-settings-loader.ts).
+  const social = await getOAuthSettingsWithRetry(
+    {
+      platformApiUrl: config.platformApiUrl,
+      internalSecret: config.internalServiceSecret,
+      env: config.social,
+    },
+    {
+      attempts: config.oauthBootRetryAttempts,
+      baseDelayMs: config.oauthBootRetryBaseDelayMs,
+    },
   );
-  return { auth, prisma, mailer, smsSender, config, registry };
+
+  const buildInstance = (socialResolved: OAuthSettingsResolved) =>
+    betterAuth(
+      buildAuthOptions({
+        config: { ...config, social: socialResolved },
+        database: prismaAdapter(prisma, { provider: 'postgresql' }),
+        mailer,
+        smsSender,
+        prisma,
+        registry,
+      }),
+    );
+
+  // Swappable holder + forwarding proxy: server.ts captures `auth`
+  // once; every property access (auth.handler, auth.api, …) resolves
+  // against the CURRENT instance, so the refresher's swap is invisible
+  // to callers and in-flight requests finish on the instance they
+  // started with.
+  const holder: { current: AuthInstance } = {
+    current: buildInstance(social),
+  };
+  const auth: AuthInstance = new Proxy({} as AuthInstance, {
+    get(_target, prop) {
+      const value = Reflect.get(holder.current as object, prop);
+      return typeof value === 'function'
+        ? (value as (...args: unknown[]) => unknown).bind(holder.current)
+        : value;
+    },
+    set(_target, prop, value) {
+      (holder.current as Record<string | symbol, unknown>)[prop] = value;
+      return true;
+    },
+  });
+
+  // Runtime convergence: rebuild + swap when the platform settings
+  // change (booted-before-platform-api, console settings edits).
+  const oauthRefresher = startOAuthSettingsRefresher({
+    config,
+    buildInstance,
+    holder,
+    initialSocial: social,
+  });
+
+  return { auth, prisma, mailer, smsSender, config, registry, oauthRefresher };
 }
