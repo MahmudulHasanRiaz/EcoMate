@@ -1,5 +1,11 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+
+// No global RTL auto-cleanup is configured for this suite, so unmount
+// explicitly: a layout left mounted by an earlier test re-reads the
+// shared session mock on its next state update and can refetch/bounce
+// inside a later test, corrupting its redirect/refetch counts.
+afterEach(() => cleanup())
 
 const authState = vi.hoisted(() => ({
   isSignedIn: true as boolean,
@@ -386,6 +392,10 @@ describe('AuthenticatedLayout session bridge (Phase 3)', () => {
   })
 
   it('force-routes a packing_assistant to /op/packing', async () => {
+    sessionState.session = {
+      user: { id: 'u2', email: 'packer@example.com', name: 'Packer' },
+      session: { id: 's2', impersonatedBy: undefined, activeOrganizationId: null },
+    }
     getMe.mockResolvedValue({
       data: { id: 'u2', email: 'packer@example.com', role: 'packing_assistant', permissions: [] },
     })
@@ -418,5 +428,105 @@ describe('AuthenticatedLayout session bridge (Phase 3)', () => {
     render(<AuthenticatedLayout />)
     await new Promise((r) => setTimeout(r, 100))
     expect(setActive).not.toHaveBeenCalled()
+  })
+
+  it('rejected pre-session /auth/me is not adopted by the session that then appears', async () => {
+    // Parallel start: /auth/me fires before useSession() resolves and
+    // 401s against the stale-null reading. When the real session then
+    // appears, the gate must re-verify fresh — replaying the settled
+    // rejection would strand a valid member on no-access.
+    sessionState.session = null
+    sessionState.pending = true
+    getMe
+      .mockRejectedValueOnce({ response: { status: 401, data: {} } })
+      .mockResolvedValueOnce({
+        data: { id: 'u1', email: 'a@b.c', role: 'admin', permissions: ['view_hr'] },
+      })
+    const { container, rerender } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() => expect(getMe).toHaveBeenCalledTimes(1))
+    // Let the rejection settle while the identity is still pending.
+    await new Promise((r) => setTimeout(r, 50))
+
+    sessionState.session = {
+      user: { id: 'u1', email: 'a@b.c', name: 'Admin' },
+      session: { id: 's1', impersonatedBy: undefined, activeOrganizationId: null },
+    }
+    sessionState.pending = false
+    rerender(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() =>
+      expect(container.textContent).toContain('secret dashboard'),
+    )
+    expect(getMe).toHaveBeenCalledTimes(2)
+    expect(container.textContent).not.toContain('No access to this store')
+  })
+
+  it('profile verified for a different account never opens the shell; re-verifies', async () => {
+    // The parallel /auth/me verifies account A; the session that then
+    // appears is account B. A's grant must not open B's shell — the
+    // gate re-verifies and only B's own profile allows.
+    sessionState.session = null
+    sessionState.pending = true
+    getMe
+      .mockResolvedValueOnce({
+        data: { id: 'u1', email: 'a@b.c', role: 'admin', permissions: ['view_hr'] },
+      })
+      .mockResolvedValueOnce({
+        data: { id: 'u2', email: 'other@example.com', role: 'admin', permissions: ['view_hr'] },
+      })
+    const { container, rerender } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() => expect(getMe).toHaveBeenCalledTimes(1))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(container.textContent).not.toContain('secret dashboard')
+
+    sessionState.session = {
+      user: { id: 'u2', email: 'other@example.com', name: 'Other' },
+      session: { id: 's2', impersonatedBy: undefined, activeOrganizationId: null },
+    }
+    sessionState.pending = false
+    rerender(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() =>
+      expect(container.textContent).toContain('secret dashboard'),
+    )
+    expect(getMe).toHaveBeenCalledTimes(2)
+    expect(setUser).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'other@example.com' }),
+    )
+    expect(setUser).not.toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'a@b.c' }),
+    )
+  })
+
+  it('each null-session episode gets its own fresh check before bouncing', async () => {
+    sessionState.session = null
+    refetchSession.mockImplementation(async () => {
+      sessionState.session = {
+        user: { id: 'u1', email: 'a@b.c', name: 'Admin' },
+        session: { id: 's1', impersonatedBy: undefined, activeOrganizationId: null },
+      }
+    })
+    const { rerender } = render(<AuthenticatedLayout />)
+    await waitFor(() => expect(setSignedIn).toHaveBeenCalledWith(true))
+    expect(refetchSession).toHaveBeenCalledTimes(1)
+    expect(reset).not.toHaveBeenCalled()
+
+    // Session reads null again later: one more fresh check (which now
+    // finds nothing), then the bounce — not an instant bounce on the
+    // first episode's flag.
+    refetchSession.mockResolvedValue(undefined)
+    sessionState.session = null
+    rerender(<AuthenticatedLayout />)
+    await waitFor(() => expect(reset).toHaveBeenCalled())
+    expect(refetchSession).toHaveBeenCalledTimes(2)
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ to: '/sign-in', replace: true }),
+    )
   })
 })

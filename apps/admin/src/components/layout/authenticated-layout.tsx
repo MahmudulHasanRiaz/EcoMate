@@ -46,7 +46,10 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   const user = useAuthStore((s) => s.auth.user)
   const isSignedIn = useAuthStore((s) => s.auth.isSignedIn)
   const { data: session, isPending: sessionPending, refetch: refetchSession } = authClient.useSession()
-  const defaultOrgAppliedRef = useRef(false)
+  const defaultOrgAppliedRef = useRef<{ identity: string; applied: boolean }>({
+    identity: '',
+    applied: false,
+  })
   // One fresh server check per mount (see the session bridge below).
   const [sessionCheckDone, setSessionCheckDone] = useState(false)
   // P0 cross-tenant gate: a BA session proves identity only, NOT membership
@@ -96,6 +99,11 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   useEffect(() => {
     if (sessionPending) return
     if (session) {
+      // A confirmed session ends this null episode: if the session later
+      // reads null again (expiry, account switch), that reading gets its
+      // own one fresh server check instead of bouncing on a stale flag
+      // left over from an earlier episode.
+      if (sessionCheckDone) setSessionCheckDone(false)
       const { setSignedIn, setImpersonatedBy } = useAuthStore.getState().auth
       setSignedIn(true)
       setImpersonatedBy(session.session.impersonatedBy ?? null)
@@ -122,9 +130,15 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   // useListOrganizations/useActiveOrganization hooks fired two extra BA
   // round-trips on every admin load, competing with the access gate.
   useEffect(() => {
-    if (!session || access !== 'allowed' || defaultOrgAppliedRef.current) return
+    if (!session || access !== 'allowed') return
+    // Scoped to the account: a previous account's applied default must
+    // not suppress the default-org pick for a switched-in account.
+    if (defaultOrgAppliedRef.current.identity !== accessIdentity) {
+      defaultOrgAppliedRef.current = { identity: accessIdentity, applied: false }
+    }
+    if (defaultOrgAppliedRef.current.applied) return
     if (session.session.activeOrganizationId) return
-    defaultOrgAppliedRef.current = true
+    defaultOrgAppliedRef.current.applied = true
     authClient.organization
       .list()
       .then(async ({ data: organizations }) => {
@@ -137,8 +151,8 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
           await authClient.organization.setActive({ organizationId: match.id })
         }
       })
-      .catch(() => { defaultOrgAppliedRef.current = false })
-  }, [session, access])
+      .catch(() => { defaultOrgAppliedRef.current.applied = false })
+  }, [session, access, accessIdentity])
 
   // A customer account must never use the admin app. Any customer session —
   // however it got here — is cleared and bounced to sign-in with an
@@ -161,7 +175,9 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   // object churn does not re-run, an account change always re-verifies.
   const accessPromiseRef = useRef<{
     identity: string
+    startedIdentity: string
     attempt: number
+    settled: 'pending' | 'resolved' | 'rejected'
     promise: Promise<{ data: any }>
   } | null>(null)
   useEffect(() => {
@@ -189,24 +205,61 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
       !accessRequest ||
       accessRequest.attempt !== accessAttempt ||
       (accessRequest.identity !== 'pending-session' &&
-        accessRequest.identity !== accessIdentity)
+        accessRequest.identity !== accessIdentity) ||
+      // A request that already REJECTED while the session was still
+      // unconfirmed must not be adopted by the identity that then
+      // appears: the 401 may have raced the stale-null session reading,
+      // and replaying it would strand a valid member on no-access.
+      // Re-verify fresh now that the identity is known. (A resolved
+      // request is adopted — that is the parallel-start win.)
+      (accessRequest.identity === 'pending-session' &&
+        accessIdentity !== 'pending-session' &&
+        accessRequest.settled === 'rejected')
     ) {
+      const promise: Promise<{ data: any }> = apiClient.get('/auth/me')
       accessRequest = {
         identity: accessIdentity,
+        startedIdentity: accessIdentity,
         attempt: accessAttempt,
-        promise: apiClient.get('/auth/me'),
+        settled: 'pending',
+        promise,
       }
+      const entry = accessRequest
+      promise.then(
+        () => { entry.settled = 'resolved' },
+        () => { entry.settled = 'rejected' },
+      )
       accessPromiseRef.current = accessRequest
     } else if (accessRequest.identity === 'pending-session') {
       accessRequest.identity = accessIdentity
     }
+    const request = accessRequest
 
     let cancelled = false
-    accessRequest.promise.then(r => {
+    request.promise.then(r => {
       if (cancelled) return
       const u = r.data?.user || r.data
-      if (!u || u.role === 'customer') {
+      if (!u || !u.email || u.role === 'customer') {
         setAccessState({ identity: accessIdentity, status: 'denied' })
+        return
+      }
+      // The profile must belong to the session account. A request
+      // started before the session resolved can verify a DIFFERENT
+      // account than the one that then appears (account switch racing
+      // the parallel start) — that grant must never open this shell.
+      // Re-verify once for the known identity; a mismatch on a request
+      // already started for that identity fails closed instead of
+      // looping.
+      if (sessionEmail && u.email && u.email !== sessionEmail) {
+        if (request.startedIdentity === 'pending-session') {
+          if (accessPromiseRef.current === request) {
+            accessPromiseRef.current = null
+          }
+          setAccessState({ identity: accessIdentity, status: 'checking' })
+          setAccessAttempt((a) => a + 1)
+        } else {
+          setAccessState({ identity: accessIdentity, status: 'denied' })
+        }
         return
       }
       setAccessState({
@@ -214,6 +267,11 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
         status: 'allowed',
         verifiedEmail: u.email,
       })
+      // Profile lands in the store only once the session confirms it is
+      // the same account. While the session is still pending the grant
+      // above is recorded, and the handler replay on session arrival
+      // (adopted promise) performs the store write then.
+      if (sessionEmail !== u.email) return
       setUser({
         id: u.id,
         email: u.email,
@@ -297,6 +355,9 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     try {
       const raw = sessionStorage.getItem('admin_prefetch')
       if (raw) {
+        // Single-use: the prefetch was fetched for whoever held the
+        // cookie at page load; never replay it for a switched account.
+        sessionStorage.removeItem('admin_prefetch')
         const parsed = JSON.parse(raw)
         if (parsed.entitlements) {
           applyEntitlements(parsed.entitlements)
