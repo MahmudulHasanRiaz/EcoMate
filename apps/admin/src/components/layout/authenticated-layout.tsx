@@ -184,24 +184,25 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     // request started before the session resolved is adopted by that
     // session identity instead of duplicated; a request verified for a
     // different known identity is never reused.
-    const existing = accessPromiseRef.current
+    let accessRequest = accessPromiseRef.current
     if (
-      !existing ||
-      existing.attempt !== accessAttempt ||
-      (existing.identity !== 'pending-session' &&
-        existing.identity !== accessIdentity)
+      !accessRequest ||
+      accessRequest.attempt !== accessAttempt ||
+      (accessRequest.identity !== 'pending-session' &&
+        accessRequest.identity !== accessIdentity)
     ) {
-      accessPromiseRef.current = {
+      accessRequest = {
         identity: accessIdentity,
         attempt: accessAttempt,
         promise: apiClient.get('/auth/me'),
       }
-    } else if (existing.identity === 'pending-session') {
-      existing.identity = accessIdentity
+      accessPromiseRef.current = accessRequest
+    } else if (accessRequest.identity === 'pending-session') {
+      accessRequest.identity = accessIdentity
     }
 
     let cancelled = false
-    accessPromiseRef.current.promise.then(r => {
+    accessRequest.promise.then(r => {
       if (cancelled) return
       const u = r.data?.user || r.data
       if (!u || u.role === 'customer') {
