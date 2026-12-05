@@ -81,7 +81,7 @@ describe('CentralSessionAuthGuard', () => {
     centralAuth = {
       getSession: jest.fn(),
       listOrganizations: jest.fn(),
-      getOrganizationMember: jest.fn(),
+      getOrganizationMember: jest.fn().mockResolvedValue(null),
       resolveTenantIdForOrg: jest.fn(() => TENANT_ID),
     } as unknown as jest.Mocked<CentralAuthClient>;
     prisma = {
@@ -160,14 +160,19 @@ describe('CentralSessionAuthGuard', () => {
     expect(request.user.role).toBe(role);
   });
 
-  it('customer profile → allowed WITHOUT an org call, CustomerProfile linked', async () => {
+  it('customer profile → allowed without consuming membership result, CustomerProfile linked', async () => {
     centralAuth.getSession.mockResolvedValue(sessionFor() as any);
     prisma.userProfile.findFirst.mockResolvedValue(profileFor('customer'));
 
     const { result, request } = await run({ cookie });
     expect(result).toBe(true);
     expect(request.user.permissions).toEqual([]);
-    expect(centralAuth.getOrganizationMember).not.toHaveBeenCalled();
+    expect(centralAuth.getOrganizationMember).toHaveBeenCalledWith(
+      cookie,
+      'tenant1.faah.net',
+      TENANT_ID,
+      CENTRAL_USER_ID,
+    );
     expect(prisma.customerProfile.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { betterAuthUserId: CENTRAL_USER_ID },

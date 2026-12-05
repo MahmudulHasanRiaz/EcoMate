@@ -298,7 +298,7 @@ export class CentralAuthClient {
     host: string | undefined,
   ): Promise<CentralSession | null> {
     const token = this.sessionTokenFromCookie(cookie);
-    if (!token) return null;
+    if (!cookie || !token) return null;
     const key = this.cacheKey(token);
     const cached = this.sessionCache.get(key);
     if (cached && cached.expiresAt > Date.now()) {

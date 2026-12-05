@@ -99,7 +99,10 @@ describe('DualModeAuthGuard — JWT path permissions via computeEffectivePermiss
     });
     expect(prisma.employee.findFirst).toHaveBeenCalledWith({
       where: { betterAuthUserId: 'ba-1' },
-      include: { accessPreset: true },
+      select: {
+        accessPresetId: true,
+        accessPreset: { select: { permissions: true } },
+      },
     });
   });
 
@@ -155,7 +158,10 @@ describe('DualModeAuthGuard — JWT path permissions via computeEffectivePermiss
     });
     expect(prisma.employee.findFirst).toHaveBeenCalledWith({
       where: { betterAuthUserId: 'ba-1' },
-      include: { accessPreset: true },
+      select: {
+        accessPresetId: true,
+        accessPreset: { select: { permissions: true } },
+      },
     });
     const req = context.switchToHttp().getRequest();
     expect(req.user.permissions).toEqual(['view_customers', 'view_orders']);
