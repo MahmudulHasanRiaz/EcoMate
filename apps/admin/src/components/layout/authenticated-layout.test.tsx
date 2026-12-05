@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, waitFor } from '@testing-library/react'
+import { fireEvent, render, waitFor } from '@testing-library/react'
 
 const authState = vi.hoisted(() => ({
   isSignedIn: true as boolean,
@@ -308,6 +308,32 @@ describe('AuthenticatedLayout session bridge (Phase 3)', () => {
     await waitFor(() => expect(container.textContent).toContain('No access to this store'))
     expect(container.textContent).not.toContain('secret dashboard')
     expect(getEntitlements).not.toHaveBeenCalled()
+  })
+
+  it('transient /auth/me failure shows unavailable + Retry, never the shell; retry can allow', async () => {
+    getMe
+      .mockRejectedValueOnce({
+        response: { status: 503, data: { code: 'AUTH_UPSTREAM_UNAVAILABLE' } },
+      })
+      .mockResolvedValueOnce({
+        data: { id: 'u1', email: 'a@b.c', role: 'admin', permissions: ['view_hr'] },
+      })
+    const { container, getByRole } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() =>
+      expect(container.textContent).toContain('Access check unavailable'),
+    )
+    expect(container.textContent).not.toContain('secret dashboard')
+    expect(container.textContent).not.toContain('No access to this store')
+    expect(getEntitlements).not.toHaveBeenCalled()
+
+    fireEvent.click(getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() =>
+      expect(container.textContent).toContain('secret dashboard'),
+    )
+    expect(getMe).toHaveBeenCalledTimes(2)
   })
 
   it('force-routes a packing_assistant to /op/packing', async () => {

@@ -54,7 +54,8 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   // GET /auth/me — which the backend guard membership-checks — succeeds for
   // this host. OAuth returns and direct /admin/op/* URLs land here without
   // completeSignIn(), so this layout is the gate for every entry path.
-  const [access, setAccess] = useState<'checking' | 'allowed' | 'denied'>('checking')
+  const [access, setAccess] = useState<'checking' | 'allowed' | 'denied' | 'unavailable'>('checking')
+  const [accessAttempt, setAccessAttempt] = useState(0)
 
   // Session bridge: a live BA session signs the store in; no session signs
   // it out and bounces to sign-in. The bounce marker preserves the
@@ -131,10 +132,12 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
 
   // Enrich the tenant profile once per session: role + permissions + names
   // come from the backend, which reads them off the central session.
-  const accessCheckStartedRef = useRef(false)
+  // Share one in-flight /auth/me across effect re-runs. The previous
+  // started-ref + cleanup-cancel pair could strand the gate in
+  // 'checking' forever: a session-object change cancelled the first
+  // request's handler while the ref blocked any re-run.
+  const accessPromiseRef = useRef<Promise<{ data: any }> | null>(null)
   useEffect(() => {
-    if (accessCheckStartedRef.current) return
-    accessCheckStartedRef.current = true
     const { user: cachedUser, setUser } = useAuthStore.getState().auth
     // Cached profile from completeSignIn() on THIS host: already verified,
     // but only for the same account as the live session. A stale cache from
@@ -149,7 +152,8 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     // (no-session still bounces to sign-in via the bridge above).
 
     let cancelled = false
-    apiClient.get('/auth/me').then(r => {
+    accessPromiseRef.current ??= apiClient.get('/auth/me')
+    accessPromiseRef.current.then(r => {
       if (cancelled) return
       const u = r.data?.user || r.data
       if (!u || u.role === 'customer') { setAccess('denied'); return }
@@ -167,16 +171,30 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
         const isOnPacking = window.location.pathname.startsWith('/op/packing')
         if (!isOnPacking) navigate({ to: '/op/packing', replace: true })
       }
-    }).catch(() => {
+    }).catch((error: any) => {
       if (cancelled) return
-      // Non-member (403 ORG_NOT_MEMBER), dead session, or unreadable
-      // profile: fail closed with a clear no-access screen. Never render
-      // the shell on identity alone (live P0, 2026-12-05: another tenant's
-      // owner opened this dashboard shell via Google OAuth).
-      setAccess('denied')
+      // Definitive refusal (401 dead session / 403 non-member): fail
+      // closed with a clear no-access screen. Never render the shell on
+      // identity alone (live P0, 2026-12-05: another tenant's owner
+      // opened this dashboard shell via Google OAuth).
+      // Transient failure (network, 429, 5xx / AUTH_UPSTREAM_UNAVAILABLE)
+      // is NOT proof of non-membership: show a retryable unavailable
+      // state — still never the shell — instead of a false denial.
+      const status = error?.response?.status
+      const code = error?.response?.data?.code
+      const definitive = status === 401 || status === 403
+      setAccess(
+        definitive && code !== 'AUTH_UPSTREAM_UNAVAILABLE'
+          ? 'denied'
+          : 'unavailable',
+      )
     })
     return () => { cancelled = true }
-  }, [navigate, session])
+    // Deliberately not keyed on `session`: /auth/me starts in parallel
+    // with useSession(), and a session-object change must not cancel
+    // or restart the membership check. Retry bumps accessAttempt.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accessAttempt])
 
   // Enforce redirection for packing_assistant role on path changes
   useEffect(() => {
@@ -281,6 +299,25 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
       <div className='flex min-h-svh items-center justify-center bg-background p-4'>
         {access === 'checking' ? (
           <p className='text-sm text-muted-foreground'>Checking access…</p>
+        ) : access === 'unavailable' ? (
+          <div className='w-full max-w-sm rounded-[6px] border bg-card p-5 text-center'>
+            <h1 className='text-base font-semibold'>Access check unavailable</h1>
+            <p className='mt-2 text-sm text-muted-foreground'>
+              We could not verify your access to this store right now. This
+              does not mean you have no access — please try again.
+            </p>
+            <button
+              type='button'
+              className='mt-4 h-9 w-full rounded-[4px] bg-primary px-3 text-sm font-medium text-primary-foreground'
+              onClick={() => {
+                accessPromiseRef.current = null
+                setAccess('checking')
+                setAccessAttempt((a) => a + 1)
+              }}
+            >
+              Retry
+            </button>
+          </div>
         ) : (
           <div className='w-full max-w-sm rounded-[6px] border bg-card p-5 text-center'>
             <h1 className='text-base font-semibold'>No access to this store</h1>
