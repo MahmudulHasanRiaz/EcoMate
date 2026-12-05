@@ -62,7 +62,14 @@ vi.mock('@/lib/better-auth-client', () => ({
     useSession: () => ({ data: sessionState.session, isPending: sessionState.pending, refetch: refetchSession }),
     useListOrganizations: () => ({ data: sessionState.organizations }),
     useActiveOrganization: () => ({ data: sessionState.activeOrganization }),
-    organization: { setActive, list: vi.fn().mockResolvedValue({ data: [] }) },
+    // The layout fetches organizations imperatively after access is
+    // allowed (no useListOrganizations hook), so list() must serve the
+    // same fixture the hook mock used to — a hardcoded [] stranded the
+    // default-org test waiting for a setActive that could never fire.
+    organization: {
+      setActive,
+      list: vi.fn(async () => ({ data: sessionState.organizations })),
+    },
     signOut: vi.fn().mockResolvedValue({}),
     admin: { stopImpersonating: vi.fn() },
   },
@@ -300,6 +307,48 @@ describe('AuthenticatedLayout session bridge (Phase 3)', () => {
     )
   })
 
+  it('renders the shell when access is granted', async () => {
+    const { container } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() =>
+      expect(container.textContent).toContain('secret dashboard'),
+    )
+    expect(container.textContent).not.toContain('No access to this store')
+    expect(container.textContent).not.toContain('Access check unavailable')
+    await waitFor(() => expect(getEntitlements).toHaveBeenCalled())
+  })
+
+  it('account switch re-verifies: previous grant never carries over', async () => {
+    getMe
+      .mockResolvedValueOnce({
+        data: { id: 'u1', email: 'a@b.c', role: 'admin', permissions: ['view_hr'] },
+      })
+      .mockRejectedValueOnce({
+        response: { status: 403, data: { code: 'ORG_NOT_MEMBER' } },
+      })
+    const { container, rerender } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() =>
+      expect(container.textContent).toContain('secret dashboard'),
+    )
+
+    sessionState.session = {
+      user: { id: 'u2', email: 'other@example.com', name: 'Other' },
+      session: { id: 's2', impersonatedBy: undefined, activeOrganizationId: null },
+    }
+    rerender(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    // The stale grant is dropped immediately, before the new check settles.
+    expect(container.textContent).not.toContain('secret dashboard')
+    await waitFor(() =>
+      expect(container.textContent).toContain('No access to this store'),
+    )
+    expect(getMe).toHaveBeenCalledTimes(2)
+  })
+
   it('P0: non-member session (403 ORG_NOT_MEMBER) gets no-access, never the shell', async () => {
     getMe.mockRejectedValue({ response: { status: 403, data: { code: 'ORG_NOT_MEMBER' } } })
     const { container } = render(
@@ -363,6 +412,9 @@ describe('AuthenticatedLayout session bridge (Phase 3)', () => {
   it('does not set a default org when one is already active', async () => {
     sessionState.organizations = [{ id: 'org-local', slug: 'localhost', name: 'Local' }]
     sessionState.activeOrganization = { id: 'org-local', slug: 'localhost', name: 'Local' }
+    // Production reads the active org off the session, not the
+    // useActiveOrganization hook fixture.
+    sessionState.session.session.activeOrganizationId = 'org-local'
     render(<AuthenticatedLayout />)
     await new Promise((r) => setTimeout(r, 100))
     expect(setActive).not.toHaveBeenCalled()

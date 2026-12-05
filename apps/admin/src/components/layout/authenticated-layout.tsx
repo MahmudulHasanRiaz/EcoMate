@@ -54,8 +54,29 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   // GET /auth/me — which the backend guard membership-checks — succeeds for
   // this host. OAuth returns and direct /admin/op/* URLs land here without
   // completeSignIn(), so this layout is the gate for every entry path.
-  const [access, setAccess] = useState<'checking' | 'allowed' | 'denied' | 'unavailable'>('checking')
+  const [accessState, setAccessState] = useState<{
+    identity: string
+    status: 'checking' | 'allowed' | 'denied' | 'unavailable'
+    verifiedEmail?: string
+  }>({ identity: 'pending-session', status: 'checking' })
   const [accessAttempt, setAccessAttempt] = useState(0)
+  const sessionUserId = session?.user.id
+  const sessionEmail = session?.user.email
+  const accessIdentity = sessionUserId ?? sessionEmail ?? 'pending-session'
+  // A result is only usable for the identity it was verified for. If the
+  // session account changes while this layout stays mounted, the previous
+  // account's allowed/denied/unavailable state must not carry over — the
+  // gate falls back to checking until the new identity is verified. The
+  // verified-email arm covers /auth/me resolving before useSession(): that
+  // result was keyed 'pending-session', and it may open the shell only when
+  // it verified the same account the session then reports.
+  const access =
+    accessState.identity === accessIdentity ||
+    (accessState.status === 'allowed' &&
+      accessState.verifiedEmail !== undefined &&
+      accessState.verifiedEmail === sessionEmail)
+      ? accessState.status
+      : 'checking'
 
   // Session bridge: a live BA session signs the store in; no session signs
   // it out and bounces to sign-in. The bounce marker preserves the
@@ -130,34 +151,68 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     navigate({ to: '/sign-in', search: { customer: '1' }, replace: true })
   }, [user?.role, navigate])
 
-  // Enrich the tenant profile once per session: role + permissions + names
-  // come from the backend, which reads them off the central session.
-  // Share one in-flight /auth/me across effect re-runs. The previous
-  // started-ref + cleanup-cancel pair could strand the gate in
-  // 'checking' forever: a session-object change cancelled the first
-  // request's handler while the ref blocked any re-run.
-  const accessPromiseRef = useRef<Promise<{ data: any }> | null>(null)
+  // Enrich the tenant profile once per session identity: role +
+  // permissions + names come from the backend, which reads them off the
+  // central session. Share one in-flight /auth/me across effect re-runs
+  // for the same identity + attempt. Keying on the session OBJECT stranded
+  // the gate in 'checking' (a new object cancelled the first handler while
+  // a started-ref blocked re-runs); keying on nothing let a settled result
+  // leak across an account switch. Primitive identity deps avoid both:
+  // object churn does not re-run, an account change always re-verifies.
+  const accessPromiseRef = useRef<{
+    identity: string
+    attempt: number
+    promise: Promise<{ data: any }>
+  } | null>(null)
   useEffect(() => {
     const { user: cachedUser, setUser } = useAuthStore.getState().auth
     // Cached profile from completeSignIn() on THIS host: already verified,
     // but only for the same account as the live session. A stale cache from
     // another account must never reopen the shell.
-    if (cachedUser?.permissions?.length && cachedUser.email === session?.user.email) {
-      setAccess('allowed')
+    if (cachedUser?.permissions?.length && cachedUser.email === sessionEmail) {
+      setAccessState({
+        identity: accessIdentity,
+        status: 'allowed',
+        verifiedEmail: cachedUser.email,
+      })
       return
     }
     // Start /auth/me immediately, in parallel with useSession(), instead
     // of waterfalling session -> membership. The cookie rides along;
     // a failure only becomes 'denied' once a session is confirmed
-    // (no-session still bounces to sign-in via the bridge above).
+    // (no-session still bounces to sign-in via the bridge above). A
+    // request started before the session resolved is adopted by that
+    // session identity instead of duplicated; a request verified for a
+    // different known identity is never reused.
+    const existing = accessPromiseRef.current
+    if (
+      !existing ||
+      existing.attempt !== accessAttempt ||
+      (existing.identity !== 'pending-session' &&
+        existing.identity !== accessIdentity)
+    ) {
+      accessPromiseRef.current = {
+        identity: accessIdentity,
+        attempt: accessAttempt,
+        promise: apiClient.get('/auth/me'),
+      }
+    } else if (existing.identity === 'pending-session') {
+      existing.identity = accessIdentity
+    }
 
     let cancelled = false
-    accessPromiseRef.current ??= apiClient.get('/auth/me')
-    accessPromiseRef.current.then(r => {
+    accessPromiseRef.current.promise.then(r => {
       if (cancelled) return
       const u = r.data?.user || r.data
-      if (!u || u.role === 'customer') { setAccess('denied'); return }
-      setAccess('allowed')
+      if (!u || u.role === 'customer') {
+        setAccessState({ identity: accessIdentity, status: 'denied' })
+        return
+      }
+      setAccessState({
+        identity: accessIdentity,
+        status: 'allowed',
+        verifiedEmail: u.email,
+      })
       setUser({
         id: u.id,
         email: u.email,
@@ -183,18 +238,19 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
       const status = error?.response?.status
       const code = error?.response?.data?.code
       const definitive = status === 401 || status === 403
-      setAccess(
-        definitive && code !== 'AUTH_UPSTREAM_UNAVAILABLE'
-          ? 'denied'
-          : 'unavailable',
-      )
+      setAccessState({
+        identity: accessIdentity,
+        status:
+          definitive && code !== 'AUTH_UPSTREAM_UNAVAILABLE'
+            ? 'denied'
+            : 'unavailable',
+      })
     })
     return () => { cancelled = true }
-    // Deliberately not keyed on `session`: /auth/me starts in parallel
-    // with useSession(), and a session-object change must not cancel
-    // or restart the membership check. Retry bumps accessAttempt.
+    // navigate is stable; including it would only re-attach handlers to
+    // the shared promise. Identity primitives + attempt are the real keys.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accessAttempt])
+  }, [accessAttempt, accessIdentity, sessionEmail])
 
   // Enforce redirection for packing_assistant role on path changes
   useEffect(() => {
@@ -311,7 +367,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
               className='mt-4 h-9 w-full rounded-[4px] bg-primary px-3 text-sm font-medium text-primary-foreground'
               onClick={() => {
                 accessPromiseRef.current = null
-                setAccess('checking')
+                setAccessState({ identity: accessIdentity, status: 'checking' })
                 setAccessAttempt((a) => a + 1)
               }}
             >
