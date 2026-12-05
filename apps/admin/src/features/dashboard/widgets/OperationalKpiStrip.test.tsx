@@ -466,9 +466,11 @@ describe('OperationalKpiStrip', () => {
       await vi.waitFor(() => {
         const grid = view.container.querySelector('.grid') as HTMLElement
         expect(grid).toBeTruthy()
-        expect(grid.className).toContain('grid-cols-2')
-        expect(grid.className).toContain('sm:grid-cols-3')
-        expect(grid.className).toContain('lg:grid-cols-5')
+        // Tiles fill the row at any width (auto-fit), wrapping to fewer
+        // columns on narrow screens instead of fixed breakpoint counts.
+        expect(grid.className).toContain('gap-3')
+        expect(grid.style.gridTemplateColumns).toContain('auto-fit')
+        expect(grid.style.gridTemplateColumns).toContain('minmax')
       })
     })
   })
