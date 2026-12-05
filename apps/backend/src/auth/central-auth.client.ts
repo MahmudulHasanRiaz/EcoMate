@@ -149,6 +149,12 @@ export class CentralAuthClient {
     Promise<Array<{ id: string; slug?: string; name?: string }>>
   >();
   private readonly logger = new Logger(CentralAuthClient.name);
+  // Reuse upstream sockets: node:http's default agent opens a fresh TCP
+  // connection per call, adding handshake latency to every cold-cache
+  // session/membership check on the guard hot path.
+  private readonly httpAgent = new http.Agent({ keepAlive: true, maxSockets: 32 });
+  private readonly httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 32 });
+  private readonly sessionInflight = new Map<string, Promise<CentralSession | null>>();
 
   private baseUrl(): string {
     const raw =
@@ -230,6 +236,7 @@ export class CentralAuthClient {
           path: url.pathname + url.search,
           method: opts.method ?? 'GET',
           headers,
+          agent: isHttps ? this.httpsAgent : this.httpAgent,
         },
         (res) => {
           const chunks: Buffer[] = [];
@@ -298,6 +305,20 @@ export class CentralAuthClient {
       return cached.session;
     }
     if (cached) this.sessionCache.delete(key);
+    const inflight = this.sessionInflight.get(key);
+    if (inflight) return inflight;
+    const promise = this.fetchSession(cookie, host, key).finally(() =>
+      this.sessionInflight.delete(key),
+    );
+    this.sessionInflight.set(key, promise);
+    return promise;
+  }
+
+  private async fetchSession(
+    cookie: string,
+    host: string | undefined,
+    key: string,
+  ): Promise<CentralSession | null> {
     let result: HttpResult;
     try {
       result = await this.request(
@@ -436,12 +457,37 @@ export class CentralAuthClient {
     return promise;
   }
 
+  private async fetchOrganizationMemberInternal(
+    orgId: string,
+    userId: string,
+  ): Promise<string | null | undefined> {
+    if (!this.internalSecret()) return undefined;
+    let result: HttpResult;
+    try {
+      result = await this.request(
+        `/internal/membership?organizationId=${encodeURIComponent(orgId)}&userId=${encodeURIComponent(userId)}`,
+        { internal: true },
+      );
+    } catch {
+      return undefined; // fall back to BA path below
+    }
+    if (result.status === 200) {
+      return typeof result.json?.role === 'string' ? result.json.role : null;
+    }
+    if (result.status === 404) return undefined; // older auth-service
+    throw new ServiceUnavailableException({ statusCode: 503, code: 'AUTH_UPSTREAM_UNAVAILABLE', message: 'Central auth service unavailable' });
+  }
+
   private async fetchOrganizationMember(
     cookie: string | undefined,
     host: string | undefined,
     orgId: string,
     userId: string,
   ): Promise<string | null> {
+    // Single-row internal lookup first: get-full-organization returns
+    // EVERY member of the tenant, so its cost grows with staff count.
+    const internal = await this.fetchOrganizationMemberInternal(orgId, userId);
+    if (internal !== undefined) return internal;
     let result: HttpResult;
     try {
       result = await this.request(

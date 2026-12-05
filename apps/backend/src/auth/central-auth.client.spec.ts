@@ -128,6 +128,12 @@ describe('CentralAuthClient', () => {
           return;
         }
       }
+      if (url.startsWith('/internal/membership')) {
+        const u = new URL(url, 'http://x');
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ role: u.searchParams.get('userId') === 'user-1' ? 'owner' : null }));
+        return;
+      }
       if (url.startsWith('/internal/users')) {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
@@ -456,5 +462,17 @@ describe('CentralAuthClient', () => {
     expect(session?.user.id).toBe('user-1');
     process.env['AUTH_INTERNAL_URL'] = baseUrl;
     delete process.env['AUTH_SERVICE_URL'];
+  });
+
+  it('dedupes concurrent cold-cache getSession calls into one upstream request', async () => {
+    const client = new CentralAuthClient();
+    const cookie = sessionCookie('tok-dedupe-1');
+    const [a, b] = await Promise.all([
+      client.getSession(cookie, 'tenant1.faah.net'),
+      client.getSession(cookie, 'tenant1.faah.net'),
+    ]);
+    expect(a?.user.id).toBe('user-1');
+    expect(b?.user.id).toBe('user-1');
+    expect(requests).toHaveLength(1);
   });
 });

@@ -62,7 +62,7 @@ vi.mock('@/lib/better-auth-client', () => ({
     useSession: () => ({ data: sessionState.session, isPending: sessionState.pending, refetch: refetchSession }),
     useListOrganizations: () => ({ data: sessionState.organizations }),
     useActiveOrganization: () => ({ data: sessionState.activeOrganization }),
-    organization: { setActive },
+    organization: { setActive, list: vi.fn().mockResolvedValue({ data: [] }) },
     signOut: vi.fn().mockResolvedValue({}),
     admin: { stopImpersonating: vi.fn() },
   },

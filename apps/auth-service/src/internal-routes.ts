@@ -1,4 +1,5 @@
 // Service-owned internal routes (plain HTTP, NOT Better Auth endpoints):
+//   GET /internal/membership?organizationId=&userId= (single-row role)
 //   POST /internal/users/role-sync
 //   POST /internal/organizations/provision
 //   POST /internal/users, GET /internal/users/:id,
@@ -855,4 +856,27 @@ export async function handleRevokeUserSession(
     status: 200,
     json: { userId, sessionId, revoked: true },
   };
+}
+
+/**
+ * GET /internal/membership — one member row by (organizationId, userId).
+ * The tenant guard previously used BA get-full-organization, which
+ * returns every member of the tenant on each cold-cache check.
+ */
+export async function handleGetMembership(
+  deps: { prisma: PrismaClient; config: AuthServiceConfig },
+  req: InternalRouteRequest,
+): Promise<InternalRouteResult> {
+  const denied = checkInternalSecret(deps.config, req.headers);
+  if (denied) return denied;
+  const organizationId = req.query?.['organizationId'];
+  const userId = req.query?.['userId'];
+  if (!organizationId || !userId) {
+    return { status: 400, json: { error: 'organizationId_and_userId_required' } };
+  }
+  const member = await deps.prisma.member.findFirst({
+    where: { organizationId, userId },
+    select: { role: true },
+  });
+  return { status: 200, json: { role: member?.role ?? null } };
 }

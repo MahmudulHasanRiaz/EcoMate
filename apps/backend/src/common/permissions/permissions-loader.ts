@@ -45,6 +45,8 @@ import { getAllPermissions } from './registry';
 export interface PermissionsLoaderInput {
   role?: string | null;
   betterAuthUserId?: string | null;
+  /** Already-loaded module marks (guard profile) — skips a DB re-read. */
+  moduleAccess?: unknown;
 }
 
 export interface PermissionsLoaderClient {
@@ -102,13 +104,18 @@ export async function loadEffectivePermissions(
     }),
     prisma.employee.findFirst({
       where: { betterAuthUserId: user.betterAuthUserId },
-      include: { accessPreset: true },
+      select: {
+        accessPresetId: true,
+        accessPreset: { select: { permissions: true } },
+      },
     }),
     // Module-access marks live on the staff row. Read by BA id like the
     // Employee row, for the same reason: post-cutover users may have no
     // tenant betterAuthUser row but always have a UserProfile.
-    prisma.userProfile
-      ? prisma.userProfile.findFirst({
+    user.moduleAccess !== undefined
+      ? Promise.resolve({ moduleAccess: user.moduleAccess })
+      : prisma.userProfile
+        ? prisma.userProfile.findFirst({
           where: { betterAuthUserId: user.betterAuthUserId },
           select: { moduleAccess: true },
         })

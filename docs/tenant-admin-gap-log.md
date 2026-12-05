@@ -220,3 +220,16 @@ deduped + "No SKU" fallback; duplicate Toggle Sidebar (`SidebarRail`
 removed, header trigger remains); Website/Sync count text as single
 template strings (spacing); dark `--ink-muted` lightened for contrast.
 Live re-verification pending deploy.
+
+## §E Access-path latency (2026-12-06)
+No-access result was correct but slow. Root causes were round-trips, not
+missing tenant-DB indexes (profile/employee/BA lookups are unique/PK):
+frontend waterfalled useSession -> /auth/me plus two org hooks; backend
+membership used BA get-full-organization (every member); getSession had
+no in-flight dedupe and no keep-alive; guard ran profile/membership
+serially; permission loader re-read moduleAccess + full preset row;
+entitlements did a linear registry scan. Fixed: parallel /auth/me,
+deferred imperative org fetch, single-row internal membership endpoint
++ composite member(organizationId,userId) index, session dedupe +
+keep-alive, parallel guard reads, narrow permission selects,
+resolveById map lookup. Cache TTLs/revocation semantics unchanged.

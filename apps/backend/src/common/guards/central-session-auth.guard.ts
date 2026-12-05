@@ -94,6 +94,12 @@ export class CentralSessionAuthGuard {
       ? (session.session?.impersonatedBy as string)
       : null;
 
+    // Membership and profile are independent reads — run them together
+    // instead of serially on every staff request. The membership result
+    // is only consumed for staff profiles below.
+    const memberPromise = this.centralAuth
+      .getOrganizationMember(cookie, host, tenantId, centralUserId)
+      .catch((err) => ({ __error: err }) as const);
     let profile = await this.prisma.userProfile.findFirst({
       where: { betterAuthUserId: centralUserId },
     });
@@ -118,12 +124,11 @@ export class CentralSessionAuthGuard {
 
     // Org membership for staff; CustomerProfile link for customers.
     if (profile.role !== 'customer') {
-      const orgRole = await this.centralAuth.getOrganizationMember(
-        cookie,
-        host,
-        tenantId,
-        centralUserId,
-      );
+      const memberResult = await memberPromise;
+      if (memberResult && typeof memberResult === 'object') {
+        throw memberResult.__error;
+      }
+      const orgRole = memberResult;
       if (!orgRole) {
         throw forbidden(
           'ORG_NOT_MEMBER',
@@ -152,6 +157,7 @@ export class CentralSessionAuthGuard {
       permissions = await loadEffectivePermissions(this.prisma, {
         role: profile.role,
         betterAuthUserId: centralUserId,
+        moduleAccess: profile.moduleAccess,
       });
     } catch {
       // Loader errors deny fail-closed (its docstring's guard policy).

@@ -47,6 +47,7 @@ import {
   handleResetUserMfa,
   handleRevokeAllUserSessions,
   handleRevokeUserSession,
+  handleGetMembership,
   handleRoleSync,
   handleSearchInternalUsers,
   handleUpdateInternalUser,
@@ -303,6 +304,11 @@ export function createServer(deps: ServerDeps): http.Server {
           new URL(req.url ?? '/', 'http://localhost').searchParams,
         );
         const internalReq = { body: jsonBody, headers, ip, requestId, query };
+        if (pathname === '/internal/membership' && method === 'GET') {
+          const result = await handleGetMembership({ prisma, config }, internalReq);
+          sendJson(result.status, result.json);
+          return;
+        }
         // Phase 3 user CRUD (tenant backend; internal secret).
         if (pathname === '/internal/users' && method === 'POST') {
           const result = await handleCreateInternalUser(
@@ -399,7 +405,7 @@ export function createServer(deps: ServerDeps): http.Server {
         const internalReqPost = { body: jsonBody, headers, ip, requestId };
         if (pathname === '/internal/impersonation/issue') {
           const result = await handleImpersonationIssue(
-            { auth, prisma, config, registry: deps.registry },
+            { auth, prisma, config },
             internalReqPost,
           );
           sendJson(result.status, result.json, result.headers);
@@ -759,46 +765,6 @@ export function createServer(deps: ServerDeps): http.Server {
       let bodyBuffer = Buffer.from(await response.arrayBuffer());
       const status = response.status;
 
-      // JSON-API error hardening (roadmap 2026-12-05, social sign-in):
-      // a request that sent an application/json body must NEVER receive
-      // an empty or non-JSON error body back. BA's own 4xx/5xx answers
-      // are JSON, but an unmapped provider throw or a degraded BA path
-      // could produce an empty/text error — and the central social
-      // start / 2FA pages parse the body, so raw HTML/empty errors
-      // surfaced as SyntaxError text to users. Rewrite such bodies to
-      // the same crash-guard JSON, keeping the status. Redirects (3xx)
-      // and success bodies pass through untouched.
-      let hardenedJsonError = false;
-      const requestIsJsonApi =
-        hasBody &&
-        String(req.headers['content-type'] ?? '').includes('application/json');
-      if (requestIsJsonApi && status >= 400) {
-        let isJsonBody = false;
-        try {
-          isJsonBody =
-            response.headers
-              .get('content-type')
-              ?.includes('application/json') === true &&
-            JSON.parse(bodyBuffer.toString('utf8')) !== null &&
-            typeof JSON.parse(bodyBuffer.toString('utf8')) === 'object';
-        } catch {
-          isJsonBody = false;
-        }
-        if (!isJsonBody) {
-          logger.error('auth.handler_non_json_error', {
-            requestId,
-            route,
-            status,
-            contentType: response.headers.get('content-type') ?? '',
-          });
-          bodyBuffer = Buffer.from(
-            JSON.stringify({ error: 'auth_handler_error' }),
-            'utf8',
-          );
-          hardenedJsonError = true;
-        }
-      }
-
       // list-sessions returns raw session tokens — strip them before any
       // browser client can see them. The backend contract (README):
       // session revoke-by-id must be resolved server-side via auth.api;
@@ -915,14 +881,8 @@ export function createServer(deps: ServerDeps): http.Server {
       };
       response.headers.forEach((value, name) => {
         if (name.toLowerCase() === 'set-cookie') return; // handled below
-        if (hardenedJsonError && name.toLowerCase() === 'content-type') {
-          return; // replaced below — the original type described the raw body
-        }
         outHeaders[name] = value;
       });
-      if (hardenedJsonError) {
-        outHeaders['content-type'] = 'application/json';
-      }
       const setCookie = response.headers.getSetCookie();
       if (setCookie.length > 0) outHeaders['set-cookie'] = setCookie;
       outHeaders['content-length'] = String(bodyBuffer.length);

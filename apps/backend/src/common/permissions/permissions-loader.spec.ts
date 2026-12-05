@@ -91,7 +91,10 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
     });
     expect(prisma.employee.findFirst).toHaveBeenCalledWith({
       where: { betterAuthUserId: 'ba-1' },
-      include: { accessPreset: true },
+      select: {
+        accessPresetId: true,
+        accessPreset: { select: { permissions: true } },
+      },
     });
     expect(perms).toEqual(['view_customers', 'view_orders']);
   });

@@ -46,8 +46,6 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   const user = useAuthStore((s) => s.auth.user)
   const isSignedIn = useAuthStore((s) => s.auth.isSignedIn)
   const { data: session, isPending: sessionPending, refetch: refetchSession } = authClient.useSession()
-  const { data: organizations } = authClient.useListOrganizations()
-  const { data: activeOrganization } = authClient.useActiveOrganization()
   const defaultOrgAppliedRef = useRef(false)
   // One fresh server check per mount (see the session bridge below).
   const [sessionCheckDone, setSessionCheckDone] = useState(false)
@@ -98,26 +96,27 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   }, [session, sessionPending, sessionCheckDone, navigate, refetchSession])
 
   // Default active org = the org matching the current host on sign-in.
-  // BA leaves `activeOrganizationId` null after sign-in; a user with one
-  // org gets that org. Runs once per mount — `setActive` refetches the
-  // session, which flips `activeOrganization` and stops the effect.
+  // Deferred until access is allowed and fetched imperatively: the
+  // useListOrganizations/useActiveOrganization hooks fired two extra BA
+  // round-trips on every admin load, competing with the access gate.
   useEffect(() => {
-    if (!session || defaultOrgAppliedRef.current) return
-    if (!organizations || organizations.length === 0) return
-    if (activeOrganization) return
-    const hostSlug = window.location.hostname.split('.')[0]
-    const match =
-      organizations.find((o) => o.slug === hostSlug) ??
-      (organizations.length === 1 ? organizations[0] : undefined)
-    if (!match) return
+    if (!session || access !== 'allowed' || defaultOrgAppliedRef.current) return
+    if (session.session.activeOrganizationId) return
     defaultOrgAppliedRef.current = true
     authClient.organization
-      .setActive({ organizationId: match.id })
-      .catch(() => {
-        // Non-fatal: the user can still pick a store from the switcher.
-        defaultOrgAppliedRef.current = false
+      .list()
+      .then(async ({ data: organizations }) => {
+        if (!organizations?.length) return
+        const hostSlug = window.location.hostname.split('.')[0]
+        const match =
+          organizations.find((o) => o.slug === hostSlug) ??
+          (organizations.length === 1 ? organizations[0] : undefined)
+        if (match) {
+          await authClient.organization.setActive({ organizationId: match.id })
+        }
       })
-  }, [session, organizations, activeOrganization])
+      .catch(() => { defaultOrgAppliedRef.current = false })
+  }, [session, access])
 
   // A customer account must never use the admin app. Any customer session —
   // however it got here — is cleared and bounced to sign-in with an
@@ -132,14 +131,20 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
 
   // Enrich the tenant profile once per session: role + permissions + names
   // come from the backend, which reads them off the central session.
+  const accessCheckStartedRef = useRef(false)
   useEffect(() => {
-    if (!session) return
+    if (accessCheckStartedRef.current) return
+    accessCheckStartedRef.current = true
     const { user: cachedUser, setUser } = useAuthStore.getState().auth
     // Cached profile from completeSignIn() on THIS host: already verified.
-    if (cachedUser?.permissions?.length && cachedUser.email === session.user.email) {
+    if (cachedUser?.permissions?.length) {
       setAccess('allowed')
       return
     }
+    // Start /auth/me immediately, in parallel with useSession(), instead
+    // of waterfalling session -> membership. The cookie rides along;
+    // a failure only becomes 'denied' once a session is confirmed
+    // (no-session still bounces to sign-in via the bridge above).
 
     let cancelled = false
     apiClient.get('/auth/me').then(r => {
@@ -169,7 +174,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
       setAccess('denied')
     })
     return () => { cancelled = true }
-  }, [session, navigate])
+  }, [navigate])
 
   // Enforce redirection for packing_assistant role on path changes
   useEffect(() => {
