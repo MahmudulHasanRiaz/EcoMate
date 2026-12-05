@@ -136,8 +136,10 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     if (accessCheckStartedRef.current) return
     accessCheckStartedRef.current = true
     const { user: cachedUser, setUser } = useAuthStore.getState().auth
-    // Cached profile from completeSignIn() on THIS host: already verified.
-    if (cachedUser?.permissions?.length) {
+    // Cached profile from completeSignIn() on THIS host: already verified,
+    // but only for the same account as the live session. A stale cache from
+    // another account must never reopen the shell.
+    if (cachedUser?.permissions?.length && cachedUser.email === session?.user.email) {
       setAccess('allowed')
       return
     }
@@ -174,7 +176,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
       setAccess('denied')
     })
     return () => { cancelled = true }
-  }, [navigate])
+  }, [navigate, session])
 
   // Enforce redirection for packing_assistant role on path changes
   useEffect(() => {
