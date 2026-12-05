@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/lib/api-client'
+import { cachedBrandingPayload } from '@/lib/brand-paint'
 import {
   normalizeBrandColors,
   normalizeBrandDisplay,
@@ -21,12 +22,20 @@ export function usePublicBranding(): {
   isLoading: boolean
   isError: boolean
 } {
+  const seed = seedBranding()
   const query = useQuery({
     queryKey: ['public-branding'],
     queryFn: async (): Promise<PublicBranding> => {
       const res = await apiClient.get('/system-settings/branding')
       return normalizeBranding(res.data)
     },
+    // Seed from the previous visit's cached payload so the very first render
+    // paints the tenant colours (the reported reload flash was this query
+    // starting empty and swapping DEFAULT_BRAND_COLORS for the tenant's).
+    // `initialDataUpdatedAt: 0` marks the seed stale, so the fresh value is
+    // still fetched in the background as before.
+    initialData: seed,
+    initialDataUpdatedAt: 0,
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
     retry: 1,
@@ -36,6 +45,18 @@ export function usePublicBranding(): {
     isLoading: query.isLoading,
     isError: query.isError,
   }
+}
+
+/**
+ * Branding from the boot-script cache, normalized — the same shape
+ * normalizeBranding() produces for the API response. Returns undefined when
+ * nothing is cached (first visit: nothing to flash against).
+ */
+function seedBranding(): PublicBranding | undefined {
+  const cached = cachedBrandingPayload()
+  return cached && typeof cached === 'object'
+    ? normalizeBranding(cached)
+    : undefined
 }
 
 /** Fail-soft: a malformed payload degrades to empty branding, never a crash. */

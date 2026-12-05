@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { syncApi, syncPollInterval } from './sync-api'
+import { invalidateChannelCounts } from './hooks'
 
 export const SYNC_KEYS = {
   all: ['sync'] as const,
@@ -181,8 +182,7 @@ export function useResolveIssue() {
     // too or the banner count stays stale after resolve/ignore.
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['sync'] })
-      queryClient.invalidateQueries({ queryKey: ['stores'] })
-      queryClient.invalidateQueries({ queryKey: ['channels-overview'] })
+      invalidateChannelCounts(queryClient)
     },
   })
 }

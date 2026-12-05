@@ -303,8 +303,13 @@ export class ChannelEntitiesService {
       this.prisma.posTerminal.findMany({ where: { isActive: true },
         select: { id: true, name: true, showroomId: true, lastSeenAt: true, offlineQueueCount: true,
           showroom: { select: { name: true } } } }),
-      // Deduped count — same identity as the issues list/badge.
+      // Deduped count — same identity as the issues list/badge. The
+      // orderBy must match GET /sync/issues (lastSeenAt desc) too: both
+      // window the same 500 rows, so an unordered window would count a
+      // different set of issues at scale and the Overview would disagree
+      // with the Issues badge.
       this.prisma.storeSyncIssue.findMany({ where: { status: 'OPEN' },
+        orderBy: { lastSeenAt: 'desc' },
         select: { storeId: true, code: true, message: true, productId: true, field: true, status: true },
         take: 500 }).catch(() => []),
     ]);

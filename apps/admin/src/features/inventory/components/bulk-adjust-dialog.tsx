@@ -205,7 +205,7 @@ export function BulkAdjustDialog({ open, onOpenChange, onSuccess }: BulkAdjustDi
                     </Button>
                   </div>
                   {result && (
-                    <p className={`flex items-center gap-1.5 text-xs ${result.success ? 'text-green-600' : 'text-destructive'}`}>
+                    <p className={`flex items-center gap-1.5 text-xs ${result.success ? 'text-success' : 'text-destructive'}`}>
                       {result.success ? (
                         <><CheckCircle2 className="h-3.5 w-3.5" /> Adjusted by {result.quantity}</>
                       ) : (
@@ -239,13 +239,13 @@ export function BulkAdjustDialog({ open, onOpenChange, onSuccess }: BulkAdjustDi
             </Select>
           </div>
           {destructiveFailures.length > 0 && (
-            <div className="rounded-md border border-amber-300 bg-amber-50 p-3 space-y-2">
-              <p className="text-sm text-amber-900">
+            <div className="rounded-md border border-warning-border bg-warning-soft p-3 space-y-2">
+              <p className="text-sm text-warning-ink">
                 {destructiveFailures.length} adjustment
                 {destructiveFailures.length === 1 ? '' : 's'} would remove nearly
                 all available stock and need explicit confirmation:
               </p>
-              <ul className="list-disc pl-5 text-xs text-amber-900 space-y-0.5">
+              <ul className="list-disc pl-5 text-xs text-warning-ink space-y-0.5">
                 {destructiveFailures.map((r) => {
                   const row = rows.find(
                     (x) =>

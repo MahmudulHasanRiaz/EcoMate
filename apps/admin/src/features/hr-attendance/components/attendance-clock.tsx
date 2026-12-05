@@ -16,6 +16,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
+import { useHeaderSlot } from '@/components/layout/use-header-slot'
 import {
   formatDuration,
   formatTime,
@@ -100,22 +101,6 @@ function useDhakaClock() {
     minute: '2-digit',
     hour12: false,
   }).format(now)
-}
-
-function useHeaderSlot(): HTMLElement | null {
-  const [slot, setSlot] = useState<HTMLElement | null>(null)
-  useEffect(() => {
-    // The <Header> that owns the placeholder mounts with the current route, so
-    // the lookup has to re-run after every navigation — not just on mount.
-    const id = setInterval(() => {
-      setSlot((prev) => {
-        if (prev?.isConnected) return prev
-        return document.querySelector<HTMLElement>('[data-attendance-clock-slot]')
-      })
-    }, 250)
-    return () => clearInterval(id)
-  }, [])
-  return slot
 }
 
 function ClockBody() {
@@ -388,7 +373,7 @@ function ClockBody() {
  * currently permitted — no dead buttons, and no wasted header space.
  */
 export function AttendanceClock() {
-  const slot = useHeaderSlot()
+  const slot = useHeaderSlot('[data-attendance-clock-slot]')
   if (!slot) return null
   return createPortal(<ClockBody />, slot)
 }

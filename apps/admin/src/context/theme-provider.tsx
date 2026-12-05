@@ -1,4 +1,11 @@
-import { createContext, useContext, useEffect, useState, useMemo } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useMemo,
+} from 'react'
 import { getCookie, setCookie, removeCookie } from '@/lib/cookies'
 
 type Theme = 'dark' | 'light' | 'system'
@@ -52,13 +59,20 @@ export function ThemeProvider({
     return theme as ResolvedTheme
   }, [theme])
 
-  useEffect(() => {
+  // useLayoutEffect, not useEffect: the theme class must be on <html> before
+  // the browser paints the React tree, otherwise the first frame after a
+  // reload is painted with the previous (or default) theme and then swaps —
+  // the reported theme flash. main.tsx applies the same class even earlier
+  // (pre-bundle, for the boot skeleton); this keeps it correct on toggle.
+  useLayoutEffect(() => {
     const root = window.document.documentElement
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
 
     const applyTheme = (currentResolvedTheme: ResolvedTheme) => {
       root.classList.remove('light', 'dark') // Remove existing theme classes
       root.classList.add(currentResolvedTheme) // Add the new theme class
+      // Keep the native form controls / scrollbars in the same theme.
+      root.style.colorScheme = currentResolvedTheme
     }
 
     const handleChange = () => {

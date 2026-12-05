@@ -79,9 +79,9 @@ interface HistoryTransfersResponse {
 }
 
 const HISTORY_STATUS_META: Record<string, { label: string; className: string }> = {
-  COMPLETED: { label: 'Completed', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  IN_PROGRESS: { label: 'In transit', className: 'bg-amber-50 text-amber-700 border-amber-200' },
-  PARTIAL: { label: 'Partial failure', className: 'bg-rose-50 text-rose-700 border-rose-200' },
+  COMPLETED: { label: 'Completed', className: 'bg-success-soft text-success-ink border-success-border' },
+  IN_PROGRESS: { label: 'In transit', className: 'bg-warning-soft text-warning-ink border-warning-border' },
+  PARTIAL: { label: 'Partial failure', className: 'bg-danger-soft text-danger-ink border-danger-border' },
 }
 
 interface TransferRequestItem {
@@ -701,13 +701,13 @@ export function Transfers() {
                               <Badge
                                 variant="outline"
                                 className={m.direction === 'IN'
-                                  ? 'text-emerald-600 border-emerald-200'
-                                  : 'text-slate-600'}
+                                  ? 'text-success border-success-border'
+                                  : 'text-muted-foreground'}
                               >
                                 {m.direction === 'IN' ? 'Received (in)' : 'Shipped (out)'}
                               </Badge>
                             </TableCell>
-                            <TableCell className={`text-sm font-bold ${m.direction === 'IN' ? 'text-emerald-600' : 'text-rose-600'}`}>
+                            <TableCell className={`text-sm font-bold ${m.direction === 'IN' ? 'text-success' : 'text-danger'}`}>
                               {m.direction === 'IN' ? '+' : '-'}{m.quantity}
                             </TableCell>
                             <TableCell className="text-xs text-muted-foreground">
@@ -852,13 +852,13 @@ export function Transfers() {
                       <div className="space-y-1">
                         <div className="text-xs text-muted-foreground">{formSource ? warehouseNameById(formSource) : 'Source'} (Source)</div>
                         <div className="flex items-center gap-2 text-sm font-medium">
-                          <ArrowRight className="h-3 w-3 text-red-500" /> <span className="text-red-600">-{quantity || '0'} Units</span>
+                          <ArrowRight className="h-3 w-3 text-danger" /> <span className="text-danger">-{quantity || '0'} Units</span>
                         </div>
                       </div>
                       <div className="space-y-1">
                         <div className="text-xs text-muted-foreground">{formDest ? warehouseNameById(formDest) : 'Destination'} (Destination)</div>
                         <div className="flex items-center gap-2 text-sm font-medium">
-                          <ArrowRight className="h-3 w-3 text-green-500" /> <span className="text-green-600">+{quantity || '0'} Units</span>
+                          <ArrowRight className="h-3 w-3 text-green-500" /> <span className="text-success">+{quantity || '0'} Units</span>
                         </div>
                       </div>
                     </div>
@@ -866,7 +866,7 @@ export function Transfers() {
                 ) : (
                   <p className="text-sm text-muted-foreground text-center py-4">Select a product to see stock impact preview.</p>
                 )}
-                <div className="flex items-start gap-2 mt-2 text-xs text-amber-600 bg-amber-50 dark:bg-amber-950/20 p-2 rounded">
+                <div className="flex items-start gap-2 mt-2 text-xs text-warning bg-warning-soft dark:bg-amber-950/20 p-2 rounded">
                   <AlertCircle className="h-4 w-4 shrink-0" />
                   <p>Stock moves <strong>immediately</strong>: the quantity is deducted from the source and added at the destination in a single transaction — there is no separate receive step.</p>
                 </div>

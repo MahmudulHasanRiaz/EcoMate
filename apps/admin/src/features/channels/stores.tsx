@@ -3,13 +3,13 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { AlertTriangle, ExternalLink, Globe, Plus, RefreshCw, Search } from 'lucide-react'
 import { storesApi, type StoreResponse } from './api'
-import { STORES_KEYS, useStores } from './hooks'
+import { STORES_KEYS, invalidateChannelCounts, useStores } from './hooks'
 import { useSyncAll, useSyncIssues } from './sync-hooks'
 import { StoreConnectDialog } from './store-connect-dialog'
 import { StoreReconnectDialog } from './store-reconnect-dialog'
 import { ChannelStoreDetail } from './store-detail'
 import { SyncCenter } from './sync-center'
-import { ChannelsBrandScope, Pill, cleanChannelText, fmtDateTime, humanize, isStoreSyncStale, useChannelBrandStyle } from './channel-pages'
+import { ChannelsBrandScope, CountSkeleton, Pill, cleanChannelText, fmtDateTime, humanize, isStoreSyncStale, useChannelBrandStyle } from './channel-pages'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -50,7 +50,7 @@ export function ChannelsStores() {
   const [sort, setSort] = useState('problems'); const [shown, setShown] = useState(25)
   const [scope, setScope] = useState('PRODUCT')
   const { data: stores, isLoading } = useStores()
-  const { data: issues } = useSyncIssues('OPEN')
+  const { data: issues, isLoading: issuesLoading } = useSyncIssues('OPEN')
   const syncAll = useSyncAll()
   const external = (stores ?? []).filter(s => s.kind !== 'NATIVE')
   const problems = external.filter(isProblem)
@@ -74,7 +74,7 @@ export function ChannelsStores() {
   const disconnectMut = useMutation({
     mutationFn: (id: string) => storesApi.disconnect(id),
     onSuccess: () => { toast.success('Store disconnected — identity, mappings and history retained'); setDisconnectStore(null)
-      queryClient.invalidateQueries({ queryKey: STORES_KEYS.all }) },
+      invalidateChannelCounts(queryClient) },
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Disconnect failed'),
   })
   return (<ChannelsBrandScope>
@@ -83,10 +83,13 @@ export function ChannelsStores() {
     <Main><div className="mx-auto w-full max-w-[1560px]">
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
-          <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-emerald-500" /><b className="text-foreground">{connected.length}</b> connected</span>
-          {!!pending.length && <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-amber-500" /><b className="text-foreground">{pending.length}</b> pending</span>}
-          <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-destructive" /><b className="text-foreground">{problems.length}</b> need attention</span>
-          <span>{external.length} stores total</span>
+          {/* Loading shows a placeholder, never a false 0 — the Overview tab
+              already does this, and a transient 0 here is read as a wrong
+              count (the Sales Channels count-mismatch report). */}
+          <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-emerald-500" />{isLoading ? <CountSkeleton /> : <b className="text-foreground">{connected.length}</b>} connected</span>
+          {!isLoading && !!pending.length && <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-amber-500" /><b className="text-foreground">{pending.length}</b> pending</span>}
+          <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-destructive" />{isLoading ? <CountSkeleton /> : <b className="text-foreground">{problems.length}</b>} need attention</span>
+          <span>{isLoading ? <CountSkeleton /> : external.length} stores total</span>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <div className="w-40 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={scope} onChange={setScope}
@@ -111,7 +114,7 @@ export function ChannelsStores() {
         <div className="flex rounded-[4px] border bg-background p-0.5">
           {(['stores', 'issues'] as const).map(v => <Button key={v} size="sm" variant={view === v ? 'default' : 'ghost'}
             className="h-[30px] rounded-[2px] px-3 capitalize rounded-[4px]" onClick={() => setView(v)}>{v}
-            {v === 'issues' && !!issues?.length && <span className="ml-1 rounded-full bg-destructive px-1.5 text-[11px] font-extrabold text-white">{issues.length}</span>}
+            {v === 'issues' && (issuesLoading ? <span className="ml-1"><CountSkeleton /></span> : !!issues?.length && <span className="ml-1 rounded-full bg-destructive px-1.5 text-[11px] font-extrabold text-white">{issues.length}</span>)}
           </Button>)}
         </div>
         {view === 'stores' && <><div className="relative min-w-52 flex-1"><Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -119,13 +122,13 @@ export function ChannelsStores() {
         <div className="flex flex-wrap gap-1.5">
           {['All', 'Problems', 'Connected', 'Disconnected'].map(f =>
             <Button key={f} size="sm" variant={filter === f ? 'default' : 'outline'} className="h-9 rounded-[4px] px-3"
-              onClick={() => setFilter(f)}>{f}<span className="ml-1 rounded-full bg-muted px-1.5 text-[11px] font-extrabold text-foreground">{counts[f]}</span></Button>)}
+              onClick={() => setFilter(f)}>{f}<span className="ml-1 rounded-full bg-muted px-1.5 text-[11px] font-extrabold text-foreground">{isLoading ? <CountSkeleton /> : counts[f]}</span></Button>)}
         </div></>}
       </div>
       {view === 'issues' ? <SyncCenter embedded initialTab="issues" /> : <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
         <div className="flex items-center gap-2 border-b px-3 py-2">
           <h2 className="text-[13px] font-extrabold">Stores</h2>
-          <span className="text-xs font-semibold text-muted-foreground">{rows.length} of {external.length} stores</span>
+          <span className="text-xs font-semibold text-muted-foreground">{isLoading ? <CountSkeleton /> : <>{rows.length} of {external.length} stores</>}</span>
           <span className="flex-1" />
           <div className="w-44 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={sort} onChange={setSort} options={[
             { id: 'problems', label: 'Problems first' }, { id: 'name', label: 'Name A–Z' }, { id: 'orders', label: 'Most orders today' }, { id: 'sync', label: 'Last sync' }]} /></div>

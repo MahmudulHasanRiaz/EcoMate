@@ -41,6 +41,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { SALE_ORDER_KIND, SALE_ORDER_SQL_FILTER, saleOrderOnlyWhere } from '../orders/order-scope';
+import { orderRecipientRawName } from '../orders/order-recipient';
 import { dhakaDayRange, endOfDhakaDay, startOfDhakaDay } from '../common/utils/dhaka-time';
 
 /**
@@ -206,7 +207,7 @@ export class DashboardService {
         total: Number(o.total),
         status: o.status.name,
         // Use order-time snapshot for historical customer data
-        customerName: [o.customerFirstName, o.customerLastName].filter(Boolean).join(' ') || o.guestName || 'Unknown',
+        customerName: orderRecipientRawName(o) || 'Unknown',
         customerPhone: o.customerPhone || o.guestPhone || '',
         itemCount: o._count.items,
         createdAt: o.createdAt,
@@ -772,14 +773,21 @@ export class DashboardService {
           displayId: true,
           status: { select: { name: true } },
           updatedAt: true,
-          customer: { select: { name: true } },
+          // Order-time snapshot (D-A: the snapshot is the sole live source for
+          // order-scoped reads). Selecting only the linked CustomerProfile.name
+          // printed the literal "Unknown" for every guest / external-store
+          // order even though the order itself carried the name ("Unknown
+          // activity customers" defect).
+          customerFirstName: true,
+          customerLastName: true,
+          guestName: true,
         },
       });
       return activities.map((a) => ({
         id: a.id,
         displayId: a.displayId,
         status: a.status.name,
-        customerName: a.customer?.name || 'Unknown',
+        customerName: orderRecipientRawName(a) || 'Unknown',
         updatedAt: a.updatedAt,
       }));
     } catch (error) {

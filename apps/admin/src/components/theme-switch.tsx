@@ -17,15 +17,16 @@ import {
  * pages that still import it from rendering a second copy.
  */
 export function ThemeSwitch() {
-  const { theme, setTheme } = useTheme()
+  const { theme, resolvedTheme, setTheme } = useTheme()
 
   /* Update theme-color meta tag
-   * when theme is updated */
+   * when the RESOLVED theme is updated (theme may be 'system', which has no
+   * colour of its own — keying off it painted the wrong browser chrome). */
   useEffect(() => {
-    const themeColor = theme === 'dark' ? '#020817' : '#fff'
+    const themeColor = resolvedTheme === 'dark' ? '#020817' : '#fff'
     const metaThemeColor = document.querySelector("meta[name='theme-color']")
     if (metaThemeColor) metaThemeColor.setAttribute('content', themeColor)
-  }, [theme])
+  }, [resolvedTheme])
 
   const hasHeaderToggle = useHeaderChrome()
 

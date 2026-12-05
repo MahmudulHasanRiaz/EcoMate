@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useMutation } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
@@ -14,6 +15,7 @@ import {
 } from '@/components/ui/dialog'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { useAuthStore } from '@/stores/auth-store'
+import { useHeaderSlot } from '@/components/layout/use-header-slot'
 import { rememberCacheVersion } from '@/lib/cache-version'
 import {
   PURGE_LAYER_LABELS,
@@ -27,10 +29,15 @@ import {
  * "Purge all cache" — the manual escape hatch for stale devices
  * (P0 stale-bundle round, 2026-11-12; owner-approved design).
  *
- * Desktop corner, small sticky button; superadmin-only; confirmation
- * before purging (it is heavy — the site is slower for a bit while
- * caches rebuild — and it affects the live storefront). Mobile
- * visibility is not important: hidden below the md breakpoint.
+ * Renders as a small button inside the current page's <Header> (ported into
+ * the shell's header-actions slot), NOT pinned to the bottom-right corner:
+ * a floating button there sat underneath sonner toasts and the
+ * courier-settlement value inspector in the same corner, so the control the
+ * operator wanted was covered by the feedback it had just triggered.
+ * Superadmin-only; confirmation before purging (it is heavy — the site is
+ * slower for a bit while caches rebuild — and it affects the live
+ * storefront). Mobile visibility is not important: hidden below the md
+ * breakpoint.
  *
  * Honest boundary, stated in the confirmation and the result: a server
  * button cannot clear the cache on a specific phone or browser
@@ -74,6 +81,7 @@ export function PurgeAllCacheButton() {
 }
 
 function PurgeAllCacheButtonInner() {
+  const headerSlot = useHeaderSlot('[data-header-actions-slot]')
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [result, setResult] = useState<PurgeAllResult | null>(null)
 
@@ -101,20 +109,23 @@ function PurgeAllCacheButtonInner() {
 
   return (
     <>
-      <div className='fixed bottom-4 right-4 z-50 hidden md:block'>
-        <Button
-          type='button'
-          variant='outline'
-          size='sm'
-          aria-label='Purge all cache'
-          title='Purge all cache'
-          onClick={() => setConfirmOpen(true)}
-          className='shadow-md'
-        >
-          <RefreshCw className='h-4 w-4' />
-          Purge all cache
-        </Button>
-      </div>
+      {headerSlot
+        ? createPortal(
+            <Button
+              type='button'
+              variant='ghost'
+              size='sm'
+              aria-label='Purge all cache'
+              title='Purge all cache'
+              onClick={() => setConfirmOpen(true)}
+              className='hidden h-8 gap-1.5 rounded-md px-2 text-xs md:inline-flex'
+            >
+              <RefreshCw className='h-3.5 w-3.5' />
+              Purge cache
+            </Button>,
+            headerSlot,
+          )
+        : null}
 
       <ConfirmDialog
         open={confirmOpen}

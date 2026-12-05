@@ -54,6 +54,14 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
         </HeaderChromeContext>
         {/* Org (store) switcher — only renders for multi-org users. */}
         <OrgSwitcher />
+        {/* Shell-owned header actions (e.g. "Purge all cache") portal in here,
+            just left of the right-hand cluster — the same never-float rule as
+            the attendance clock below, so they can never sit on top of page
+            content, toasts or dialogs. */}
+        <div
+          data-header-actions-slot
+          className='flex shrink-0 items-center gap-0.5 empty:hidden'
+        />
         {/* Right-hand cluster: theme toggle first, then the attendance clock
             immediately beside it, sharing one container so the pair reads as
             a single control. The avatar/profile menu intentionally lives only

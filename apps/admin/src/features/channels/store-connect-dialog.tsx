@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { storesApi, DEFAULT_SYNC_SCOPE, INITIAL_SYNC_POLICY, type SyncScope, type TestConnectionResponse } from './api'
-import { STORES_KEYS } from './hooks'
+import { invalidateChannelCounts } from './hooks'
 import { CapabilityNotice } from './components/capability-notice'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -180,7 +180,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
       })
       setCreatedId(store.id)
       setSavedCredentials(creds ? JSON.stringify(creds) : null)
-      queryClient.invalidateQueries({ queryKey: STORES_KEYS.all })
+      invalidateChannelCounts(queryClient, store.id)
       toast.success('Store registered — run Test Connection to verify')
       // NOTE (P9): onCreated is intentionally NOT fired here — the wizard
       // completes at Sync Configuration → Save & Complete navigates then.
@@ -241,8 +241,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
         }
       }
       await storesApi.update(id, { syncScope: scope, initialSyncPolicy: INITIAL_SYNC_POLICY })
-      queryClient.invalidateQueries({ queryKey: STORES_KEYS.all })
-      queryClient.invalidateQueries({ queryKey: STORES_KEYS.detail(id) })
+      invalidateChannelCounts(queryClient, id)
       setCompleted(true)
       toast.success('Sync configuration saved — store setup complete')
       onCreated?.(id)

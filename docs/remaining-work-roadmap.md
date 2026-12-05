@@ -1,11 +1,13 @@
 # EcoMate — Remaining Work Roadmap
 
-Snapshot: **2026-12-04**. Staging head `c74bf9d7` (tenant-admin rounds
+Snapshot: **2026-12-05**. Staging head `5c92c3ee` (tenant-admin rounds
 `4c2dee0e` + `30180203`, backend/platform round `345637e6`, CI #151
-type fix `c74bf9d7`; Build Images #152 + Deploy SaaS #35 green,
-Impersonate + expenses filters live-pass). Merge staging → `main` **pending**;
-production deploy **OFF** (Boss order: full cleanup first, then merge, do
-not deploy main/production, continue remaining work on `staging`).
+type fix `c74bf9d7`, §0.2 round, Shopify/auth hardening `5c92c3ee`;
+Build Images #152 + Deploy SaaS #35 green, Impersonate + expenses
+filters live-pass). **Build Images #155 was red on `npm audit` — fixed
+in §0.3.** Merge staging → `main` **pending**; production deploy
+**OFF** (Boss order: full cleanup first, then merge, do not deploy
+main/production, continue remaining work on `staging`).
 
 Read with: `docs/architecture-governance.md` (whole-project organised
 structure — binding on every agent/developer),
@@ -272,6 +274,82 @@ Report: per-item root cause/fix, contracts touched, sweep survivors,
 exact commands with exact results, unverified items. Muse reviews,
 redeploys staging and live-verifies afterwards (incl. custom-domain
 tests with indexing OFF).
+
+### 0.3 Security-audit + live tenant-admin defect round (2026-12-05)
+
+Local agent round on `staging` (never `main`), from the Boss brief:
+fix the red Build Images security job properly, the reported live
+tenant-admin defects, and the login reload branding/theme flash — with
+full affected gates, docs in the same commit.
+
+**1. Build Images #155 `npm audit` (GHSA-c6wh-w8c3-cv3g) — fixed by
+override, NOT by an audit exception.** Run #155 failed the
+`security-scan` job at the audit step (everything else green; OSV +
+gitleaks never ran because the job stopped there). Five findings, one
+chain: `exceljs 4.4.0 → archiver 5.3.2 → archiver-utils 2.1.0/3.0.4 →
+glob 7.2.3` and `zip-stream 4.1.1 → archiver-utils → glob 7.2.3`
+(absolute `ignore` pattern bypassed when `root`/`cwd` contains braces;
+every glob ≤ 14.0.5 is affected). No upstream fix exists in the chain:
+archiver 5/7 pin glob ^7/^10 (still affected) and archiver 8 drops
+archiver-utils but is ESM-only, which exceljs' CJS
+`require('archiver')` cannot load. Fix: `overrides["archiver-utils"].glob
+= "14.0.6"` (the same fixed release the repo already pins for jest /
+rimraf / @fastify/static), plus the two stale nested lockfile entries
+(`node_modules/archiver-utils/node_modules/glob`,
+`node_modules/zip-stream/node_modules/glob`) removed — with the override
+in place `npm install` reproduces exactly that state (verified), and
+`npm ls glob` now resolves 14.0.6 for every archiver-utils copy.
+Runtime-safety evidence (recorded, not assumed): glob 14 still exports
+the legacy `glob.sync(pattern, options)` API archiver-utils calls;
+`glob.sync` with an `ignore` list honours it even with braces in the
+path (the advisory's exact case); `archiver.directory()` (the only
+in-tree consumer path) and exceljs' archiver-backed streaming writer
+both still produce valid archives; and EcoMate's own exceljs paths
+(`xlsx.writeBuffer()` / `xlsx.load()`) are jszip-backed — `file.expand`,
+the only `glob.sync` caller, is not reachable from anything the app
+does. `node scripts/npm-audit-filter.mjs` → `no high+ findings. PASS.`
+(no new exception was added, so a reintroduced vulnerable glob fails the
+gate again — the reasoning is recorded in the script header).
+
+**2. Reported live tenant-admin defects — all fixed with tests** (row by
+row in `docs/tenant-admin-gap-log.md` §C): Landing Pages duplicate
+heading; dashboard KPI strip collapsing to an empty row when the server
+returns an empty status catalogue; "Unknown" activity-log customer names
+(now the order snapshot, via the shared `orderRecipientRawName()`);
+duplicate Low Stock (System Alerts no longer repeats the dedicated
+widget's summary, nor its API call); Purge-cache overlap (the floating
+corner button is now portalled into the header's actions slot through
+the shared `useHeaderSlot()`); Sales Channels count mismatches
+(loading-skeleton instead of transient zeros, one
+`invalidateChannelCounts()` for every channel mutation, active-only
+terminal counts everywhere, consistent open-issue windowing); the
+duplicated theme toggle (the Settings Appearance card now drives the
+shared `ThemeProvider`); sidebar/footer clipping at short viewports
+(column scrolls); the store modal's chip-vs-table order count
+(`SyncChips` takes the table's own population); duplicate sync-failure
+rows; the empty store Activity tab (now backed by sync-run history);
+and dark-mode contrast (light-only palette classes converted to the
+repo's theme-aware `*-soft`/`*-ink` tokens; all four invalid Tailwind
+palette steps removed app-wide).
+
+**3. Login reload branding/theme flash — eliminated.** Previously the
+first paint was the default brand + light theme and then swapped. Now:
+the `index.html` boot script puts the stored theme class on `<html>` and
+exposes the cached tenant accent to the boot skeleton (which is itself
+branded via `var(--brand-accent)`), `main.tsx` applies
+`brandAccentVars()` from the cache before React renders, and
+`usePublicBranding()` is seeded from the same cache (`initialData`,
+marked stale so the fresh value still arrives). One implementation of
+the colour maths (`brandAccentVars`), with a test asserting the boot
+script never hardcodes derived tones and reads the same cookie/cache
+keys. `ThemeProvider` now applies the class in `useLayoutEffect`.
+
+**Unverified in this round (honest list):** no live staging browser
+pass was run (the defects were verified by code + unit/browser-Runner
+tests, not on `features-test-store`); CI's OSV + gitleaks steps have not
+been re-executed since they were skipped in #155 — the audit step that
+failed is green locally; Portainer task timestamps / `:latest` restarts
+are Muse's redeploy step.
 
 ### 1. Re-audit staging until clear
 

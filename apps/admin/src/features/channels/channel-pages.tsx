@@ -21,7 +21,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { channelEntitiesApi, POS_ROLE_LABELS, type ChannelEntity, type PosRole, type Showroom } from './entities-api'
-import { useStores } from './hooks'
+import { CHANNELS_OVERVIEW_KEY, invalidateChannelCounts, useStores } from './hooks'
 import { usePublicBranding } from '@/features/auth/use-public-branding'
 import { brandAccentVars } from '@/components/layout/brand-accent'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -134,7 +134,7 @@ export function ChannelsBrandScope({ children }: { children: ReactNode }) {
 const plural=(n:number,one:string,many=one+'s')=>`${n} ${n===1?one:many}`
 const err = (e: any) => toast.error(e?.response?.data?.message ?? 'Failed')
 /** Loading placeholder for a count — never a false transient 0. */
-const CountSkeleton = () => <Skeleton className="inline-block h-3.5 w-6 align-middle" aria-label="Loading" />
+export const CountSkeleton = () => <Skeleton className="inline-block h-3.5 w-6 align-middle" aria-label="Loading" />
 function Shell({ title, icon, children }: any) {
   return (<ChannelsBrandScope><Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary-ink">{icon}</span><h1 className="font-semibold">{title}</h1></div>
     <div className="ml-auto flex items-center gap-2"><ThemeSwitch /><ProfileDropdown /></div></Header>
@@ -170,7 +170,7 @@ function LogoField({ label, value, onChange }: { label: string; value?: string |
 }
 
 export function ChannelsOverviewPage() {
-  const { data, isLoading, isError, error, refetch } = useQuery({ queryKey: ['channels-overview'], queryFn: channelEntitiesApi.overview })
+  const { data, isLoading, isError, error, refetch } = useQuery({ queryKey: CHANNELS_OVERVIEW_KEY, queryFn: channelEntitiesApi.overview })
   const { data: stores } = useStores()
   const ordersFor = (keys: string[]) => (data?.ordersToday ?? [])
     .filter(o => keys.includes(String(o.channel ?? '').toUpperCase())).reduce((a, o) => a + o.orders, 0)
@@ -347,7 +347,7 @@ export function PosPage() {
   const { data, isLoading } = useQuery({ queryKey: ['pos-showrooms'], queryFn: channelEntitiesApi.showrooms })
   const { data: warehouses } = useQuery({ queryKey: ['pos-warehouses'], queryFn: channelEntitiesApi.warehouses })
   const { data: candidates } = useQuery({ queryKey: ['pos-candidates'], queryFn: channelEntitiesApi.staffCandidates })
-  const invalidate = () => { qc.invalidateQueries({ queryKey: ['pos-showrooms'] }); qc.invalidateQueries({ queryKey: ['channels-overview'] }) }
+  const invalidate = () => { qc.invalidateQueries({ queryKey: ['pos-showrooms'] }); invalidateChannelCounts(qc) }
   const create = useMutation({ mutationFn: () => channelEntitiesApi.createShowroom({ ...form, warehouseId: stockMode === 'existing' ? form.warehouseId : undefined }),
     onSuccess: () => { toast.success('Showroom saved'); setOpen(false); invalidate() }, onError: err })
   const current = sel ? (data ?? []).find(s => s.id === sel.id) ?? sel : null
@@ -486,7 +486,11 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
   const saveShowroom=useMutation({mutationFn:()=>channelEntitiesApi.updateShowroom(s.id,editForm),onSuccess:()=>{toast.success('Showroom saved');setEditOpen(false);invalidate()},onError:err})
   const closeShowroom=useMutation({mutationFn:()=>channelEntitiesApi.updateShowroom(s.id,{isActive:!s.isActive}),onSuccess:()=>{toast.success(s.isActive?'Showroom closed':'Showroom reopened');invalidate()},onError:err})
   const deleteShowroom=useMutation({mutationFn:()=>channelEntitiesApi.deleteShowroom(s.id),onSuccess:(r:any)=>{toast.success(r?.message??'Showroom deleted');invalidate();close()},onError:err})
-  const online = s.posTerminals.filter((t: any) => terminalStatus(t, s.posSessions).label === 'Online').length
+  // Active terminals only — `pos.terminalsTotal` (overview card) and the
+  // showroom row chip count the same population; a deactivated terminal is
+  // not a working POS and must not make 1/1 read 1/2 here (count mismatch).
+  const activeTerminals = s.posTerminals.filter((t: any) => t.isActive)
+  const online = activeTerminals.filter((t: any) => terminalStatus(t, s.posSessions).label === 'Online').length
   const secT = (x: string) => <div className="mb-1.5 mt-3.5 text-xs font-extrabold uppercase tracking-[0.06em] text-muted-foreground first:mt-0">{x}</div>
   const kv = (k: string, v: any) => <div key={k} className="flex justify-between gap-3 border-b py-1.5 text-[13px] last:border-0">
     <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
@@ -505,7 +509,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
         <div className="mt-2.5"><Pill tone={((s as any).isOpenNow ?? s.isActive) ? 'g' : 'r'}>{((s as any).isOpenNow ?? s.isActive) ? 'Open' : 'Closed'}</Pill></div>
         <div className="mt-3 grid grid-cols-2 gap-1.5">
           {[['Orders today', s.ordersToday], ['Sales today', `৳${s.salesToday.toLocaleString()}`],
-            ['Staff', s.posStaff.length], ['Terminals online', `${online}/${s.posTerminals.length}`]].map(([k, v]: any) =>
+            ['Staff', s.posStaff.length], ['Terminals online', `${online}/${activeTerminals.length}`]].map(([k, v]: any) =>
             <div key={k} className="rounded-[4px] border bg-background px-2.5 py-2">
               <div className="text-base font-extrabold leading-tight">{v}</div>
               <div className="text-[11px] font-semibold text-muted-foreground">{k}</div></div>)}

@@ -651,7 +651,10 @@ export function LandingPages() {
   return (
     <>
       <Header fixed>
-        <div className='flex items-center gap-2'><Layout className='h-5 w-5' /><h1 className='font-semibold'>Landing Pages</h1></div>
+        {/* The title renders once, in the page-body <h2> below (app
+            convention, cf. products/shipments). Rendering it here too
+            duplicated the heading on screen. */}
+        <div className='me-auto' />
         <div className='ms-auto flex items-center gap-2'>
           <ThemeSwitch /><ProfileDropdown />
         </div>
@@ -711,7 +714,7 @@ export function LandingPages() {
                         return status === 'Published' ? (
                           <Badge variant='default' className='bg-green-600 text-xs'>Published</Badge>
                         ) : status === 'Unpublished' ? (
-                          <Badge variant='outline' className='text-xs text-amber-600 border-amber-600'>Unpublished</Badge>
+                          <Badge variant='outline' className='text-xs text-warning border-amber-600'>Unpublished</Badge>
                         ) : (
                           <Badge variant='secondary' className='text-xs'>Draft</Badge>
                         )
@@ -734,12 +737,12 @@ export function LandingPages() {
                         {p.isActive && !p.isDraft ? (
                           <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='Unpublish'
                             onClick={() => unpublishMut.mutate(p.id)}>
-                            <GlobeOff className='h-4 w-4 text-amber-600' />
+                            <GlobeOff className='h-4 w-4 text-warning' />
                           </Button>
                         ) : (
                           <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='Publish'
                             onClick={() => publishMut.mutate(p.id)}>
-                            <Globe className='h-4 w-4 text-green-600' />
+                            <Globe className='h-4 w-4 text-success' />
                           </Button>
                         )}
                         <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='Duplicate' onClick={() => cloneMut.mutate(p)}>
@@ -1038,7 +1041,7 @@ export function LandingPages() {
                     <GlobeOff className='h-4 w-4 mr-1' /> Unpublish
                   </Button>
                 ) : (
-                  <Button variant='outline' size='sm' className='text-green-600 border-green-600' onClick={() => publishMut.mutate(editRow.id)}>
+                  <Button variant='outline' size='sm' className='text-success border-green-600' onClick={() => publishMut.mutate(editRow.id)}>
                     <Globe className='h-4 w-4 mr-1' /> Publish
                   </Button>
                 )}

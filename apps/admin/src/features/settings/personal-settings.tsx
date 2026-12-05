@@ -13,6 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Save, User, Settings, Palette, Bell, Monitor, KeyRound, AlertTriangle } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PasswordInput } from '@/components/password-input'
+import { useTheme } from '@/context/theme-provider'
 
 export function PersonalSettings() {
   const queryClient = useQueryClient()
@@ -162,13 +163,19 @@ function AccountForm({ data, onSave, saving }: { data: any; onSave: (d: any) => 
 }
 
 function AppearanceForm({ data, onSave, saving }: { data: any; onSave: (d: any) => void; saving: boolean }) {
-  const [theme, setTheme] = useState(data.theme || 'light')
+  // ONE theme state for the whole app (the header ThemeSwitch reads the same
+  // context). This card used to keep its own local light/dark `theme` state
+  // that never reached the provider — a second, non-functional theme toggle
+  // with a different option set. It now mirrors the provider (light / dark /
+  // system), applies immediately like the header switch, and the Save below
+  // persists the same value, so both controls can never disagree.
+  const { theme, setTheme } = useTheme()
   const [font, setFont] = useState(data.font || 'inter')
   return (
     <Card>
       <CardHeader><CardTitle className='text-base'>Appearance</CardTitle></CardHeader>
       <CardContent className='space-y-3'>
-        <div><Label>Theme</Label><select className='w-full rounded-md border px-3 py-2 text-sm bg-background' value={theme} onChange={e => setTheme(e.target.value)}><option value='light'>Light</option><option value='dark'>Dark</option></select></div>
+        <div><Label>Theme</Label><select className='w-full rounded-md border px-3 py-2 text-sm bg-background' value={theme} onChange={e => setTheme(e.target.value as 'light' | 'dark' | 'system')}><option value='light'>Light</option><option value='dark'>Dark</option><option value='system'>System</option></select></div>
         <div><Label>Font</Label><select className='w-full rounded-md border px-3 py-2 text-sm bg-background' value={font} onChange={e => setFont(e.target.value)}><option value='inter'>Inter</option><option value='manrope'>Manrope</option><option value='system'>System</option></select></div>
         <Button size='sm' onClick={() => onSave({ theme, font })} disabled={saving}><Save className='h-4 w-4 mr-1' /> Save</Button>
       </CardContent>

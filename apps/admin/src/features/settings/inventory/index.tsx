@@ -45,12 +45,12 @@ export function InventorySettings() {
       </div>
 
       {!hasInventory && (
-        <Card className='border-amber-200 bg-amber-50'>
+        <Card className='border-warning-border bg-warning-soft'>
           <CardContent className='p-4 flex items-start gap-3'>
-            <AlertTriangle className='h-5 w-5 text-amber-600 shrink-0 mt-0.5' />
+            <AlertTriangle className='h-5 w-5 text-warning shrink-0 mt-0.5' />
             <div>
-              <p className='text-sm font-medium text-amber-800'>Inventory management requires a plan upgrade</p>
-              <p className='text-xs text-amber-700 mt-1'>
+              <p className='text-sm font-medium text-warning-ink'>Inventory management requires a plan upgrade</p>
+              <p className='text-xs text-warning-ink mt-1'>
                 Your current plan does not include the <code>admin_inventory</code> feature.
                 Upgrade your plan to enable inventory management.
               </p>

@@ -10,7 +10,8 @@ backend/platform round later the same day closed two** (expenses filters
 backend/API change; notifications-settings delete confirm + onError).
 **Two remain open pending a decision**: the shipments-dialog status
 options and the chats demo deletion (details under "Still open").
-Muse's live staging re-audit after redeploy may append new rows.
+Muse's live staging re-audit after redeploy may append new rows — the
+2026-12-05 live-audit rows are in §C.
 
 Method: three parallel code audits covering **every feature directory**
 under `apps/admin/src/features` (static code review), then a fix round of
@@ -109,6 +110,52 @@ Cross-cutting patterns fixed once and replicated:
 | Page / route | Gap found | Fix | Severity | Status |
 |---|---|---|---|---|
 | Dispatch row menu | "View" menu item had no handler — dead affordance on every row | Link to the order detail for matched dispatches ("View order"); unmatched rows show "Assign to order…" | P2 | **Done** |
+
+## C. Live staging audit round (2026-12-05) — reported defects fixed
+
+Rows reported against the live staging tenant admin (Muse's post-deploy
+re-audit). Every row is fixed in the same commit as the platform round
+(`docs/remaining-work-roadmap.md` §0.3); new regression tests named per
+row.
+
+| Page / route | Gap found | Fix | Severity | Status |
+|---|---|---|---|---|
+| Landing Pages | Page title rendered twice — once in the shell `Header`, once as the page `<h2>` | Header keeps only the right-hand cluster (title lives once, in the page body, per the products/shipments convention) | P2 | **Done** |
+| Dashboard → KPI strip | Server returning `statusCounts: []` (tenant with no configured order statuses) collapsed the whole strip into an empty row — `??` never catches an empty array | An empty catalogue is treated as "unknown": the known statuses render with `—` values (never a fake 0, so the zero-filter cannot hide them). Test: `statusCounts: []` on a non-today preset renders cards | P2 | **Done** |
+| Dashboard → Activity log | Recent activity printed the literal customer name "Unknown" for every guest / external-store order | Name comes from the order-time snapshot via the shared `orderRecipientRawName()` (D-A rule: the snapshot is the sole live source for order-scoped reads), `"Unknown"` only when the order carries no name at all. 2 backend tests | P2 | **Done** |
+| Dashboard → Low Stock | Low stock appeared twice: the dedicated Low Stock widget *and* a "Critical Inventory Warning" summary inside System Alerts, both on `/op/overview` and both calling `GET /dashboard/low-stock` | System Alerts is payment/refund backlogs only; the dedicated widget is the single low-stock surface (also removes a duplicate API call). `SystemAlerts` tests unchanged + still green | P2 | **Done** |
+| Purge all cache | Floating bottom-right button sat in the same corner as (and underneath) sonner toasts and the courier-settlement value inspector — the control was covered by the feedback it triggered | Portalled into the header's actions slot via the shared `useHeaderSlot()` (the "never float" rule already used by the attendance clock); slot added to `Header`. Tests updated to mount the slot | P2 | **Done** |
+| Sales Channels → Overview vs tabs | Counts disagreed: (a) the Website tab rendered `0 connected / 0 need attention / 0 stores total` while loading (every other tab shows a skeleton), (b) connect/disconnect/reconnect invalidated `['stores']` but never `['channels-overview']`, so the Overview cards stayed stale, (c) the showroom modal showed `${online}/${ALL terminals}` while the Overview card and the showroom row count ACTIVE terminals only, (d) the Overview open-issue roll-up and the Issues badge windowed the same 500 rows in different orders | (a) `CountSkeleton` (now shared/exported) on every count on that tab; (b) one shared `invalidateChannelCounts()` used by every channel mutation; (c) active-only terminals everywhere; (d) `orderBy: { lastSeenAt: 'desc' }` on the overview + `/stores` aggregate queries, matching `GET /sync/issues` | P2 | **Done** |
+| Settings → Personal → Appearance | A second theme control (local `light/dark` select) that never reached the theme provider — the header toggle and this one had different option sets and could disagree | One theme state: the card reads/writes the shared `ThemeProvider` (light/dark/system, applies immediately, Save persists the same value). Header `ThemeSwitch` meta colour now keys off the RESOLVED theme | P2 | **Done** |
+| Sidebar (short viewports) | At heights where header + footer exceed `h-svh`, the sidebar footer/account block was pushed out of the fixed column with no way to scroll to it | The sidebar column (desktop + mobile drawer) is a scroll container (`overflow-y-auto`), so nothing is unreachable | P2 | **Done** |
+| Store modal → Orders tab | The "Orders in EcoMate" chip counted ingested (external) orders all-time while the table below reported `meta.total` (every order for the store) — two numbers for one label in one panel | `SyncChips` accepts the table's own population (`all`), so chip and table can never disagree; "Ingested" stays the external subset | P2 | **Done** |
+| Store modal → Sync tab | Each failed run was listed twice — once in the runs table, once re-printed verbatim in a "Needs attention" block (plus a hidden `colSpan` duplicate of the sentence inside every failed row) | Duplicate block + hidden cell removed; a one-line "N sync runs need attention — see the failed rows above" keeps the signal | P2 | **Done** |
+| Store modal → Activity tab | Read only exception/audit tables (issues, overrides, attempts), so a normally-syncing store showed three empty cards | New "Recent sync activity" card from the store's sync-run history (the source that always has rows); the exception cards stay below | P2 | **Done** |
+| Dark mode (contrast) | Light-only palette classes with no dark counterpart (`bg-emerald-50 border-emerald-200 text-emerald-700`, `bg-red-100 text-red-700`, `bg-amber-50 text-amber-800`, …) rendered unreadable on dark surfaces; packing used four **invalid** Tailwind steps (`zinc-550/450/350/250`) that applied no colour at all | Converted to the theme-aware design tokens the repo already defines (`bg-success-soft border-success-border text-success-ink`, `bg-danger-soft/…`, `bg-warning-soft/…`) in monitoring, import-orders, import-products, inventory transfers + bulk adjust, settings/inventory, order-source-policy, landing-pages; every invalid palette step removed app-wide (packing index + HoldModal). Repo grep for invalid steps is now empty | P2 | **Done** |
+| Login (reload) | Reload painted the default brand colour + light theme first, then swapped to the tenant brand/theme ("branding/theme flash") | Final colour from the first paint: the `index.html` boot script applies the stored theme class and the cached accent to the boot skeleton; `main.tsx` applies `brandAccentVars()` from the cache before React renders; `usePublicBranding()` is seeded from the same cache (`initialData`, marked stale so the fresh value still loads); `ThemeProvider` uses `useLayoutEffect`. 11 + 3 new tests | P2 | **Done** |
+
+**Noted, not fixed (logged for a later pass):**
+
+- Hardcoded palette shades remain in ~330 lines of *other* feature code
+  (HR dashboards, employees/performance tabs, print templates,
+  channels/channel-pages, settings/tracking) — same contrast class as the
+  row above, but outside the reported surfaces. Fix in the same way
+  (design tokens) when those pages are next touched. Print templates
+  (`invoice-template`, `sticker-template`) hardcode black/greys
+  deliberately (white paper) and are exempt.
+- `bg-white` logo/image tiles (payment-logo, brands, gateways, media
+  previews) intentionally stay light so brand marks stay legible on dark
+  surfaces; review per-component if that ever reads as a contrast gap.
+- `text-muted-foreground/{30..70}` low-opacity text (53 uses) can dip
+  below AA on dark; not part of this report.
+- Sales-channel open-issue roll-ups are still capped at 500 rows per
+  source (ordered consistently now). Move to a server-side count when an
+  operator ever exceeds it.
+- `components/layout/app-title.tsx` exports a second sidebar-collapse
+  button (`ToggleSidebar`) that is never mounted — the live triggers are
+  the header `SidebarTrigger`, the `SidebarRail` and `Cmd/Ctrl+B`. Dead
+  code, so it must be removed rather than wired; removal needs the
+  no-drop approval (same rule as the chats demo).
 
 ## Still open (reported, needs a decision — not silently done)
 

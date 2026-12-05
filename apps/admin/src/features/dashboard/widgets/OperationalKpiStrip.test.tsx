@@ -397,6 +397,29 @@ describe('OperationalKpiStrip', () => {
         expect(view.getByText('0').elements().length).toBe(0)
       })
     })
+
+    it('does not render an empty KPI row when the server catalogue is empty', async () => {
+      // A tenant with no configured OrderStatus rows gets `statusCounts: []`.
+      // Treating that as a real (empty) catalogue collapsed the whole strip to
+      // an empty row — the reported "empty dashboard KPI row" defect.
+      vi.mocked(dashboardApi.getOperationalKpis).mockResolvedValue({
+        data: { ...KPIS, newOrders: 0, statusCounts: [] },
+      } as any)
+      vi.mocked(dashboardApi.getOperationalPipelineKpis).mockResolvedValue({
+        data: { ...KPIS, newOrders: 0, statusCounts: [] },
+      } as any)
+
+      // Non-today preset: zero-valued tiles are normally hidden, so a fake
+      // zero here would reproduce the empty row.
+      const view = await wrap(makeClient(), RANGE_7D, 'last_7_days')
+
+      await vi.waitFor(() => {
+        // The known statuses render as — (unknown), never as hidden zeroes.
+        expect(view.container.querySelectorAll('.kpi-card').length).toBeGreaterThan(0)
+      })
+      expect(view.getByText('—', { exact: true }).elements().length).toBeGreaterThan(0)
+      expect(view.getByText('0', { exact: true }).elements().length).toBe(0)
+    })
   })
 
   describe('filter wiring', () => {

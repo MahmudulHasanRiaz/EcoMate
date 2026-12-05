@@ -93,7 +93,10 @@
       .app-boot__inner { display: flex; flex-direction: column; align-items: center; gap: 14px; }
       .app-boot__logo {
         width: 48px; height: 48px; border-radius: 12px;
-        background: linear-gradient(135deg, #2563eb 0%, #1e40af 100%);
+        /* Tenant accent when the boot script knows it (--brand-accent), the
+           neutral mark otherwise — so a reload boots in the tenant's colour
+           instead of flashing generic blue. */
+        background: linear-gradient(135deg, var(--brand-accent, #2563eb) 0%, var(--brand-accent, #1e40af) 100%);
         display: flex; align-items: center; justify-content: center;
         box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25);
       }
@@ -101,7 +104,7 @@
       .app-boot__bar { width: 140px; height: 3px; background: #e2e8f0; border-radius: 999px; overflow: hidden; position: relative; }
       .app-boot__bar::after {
         content: ''; position: absolute; inset: 0; width: 35%;
-        background: linear-gradient(90deg, transparent, #2563eb, transparent);
+        background: linear-gradient(90deg, transparent, var(--brand-accent, #2563eb), transparent);
         animation: app-boot-slide 1.2s ease-in-out infinite;
       }
       .app-boot__label { font-size: 12px; color: #64748b; font-weight: 500; letter-spacing: 0.02em; }
@@ -110,6 +113,58 @@
       .dark .app-boot__bar { background: #1e293b; }
       .app-boot--hidden { opacity: 0; pointer-events: none; }
     </style>
+    <!--
+      First paint = final paint. Runs in <head>, before the boot skeleton and
+      the module bundle: the stored theme goes on <html> (so the skeleton and
+      every later frame use the right one) and the cached tenant accent is
+      exposed as --brand-accent for the skeleton. Mirrors ThemeProvider /
+      brand-paint.ts, which own the same two rules once React is running.
+      Never throws: with no cache the defaults stand.
+    -->
+    <script>
+      (function () {
+        try {
+          var root = document.documentElement;
+
+          // Theme: same cookie rule as context/theme-provider.tsx.
+          var stored = null;
+          var m = document.cookie.match(/(?:^|; )vite-ui-theme=([^;]*)/);
+          if (m) stored = decodeURIComponent(m[1]);
+          var prefersDark = false;
+          try {
+            prefersDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          } catch (_) {}
+          var theme = stored === 'dark' || (stored !== 'light' && prefersDark) ? 'dark' : 'light';
+          root.classList.add(theme);
+          root.style.colorScheme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#020817' : '#ffffff');
+
+          // Tenant accent from the previous visit's cached branding payload.
+          var primary = null;
+          try {
+            var raw = localStorage.getItem('admin_branding');
+            if (raw) {
+              var cached = JSON.parse(raw) || {};
+              primary = cached.colors && cached.colors.primary;
+            }
+            if (!primary) {
+              var pf = sessionStorage.getItem('admin_prefetch');
+              if (pf) {
+                var parsed = JSON.parse(pf) || {};
+                primary = parsed.branding && parsed.branding.colors && parsed.branding.colors.primary;
+              }
+            }
+          } catch (_) {}
+          if (typeof primary === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(primary.trim())) {
+            // Only the raw accent here: the derived tones/foreground are
+            // computed by brandAccentVars() in brand-paint.ts (one
+            // implementation) and applied before React renders.
+            root.style.setProperty('--brand-accent', primary.trim());
+          }
+        } catch (_) {}
+      })();
+    </script>
   </head>
 
   <body>

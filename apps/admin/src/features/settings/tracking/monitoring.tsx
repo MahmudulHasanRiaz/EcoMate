@@ -230,28 +230,28 @@ export function TrackingMonitoring() {
                   <div className='rounded-md border p-3'>
                     <p className='text-sm text-muted-foreground'>Website</p>
                     <p className='text-xl font-bold'>{reconciliation.data.reconciliation.confirmedBySource.DIRECT_WEBSITE}</p>
-                    <p className='text-xs text-emerald-600'>ON</p>
+                    <p className='text-xs text-success'>ON</p>
                   </div>
                   <div className='rounded-md border p-3'>
                     <p className='text-sm text-muted-foreground'>POS</p>
                     <p className='text-xl font-bold'>{reconciliation.data.reconciliation.confirmedBySource.POS}</p>
-                    <p className='text-xs text-red-600'>OFF</p>
+                    <p className='text-xs text-danger'>OFF</p>
                   </div>
                   <div className='rounded-md border p-3'>
                     <p className='text-sm text-muted-foreground'>Incomplete</p>
                     <p className='text-xl font-bold'>{reconciliation.data.reconciliation.confirmedBySource.INCOMPLETE_CONVERSION}</p>
-                    <p className='text-xs text-red-600'>OFF</p>
+                    <p className='text-xs text-danger'>OFF</p>
                   </div>
                   <div className='rounded-md border p-3'>
                     <p className='text-sm text-muted-foreground'>Manual</p>
                     <p className='text-xl font-bold'>{reconciliation.data.reconciliation.confirmedBySource.MANUAL}</p>
-                    <p className='text-xs text-red-600'>OFF</p>
+                    <p className='text-xs text-danger'>OFF</p>
                   </div>
                 </div>
                 <div className='grid grid-cols-3 gap-4'>
-                  <div className='rounded-md border border-emerald-200 bg-emerald-50 p-3'>
-                    <p className='text-sm text-emerald-700'>Eligible for Tracking</p>
-                    <p className='text-2xl font-bold text-emerald-700'>{reconciliation.data.reconciliation.eligibleConfirmed}</p>
+                  <div className='rounded-md border border-success-border bg-success-soft p-3'>
+                    <p className='text-sm text-success-ink'>Eligible for Tracking</p>
+                    <p className='text-2xl font-bold text-success-ink'>{reconciliation.data.reconciliation.eligibleConfirmed}</p>
                   </div>
                   <div className='rounded-md border border-muted p-3'>
                     <p className='text-sm text-muted-foreground'>Configuration Excluded</p>
@@ -279,17 +279,17 @@ export function TrackingMonitoring() {
                     <p className='text-sm text-muted-foreground'>Canonical Purchase</p>
                     <p className='text-2xl font-bold'>{reconciliation.data.reconciliation.canonicalPurchases}</p>
                   </div>
-                  <div className='rounded-md border border-emerald-200 bg-emerald-50 p-3'>
-                    <p className='text-sm text-emerald-700'>Matched</p>
-                    <p className='text-2xl font-bold text-emerald-700'>{reconciliation.data.reconciliation.matchedPurchases}</p>
+                  <div className='rounded-md border border-success-border bg-success-soft p-3'>
+                    <p className='text-sm text-success-ink'>Matched</p>
+                    <p className='text-2xl font-bold text-success-ink'>{reconciliation.data.reconciliation.matchedPurchases}</p>
                   </div>
                   {(() => {
                     const hasUnexpected = reconciliation.data.reconciliation.unexpectedPurchases > 0
                     return (
-                      <div className={hasUnexpected ? 'rounded-md border border-amber-300 bg-amber-50 p-3' : 'rounded-md border p-3'}>
-                        <p className={hasUnexpected ? 'text-sm text-amber-700 font-semibold' : 'text-sm text-muted-foreground'}>Unexpected</p>
-                        <p className={hasUnexpected ? 'text-2xl font-bold text-amber-700' : 'text-2xl font-bold'}>{reconciliation.data.reconciliation.unexpectedPurchases}</p>
-                        {hasUnexpected && <p className='text-xs text-amber-600 font-semibold'>ANOMALY</p>}
+                      <div className={hasUnexpected ? 'rounded-md border border-warning-border bg-warning-soft p-3' : 'rounded-md border p-3'}>
+                        <p className={hasUnexpected ? 'text-sm text-warning-ink font-semibold' : 'text-sm text-muted-foreground'}>Unexpected</p>
+                        <p className={hasUnexpected ? 'text-2xl font-bold text-warning-ink' : 'text-2xl font-bold'}>{reconciliation.data.reconciliation.unexpectedPurchases}</p>
+                        {hasUnexpected && <p className='text-xs text-warning font-semibold'>ANOMALY</p>}
                       </div>
                     )
                   })()}
@@ -325,7 +325,7 @@ export function TrackingMonitoring() {
                           <TableCell>{p.pending}</TableCell>
                           <TableCell>{p.failed}</TableCell>
                           <TableCell>{p.skipped}</TableCell>
-                          <TableCell className={p.missing > 0 ? 'text-red-600 font-semibold' : ''}>{p.missing}</TableCell>
+                          <TableCell className={p.missing > 0 ? 'text-danger font-semibold' : ''}>{p.missing}</TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
@@ -368,28 +368,28 @@ export function TrackingMonitoring() {
                   <h4 className='text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3'>Drill-down</h4>
                   <div className='space-y-3'>
                     {reconciliation.data.reconciliation.missingOrderIds.length > 0 && (
-                      <div className='rounded-md border border-red-200 bg-red-50 p-3'>
-                        <p className='text-sm font-semibold text-red-700 mb-2'>
+                      <div className='rounded-md border border-danger-border bg-danger-soft p-3'>
+                        <p className='text-sm font-semibold text-danger-ink mb-2'>
                           Missing Eligible Purchase ({reconciliation.data.reconciliation.missingOrderIds.length})
                         </p>
                         <div className='flex flex-wrap gap-1'>
                           {reconciliation.data.reconciliation.missingOrderIds.slice(0, 20).map((id) => (
-                            <code key={id} className='text-xs bg-red-100 px-1.5 py-0.5 rounded'>{id}</code>
+                            <code key={id} className='text-xs bg-danger-soft px-1.5 py-0.5 rounded'>{id}</code>
                           ))}
                           {reconciliation.data.reconciliation.missingOrderIds.length > 20 && (
-                            <span className='text-xs text-red-600'>+{reconciliation.data.reconciliation.missingOrderIds.length - 20} more</span>
+                            <span className='text-xs text-danger'>+{reconciliation.data.reconciliation.missingOrderIds.length - 20} more</span>
                           )}
                         </div>
                       </div>
                     )}
                     {reconciliation.data.reconciliation.unexpectedOrderIds.length > 0 && (
-                      <div className='rounded-md border border-amber-200 bg-amber-50 p-3'>
-                        <p className='text-sm font-semibold text-amber-700 mb-2'>
+                      <div className='rounded-md border border-warning-border bg-warning-soft p-3'>
+                        <p className='text-sm font-semibold text-warning-ink mb-2'>
                           Unexpected Purchase ({reconciliation.data.reconciliation.unexpectedOrderIds.length})
                         </p>
                         <div className='flex flex-wrap gap-1'>
                           {reconciliation.data.reconciliation.unexpectedOrderIds.slice(0, 20).map((id) => (
-                            <code key={id} className='text-xs bg-amber-100 px-1.5 py-0.5 rounded'>{id}</code>
+                            <code key={id} className='text-xs bg-warning-soft px-1.5 py-0.5 rounded'>{id}</code>
                           ))}
                         </div>
                       </div>
@@ -475,7 +475,7 @@ export function TrackingMonitoring() {
                 <p className='text-sm text-muted-foreground'>Relay</p>
                 <p
                   className={`text-2xl font-bold ${
-                    health.data?.relayHealth?.relayEnabled ? 'text-emerald-600' : 'text-rose-500'
+                    health.data?.relayHealth?.relayEnabled ? 'text-success' : 'text-danger'
                   }`}
                 >
                   {health.data?.relayHealth?.relayEnabled ? 'ON' : 'OFF'}
@@ -501,7 +501,7 @@ export function TrackingMonitoring() {
                 <p className='text-sm text-muted-foreground'>Redis</p>
                 <p
                   className={`text-2xl font-bold ${
-                    health.data?.redisHealth?.connected ? 'text-emerald-600' : 'text-rose-500'
+                    health.data?.redisHealth?.connected ? 'text-success' : 'text-danger'
                   }`}
                 >
                   {health.data?.redisHealth?.connected ? 'OK' : 'DOWN'}
@@ -605,7 +605,7 @@ export function TrackingMonitoring() {
                       v.severity === 'critical'
                         ? 'border-destructive/40 bg-destructive/5'
                         : v.severity === 'warning'
-                          ? 'border-amber-400/50 bg-amber-50'
+                          ? 'border-warning-border bg-warning-soft'
                           : 'border-border bg-muted/30'
                     }`}
                   >
@@ -658,7 +658,7 @@ export function TrackingMonitoring() {
               <p className='text-sm text-muted-foreground'>Retry rate</p>
               <p
                 className={`text-2xl font-bold ${
-                  (quality.data?.quality.retryRate ?? 0) > 0.2 ? 'text-amber-600' : ''
+                  (quality.data?.quality.retryRate ?? 0) > 0.2 ? 'text-warning' : ''
                 }`}
               >
                 {((quality.data?.quality.retryRate ?? 0) * 100).toFixed(1)}%
@@ -678,7 +678,7 @@ export function TrackingMonitoring() {
               <p className='text-sm text-muted-foreground'>EMQ match-key gap</p>
               <p
                 className={`text-2xl font-bold ${
-                  (quality.data?.quality.emq.noEmPhShare ?? 0) >= 0.5 ? 'text-amber-600' : ''
+                  (quality.data?.quality.emq.noEmPhShare ?? 0) >= 0.5 ? 'text-warning' : ''
                 }`}
               >
                 {((quality.data?.quality.emq.noEmPhShare ?? 0) * 100).toFixed(1)}%
@@ -731,10 +731,10 @@ export function TrackingMonitoring() {
                     <span
                       className={
                         row.coverage >= 0.75
-                          ? 'text-green-600'
+                          ? 'text-success'
                           : row.coverage >= 0.25
-                            ? 'text-amber-600'
-                            : 'text-red-600'
+                            ? 'text-warning'
+                            : 'text-danger'
                       }
                     >
                       {(row.coverage * 100).toFixed(1)}%

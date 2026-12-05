@@ -68,7 +68,7 @@ export function OrderSourcePolicy() {
                 <div className='flex items-center gap-2'>
                   <span className='font-medium text-sm'>{setting.label}</span>
                   {setting.enabled !== setting.defaultValue && (
-                    <span className='text-[10px] font-semibold uppercase tracking-wider text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded'>
+                    <span className='text-[10px] font-semibold uppercase tracking-wider text-warning bg-warning-soft px-1.5 py-0.5 rounded'>
                       Custom
                     </span>
                   )}

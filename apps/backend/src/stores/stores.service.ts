@@ -338,6 +338,9 @@ export class StoresService implements OnModuleInit {
       // the banner/store counts disagree with the Issues badge.
       this.prisma.storeSyncIssue?.findMany
         ? this.prisma.storeSyncIssue.findMany({ where: { storeId: { in: ids }, status: 'OPEN' },
+            // Same window (and same order) as GET /sync/issues + the overview
+            // count — the badge these aggregates must agree with.
+            orderBy: { lastSeenAt: 'desc' },
             select: { storeId: true, code: true, message: true, productId: true, field: true, status: true }, take: 500 })
         : (async () => [])(),
     ]);

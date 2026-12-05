@@ -217,16 +217,21 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
   // One tile per order status, straight from the response. While loading or on
   // error the catalogue is unknown, so tiles fall back to the known statuses
   // with a null (—) value rather than collapsing the strip to nothing.
-  const statusCounts: OrderStatusCount[] =
-    kpi?.statusCounts ??
-    (isLoading || hasError
-      ? Object.keys(STATUS_PRESENTATION).map((name, i) => ({
-          name,
-          count: 0,
-          color: '',
-          sortOrder: i,
-        }))
-      : [])
+  // An EMPTY statusCounts array is treated as "catalogue unknown" too: the
+  // backend catalogue is the tenant's configured OrderStatus rows, so a tenant
+  // with none configured returns [] — `??` alone let that through and the strip
+  // rendered as an empty row (the "empty KPI row" defect). The values must stay
+  // null in that case (never a fake 0), or the zero-filter below would hide the
+  // fallback tiles again.
+  const hasServerCatalogue = Boolean(kpi?.statusCounts?.length)
+  const knownStatusFallback: OrderStatusCount[] = Object.keys(STATUS_PRESENTATION).map(
+    (name, i) => ({ name, count: 0, color: '', sortOrder: i }),
+  )
+  const statusCounts: OrderStatusCount[] = hasServerCatalogue
+    ? kpi!.statusCounts!
+    : isLoading || hasError || kpi
+      ? knownStatusFallback
+      : []
 
   const tiles: KpiTile[] = statusCounts
     .slice()
@@ -243,7 +248,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
         statusName: s.name,
         // Null (not 0) while the value is unknown, so an empty tile is never
         // mistaken for a real zero and silently hidden below.
-        raw: kpi ? s.count : null,
+        raw: hasServerCatalogue ? s.count : null,
         format: formatNumber,
         // G7: every tile carries its basis AND its period in its subtext —
         // creation vs status-entry (activity) vs current-state-of-cohort

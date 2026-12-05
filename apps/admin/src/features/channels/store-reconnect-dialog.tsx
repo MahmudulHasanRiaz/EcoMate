@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { storesApi, type StoreResponse } from './api'
-import { STORES_KEYS } from './hooks'
+import { invalidateChannelCounts } from './hooks'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -86,7 +86,7 @@ export function StoreReconnectDialog({
       : storesApi.reconnect(store!.id, credentialsFor(store!.kind, domain, key.trim(), secret)),
     onSuccess: () => {
       toast.success(mode === 'rotate' ? 'Credentials rotated' : 'Reconnect started — run Test Connection to verify')
-      queryClient.invalidateQueries({ queryKey: STORES_KEYS.all })
+      invalidateChannelCounts(queryClient, store!.id)
       onClose()
       if (mode !== 'rotate') navigate({ to: '/op/channels/stores/$id', params: { id: store!.id } })
     },

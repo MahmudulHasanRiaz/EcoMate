@@ -145,11 +145,11 @@ export function ImportOrders() {
     <Card
       className={
         variant === 'success'
-          ? 'border-emerald-200 bg-emerald-50/50'
+          ? 'border-success-border bg-success-soft'
           : variant === 'danger'
-            ? 'border-red-200 bg-red-50/50'
+            ? 'border-danger-border bg-danger-soft'
             : variant === 'warning'
-              ? 'border-amber-200 bg-amber-50/50'
+              ? 'border-warning-border bg-warning-soft'
               : ''
       }
     >
@@ -157,11 +157,11 @@ export function ImportOrders() {
         <div
           className={`shrink-0 ${
             variant === 'success'
-              ? 'text-emerald-600'
+              ? 'text-success'
               : variant === 'danger'
-                ? 'text-red-600'
+                ? 'text-danger'
                 : variant === 'warning'
-                  ? 'text-amber-600'
+                  ? 'text-warning'
                   : 'text-blue-600'
           }`}
         >
@@ -270,7 +270,7 @@ export function ImportOrders() {
                     : `Importing orders... (${activeJob?.progress.processed ?? 0} / ${activeJob?.progress.total ?? 0})`}
                 </p>
                 {activeJob && activeJob.progress.total > 0 && (
-                  <div className="mt-3 w-full bg-slate-200 rounded-full h-2.5 overflow-hidden max-w-md mx-auto">
+                  <div className="mt-3 w-full bg-muted rounded-full h-2.5 overflow-hidden max-w-md mx-auto">
                     <div
                       className="bg-blue-600 h-2.5 rounded-full transition-all duration-300"
                       style={{
@@ -298,7 +298,7 @@ export function ImportOrders() {
             <Card>
               <CardHeader>
                 <CardTitle className='flex items-center gap-2'>
-                  <CheckCircle className='h-5 w-5 text-emerald-600' />
+                  <CheckCircle className='h-5 w-5 text-success' />
                   Import Summary
                 </CardTitle>
               </CardHeader>
@@ -347,7 +347,7 @@ export function ImportOrders() {
                   onClick={() => setShowErrors(!showErrors)}
                 >
                   <CardTitle className='flex items-center gap-2 text-base'>
-                    <AlertTriangle className='h-5 w-5 text-amber-600' />
+                    <AlertTriangle className='h-5 w-5 text-warning' />
                     Error Log ({result.errors.length})
                     <span className='ml-auto'>
                       {showErrors ? <ChevronUp className='h-4 w-4' /> : <ChevronDown className='h-4 w-4' />}
@@ -398,9 +398,9 @@ export function ImportOrders() {
                   <div className='text-sm text-muted-foreground space-y-1'>
                     <p>
                       <strong>Status mapping:</strong> <Badge variant='secondary'>completed</Badge> →{' '}
-                      <Badge className='bg-emerald-100 text-emerald-700 hover:bg-emerald-100'>Delivered</Badge>
+                      <Badge className='bg-success-soft text-success-ink hover:bg-success-soft'>Delivered</Badge>
                       , <Badge variant='secondary'>cancelled</Badge> →{' '}
-                      <Badge className='bg-red-100 text-red-700 hover:bg-red-100'>Cancelled</Badge>
+                      <Badge className='bg-danger-soft text-danger-ink hover:bg-danger-soft'>Cancelled</Badge>
                       , <Badge variant='secondary'>in-courier</Badge> →{' '}
                       <Badge className='bg-purple-100 text-purple-700 hover:bg-purple-100'>In-Courier</Badge>
                     </p>

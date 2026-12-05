@@ -7,17 +7,21 @@ import { Button } from '@/components/ui/button'
 import { StatusBadge } from '@/components/ui/dashboard'
 import { WidgetShell } from '../components/WidgetShell'
 import { dashboardApi } from '../api'
-import { useInventoryManagement } from '@/features/inventory/hooks/use-inventory-management'
 import { formatCurrency } from '../utils'
 import type { WidgetProps } from '../types'
 
 export function SystemAlerts(_props: WidgetProps) {
   // NOTE: SystemAlerts is a current-state alert panel, not period-filtered:
-  // pending payments, pending refunds, and low stock are all actionable
-  // backlogs that must always show the current situation regardless of the
-  // date filter. Only period-based metrics (KPIs, pending orders, recent
-  // orders) respect the global date range.
-  const { data: imEnabled = true } = useInventoryManagement()
+  // pending payments and pending refunds are actionable backlogs that must
+  // always show the current situation regardless of the date filter. Only
+  // period-based metrics (KPIs, pending orders, recent orders) respect the
+  // global date range.
+  //
+  // Low stock is deliberately NOT listed here: the dedicated LowStockAlert
+  // widget (rendered next to this one, and in the management dashboard) is
+  // the single low-stock surface — it lists the affected products. Showing a
+  // second "Critical Inventory Warning" summary here duplicated both the
+  // information and the API call.
   const {
     data: paymentsRes,
     isLoading: paymentsLoading,
@@ -42,23 +46,10 @@ export function SystemAlerts(_props: WidgetProps) {
     refetchInterval: 30_000,
   })
 
-  const {
-    data: stockRes,
-    isLoading: stockLoading,
-    isError: stockFailed,
-    error: stockError,
-    refetch: refetchStock,
-  } = useQuery({
-    queryKey: ['dashboard-low-stock-alerts'],
-    queryFn: () => dashboardApi.getLowStockProducts(),
-    refetchInterval: 60_000,
-  })
-
-  const isLoading = paymentsLoading || refundsLoading || stockLoading
+  const isLoading = paymentsLoading || refundsLoading
 
   const pendingPayments = paymentsRes?.data || []
   const pendingRefunds = refundsRes?.data || []
-  const lowStockCount = stockRes?.data?.count || 0
 
   // Truthful error handling (gap-log P1): a failed alert source used to be
   // silently swallowed — `error={undefined}` made the widget claim "System
@@ -69,21 +60,19 @@ export function SystemAlerts(_props: WidgetProps) {
   const failedErrors = [
     paymentsFailed && paymentsError,
     refundsFailed && refundsError,
-    stockFailed && stockError,
   ].filter(Boolean) as Error[]
   const hasError = failedErrors.length > 0
-  const hasData = Boolean(paymentsRes || refundsRes || stockRes)
+  const hasData = Boolean(paymentsRes || refundsRes)
 
   const onRetry = () => {
     if (paymentsFailed) refetchPayments()
     if (refundsFailed) refetchRefunds()
-    if (stockFailed) refetchStock()
   }
 
   // Build the list of alerts
   const alerts: Array<{
     id: string
-    type: 'payment' | 'refund' | 'inventory'
+    type: 'payment' | 'refund'
     title: string
     description: string
     severity: 'critical' | 'warning'
@@ -114,28 +103,15 @@ export function SystemAlerts(_props: WidgetProps) {
     })
   })
 
-  // 3. Low Stock Warning (Warning)
-  if (lowStockCount > 0) {
-    alerts.push({
-      id: 'low-stock-summary',
-      type: 'inventory',
-      title: 'Critical Inventory Warning',
-      description: `${lowStockCount} products are below low-stock threshold`,
-      severity: 'warning',
-      link: '/op/inventory',
-    })
-  }
-
   const iconMap = {
     payment: <CreditCard className="h-3.5 w-3.5 text-warning" />,
     refund: <RotateCcw className="h-3.5 w-3.5 text-danger" />,
-    inventory: <AlertTriangle className="h-3.5 w-3.5 text-warning" />,
   }
 
   return (
     <WidgetShell
       title="System Alerts"
-      description="Payment, refund & inventory status · All-time backlog, ignores the date filter"
+      description="Payment & refund backlogs · All-time, ignores the date filter"
       isLoading={isLoading}
       error={hasError ? failedErrors[0] : undefined}
       hasData={hasData || undefined}

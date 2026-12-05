@@ -54,7 +54,20 @@ const RESULT: PurgeAllResult = {
   },
 }
 
+/**
+ * The control renders inside the current page's <Header> (ported into the
+ * shell's header-actions slot) instead of floating in the bottom-right
+ * corner, so the test provides that slot the way a real page's <Header> does.
+ */
+function mountHeaderSlot() {
+  const slot = document.createElement('div')
+  slot.setAttribute('data-header-actions-slot', '')
+  document.body.appendChild(slot)
+  return slot
+}
+
 function renderButton() {
+  mountHeaderSlot()
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -67,6 +80,9 @@ function renderButton() {
 
 describe('PurgeAllCacheButton', () => {
   beforeEach(() => {
+    // Slots are appended to document.body, so drop any left by the previous
+    // test before mounting a fresh one.
+    document.querySelectorAll('[data-header-actions-slot]').forEach((el) => el.remove())
     authState.role = 'superadmin'
     mockPost.mockReset()
     toastError.mockReset()

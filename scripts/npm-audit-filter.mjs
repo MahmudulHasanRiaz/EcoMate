@@ -14,6 +14,28 @@
 // feed re-surfaced them between the two runs; the pinned versions below
 // were already past the fixes.
 //
+// Build Images #155 (Dec 5, 2026) failed on 5 new findings — one chain:
+// exceljs 4.4.0 → archiver 5.3.2 → archiver-utils 2/3 → glob 7.2.3, and
+// zip-stream 4.1.1 → archiver-utils → glob 7.2.3
+// (GHSA-c6wh-w8c3-cv3g, glob absolute `ignore` bypass when root/cwd has
+// braces; every glob <= 14.0.5 is affected). FIXED BY OVERRIDE, not by an
+// exception: `overrides["archiver-utils"].glob = 14.0.6` (package.json)
+// resolves the leaf for both archiver-utils copies, so no vulnerable glob
+// is installed at all. No upstream fix exists in the chain — archiver 5/7
+// pin glob ^7/^10 (still vulnerable) and archiver 8 has no archiver-utils
+// but is ESM-only, which exceljs' CJS `require('archiver')` cannot use —
+// so the forced resolution is the only way to remove the vulnerable
+// version, and it is runtime-safe: glob 14 still exports the legacy
+// `sync(pattern, options)` API archiver-utils calls, honours `ignore` even
+// with a braces path (verified), and EcoMate's own exceljs paths
+// (`xlsx.writeBuffer()` / `xlsx.load()`) are jszip-backed — archiver is
+// reached only by exceljs' unused streaming writer. Do NOT add a GHSA
+// exception for this chain; the override keeps the gate strict, so a
+// reintroduced vulnerable glob fails here again. The two stale nested
+// lockfile entries (`node_modules/archiver-utils/node_modules/glob`,
+// `node_modules/zip-stream/node_modules/glob`) were deleted with the
+// override; `npm install` reproduces that state.
+//
 // Exceptions (GHSA, reason, date added):
 // - GHSA-fc5q-39xc-vjpf (picomatch ReDoS, CVE-2026-112366): no fixed
 //   release exists (latest picomatch 4.0.7 is affected; the fix is only in

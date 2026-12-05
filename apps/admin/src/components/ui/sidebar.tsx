@@ -167,7 +167,11 @@ function Sidebar({
       <div
         data-slot='sidebar'
         className={cn(
-          'flex h-full w-(--sidebar-width) flex-col bg-sidebar text-sidebar-foreground',
+          // overflow-y-auto: at very short viewport heights header+footer
+          // can exceed h-svh; without a scroll container the account/footer
+          // block was clipped and unreachable (SidebarContent can only shrink
+          // to 0, it cannot make room for the footer).
+          'flex h-full w-(--sidebar-width) flex-col overflow-y-auto bg-sidebar text-sidebar-foreground',
           className
         )}
         {...props}
@@ -196,7 +200,7 @@ function Sidebar({
             <SheetTitle>Sidebar</SheetTitle>
             <SheetDescription>Displays the mobile sidebar.</SheetDescription>
           </SheetHeader>
-          <div className='flex h-full w-full flex-col'>{children}</div>
+          <div className='flex h-full w-full flex-col overflow-y-auto'>{children}</div>
         </SheetContent>
       </Sheet>
     )
@@ -241,7 +245,7 @@ function Sidebar({
         <div
           data-sidebar='sidebar'
           data-slot='sidebar-inner'
-          className='flex h-full w-full flex-col bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm'
+          className='flex h-full w-full flex-col overflow-y-auto bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm'
         >
           {children}
         </div>

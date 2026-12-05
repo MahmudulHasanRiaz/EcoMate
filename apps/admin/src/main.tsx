@@ -24,6 +24,15 @@ import { GeneralError } from '@/features/errors/general-error'
 import './styles/index.css'
 // Low-radius tokens + sidebar finishing; after index.css so they win.
 import './styles/admin-theme.css'
+import { applyCachedBrandPaint, applyInitialThemeClass } from '@/lib/brand-paint'
+
+// First paint = final paint (no branding/theme flash on reload): the tenant
+// accent and the stored theme are applied to :root from the previous visit's
+// cache BEFORE React renders, so nothing swaps colour after the first frame.
+// Both read the same sources the providers read (brand-accent.ts vars, the
+// vite-ui-theme cookie) and are idempotent when React takes over.
+applyCachedBrandPaint()
+applyInitialThemeClass()
 
 // PWA stays only on the storefront (Boss 2026-12-04): the admin registers
 // no service worker; unregister + clear the old admin SW/caches once.

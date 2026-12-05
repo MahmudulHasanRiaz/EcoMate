@@ -299,7 +299,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
                 {tab === 'Products' && <StoreProductsTab storeId={id} store={store} />}
                 {tab === 'Orders' && <StoreOrdersTab storeId={id} />}
                 {tab === 'Sync' && <StoreSyncTab storeId={id} store={store} />}
-                {tab === 'Activity' && <StoreActivityTab storeId={id} />}
+                {tab === 'Activity' && <StoreActivityTab storeId={id} storeName={store.name} />}
               </div>
             </div>
           </>)}
@@ -318,7 +318,7 @@ export function ChannelStoreDetail({ embeddedId, onClose }: { embeddedId?: strin
             {tab === 'Products' && <StoreProductsTab storeId={id} store={store} />}
             {tab === 'Orders' && <StoreOrdersTab storeId={id} />}
             {tab === 'Sync' && <StoreSyncTab storeId={id} store={store} />}
-            {tab === 'Activity' && <StoreActivityTab storeId={id} />}
+            {tab === 'Activity' && <StoreActivityTab storeId={id} storeName={store.name} />}
           </div>
         )}
       </Main>)}
@@ -355,8 +355,12 @@ const cleanMsg = (v?: string | null) => {
     .replace(/\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+\b/g, (code) => humanize(code))
 }
 function SyncChips({ value, onChange, counts, labels }: { value: string; onChange: (v: string) => void;
-  counts: { synced: number; failed: number; pending: number }; labels?: Record<string,string> }) {
-  const total = labels ? counts.synced : counts.synced + counts.failed + counts.pending
+  counts: { synced: number; failed: number; pending: number; all?: number }; labels?: Record<string,string> }) {
+  // `all` is the population the table below lists (every order for this
+  // store). Deriving it from the sync counters made the "Orders in EcoMate"
+  // chip disagree with the table total in the same tab whenever an order did
+  // not come from the store platform — the reported order-count mismatch.
+  const total = counts.all ?? (labels ? counts.synced : counts.synced + counts.failed + counts.pending)
   return <div className="flex flex-wrap gap-1.5">{[['all',labels?.all??'All',total],['synced',labels?.synced??'Synced',counts.synced],
     ['failed',labels?.failed??'Failed',counts.failed],['pending',labels?.pending??'Pending',counts.pending]].map(([id,label,n]) =>
     <Button key={id as string} size="sm" variant={value === id ? 'default' : 'outline'}
@@ -951,7 +955,11 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
           <Input type="search" name="store-orders-search" autoComplete="off" placeholder="Search orders…" value={search}
             onChange={(e) => setSearch(e.target.value)} className="h-8 w-44 min-w-0 rounded-[4px]" />
           <SyncChips value={chip} onChange={(v) => { setChip(v); setPage(1); setSel({}) }}
-            labels={{all:'Orders in EcoMate',synced:'Ingested',failed:'Failed deliveries',pending:'Sync pending'}} counts={syncStates?.orderCounts ?? { synced: 0, failed: 0, pending: 0 }} />
+            labels={{all:'Orders in EcoMate',synced:'Ingested',failed:'Failed deliveries',pending:'Sync pending'}}
+            counts={{ ...(syncStates?.orderCounts ?? { synced: 0, failed: 0, pending: 0 }),
+              // Same number the list below reports (meta.total), so chip and
+              // table can never contradict each other.
+              ...(data ? { all: data.meta?.total ?? 0 } : {}) }} />
           <div className="w-40"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={sort} onChange={setSort} options={[
             { id: 'newest', label: 'Newest first' }, { id: 'oldest', label: 'Oldest first' },
             { id: 'total', label: 'Highest total' }]} /></div>
@@ -1124,6 +1132,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
   const [runPage,setRunPage]=useState(1)
 
   const list = useMemo(() => runs ?? [], [runs])
+  const failedRuns = list.filter((r) => r.status === 'FAILED' || r.status === 'PARTIAL').length
   const productRunning = list.some((r) => r.status === 'RUNNING' && (r.scope === 'PRODUCT' || r.scope === 'PUBLISH'))
   const ordersRunning = list.some((r) => r.status === 'RUNNING' && (r.scope === 'RECONCILE' || r.scope === 'ORDER_INGEST'))
   const stockRunning = list.some((r) => r.status === 'RUNNING' && r.scope === 'STOCK')
@@ -1290,18 +1299,11 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
               <TableBody>
                 {table.getRowModel().rows.length ? (
                   table.getRowModel().rows.map((r) => {
-                    const run = r.original
-                    const failed = run.status === 'FAILED' || run.status === 'PARTIAL'
                     return (
                       <TableRow key={r.id}>
                         {r.getVisibleCells().map((c) => (
                           <TableCell key={c.id}>{flexRender(c.column.columnDef.cell, c.getContext())}</TableCell>
                         ))}
-                        {failed && (
-                          <TableCell colSpan={6} className="hidden">
-                            {failureSummary(run).sentence}
-                          </TableCell>
-                        )}
                       </TableRow>
                     )
                   })
@@ -1319,17 +1321,15 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
             <Button size="sm" variant="outline" className="rounded-[4px]" disabled={runPage<=1} onClick={()=>setRunPage(runPage-1)}>Prev</Button>
             <span>Page {runPage} of {Math.ceil(list.length/25)} · {list.length} runs</span>
             <Button size="sm" variant="outline" className="rounded-[4px]" disabled={runPage>=Math.ceil(list.length/25)} onClick={()=>setRunPage(runPage+1)}>Next</Button></div>}
-          {list.filter((r) => r.status === 'FAILED' || r.status === 'PARTIAL').length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-xs font-extrabold uppercase tracking-[0.06em] text-muted-foreground">Needs attention</div>
-              {list.filter((r) => r.status === 'FAILED' || r.status === 'PARTIAL').map((run) => (
-                <div key={run.id} className="flex flex-wrap items-center gap-2 rounded-[4px] border border-destructive/40 bg-destructive/5 px-2.5 py-2">
-                  <Badge variant={runStatusTone(run.status) as never} className="rounded-[2px] shrink-0">{humanize(run.status)}</Badge>
-                  <span className="min-w-0 flex-1 break-words text-[13px] font-medium">{failureSummary(run).sentence}</span>
-                  <Button size="sm" variant="outline" className="h-8 shrink-0 rounded-[4px]" onClick={() => setDetailId(run.id)}>Detail</Button>
-                </div>
-              ))}
-            </div>
+          {/* Failures are NOT re-listed here: the table above already shows
+              every FAILED/PARTIAL run with its status, failure summary and
+              Detail action, so the old "Needs attention" block printed the
+              same rows twice (the reported duplicate sync failures). A count
+              keeps the signal without repeating the failure. */}
+          {failedRuns > 0 && (
+            <p className="text-xs font-semibold text-destructive">
+              {failedRuns} sync {failedRuns === 1 ? 'run needs' : 'runs need'} attention — see the failed rows above.
+            </p>
           )}
         </CardContent>
       </Card>
@@ -1344,15 +1344,21 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
   )
 }
 
-// ─── Activity: issues + override history + recent attempts (read-only) ──────
+// ─── Activity: sync run history + issues + overrides + attempts (read-only) ─
 // Small read-only tables are duplicated here (instead of importing the
 // action-bearing rows from sync-center) so this tab can never resolve,
 // ignore, retry or force anything.
 
-function StoreActivityTab({ storeId }: { storeId: string }) {
+function StoreActivityTab({ storeId, storeName }: { storeId: string; storeName?: string }) {
   const { data: issues, isLoading: issuesLoading, isError: issuesError, error: issuesErr, refetch: refetchIssues } = useStoreSyncIssues(storeId)
   const { data: history, isLoading: historyLoading } = useStoreOverridesHistory(storeId)
   const { data: attempts, isLoading: attemptsLoading } = useStoreSyncAttempts(storeId)
+  // Sync-run history, the one source that ALWAYS has rows for a working
+  // store: before this the tab was built from exception/audit tables only, so
+  // a normally-syncing store showed three empty cards (the reported empty
+  // Activity tab). The exception cards below stay — they are activity too.
+  const { data: runs, isLoading: runsLoading } = useStoreSyncRuns(storeId)
+  const activityRuns = useMemo(() => (runs ?? []).slice(0, 10), [runs])
 
   const issueRows = useMemo(() => {
     const seen = new Map<string, SyncIssueResponse>()
@@ -1513,6 +1519,38 @@ function StoreActivityTab({ storeId }: { storeId: string }) {
 
   return (
     <div className="space-y-4">
+      <Card className="min-w-0 max-w-full overflow-hidden rounded-[4px] shadow-none">
+        <CardHeader className="px-5">
+          <CardTitle className="text-base">Recent sync activity</CardTitle>
+          <CardDescription>What this store has been doing — newest first</CardDescription>
+        </CardHeader>
+        <CardContent className="min-w-0 max-w-full">
+          {runsLoading ? (
+            <p className="text-sm text-muted-foreground">Loading activity…</p>
+          ) : activityRuns.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No sync activity for this store yet.</p>
+          ) : (
+            <ul className="divide-y">
+              {activityRuns.map((run) => {
+                const failed = run.status === 'FAILED' || run.status === 'PARTIAL'
+                return (
+                  <li key={run.id} className="flex min-w-0 flex-wrap items-center gap-2 py-2">
+                    <Badge className="shrink-0 whitespace-nowrap rounded-[2px]" variant={runStatusTone(run.status) as never}>{humanize(run.status)}</Badge>
+                    <span className="shrink-0 text-sm font-semibold">{humanize(run.scope)}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground">{fmtDateTime(run.startedAt)}</span>
+                    <span className="min-w-0 flex-1 break-words text-xs leading-snug text-muted-foreground">
+                      {failed
+                        ? failureSummary(run, storeName).sentence
+                        : `${run.createdCount} created · ${run.updatedCount} updated${run.skippedCount ? ` · ${run.skippedCount} skipped` : ''}${run.failedCount ? ` · ${run.failedCount} failed` : ''}`}
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
       <Card className="min-w-0 max-w-full overflow-hidden rounded-[4px] shadow-none">
         <CardHeader className="px-5">
           <CardTitle className="text-base">Issues ({issueRows.length})</CardTitle>

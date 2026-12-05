@@ -10,7 +10,7 @@ describe('DashboardService', () => {
   let prisma: any;
 
   const mockPrisma = {
-    order: { count: jest.fn(), groupBy: jest.fn() },
+    order: { count: jest.fn(), groupBy: jest.fn(), findMany: jest.fn() },
     orderStatus: { findMany: jest.fn() },
     payment: { count: jest.fn(), aggregate: jest.fn() },
     refund: { count: jest.fn() },
@@ -825,6 +825,66 @@ describe('DashboardService', () => {
         expect(src).toContain(` ${n}. `);
       }
       expect(src).toContain('Sequence numbers are document numbers');
+    });
+  });
+
+  describe('getActivityLog', () => {
+    it('names guest / external orders from the order snapshot, not "Unknown"', async () => {
+      // The linked CustomerProfile is absent for guest and external-store
+      // orders; the order-time snapshot still carries the name.
+      prisma.order.findMany.mockResolvedValue([
+        {
+          id: 'o1',
+          displayId: 'ORD-1',
+          status: { name: 'Pending' },
+          updatedAt: new Date('2026-12-05T04:00:00.000Z'),
+          customerFirstName: 'Rahim',
+          customerLastName: 'Uddin',
+          guestName: null,
+        },
+        {
+          id: 'o2',
+          displayId: 'ORD-2',
+          status: { name: 'Confirmed' },
+          updatedAt: new Date('2026-12-05T03:00:00.000Z'),
+          customerFirstName: null,
+          customerLastName: null,
+          guestName: 'Nusrat Jahan',
+        },
+      ]);
+
+      const log = await service.getActivityLog();
+
+      expect(log.map((a) => a.customerName)).toEqual([
+        'Rahim Uddin',
+        'Nusrat Jahan',
+      ]);
+      // Snapshot columns are selected — never the mutable CustomerProfile.
+      const call = prisma.order.findMany.mock.calls[0][0];
+      expect(call.select).toMatchObject({
+        customerFirstName: true,
+        customerLastName: true,
+        guestName: true,
+      });
+      expect(call.select.customer).toBeUndefined();
+    });
+
+    it('falls back to "Unknown" only when the order carries no name at all', async () => {
+      prisma.order.findMany.mockResolvedValue([
+        {
+          id: 'o3',
+          displayId: 'ORD-3',
+          status: { name: 'Pending' },
+          updatedAt: new Date('2026-12-05T02:00:00.000Z'),
+          customerFirstName: null,
+          customerLastName: null,
+          guestName: null,
+        },
+      ]);
+
+      const log = await service.getActivityLog();
+
+      expect(log[0].customerName).toBe('Unknown');
     });
   });
 
