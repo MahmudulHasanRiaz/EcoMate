@@ -314,6 +314,7 @@ export function UserAuthForm({
         'Could not send the code. Please try again.',
       )
       setOtpError(message)
+      toast.error(message)
       setShake(true)
       return message
     } finally {
@@ -485,11 +486,20 @@ export function UserAuthForm({
       const res = await apiClient.get('/auth/me')
       me = res.data?.user || res.data
       if (!me || !me.id) throw new Error('empty profile')
-    } catch {
+    } catch (err: any) {
       // Fail closed: a session whose tenant profile cannot be read must
-      // never land in the shell.
+      // never land in the shell. A 403 here is the cross-tenant case
+      // (valid identity, not a member of THIS store) — say so plainly.
       await authClient.signOut().catch(() => {})
-      toast.error('Could not load your account. Please try again.')
+      const status = err?.response?.status ?? err?.status
+      if (status === 403) {
+        setCustomerBlocked(
+          'This account does not have access to this store. Sign in with an account that is a member of this store.',
+        )
+        setStage('password')
+      } else {
+        toast.error('Could not load your account. Please try again.')
+      }
       return
     }
 
@@ -919,6 +929,9 @@ export function UserAuthForm({
                 {isLoading ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : null}
                 Sign in
               </Button>
+              {otpError && (
+                <p role='alert' className='text-sm text-destructive'>{otpError}</p>
+              )}
               {methods.emailOtp ? (
                 <button
                   type='button'

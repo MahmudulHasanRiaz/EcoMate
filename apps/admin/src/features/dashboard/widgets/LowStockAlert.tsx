@@ -19,7 +19,15 @@ export function LowStockAlert(_props: WidgetProps) {
   })
 
   const response = data?.data
-  const items = response?.products || []
+  // Dedupe identical display rows (same name/SKU/stock — e.g. variant
+  // products with no SKU rendered as indistinguishable duplicates).
+  const seen = new Set<string>()
+  const items = (response?.products || []).filter((item: any) => {
+    const key = `${item.name}|${item.sku ?? ''}|${item.stock}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 
   return (
     <WidgetShell
@@ -59,7 +67,7 @@ export function LowStockAlert(_props: WidgetProps) {
               >
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-semibold truncate text-foreground">{item.name}</p>
-                  <p className="text-[10px] text-muted-foreground truncate font-mono">{item.sku}</p>
+                  <p className="text-[10px] text-muted-foreground truncate font-mono">{item.sku || 'No SKU'}</p>
                 </div>
                 <div className="flex items-center gap-2 ml-3">
                   {isCritical ? (

@@ -63,6 +63,7 @@ vi.mock('@/lib/better-auth-client', () => ({
     useListOrganizations: () => ({ data: sessionState.organizations }),
     useActiveOrganization: () => ({ data: sessionState.activeOrganization }),
     organization: { setActive },
+    signOut: vi.fn().mockResolvedValue({}),
     admin: { stopImpersonating: vi.fn() },
   },
 }))
@@ -297,6 +298,16 @@ describe('AuthenticatedLayout session bridge (Phase 3)', () => {
     expect(navigate).toHaveBeenCalledWith(
       expect.objectContaining({ to: '/sign-in', search: { customer: '1' } }),
     )
+  })
+
+  it('P0: non-member session (403 ORG_NOT_MEMBER) gets no-access, never the shell', async () => {
+    getMe.mockRejectedValue({ response: { status: 403, data: { code: 'ORG_NOT_MEMBER' } } })
+    const { container } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() => expect(container.textContent).toContain('No access to this store'))
+    expect(container.textContent).not.toContain('secret dashboard')
+    expect(getEntitlements).not.toHaveBeenCalled()
   })
 
   it('force-routes a packing_assistant to /op/packing', async () => {

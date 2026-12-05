@@ -89,7 +89,7 @@ export function ChannelsStores() {
           <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-emerald-500" />{isLoading ? <CountSkeleton /> : <b className="text-foreground">{connected.length}</b>} connected</span>
           {!isLoading && !!pending.length && <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-amber-500" /><b className="text-foreground">{pending.length}</b> pending</span>}
           <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-destructive" />{isLoading ? <CountSkeleton /> : <b className="text-foreground">{problems.length}</b>} need attention</span>
-          <span>{isLoading ? <CountSkeleton /> : external.length} stores total</span>
+          <span>{isLoading ? <CountSkeleton /> : `${external.length} stores total`}</span>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <div className="w-40 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={scope} onChange={setScope}
@@ -103,7 +103,7 @@ export function ChannelsStores() {
       </div>
       {!!problems.length && view === 'stores' && <div className="mb-3 flex items-center gap-2.5 rounded-[4px] border border-destructive bg-destructive/10 px-2.5 py-2 text-sm">
         <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[4px] bg-destructive text-white"><AlertTriangle className="h-4 w-4" /></span>
-        <p className="min-w-0 flex-1 break-words leading-snug"><b>{problems.length} store{problems.length > 1 ? 's' : ''} need attention</b>
+        <p className="min-w-0 flex-1 break-words leading-snug"><b>{`${problems.length} store${problems.length > 1 ? 's' : ''} need attention`}</b>
           {' — '}{[pending.length && `${pending.length} pending setup`,
             problems.filter(s => s.status === 'DISCONNECTED').length && `${problems.filter(s => s.status === 'DISCONNECTED').length} disconnected`,
             problems.filter(s => s.status !== 'CONNECTED' && s.status !== 'PENDING' && s.status !== 'DISCONNECTED').length && `${problems.filter(s => s.status !== 'CONNECTED' && s.status !== 'PENDING' && s.status !== 'DISCONNECTED').length} not connected`,
@@ -177,7 +177,7 @@ export function ChannelsStores() {
           </div>) })}
         {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">No stores match. Try a different search or filter.</p>}
         {!!rows.length && <div className="flex items-center border-t px-3 py-2">
-          <span className="text-xs font-semibold text-muted-foreground">Showing {Math.min(shown, rows.length)} of {rows.length}</span>
+          <span className="text-xs font-semibold text-muted-foreground">{`Showing ${Math.min(shown, rows.length)} of ${rows.length}`}</span>
           <span className="flex-1" />
           {shown < rows.length && <Button size="sm" variant="ghost" className="h-8 rounded-[4px]" onClick={() => setShown(shown + 25)}>Load more stores</Button>}
         </div>}

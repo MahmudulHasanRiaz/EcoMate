@@ -51,6 +51,12 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   const defaultOrgAppliedRef = useRef(false)
   // One fresh server check per mount (see the session bridge below).
   const [sessionCheckDone, setSessionCheckDone] = useState(false)
+  // P0 cross-tenant gate: a BA session proves identity only, NOT membership
+  // of THIS tenant. The shell (sidebar/dashboard/data) must not render until
+  // GET /auth/me — which the backend guard membership-checks — succeeds for
+  // this host. OAuth returns and direct /admin/op/* URLs land here without
+  // completeSignIn(), so this layout is the gate for every entry path.
+  const [access, setAccess] = useState<'checking' | 'allowed' | 'denied'>('checking')
 
   // Session bridge: a live BA session signs the store in; no session signs
   // it out and bounces to sign-in. The bounce marker preserves the
@@ -128,14 +134,19 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   // come from the backend, which reads them off the central session.
   useEffect(() => {
     if (!session) return
-    const { user: cachedUser, setUser, reset } = useAuthStore.getState().auth
-    if (cachedUser?.permissions?.length) return
+    const { user: cachedUser, setUser } = useAuthStore.getState().auth
+    // Cached profile from completeSignIn() on THIS host: already verified.
+    if (cachedUser?.permissions?.length && cachedUser.email === session.user.email) {
+      setAccess('allowed')
+      return
+    }
 
     let cancelled = false
     apiClient.get('/auth/me').then(r => {
       if (cancelled) return
       const u = r.data?.user || r.data
-      if (!u) return
+      if (!u || u.role === 'customer') { setAccess('denied'); return }
+      setAccess('allowed')
       setUser({
         id: u.id,
         email: u.email,
@@ -151,14 +162,11 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
       }
     }).catch(() => {
       if (cancelled) return
-      // A session whose profile cannot be read must not sit in the shell.
-      // The 401 interceptor already reset auth on a dead session; this
-      // covers the remaining failure modes.
-      const stillSignedIn = !!useAuthStore.getState().auth.isSignedIn
-      if (!stillSignedIn) {
-        reset()
-        navigate({ to: '/sign-in', replace: true })
-      }
+      // Non-member (403 ORG_NOT_MEMBER), dead session, or unreadable
+      // profile: fail closed with a clear no-access screen. Never render
+      // the shell on identity alone (live P0, 2026-12-05: another tenant's
+      // owner opened this dashboard shell via Google OAuth).
+      setAccess('denied')
     })
     return () => { cancelled = true }
   }, [session, navigate])
@@ -174,7 +182,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   }, [user, location.pathname, navigate])
 
   useEffect(() => {
-    if (!isSignedIn) return
+    if (!isSignedIn || access !== 'allowed') return
 
     const applyEntitlements = (data: { features?: string[] }) => {
       // /entitlements/me returns the effective feature list (`*` opens all).
@@ -219,7 +227,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
       // A transient network failure must NOT look like "no plan": clearing
       // features here used to collapse the whole sidebar on a momentary blip.
     })
-  }, [isSignedIn])
+  }, [isSignedIn, access])
 
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
@@ -257,6 +265,35 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
           }}
         />
         <style>{`@keyframes auth-spin { to { transform: rotate(360deg); } }`}</style>
+      </div>
+    )
+  }
+
+  if (access !== 'allowed') {
+    return (
+      <div className='flex min-h-svh items-center justify-center bg-background p-4'>
+        {access === 'checking' ? (
+          <p className='text-sm text-muted-foreground'>Checking access…</p>
+        ) : (
+          <div className='w-full max-w-sm rounded-[6px] border bg-card p-5 text-center'>
+            <h1 className='text-base font-semibold'>No access to this store</h1>
+            <p className='mt-2 text-sm text-muted-foreground'>
+              This account is not a member of this store&apos;s admin. Sign in
+              with an account that has access, or ask the store owner to invite you.
+            </p>
+            <button
+              type='button'
+              className='mt-4 h-9 w-full rounded-[4px] bg-primary px-3 text-sm font-medium text-primary-foreground'
+              onClick={async () => {
+                await authClient.signOut().catch(() => {})
+                useAuthStore.getState().auth.reset()
+                navigate({ to: '/sign-in', replace: true })
+              }}
+            >
+              Sign in with another account
+            </button>
+          </div>
+        )}
       </div>
     )
   }

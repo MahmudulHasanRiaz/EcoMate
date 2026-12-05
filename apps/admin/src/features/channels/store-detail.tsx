@@ -1319,7 +1319,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
           )}
           {list.length > 25 && <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Button size="sm" variant="outline" className="rounded-[4px]" disabled={runPage<=1} onClick={()=>setRunPage(runPage-1)}>Prev</Button>
-            <span>Page {runPage} of {Math.ceil(list.length/25)} · {list.length} runs</span>
+            <span>{`Page ${runPage} of ${Math.ceil(list.length/25)} · ${list.length} runs`}</span>
             <Button size="sm" variant="outline" className="rounded-[4px]" disabled={runPage>=Math.ceil(list.length/25)} onClick={()=>setRunPage(runPage+1)}>Next</Button></div>}
           {/* Failures are NOT re-listed here: the table above already shows
               every FAILED/PARTIAL run with its status, failure summary and
@@ -1328,7 +1328,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
               keeps the signal without repeating the failure. */}
           {failedRuns > 0 && (
             <p className="text-xs font-semibold text-destructive">
-              {failedRuns} sync {failedRuns === 1 ? 'run needs' : 'runs need'} attention — see the failed rows above.
+              {`${failedRuns} sync ${failedRuns === 1 ? 'run needs' : 'runs need'} attention — see the failed rows above.`}
             </p>
           )}
         </CardContent>

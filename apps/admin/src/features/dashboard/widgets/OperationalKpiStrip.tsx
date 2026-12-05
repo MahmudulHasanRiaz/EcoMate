@@ -357,7 +357,9 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
       )}
       {/* Every configured order status gets a card, so the row reflows with the
           filter: a status with no orders in the period is simply absent. */}
-      <div key={view} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+      {/* auto-fit: few visible tiles stretch to fill the row instead of
+          leaving a large empty card area (live audit 2026-12-05). */}
+      <div key={view} className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(160px, 100%), 1fr))' }}>
         {allTiles.map((tile, i) => {
           // G5: a creation/cohort total has no status filter, so it must not
           // look clickable — it renders as a plain card (no link, no hover

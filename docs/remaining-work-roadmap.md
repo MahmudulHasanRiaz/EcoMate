@@ -351,6 +351,18 @@ been re-executed since they were skipped in #155 — the audit step that
 failed is green locally; Portainer task timestamps / `:latest` restarts
 are Muse's redeploy step.
 
+### 0.4 P0 cross-tenant shell gate + re-audit defects (2026-12-05 night)
+
+Boss live-proved Google OAuth on panjabiclub.com/admin works, and that the
+same Features-owner account on zammam.com/admin incorrectly opened the
+Canary dashboard shell (menus mostly hidden, KPIs denied). Fixed in code:
+AuthenticatedLayout now requires verified GET /auth/me membership for the
+host before rendering shell/data (clear no-access screen otherwise),
+covering OAuth/email-code/password/direct URLs; email-code send errors
+are visible; KPI row fills, date label unclipped, Low Stock deduped,
+duplicate sidebar toggle removed, Website/Sync spacing, dark contrast.
+Details: docs/tenant-admin-gap-log.md §D. Deploy + live re-verify pending.
+
 ### 1. Re-audit staging until clear
 
 After redesign deploy: hard-reload Features tenant

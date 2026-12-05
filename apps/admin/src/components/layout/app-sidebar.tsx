@@ -1,6 +1,6 @@
 import { useLayout } from '@/context/layout-provider'
 import { usePanel } from '@/context/panel-provider'
-import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarRail } from '@/components/ui/sidebar'
+import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader } from '@/components/ui/sidebar'
 import { sidebarData } from './data/sidebar-data'
 import { NavGroup } from './nav-group'
 import { NavUser } from './nav-user'
@@ -39,7 +39,7 @@ export function AppSidebar() {
             bottom 1.25rem of the nav, making the first/last items look
             clipped. The content scrolls (overflow-y-auto) between the
             pinned header/footer instead. */}
-        <nav aria-label="Primary">
+        <nav aria-label="Primary" className="min-h-0 pb-3">
           {mainGroups.map((props, idx) => (
             <NavGroup key={props.title || props.panel || idx} {...props} />
           ))}
@@ -51,7 +51,8 @@ export function AppSidebar() {
         )}
         <NavUser user={sidebarData.user} />
       </SidebarFooter>
-      <SidebarRail />
+      {/* No SidebarRail: it rendered a second "Toggle Sidebar" button
+          alongside the header trigger (live audit duplicate-toggle). */}
     </Sidebar>
   )
 }

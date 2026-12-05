@@ -197,3 +197,26 @@ rule dialog, `business-analytics`, `users`, `tasks`, `blocking`,
 `access-presets`, `gateways`, `cache-purge`, `my-profile`, `notifications`,
 `feeds`, `scanner`, `auth-settings`, `channels` (post-fix), `landing-pages`
 list/table, `campaigns`.
+
+## D. P0 cross-tenant shell + re-audit round (2026-12-05 night)
+
+Live proof: Features owner (`trendybazar.b@gmail.com`) via Google OAuth on
+`zammam.com/admin` (Canary) opened the dashboard shell — most menus hidden,
+KPIs failed (API denied data), but the shell itself must never render for a
+non-member. Root cause: `AuthenticatedLayout` rendered on BA session
+(identity) alone; the `/auth/me` membership check failure was swallowed
+when `isSignedIn` was true. Fix: layout gates on verified `/auth/me`
+success for this host before shell/data/entitlements render; failure =
+clear "No access to this store" screen. Covers OAuth return, email-code,
+password (`completeSignIn` now names the 403 case) and direct
+`/admin/op/*` URLs. Backend guard already 403s `ORG_NOT_MEMBER`
+(negative tests exist); new frontend negative test added.
+
+Also fixed from the same re-audit: email-code send failure was silent
+(error only rendered on the code stage) — now inline + toast; KPI tiles
+stretch to fill the row (no large empty card area); dashboard date label
+no longer clipped by an overflow container; Low Stock identical rows
+deduped + "No SKU" fallback; duplicate Toggle Sidebar (`SidebarRail`
+removed, header trigger remains); Website/Sync count text as single
+template strings (spacing); dark `--ink-muted` lightened for contrast.
+Live re-verification pending deploy.
