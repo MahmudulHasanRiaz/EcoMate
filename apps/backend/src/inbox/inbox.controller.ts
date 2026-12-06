@@ -1,0 +1,223 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
+import { RequiresFeature } from '@ecomate/feature-flags';
+import { InboxService } from './inbox.service';
+import {
+  AddConversationTagDto,
+  CreateAutoReplyRuleDto,
+  CreateSavedReplyDto,
+  PostMessageDto,
+  UpdateAutoReplyRuleDto,
+  UpdateConversationDto,
+  UpdateSavedReplyDto,
+} from './dto/inbox.dto';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { Roles } from '../common/decorators/roles.decorator';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../common/decorators/permissions.decorator';
+
+/**
+ * Unified Inbox V1 (roadmap §7) — separate add-on feature
+ * `admin_unified_inbox`; permission module `inbox`
+ * (view/create/edit/delete_inbox + assign_inbox + manage_channels_inbox).
+ * Superadmin/admin hold every catalogue key via the effective-permissions
+ * loader, so owner/admin bypass is the existing pattern, not a special case.
+ */
+@RequiresFeature('admin_unified_inbox')
+@Roles('superadmin', 'admin', 'employee')
+@Controller('inbox')
+export class InboxController {
+  constructor(private readonly svc: InboxService) {}
+
+  @Permissions('view_inbox')
+  @Get('overview')
+  overview() {
+    return this.svc.overview();
+  }
+
+  // ── Channels ────────────────────────────────────────────────────────
+
+  @Permissions('view_inbox')
+  @Get('channels')
+  listChannels() {
+    return this.svc.listChannels();
+  }
+
+  @Permissions('manage_channels_inbox')
+  @Post('channels/website/enable')
+  enableWebsite() {
+    return this.svc.enableWebsite();
+  }
+
+  @Permissions('manage_channels_inbox')
+  @Post('channels/website/disable')
+  disableWebsite() {
+    return this.svc.disableWebsite();
+  }
+
+  @Permissions('manage_channels_inbox')
+  @Post('channels/:channel/connect-intent')
+  connectIntent(@Param('channel') channel: string) {
+    return this.svc.connectIntent(channel);
+  }
+
+  // ── Staff ───────────────────────────────────────────────────────────
+
+  @Permissions('view_inbox')
+  @Get('staff-candidates')
+  staffCandidates() {
+    return this.svc.staffCandidates();
+  }
+
+  @Permissions('view_inbox')
+  @Get('staff-performance')
+  staffPerformance() {
+    return this.svc.staffPerformance();
+  }
+
+  // ── Tags ────────────────────────────────────────────────────────────
+
+  @Permissions('view_inbox')
+  @Get('tags')
+  listTags() {
+    return this.svc.listTags();
+  }
+
+  // ── Saved replies ───────────────────────────────────────────────────
+
+  @Permissions('view_inbox')
+  @Get('saved-replies')
+  listSavedReplies(@Query('channel') channel?: string) {
+    return this.svc.listSavedReplies(channel);
+  }
+
+  @Permissions('create_inbox')
+  @Post('saved-replies')
+  createSavedReply(
+    @Body() dto: CreateSavedReplyDto,
+    @CurrentUser() user: { userId: string },
+  ) {
+    return this.svc.createSavedReply(dto, user?.userId);
+  }
+
+  @Permissions('edit_inbox')
+  @Patch('saved-replies/:id')
+  updateSavedReply(
+    @Param('id') id: string,
+    @Body() dto: UpdateSavedReplyDto,
+  ) {
+    return this.svc.updateSavedReply(id, dto);
+  }
+
+  @Permissions('delete_inbox')
+  @Delete('saved-replies/:id')
+  deleteSavedReply(@Param('id') id: string) {
+    return this.svc.deleteSavedReply(id);
+  }
+
+  // ── Auto-reply rules ────────────────────────────────────────────────
+
+  @Permissions('view_inbox')
+  @Get('auto-reply-rules')
+  listAutoReplyRules() {
+    return this.svc.listAutoReplyRules();
+  }
+
+  @Permissions('create_inbox')
+  @Post('auto-reply-rules')
+  createAutoReplyRule(@Body() dto: CreateAutoReplyRuleDto) {
+    return this.svc.createAutoReplyRule(dto);
+  }
+
+  @Permissions('edit_inbox')
+  @Patch('auto-reply-rules/:id')
+  updateAutoReplyRule(
+    @Param('id') id: string,
+    @Body() dto: UpdateAutoReplyRuleDto,
+  ) {
+    return this.svc.updateAutoReplyRule(id, dto);
+  }
+
+  @Permissions('delete_inbox')
+  @Delete('auto-reply-rules/:id')
+  deleteAutoReplyRule(@Param('id') id: string) {
+    return this.svc.deleteAutoReplyRule(id);
+  }
+
+  // ── Conversations ───────────────────────────────────────────────────
+
+  @Permissions('view_inbox')
+  @Get('conversations')
+  listConversations(
+    @Query('search') search?: string,
+    @Query('channel') channel?: string,
+    @Query('status') status?: string,
+    @Query('assigned') assigned?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.svc.listConversations({
+      search,
+      channel,
+      status,
+      assigned,
+      cursor,
+      limit: limit ? parseInt(limit, 10) : undefined,
+    });
+  }
+
+  @Permissions('view_inbox')
+  @Get('conversations/:id')
+  getConversation(@Param('id') id: string) {
+    return this.svc.getConversation(id);
+  }
+
+  // Assign and status live on one PATCH; either the edit grant or the
+  // narrower assign grant may use it.
+  @PermissionsAny('edit_inbox', 'assign_inbox')
+  @Patch('conversations/:id')
+  updateConversation(
+    @Param('id') id: string,
+    @Body() dto: UpdateConversationDto,
+  ) {
+    return this.svc.updateConversation(id, dto);
+  }
+
+  @Permissions('create_inbox')
+  @Post('conversations/:id/messages')
+  postMessage(
+    @Param('id') id: string,
+    @Body() dto: PostMessageDto,
+    @CurrentUser() user: { userId: string },
+  ) {
+    return this.svc.postMessage(id, dto, user?.userId);
+  }
+
+  @Permissions('edit_inbox')
+  @Post('conversations/:id/tags')
+  addConversationTag(
+    @Param('id') id: string,
+    @Body() dto: AddConversationTagDto,
+  ) {
+    return this.svc.addConversationTag(id, dto);
+  }
+
+  @Permissions('edit_inbox')
+  @Delete('conversations/:id/tags/:tagId')
+  removeConversationTag(
+    @Param('id') id: string,
+    @Param('tagId') tagId: string,
+  ) {
+    return this.svc.removeConversationTag(id, tagId);
+  }
+}

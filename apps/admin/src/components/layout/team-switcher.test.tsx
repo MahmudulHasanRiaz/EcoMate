@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
+
+const gate = vi.hoisted(() => ({
+  features: [] as string[],
+  permissions: [] as string[],
+}))
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
@@ -9,11 +14,14 @@ vi.mock('@/context/panel-provider', () => ({
   usePanel: () => ({ activePanel: 'operational', setActivePanel: vi.fn() }),
 }))
 vi.mock('@/lib/permissions', () => ({
-  usePermission: () => true,
+  usePermission: (key: string) => gate.permissions.includes(key),
 }))
 vi.mock('@/stores/entitlements-store', () => ({
   useEntitlementsStore: (selector: any) =>
-    selector({ hasFeature: () => true }),
+    selector({
+      hasFeature: (key: string) =>
+        gate.features.includes('*') || gate.features.includes(key),
+    }),
 }))
 vi.mock('@/components/ui/sidebar', () => ({
   SidebarMenu: ({ children }: any) => <ul>{children}</ul>,
@@ -29,14 +37,30 @@ vi.mock('@/components/ui/sidebar', () => ({
 import { TeamSwitcher } from './team-switcher'
 import { useAuthStore } from '@/stores/auth-store'
 
+function setUser(role: string) {
+  useAuthStore.getState().auth.setUser({
+    id: 'u-1',
+    email: 'owner@ecomate.com',
+    role,
+    permissions: gate.permissions,
+  })
+}
+
+async function openSwitcher() {
+  const screen = await render(<TeamSwitcher />)
+  await userEvent.click(screen.getByRole('button', { name: 'Switch workspace' }))
+  await expect.element(screen.getByText('Switch workspace')).toBeVisible()
+  return screen
+}
+
 describe('TeamSwitcher', () => {
+  beforeEach(() => {
+    gate.features = ['admin_hr', 'admin_unified_inbox']
+    gate.permissions = ['view_hr', 'view_inbox']
+  })
+
   it('uses a switch affordance, never plus/minus', async () => {
-    useAuthStore.getState().auth.setUser({
-      id: 'u-1',
-      email: 'owner@ecomate.com',
-      role: 'admin',
-      permissions: [],
-    })
+    setUser('admin')
     const screen = await render(<TeamSwitcher />)
     const trigger = screen.getByRole('button', { name: 'Switch workspace' })
     await expect.element(trigger).toBeVisible()
@@ -49,5 +73,34 @@ describe('TeamSwitcher', () => {
 
     await userEvent.click(trigger)
     await expect.element(screen.getByText('Switch workspace')).toBeVisible()
+  })
+
+  it('shows Unified Inbox to an admin when the add-on is licensed', async () => {
+    setUser('admin')
+    const screen = await openSwitcher()
+    await expect.element(screen.getByText('Unified Inbox')).toBeVisible()
+    await expect
+      .element(screen.getByText('Messenger · WhatsApp · More'))
+      .toBeVisible()
+  })
+
+  it('hides Unified Inbox without the add-on, even for admins', async () => {
+    gate.features = ['admin_hr']
+    setUser('admin')
+    const screen = await openSwitcher()
+    expect(screen.getByText('Unified Inbox').query()).toBeNull()
+  })
+
+  it('hides Unified Inbox from staff without view_inbox', async () => {
+    gate.permissions = ['view_hr']
+    setUser('employee')
+    const screen = await openSwitcher()
+    expect(screen.getByText('Unified Inbox').query()).toBeNull()
+  })
+
+  it('shows Unified Inbox to staff with view_inbox', async () => {
+    setUser('employee')
+    const screen = await openSwitcher()
+    await expect.element(screen.getByText('Unified Inbox')).toBeVisible()
   })
 })

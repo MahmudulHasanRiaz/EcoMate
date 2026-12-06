@@ -32,6 +32,11 @@ import { Route as AuthenticatedHrPerformanceRouteImport } from './routes/_authen
 import { Route as AuthenticatedHrPresetsRouteImport } from './routes/_authenticated/hr/presets'
 import { Route as AuthenticatedHrSettingsRouteImport } from './routes/_authenticated/hr/settings'
 import { Route as AuthenticatedHrShiftsRouteImport } from './routes/_authenticated/hr/shifts'
+import { Route as AuthenticatedInboxIndexRouteImport } from './routes/_authenticated/inbox/index'
+import { Route as AuthenticatedInboxAutoRepliesRouteImport } from './routes/_authenticated/inbox/auto-replies'
+import { Route as AuthenticatedInboxChannelsRouteImport } from './routes/_authenticated/inbox/channels'
+import { Route as AuthenticatedInboxPerformanceRouteImport } from './routes/_authenticated/inbox/performance'
+import { Route as AuthenticatedInboxSavedRepliesRouteImport } from './routes/_authenticated/inbox/saved-replies'
 import { Route as AuthenticatedMonIndexRouteImport } from './routes/_authenticated/mon/index'
 import { Route as AuthenticatedMonBlockingSettingsRouteImport } from './routes/_authenticated/mon/blocking-settings'
 import { Route as AuthenticatedMonOverviewRouteImport } from './routes/_authenticated/mon/overview'
@@ -322,6 +327,31 @@ const AuthenticatedHrSettingsRoute = AuthenticatedHrSettingsRouteImport.update({
 const AuthenticatedHrShiftsRoute = AuthenticatedHrShiftsRouteImport.update({
   id: '/hr/shifts',
   path: '/hr/shifts',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedInboxIndexRoute = AuthenticatedInboxIndexRouteImport.update({
+  id: '/inbox/',
+  path: '/inbox/',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedInboxAutoRepliesRoute = AuthenticatedInboxAutoRepliesRouteImport.update({
+  id: '/inbox/auto-replies',
+  path: '/inbox/auto-replies',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedInboxChannelsRoute = AuthenticatedInboxChannelsRouteImport.update({
+  id: '/inbox/channels',
+  path: '/inbox/channels',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedInboxPerformanceRoute = AuthenticatedInboxPerformanceRouteImport.update({
+  id: '/inbox/performance',
+  path: '/inbox/performance',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedInboxSavedRepliesRoute = AuthenticatedInboxSavedRepliesRouteImport.update({
+  id: '/inbox/saved-replies',
+  path: '/inbox/saved-replies',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedMonIndexRoute = AuthenticatedMonIndexRouteImport.update({
@@ -1377,6 +1407,11 @@ export interface FileRoutesByFullPath {
   '/hr/presets': typeof AuthenticatedHrPresetsRoute
   '/hr/settings': typeof AuthenticatedHrSettingsRoute
   '/hr/shifts': typeof AuthenticatedHrShiftsRoute
+  '/inbox/': typeof AuthenticatedInboxIndexRoute
+  '/inbox/auto-replies': typeof AuthenticatedInboxAutoRepliesRoute
+  '/inbox/channels': typeof AuthenticatedInboxChannelsRoute
+  '/inbox/performance': typeof AuthenticatedInboxPerformanceRoute
+  '/inbox/saved-replies': typeof AuthenticatedInboxSavedRepliesRoute
   '/mon/blocking-settings': typeof AuthenticatedMonBlockingSettingsRoute
   '/mon/overview': typeof AuthenticatedMonOverviewRoute
   '/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
@@ -1573,6 +1608,11 @@ export interface FileRoutesByTo {
   '/hr/presets': typeof AuthenticatedHrPresetsRoute
   '/hr/settings': typeof AuthenticatedHrSettingsRoute
   '/hr/shifts': typeof AuthenticatedHrShiftsRoute
+  '/inbox': typeof AuthenticatedInboxIndexRoute
+  '/inbox/auto-replies': typeof AuthenticatedInboxAutoRepliesRoute
+  '/inbox/channels': typeof AuthenticatedInboxChannelsRoute
+  '/inbox/performance': typeof AuthenticatedInboxPerformanceRoute
+  '/inbox/saved-replies': typeof AuthenticatedInboxSavedRepliesRoute
   '/mon/blocking-settings': typeof AuthenticatedMonBlockingSettingsRoute
   '/mon/overview': typeof AuthenticatedMonOverviewRoute
   '/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
@@ -1770,6 +1810,11 @@ export interface FileRoutesById {
   '/_authenticated/hr/presets': typeof AuthenticatedHrPresetsRoute
   '/_authenticated/hr/settings': typeof AuthenticatedHrSettingsRoute
   '/_authenticated/hr/shifts': typeof AuthenticatedHrShiftsRoute
+  '/_authenticated/inbox/': typeof AuthenticatedInboxIndexRoute
+  '/_authenticated/inbox/auto-replies': typeof AuthenticatedInboxAutoRepliesRoute
+  '/_authenticated/inbox/channels': typeof AuthenticatedInboxChannelsRoute
+  '/_authenticated/inbox/performance': typeof AuthenticatedInboxPerformanceRoute
+  '/_authenticated/inbox/saved-replies': typeof AuthenticatedInboxSavedRepliesRoute
   '/_authenticated/mon/blocking-settings': typeof AuthenticatedMonBlockingSettingsRoute
   '/_authenticated/mon/overview': typeof AuthenticatedMonOverviewRoute
   '/_authenticated/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
@@ -1968,6 +2013,11 @@ export interface FileRouteTypes {
     | '/hr/presets'
     | '/hr/settings'
     | '/hr/shifts'
+    | '/inbox/'
+    | '/inbox/auto-replies'
+    | '/inbox/channels'
+    | '/inbox/performance'
+    | '/inbox/saved-replies'
     | '/mon/blocking-settings'
     | '/mon/overview'
     | '/mon/subscription'
@@ -2164,6 +2214,11 @@ export interface FileRouteTypes {
     | '/hr/presets'
     | '/hr/settings'
     | '/hr/shifts'
+    | '/inbox'
+    | '/inbox/auto-replies'
+    | '/inbox/channels'
+    | '/inbox/performance'
+    | '/inbox/saved-replies'
     | '/mon/blocking-settings'
     | '/mon/overview'
     | '/mon/subscription'
@@ -2360,6 +2415,11 @@ export interface FileRouteTypes {
     | '/_authenticated/hr/presets'
     | '/_authenticated/hr/settings'
     | '/_authenticated/hr/shifts'
+    | '/_authenticated/inbox/'
+    | '/_authenticated/inbox/auto-replies'
+    | '/_authenticated/inbox/channels'
+    | '/_authenticated/inbox/performance'
+    | '/_authenticated/inbox/saved-replies'
     | '/_authenticated/mon/blocking-settings'
     | '/_authenticated/mon/overview'
     | '/_authenticated/mon/subscription'
@@ -2707,6 +2767,41 @@ declare module '@tanstack/react-router' {
       path: '/hr/shifts'
       fullPath: '/hr/shifts'
       preLoaderRoute: typeof AuthenticatedHrShiftsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox/': {
+      id: '/_authenticated/inbox/'
+      path: '/inbox'
+      fullPath: '/inbox/'
+      preLoaderRoute: typeof AuthenticatedInboxIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox/auto-replies': {
+      id: '/_authenticated/inbox/auto-replies'
+      path: '/inbox/auto-replies'
+      fullPath: '/inbox/auto-replies'
+      preLoaderRoute: typeof AuthenticatedInboxAutoRepliesRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox/channels': {
+      id: '/_authenticated/inbox/channels'
+      path: '/inbox/channels'
+      fullPath: '/inbox/channels'
+      preLoaderRoute: typeof AuthenticatedInboxChannelsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox/performance': {
+      id: '/_authenticated/inbox/performance'
+      path: '/inbox/performance'
+      fullPath: '/inbox/performance'
+      preLoaderRoute: typeof AuthenticatedInboxPerformanceRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox/saved-replies': {
+      id: '/_authenticated/inbox/saved-replies'
+      path: '/inbox/saved-replies'
+      fullPath: '/inbox/saved-replies'
+      preLoaderRoute: typeof AuthenticatedInboxSavedRepliesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/mon/': {
@@ -4081,6 +4176,11 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedHrPresetsRoute: typeof AuthenticatedHrPresetsRoute
   AuthenticatedHrSettingsRoute: typeof AuthenticatedHrSettingsRoute
   AuthenticatedHrShiftsRoute: typeof AuthenticatedHrShiftsRoute
+  AuthenticatedInboxIndexRoute: typeof AuthenticatedInboxIndexRoute
+  AuthenticatedInboxAutoRepliesRoute: typeof AuthenticatedInboxAutoRepliesRoute
+  AuthenticatedInboxChannelsRoute: typeof AuthenticatedInboxChannelsRoute
+  AuthenticatedInboxPerformanceRoute: typeof AuthenticatedInboxPerformanceRoute
+  AuthenticatedInboxSavedRepliesRoute: typeof AuthenticatedInboxSavedRepliesRoute
   AuthenticatedMonBlockingSettingsRoute: typeof AuthenticatedMonBlockingSettingsRoute
   AuthenticatedMonOverviewRoute: typeof AuthenticatedMonOverviewRoute
   AuthenticatedMonSubscriptionRoute: typeof AuthenticatedMonSubscriptionRoute
@@ -4238,6 +4338,11 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedHrPresetsRoute: AuthenticatedHrPresetsRoute,
   AuthenticatedHrSettingsRoute: AuthenticatedHrSettingsRoute,
   AuthenticatedHrShiftsRoute: AuthenticatedHrShiftsRoute,
+  AuthenticatedInboxIndexRoute: AuthenticatedInboxIndexRoute,
+  AuthenticatedInboxAutoRepliesRoute: AuthenticatedInboxAutoRepliesRoute,
+  AuthenticatedInboxChannelsRoute: AuthenticatedInboxChannelsRoute,
+  AuthenticatedInboxPerformanceRoute: AuthenticatedInboxPerformanceRoute,
+  AuthenticatedInboxSavedRepliesRoute: AuthenticatedInboxSavedRepliesRoute,
   AuthenticatedMonBlockingSettingsRoute: AuthenticatedMonBlockingSettingsRoute,
   AuthenticatedMonOverviewRoute: AuthenticatedMonOverviewRoute,
   AuthenticatedMonSubscriptionRoute: AuthenticatedMonSubscriptionRoute,

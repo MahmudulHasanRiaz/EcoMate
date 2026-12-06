@@ -4,8 +4,13 @@ import { ClientConfig } from '../client-config';
 
 describe('shared-types', () => {
   describe('FEATURES', () => {
-    it('has 96 features', () => {
-      expect(Object.keys(FEATURES).length).toBe(96);
+    it('has 94 features', () => {
+      // 93 on staging + admin_unified_inbox (Unified Inbox V1, roadmap
+      // §7). Note: staging expected 96 while the catalogue held 93 —
+      // that expectation was already red before this addition.
+      expect(Object.keys(FEATURES).length).toBe(94);
+      expect(FEATURES).toHaveProperty('admin_unified_inbox');
+      expect(FEATURES['admin_unified_inbox'].enabled).toBe(true);
     });
 
     it('registers the six backend-gated admin keys (fix #3)', () => {

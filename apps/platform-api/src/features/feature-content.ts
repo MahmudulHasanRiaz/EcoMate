@@ -398,7 +398,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No job-posting or application management in the HR panel; the public careers page stays up but shows no openings.',
   },
 
-  // ── J: Marketing & Content (8) ──
+  // ── J: Marketing & Content (9) ──
   admin_email_campaigns: {
     kind: INITIAL,
     category: 'J: Marketing & Content',
@@ -462,6 +462,14 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Marketing attribution: ad accounts, ad spend, funding, and revenue attribution across Meta, TikTok, and Google.',
     withoutAccess:
       'No attribution dashboard, ad accounts, or funding tracking; ad spend and return cannot be measured.',
+  },
+  admin_unified_inbox: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'Unified Inbox: Messenger, Instagram, WhatsApp, TikTok, and website chat conversations in one admin workplace, with assignment, tags, internal notes, saved replies, tenant-configured auto-reply rules, customer order context, and staff performance.',
+    withoutAccess:
+      'No Unified Inbox workplace; customer messages on each channel must be handled outside EcoMate, with no assignment, tags, or order context.',
   },
 
   // ── K: Inventory & Fulfillment (10) ──
@@ -1069,6 +1077,21 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     ],
     limits: { custom_stores: 3 },
     sortOrder: 92,
+    isPublic: false,
+  },
+  // Unified Inbox V1 (roadmap §7): separate add-on, console-configurable.
+  // Price is a PLACEHOLDER (price HOLD until the measured card). Private
+  // until the inbox channels are live — external-channel OAuth is not
+  // configured yet, so it must not be sold as a working integration.
+  // Trial never attaches it (excluded from trial v1 in the seed).
+  {
+    slug: 'admin-unified-inbox',
+    name: 'Unified Inbox',
+    description:
+      'Messenger, Instagram, WhatsApp, TikTok, and website chat in one inbox, with assignment, tags, saved replies, and customer order context.',
+    price: 399,
+    features: ['admin_unified_inbox'],
+    sortOrder: 93,
     isPublic: false,
   },
 ];

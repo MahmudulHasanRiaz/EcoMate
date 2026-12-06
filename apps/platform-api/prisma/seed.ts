@@ -29,12 +29,15 @@ const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
  * Catalogue features NEVER in a fresh trial plan v1 (see seedTrialPlan):
  * custom_domain (Boss 2026-11-19) + the External Stores keys
  * (Phase 9, Boss D11 — trial tenants cannot connect a store; external-
- * store integration is paid plans only). The exclusion is a CONFIG
- * value (trial = 0 stores), not a fixed rule — an operator can grant
- * these keys from the console plan editor.
+ * store integration is paid plans only) + admin_unified_inbox
+ * (Unified Inbox V1, roadmap §7 — a separate add-on, never bundled
+ * into trial). The exclusion is a CONFIG value (trial = 0 stores),
+ * not a fixed rule — an operator can grant these keys from the
+ * console plan editor.
  */
 const TRIAL_EXCLUDED_FEATURES = new Set([
   'custom_domain',
+  'admin_unified_inbox',
   'admin_stores',
   'admin_woocommerce_stores',
   'admin_shopify_stores',
@@ -318,7 +321,8 @@ async function seedTrialPlan(): Promise<void> {
         // operator can grant it later from the console plan editor) and
         // EXCEPT the eight External Stores keys (Boss D11: trial tenants
         // cannot connect a store; trial never attaches a per-provider
-        // store add-on). The per-provider store limits are seeded
+        // store add-on) and EXCEPT admin_unified_inbox (Unified Inbox
+        // V1 separate add-on, roadmap §7). The per-provider store limits are seeded
         // explicitly at 0 (D2 EXAMPLE defaults for trial) so the
         // exclusion is visible as config — an operator can raise any
         // of them from the console like any other package setting.

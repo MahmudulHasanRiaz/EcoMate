@@ -1,0 +1,568 @@
+import { apiClient } from '@/lib/api-client'
+
+/**
+ * Unified Inbox V1 API client.
+ *
+ * Channels are Messenger, Instagram, WhatsApp, TikTok and Website chat.
+ * There is deliberately no email channel. Every call hits the real
+ * backend; the UI renders honest empty / not-configured states instead
+ * of mock conversations.
+ *
+ * Response shapes are normalised defensively (bare array, `{ items }`,
+ * `{ data }` envelopes and a few field aliases) so a minor backend
+ * naming difference does not blank the workspace. Writes use one
+ * canonical key set, documented per call below.
+ */
+
+export const INBOX_FEATURE = 'admin_unified_inbox'
+export const INBOX_PERMISSION = 'view_inbox'
+
+export const INBOX_CHANNELS = [
+  'MESSENGER',
+  'INSTAGRAM',
+  'WHATSAPP',
+  'TIKTOK',
+  'WEBSITE',
+] as const
+
+export type InboxChannel = (typeof INBOX_CHANNELS)[number]
+
+export const CHANNEL_LABELS: Record<InboxChannel, string> = {
+  MESSENGER: 'Messenger',
+  INSTAGRAM: 'Instagram',
+  WHATSAPP: 'WhatsApp',
+  TIKTOK: 'TikTok',
+  WEBSITE: 'Website',
+}
+
+export const CONVERSATION_STATUSES = [
+  'OPEN',
+  'PENDING',
+  'RESOLVED',
+] as const
+
+export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number]
+
+export interface InboxOverview {
+  totalConversations?: number
+  openCount?: number
+  unreadCount?: number
+  [key: string]: unknown
+}
+
+export interface ChannelState {
+  channel: InboxChannel
+  /** Raw backend status, e.g. connected / not_connected / not_configured. */
+  status: string
+  connected: boolean
+  enabled: boolean
+  configured?: boolean
+  accountName?: string
+  message?: string
+}
+
+export interface ConnectIntentResult {
+  status?: string
+  message?: string
+  url?: string
+  configured?: boolean
+}
+
+export interface ConversationSummary {
+  id: string
+  channel: InboxChannel | string
+  status: string
+  customerName: string
+  customerPhone?: string
+  lastMessagePreview?: string
+  lastMessageAt?: string
+  unreadCount: number
+  assigneeId?: string | null
+  assigneeName?: string
+  tags: string[]
+}
+
+export interface InboxMessage {
+  id: string
+  body: string
+  /** reply = sent to the customer, note = internal only, inbound = from customer. */
+  kind: 'reply' | 'note' | 'inbound' | string
+  senderName?: string
+  createdAt?: string
+}
+
+export interface RecentOrder {
+  id: string
+  label: string
+  status?: string
+  total?: number
+  createdAt?: string
+}
+
+export interface CustomerPanelData {
+  name: string
+  phone?: string
+  totalOrders?: number
+  deliveredOrders?: number
+  returnedOrders?: number
+  recentOrders: RecentOrder[]
+}
+
+export interface ConversationDetail extends ConversationSummary {
+  messages: InboxMessage[]
+  customer: CustomerPanelData
+}
+
+export interface StaffCandidate {
+  id: string
+  name: string
+  email?: string
+}
+
+export interface SavedReply {
+  id: string
+  title: string
+  body: string
+  shortcut?: string
+}
+
+export interface AutoReplyRule {
+  id: string
+  name: string
+  keyword?: string
+  channel?: string
+  body: string
+  enabled: boolean
+}
+
+export interface StaffPerformanceRow {
+  id: string
+  name: string
+  assigned?: number
+  replies?: number
+  resolved?: number
+  avgResponseMinutes?: number
+}
+
+// ---------------------------------------------------------------------------
+// Normalisation helpers
+// ---------------------------------------------------------------------------
+
+type Raw = Record<string, unknown>
+
+function asRecord(value: unknown): Raw {
+  return value && typeof value === 'object' ? (value as Raw) : {}
+}
+
+function pick(raw: Raw, keys: string[]): unknown {
+  for (const key of keys) {
+    if (raw[key] !== undefined && raw[key] !== null) return raw[key]
+  }
+  return undefined
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** Unwrap a list payload: bare array, or { items | data | <named key> }. */
+export function unwrapList(payload: unknown, namedKeys: string[] = []): Raw[] {
+  if (Array.isArray(payload)) return payload.map(asRecord)
+  const raw = asRecord(payload)
+  for (const key of [...namedKeys, 'items', 'data', 'results']) {
+    if (Array.isArray(raw[key])) return (raw[key] as unknown[]).map(asRecord)
+  }
+  return []
+}
+
+function unwrapObject(payload: unknown, namedKeys: string[] = []): Raw {
+  const raw = asRecord(payload)
+  for (const key of [...namedKeys, 'data']) {
+    const nested = raw[key]
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      // Only unwrap when the outer object is a thin envelope.
+      if (Object.keys(raw).length <= 3) return asRecord(nested)
+    }
+  }
+  return raw
+}
+
+function normalizeTags(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((tag) =>
+      typeof tag === 'string' ? tag : asString(asRecord(tag).name),
+    )
+    .filter((tag): tag is string => Boolean(tag))
+}
+
+export function normalizeConversation(rawInput: unknown): ConversationSummary {
+  const raw = asRecord(rawInput)
+  const customer = asRecord(raw.customer)
+  const assignee = asRecord(pick(raw, ['assignee', 'assignedTo']))
+  const lastMessage = asRecord(raw.lastMessage)
+  return {
+    id: String(pick(raw, ['id', 'conversationId']) ?? ''),
+    channel: asString(raw.channel) ?? 'WEBSITE',
+    status: asString(raw.status) ?? 'OPEN',
+    customerName:
+      asString(pick(raw, ['customerName', 'name', 'contactName'])) ??
+      asString(pick(customer, ['name', 'customerName'])) ??
+      'Unknown customer',
+    customerPhone:
+      asString(pick(raw, ['customerPhone', 'phone'])) ??
+      asString(customer.phone),
+    lastMessagePreview:
+      asString(pick(raw, ['lastMessagePreview', 'lastMessageBody', 'preview'])) ??
+      asString(lastMessage.body),
+    lastMessageAt:
+      asString(pick(raw, ['lastMessageAt', 'updatedAt', 'createdAt'])) ??
+      asString(lastMessage.createdAt),
+    unreadCount: asNumber(pick(raw, ['unreadCount', 'unread'])) ?? 0,
+    assigneeId:
+      asString(pick(raw, ['assignedToUserId', 'assigneeId', 'assignedToId'])) ??
+      asString(assignee.id) ??
+      null,
+    assigneeName:
+      asString(pick(raw, ['assigneeName', 'assignedToName'])) ??
+      asString(assignee.name),
+    tags: normalizeTags(raw.tags),
+  }
+}
+
+function normalizeMessage(rawInput: unknown): InboxMessage {
+  const raw = asRecord(rawInput)
+  const direction = asString(pick(raw, ['direction', 'kind', 'type']))
+  const dir = direction?.toUpperCase()
+  const kind =
+    dir === 'INTERNAL_NOTE' || dir === 'NOTE' || raw.isNote === true
+      ? 'note'
+      : dir === 'INBOUND' || dir === 'INCOMING' || dir === 'CUSTOMER'
+        ? 'inbound'
+        : 'reply'
+  const sender = asRecord(raw.sender)
+  return {
+    id: String(pick(raw, ['id', 'messageId']) ?? ''),
+    body: asString(pick(raw, ['body', 'text', 'content'])) ?? '',
+    kind,
+    senderName:
+      asString(pick(raw, ['senderName', 'authorName'])) ?? asString(sender.name),
+    createdAt: asString(pick(raw, ['createdAt', 'sentAt'])),
+  }
+}
+
+function normalizeCustomer(raw: Raw, fallback: ConversationSummary): CustomerPanelData {
+  const customerSummary = asRecord(raw.customerSummary)
+  const customer = asRecord(
+    pick(customerSummary, ['customer']) ?? pick(raw, ['customer', 'contact']),
+  )
+  const summary = Object.keys(customerSummary).length
+    ? customerSummary
+    : asRecord(pick(customer, ['orderSummary', 'ordersSummary', 'summary']))
+  const ordersRaw =
+    pick(summary, ['recentOrders', 'orders']) ??
+    pick(customer, ['recentOrders', 'orders']) ??
+    raw.recentOrders
+  const recentOrders = unwrapList(ordersRaw).map((order) => ({
+    id: String(pick(order, ['id', 'orderId']) ?? ''),
+    label:
+      asString(pick(order, ['displayId', 'orderNumber', 'number', 'label'])) ??
+      `#${String(pick(order, ['id', 'orderId']) ?? '')}`,
+    status: asString(order.status),
+    total: asNumber(pick(order, ['total', 'grandTotal', 'amount'])),
+    createdAt: asString(order.createdAt),
+  }))
+  return {
+    name:
+      asString(pick(customer, ['name', 'customerName'])) ?? fallback.customerName,
+    phone: asString(customer.phone) ?? fallback.customerPhone,
+    totalOrders:
+      asNumber(pick(summary, ['totalOrders', 'total'])) ??
+      asNumber(customer.totalOrders),
+    deliveredOrders:
+      asNumber(pick(summary, ['deliveredOrders', 'delivered'])) ??
+      asNumber(customer.deliveredOrders),
+    returnedOrders:
+      asNumber(
+        pick(summary, [
+          'returnedCancelledFailed',
+          'returnedOrders',
+          'returned',
+        ]),
+      ) ?? asNumber(customer.returnedOrders),
+    recentOrders,
+  }
+}
+
+function normalizeChannel(rawInput: unknown): ChannelState | null {
+  const raw = asRecord(rawInput)
+  const channel = asString(pick(raw, ['channel', 'type', 'key']))?.toUpperCase()
+  if (!channel || !(INBOX_CHANNELS as readonly string[]).includes(channel)) {
+    return null
+  }
+  const status = (asString(raw.status) ?? '').toLowerCase()
+  const connected =
+    raw.connected === true || raw.isConnected === true || status === 'connected' || status === 'active'
+  return {
+    channel: channel as InboxChannel,
+    status: status || (connected ? 'connected' : 'not_connected'),
+    connected,
+    enabled: raw.enabled === true || connected,
+    configured: typeof raw.configured === 'boolean' ? raw.configured : undefined,
+    accountName: asString(pick(raw, ['accountName', 'displayName', 'name'])),
+    message: asString(raw.message),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// API calls
+// ---------------------------------------------------------------------------
+
+export interface ConversationFilters {
+  search?: string
+  channel?: string
+  status?: string
+}
+
+export const inboxApi = {
+  overview: () =>
+    apiClient.get('/inbox/overview').then((res) => {
+      const raw = unwrapObject(res.data, ['overview'])
+      return {
+        ...raw,
+        totalConversations: asNumber(
+          pick(raw, ['totalConversations', 'total', 'conversations']),
+        ),
+        openCount: asNumber(pick(raw, ['openCount', 'open'])),
+        unreadCount: asNumber(pick(raw, ['unreadCount', 'unread'])),
+      } as InboxOverview
+    }),
+
+  /** All five channels, merged over honest "not set up" defaults. */
+  channels: () =>
+    apiClient.get('/inbox/channels').then((res) => {
+      const reported = unwrapList(res.data, ['channels'])
+        .map(normalizeChannel)
+        .filter((c): c is ChannelState => c !== null)
+      return INBOX_CHANNELS.map(
+        (channel) =>
+          reported.find((c) => c.channel === channel) ?? {
+            channel,
+            status: 'not_set_up',
+            connected: false,
+            enabled: false,
+          },
+      )
+    }),
+
+  enableWebsite: () =>
+    apiClient.post('/inbox/channels/website/enable').then((res) => res.data),
+
+  disableWebsite: () =>
+    apiClient.post('/inbox/channels/website/disable').then((res) => res.data),
+
+  connectIntent: (channel: InboxChannel) =>
+    apiClient
+      .post(`/inbox/channels/${channel.toLowerCase()}/connect-intent`)
+      .then((res) => {
+        const raw = unwrapObject(res.data)
+        return {
+          status: asString(raw.status),
+          message: asString(pick(raw, ['message', 'detail'])),
+          url: asString(pick(raw, ['url', 'connectUrl', 'redirectUrl'])),
+          configured:
+            typeof raw.oauthConfigured === 'boolean'
+              ? raw.oauthConfigured
+              : typeof raw.configured === 'boolean'
+                ? raw.configured
+                : undefined,
+        } as ConnectIntentResult
+      }),
+
+  conversations: (filters: ConversationFilters = {}) =>
+    apiClient
+      .get('/inbox/conversations', {
+        params: {
+          ...(filters.search ? { search: filters.search } : {}),
+          ...(filters.channel ? { channel: filters.channel } : {}),
+          ...(filters.status ? { status: filters.status } : {}),
+        },
+      })
+      .then((res) =>
+        unwrapList(res.data, ['conversations']).map(normalizeConversation),
+      ),
+
+  conversation: (id: string) =>
+    apiClient.get(`/inbox/conversations/${id}`).then((res) => {
+      const raw = unwrapObject(res.data, ['conversation'])
+      const summary = normalizeConversation(raw)
+      return {
+        ...summary,
+        messages: unwrapList(raw.messages).map(normalizeMessage),
+        customer: normalizeCustomer(raw, summary),
+      } as ConversationDetail
+    }),
+
+  /** UI patch keys map to backend: assigneeId -> assignedToUserId. */
+  updateConversation: (
+    id: string,
+    patch: { status?: string; assigneeId?: string | null },
+  ) =>
+    apiClient
+      .patch(`/inbox/conversations/${id}`, {
+        ...(patch.status ? { status: patch.status } : {}),
+        ...('assigneeId' in patch
+          ? { assignedToUserId: patch.assigneeId ?? null }
+          : {}),
+      })
+      .then((res) => res.data),
+
+  markRead: (id: string) =>
+    apiClient
+      .patch(`/inbox/conversations/${id}`, { markRead: true })
+      .then((res) => res.data),
+
+  sendMessage: (id: string, body: string, kind: 'reply' | 'note') =>
+    apiClient
+      .post(`/inbox/conversations/${id}/messages`, {
+        body,
+        direction: kind === 'note' ? 'INTERNAL_NOTE' : 'OUTBOUND',
+      })
+      .then((res) => res.data),
+
+  addTag: (id: string, tag: string) =>
+    apiClient
+      .post(`/inbox/conversations/${id}/tags`, { name: tag })
+      .then((res) => res.data),
+
+  /** Backend deletes by tag id; resolve the name via the tag list. */
+  removeTag: async (id: string, tag: string) => {
+    const res = await apiClient.get('/inbox/tags')
+    const found = unwrapList(res.data, ['tags']).find(
+      (t) => asString(t.name) === tag,
+    )
+    if (!found?.id) return null
+    const del = await apiClient.delete(
+      `/inbox/conversations/${id}/tags/${String(found.id)}`,
+    )
+    return del.data
+  },
+
+  savedReplies: () =>
+    apiClient.get('/inbox/saved-replies').then((res) =>
+      unwrapList(res.data, ['savedReplies']).map((raw) => ({
+        id: String(raw.id ?? ''),
+        title: asString(raw.title) ?? 'Untitled',
+        body: asString(raw.body) ?? '',
+        shortcut: asString(raw.shortcut),
+      })),
+    ),
+
+  createSavedReply: (input: { title: string; body: string; shortcut?: string }) =>
+    apiClient.post('/inbox/saved-replies', { title: input.title, body: input.body }).then((res) => res.data),
+
+  updateSavedReply: (
+    id: string,
+    input: { title: string; body: string; shortcut?: string },
+  ) =>
+    apiClient.patch(`/inbox/saved-replies/${id}`, { title: input.title, body: input.body }).then((res) => res.data),
+
+  deleteSavedReply: (id: string) =>
+    apiClient.delete(`/inbox/saved-replies/${id}`).then((res) => res.data),
+
+  autoReplyRules: () =>
+    apiClient.get('/inbox/auto-reply-rules').then((res) =>
+      unwrapList(res.data, ['rules', 'autoReplyRules']).map((raw) => ({
+        id: String(raw.id ?? ''),
+        name: asString(raw.name) ?? 'Untitled rule',
+        keyword:
+          asString(pick(raw, ['keyword', 'triggerKeyword', 'trigger'])) ??
+          (Array.isArray(raw.triggerKeywords)
+            ? asString(raw.triggerKeywords[0])
+            : undefined),
+        channel: asString(raw.channel),
+        body: asString(pick(raw, ['replyBody', 'body', 'reply'])) ?? '',
+        enabled: raw.isEnabled === true || raw.enabled === true,
+      })),
+    ),
+
+  createAutoReplyRule: (input: {
+    name: string
+    keyword?: string
+    channel?: string
+    body: string
+    enabled: boolean
+  }) =>
+    apiClient
+      .post('/inbox/auto-reply-rules', {
+        name: input.name,
+        ...(input.keyword ? { triggerKeywords: [input.keyword] } : {}),
+        ...(input.channel ? { channel: input.channel } : {}),
+        replyBody: input.body,
+        isEnabled: input.enabled,
+      })
+      .then((res) => res.data),
+
+  updateAutoReplyRule: (
+    id: string,
+    input: Partial<{
+      name: string
+      keyword?: string
+      channel?: string
+      body: string
+      enabled: boolean
+    }>,
+  ) =>
+    apiClient
+      .patch(`/inbox/auto-reply-rules/${id}`, {
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.keyword !== undefined
+          ? { triggerKeywords: input.keyword ? [input.keyword] : [] }
+          : {}),
+        ...(input.channel !== undefined
+          ? { channel: input.channel || null }
+          : {}),
+        ...(input.body !== undefined ? { replyBody: input.body } : {}),
+        ...(input.enabled !== undefined ? { isEnabled: input.enabled } : {}),
+      })
+      .then((res) => res.data),
+
+  deleteAutoReplyRule: (id: string) =>
+    apiClient.delete(`/inbox/auto-reply-rules/${id}`).then((res) => res.data),
+
+  staffPerformance: () =>
+    apiClient.get('/inbox/staff-performance').then((res) =>
+      unwrapList(res.data, ['staff', 'performance', 'rows']).map((raw) => ({
+        id: String(pick(raw, ['id', 'staffId', 'userId']) ?? ''),
+        name:
+          asString(pick(raw, ['name', 'staffName', 'userName'])) ?? 'Unknown',
+        assigned: asNumber(
+          pick(raw, ['assigned', 'assignedCount', 'conversations']),
+        ),
+        replies: asNumber(
+          pick(raw, ['replies', 'replyCount', 'messagesSent', 'sent']),
+        ),
+        resolved: asNumber(pick(raw, ['resolved', 'resolvedCount'])),
+        avgResponseMinutes: asNumber(
+          pick(raw, [
+            'avgResponseMinutes',
+            'averageResponseMinutes',
+            'avgFirstResponseMinutes',
+          ]),
+        ),
+      })),
+    ),
+
+  staffCandidates: () =>
+    apiClient.get('/inbox/staff-candidates').then((res) =>
+      unwrapList(res.data, ['staff', 'candidates', 'users']).map((raw) => ({
+        id: String(pick(raw, ['id', 'userId', 'staffId']) ?? ''),
+        name: asString(pick(raw, ['name', 'fullName'])) ?? 'Unknown',
+        email: asString(raw.email),
+      })),
+    ),
+}

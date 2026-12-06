@@ -6,17 +6,17 @@ import {
 } from './feature-content';
 
 describe('feature-content', () => {
-  it('covers every catalogue key exactly once (93 features)', () => {
+  it('covers every catalogue key exactly once (94 features)', () => {
     const catalogueKeys = Object.keys(FEATURES).sort();
     const contentKeys = Object.keys(FEATURE_CONTENT).sort();
     expect(contentKeys).toEqual(catalogueKeys);
-    expect(contentKeys).toHaveLength(93);
+    expect(contentKeys).toHaveLength(94);
   });
 
-  it('classifies 67 initial / 26 add-on', () => {
+  it('classifies 67 initial / 27 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
     expect(kinds.filter((k) => k === 'initial')).toHaveLength(67);
-    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(26);
+    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(27);
   });
 
   it('classifies the six backend-gated admin keys as initial (fix #3)', () => {
@@ -59,7 +59,7 @@ describe('feature-content', () => {
     }
   });
 
-  it('classifies the Boss §0 add-on batch as add-on (18 keys) + the 8 External Stores keys', () => {
+  it('classifies the Boss §0 add-on batch as add-on (18 keys) + the 8 External Stores keys + Unified Inbox', () => {
     expect(ADD_ON_BATCH.sort()).toEqual(
       [
         'storefront',
@@ -91,6 +91,8 @@ describe('feature-content', () => {
         'store_order_sync',
         'store_stock_sync',
         'admin_sync_center',
+        // Unified Inbox V1 (roadmap §7): separate add-on.
+        'admin_unified_inbox',
       ].sort(),
     );
   });
@@ -147,7 +149,7 @@ describe('feature-content', () => {
     expect(bySlug.get('external-stores')).toBeUndefined();
   });
 
-  it('seeds the four un-enforced infra add-ons + the three per-provider store rows as private, the rest public (fix #5)', () => {
+  it('seeds the four un-enforced infra add-ons + the three per-provider store rows + Unified Inbox as private, the rest public (fix #5)', () => {
     const bySlug = new Map(ADD_ON_SEED_ROWS.map((row) => [row.slug, row]));
     for (const slug of [
       's3-storage',
@@ -157,6 +159,7 @@ describe('feature-content', () => {
       'woocommerce-stores',
       'shopify-stores',
       'custom-stores',
+      'admin-unified-inbox',
     ]) {
       expect(bySlug.get(slug)?.isPublic).toBe(false);
     }
@@ -166,7 +169,7 @@ describe('feature-content', () => {
     }
     expect(
       ADD_ON_SEED_ROWS.filter((row) => row.isPublic === false),
-    ).toHaveLength(7);
+    ).toHaveLength(8);
   });
 
   it('seeds one add-on row per batch feature with a positive placeholder price', () => {

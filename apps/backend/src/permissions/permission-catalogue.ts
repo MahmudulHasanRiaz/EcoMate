@@ -187,6 +187,14 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
   { key: 'cms_pages', label: 'CMS Pages', group: 'MARKETING', crud: true },
   { key: 'referrals', label: 'Referrals', group: 'MARKETING', crud: true },
   { key: 'sales_channel', label: 'Sales Channels', group: 'MARKETING', crud: true },
+  // Unified Inbox V1 (roadmap §7): CRUD view/create/edit/delete_inbox,
+  // plus assign_inbox (assign conversations) and manage_channels_inbox
+  // (connect/enable channels) as extras.
+  { key: 'inbox', label: 'Unified Inbox', group: 'MARKETING', feature: 'admin_unified_inbox', crud: true,
+    extras: [
+      { verb: 'assign', label: 'Assign Inbox Conversations' },
+      { verb: 'manage_channels', label: 'Manage Inbox Channels' },
+    ] },
   { key: 'expenses', label: 'Expenses', group: 'MARKETING', crud: true },
   { key: 'expense_categories', label: 'Expense Categories', group: 'MARKETING', crud: true },
   { key: 'financial_periods', label: 'Financial Periods', group: 'MARKETING', crud: true },

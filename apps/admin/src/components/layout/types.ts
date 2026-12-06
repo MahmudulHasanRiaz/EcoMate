@@ -18,7 +18,7 @@ type BaseNavItem = {
   icon?: React.ElementType
   feature?: string
   permissions?: string[]
-  panel?: 'operational' | 'monitoring' | 'hr'
+  panel?: 'operational' | 'monitoring' | 'hr' | 'inbox'
   /** Presentational section label. No hue: one tenant brand accent only. */
   section?: string
 }

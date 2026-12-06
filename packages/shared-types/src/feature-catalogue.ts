@@ -82,7 +82,7 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // (see careers-feature.ts in the backend job-postings module).
   admin_hr_careers: { key: 'admin_hr_careers', enabled: true, dependencies: ['admin_hr'] },
 
-  // ── J: Marketing & Content (8) ──
+  // ── J: Marketing & Content (9) ──
   admin_email_campaigns: { key: 'admin_email_campaigns', enabled: true, dependencies: ['admin_customers'] },
   // Email campaigns API (campaigns.controller, class-level): email
   // templates + campaigns + send via the email queue. Different key
@@ -101,6 +101,10 @@ export const FEATURES: Record<string, FeatureFlag> = {
   admin_product_feeds: { key: 'admin_product_feeds', enabled: true, dependencies: ['admin_products'] },
   admin_referrals: { key: 'admin_referrals', enabled: true, dependencies: ['storefront_referral'] },
   marketing_attribution: { key: 'marketing_attribution', enabled: true },
+  // Unified Inbox V1 (roadmap §7): Messenger/Instagram/WhatsApp/TikTok/
+  // Website chat in one admin workplace. Separate add-on — never in the
+  // default/trial bundle (excluded in the platform seed's trial v1).
+  admin_unified_inbox: { key: 'admin_unified_inbox', enabled: true },
 
   // ── K: Inventory & Fulfillment (10) ──
   admin_inventory: { key: 'admin_inventory', enabled: true, dependencies: ['admin_products'] },

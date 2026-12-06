@@ -546,6 +546,22 @@ reorders it. Labels distinguish decided scope from architecture choices
 that must be proven during implementation.
 
 **Unified Inbox V1 — admin Workplace first**
+- **Foundation slice status (2026-12-06, backend):** `admin_unified_inbox`
+  feature key registered as a separate private add-on (excluded from
+  trial v1; placeholder price, console-configurable), `inbox`
+  permission module (CRUD + assign + manage-channels), Prisma models +
+  RLS migration for channel connections / conversations / messages /
+  tags / saved replies / auto-reply rules, and the `inbox` API
+  (overview, channels, website-chat enable/disable, conversations with
+  cursor pagination, thread + exact-match customer order summary,
+  assign/status, replies/notes, tags, saved-reply + auto-reply CRUD,
+  staff candidates/performance). Honest states only: external channels
+  report NOT_CONFIGURED with OAuth pending (no platform OAuth wired
+  yet), outbound replies on disconnected channels 409, external
+  replies record QUEUED until provider sending exists, website chat
+  is the one real toggle. Still pending: platform OAuth connect flows,
+  provider webhook ingestion + sending, realtime, storefront website
+  chat widget, admin Workplace UI, live verification.
 - Channels are exactly **Messenger, Instagram, WhatsApp, TikTok, and
   Website chat**. **No email in V1.** The channel model must remain
   extensible for future platforms without redesigning conversations,

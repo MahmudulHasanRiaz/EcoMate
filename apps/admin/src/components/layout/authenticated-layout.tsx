@@ -467,9 +467,11 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     ? 'monitoring'
     : location.pathname.startsWith('/hr')
       ? 'hr'
-      : location.pathname.startsWith('/op/packing')
-        ? 'packing'
-        : 'operational'
+      : location.pathname.startsWith('/inbox')
+        ? 'inbox'
+        : location.pathname.startsWith('/op/packing')
+          ? 'packing'
+          : 'operational'
 
   if (isPackingWorkspace) {
     return (

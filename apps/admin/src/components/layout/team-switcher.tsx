@@ -1,6 +1,6 @@
 'use client'
 
-import { Check, ChevronsUpDown, Package, ShieldCheck, Users, Boxes, type LucideIcon } from 'lucide-react'
+import { Check, ChevronsUpDown, Package, ShieldCheck, Users, Boxes, MessagesSquare, type LucideIcon } from 'lucide-react'
 import { useNavigate } from '@tanstack/react-router'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
@@ -26,6 +26,7 @@ export function TeamSwitcher() {
   const { activePanel, setActivePanel } = usePanel()
   const role = useAuthStore(s => s.auth.user?.role || 'admin')
   const canViewHr = usePermission('view_hr')
+  const canViewInbox = usePermission('view_inbox')
   const hasFeature = useEntitlementsStore(s => s.hasFeature)
   const navigate = useNavigate()
 
@@ -34,10 +35,17 @@ export function TeamSwitcher() {
   const canAccessHr =
     role === 'superadmin' || role === 'admin' || (hasFeature('admin_hr') && canViewHr)
 
+  // Unified Inbox is an add-on: the licence is required for everyone
+  // (admins included), plus admin/superadmin role or view_inbox.
+  const canAccessInbox =
+    hasFeature('admin_unified_inbox') &&
+    (role === 'superadmin' || role === 'admin' || canViewInbox)
+
   const allTeams: Team[] = [
     { name: 'Operational', key: 'operational', plan: 'Orders & Catalog', route: '/op', visible: true, logo: Package },
     { name: 'Admin', key: 'monitoring', plan: 'Settings & Overview', route: '/mon', visible: role === 'superadmin' || role === 'admin', logo: ShieldCheck },
     { name: 'HR Management', key: 'hr', plan: 'People & Payroll', route: '/hr/overview', visible: canAccessHr, logo: Users },
+    { name: 'Unified Inbox', key: 'inbox', plan: 'Messenger · WhatsApp · More', route: '/inbox', visible: canAccessInbox, logo: MessagesSquare },
     { name: 'Packing Workspace', key: 'packing', plan: 'Order Packing Workspace', route: '/op/packing', visible: role === 'superadmin' || role === 'admin', logo: Boxes },
   ]
   const teams = allTeams.filter(t => t.visible)

@@ -372,6 +372,10 @@ model CustomerProfile {
 
   creditEntries CustomerCreditEntry[]
 
+  // Unified Inbox conversations matched to this customer (exact phone or
+  // platform identity only — never merged on a guess).
+  inboxConversations InboxConversation[]
+
   @@index([tenantId, email])
   // Orders-list search matches customer name as a substring.
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "CustomerProfile_name_trgm_idx")
@@ -6625,4 +6629,149 @@ model PosTerminal {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   @@index([tenantId, showroomId, isActive])
+}
+
+// ── Unified Inbox V1 foundation (roadmap §7) ─────────────────────────────
+// Channels are exactly MESSENGER / INSTAGRAM / WHATSAPP / TIKTOK / WEBSITE
+// (no email in V1). Channel/status/direction are plain strings validated
+// in the service (same shape as SalesChannelEntity.channel and
+// SupportEnquiry.status) so a future channel needs no enum migration.
+// Provider secrets are NEVER stored here: credentialRef is a non-secret
+// reference to wherever the encrypted credential lives; the API never
+// returns it.
+model InboxChannelConnection {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id                String    @id @default(uuid())
+  channel           String
+  // NOT_CONFIGURED | CONNECTED | DISCONNECTED | ERROR
+  status            String    @default("NOT_CONFIGURED")
+  externalAccountId String?
+  displayName       String?
+  credentialRef     String?
+  lastError         String?   @db.Text
+  connectedAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  conversations InboxConversation[]
+
+  // V1: one connection per channel per tenant. Multi-account per channel
+  // is a later migration (drop this unique, key on externalAccountId).
+  @@unique([tenantId, channel])
+  @@index([tenantId, status])
+}
+
+model InboxConversation {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id                 String    @id @default(uuid())
+  connectionId       String
+  connection         InboxChannelConnection @relation(fields: [connectionId], references: [id])
+  channel            String
+  externalThreadId   String
+  customerId         String?
+  customer           CustomerProfile? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  customerName       String?
+  customerPhone      String?
+  // OPEN | PENDING | RESOLVED
+  status             String    @default("OPEN")
+  assignedToUserId   String?
+  unreadCount        Int       @default(0)
+  lastMessageAt      DateTime?
+  lastMessagePreview String?   @db.Text
+  firstResponseAt    DateTime?
+  resolvedAt         DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  messages InboxMessage[]
+  tags     InboxConversationTag[]
+
+  @@unique([tenantId, channel, externalThreadId])
+  @@index([tenantId, status, lastMessageAt])
+  @@index([tenantId, channel, status])
+  @@index([tenantId, assignedToUserId, status])
+  @@index([tenantId, customerId])
+  @@index([tenantId, customerPhone])
+}
+
+model InboxMessage {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id                String   @id @default(uuid())
+  conversationId    String
+  conversation      InboxConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  // INBOUND | OUTBOUND | INTERNAL_NOTE
+  direction         String
+  body              String   @db.Text
+  senderUserId      String?
+  externalMessageId String?
+  // RECEIVED (inbound) | SENT (website, delivered via DB) | QUEUED
+  // (external channel recorded, provider send not wired yet) |
+  // RECORDED (internal note) | FAILED
+  status            String   @default("RECORDED")
+  createdAt         DateTime @default(now())
+
+  @@index([tenantId, conversationId, createdAt])
+  @@index([tenantId, externalMessageId])
+}
+
+model InboxTag {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id        String   @id @default(uuid())
+  name      String
+  color     String   @default("#6B7280")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  conversations InboxConversationTag[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+}
+
+model InboxConversationTag {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  conversationId String
+  conversation   InboxConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  tagId          String
+  tag            InboxTag @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  createdAt      DateTime @default(now())
+
+  @@id([conversationId, tagId])
+  @@index([tenantId, conversationId])
+  @@index([tenantId, tagId])
+}
+
+model InboxSavedReply {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id              String   @id @default(uuid())
+  title           String
+  body            String   @db.Text
+  // Null = usable on every channel.
+  channel         String?
+  isActive        Boolean  @default(true)
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([tenantId, isActive])
+  @@index([tenantId, channel])
+}
+
+model InboxAutoReplyRule {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id              String   @id @default(uuid())
+  name            String
+  // Tenant-configured trigger keywords; empty = never auto-matches
+  // unless the tenant enables the rule with keywords set.
+  triggerKeywords String[] @default([])
+  replyBody       String   @db.Text
+  // Null = applies to every channel.
+  channel         String?
+  // Tenant-configured only; never enabled by default, never AI-written.
+  isEnabled       Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([tenantId, isEnabled])
+  @@index([tenantId, channel])
 }

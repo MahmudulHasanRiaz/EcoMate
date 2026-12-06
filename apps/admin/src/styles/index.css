@@ -12,6 +12,7 @@
 [data-panel='monitoring'] { --panel-accent: var(--warning); }
 [data-panel='hr'] { --panel-accent: var(--accent-violet); }
 [data-panel='packing'] { --panel-accent: var(--accent-cyan); }
+[data-panel='inbox'] { --panel-accent: var(--accent-pink); }
 
 /* ---- Packing workspace -------------------------------------------------
    Moved out of the PackingWorkspace JSX <style> block so the scanner
