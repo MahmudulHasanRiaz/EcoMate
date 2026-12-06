@@ -1,37 +1,114 @@
-import { describe, it, expect, vi } from 'vitest';
-import { renderToString } from 'react-dom/server';
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import React, { act } from 'react';
+import { createRoot, Root } from 'react-dom/client';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mockConfig = vi.hoisted(() => ({
+  current: null as any,
+}));
 
 vi.mock('next/navigation', () => ({ usePathname: () => '/' }));
 vi.mock('@/context/CartContext', () => ({
   useCart: () => ({ cartCount: 0, cartTotal: 0, setIsCartOpen: vi.fn() }),
 }));
 vi.mock('@/context/StorefrontConfigContext', () => ({
-  useStorefrontConfig: () => ({
-    config: {
-      social: { whatsapp: '8801000000000', messengerUsername: 'shop' },
-      store: { phone: '8801000000000' },
-      currency: { symbol: 'Tk ' },
-      branding: { colors: { primary: '#123456', accent: '#abcdef' } },
-    },
-  }),
+  useStorefrontConfig: () => ({ config: mockConfig.current }),
 }));
 vi.mock('motion/react', () => ({
   AnimatePresence: ({ children }: any) => <>{children}</>,
   motion: {
-    div: ({ children, ...props }: any) => <div {...props}>{children}</div>,
-    a: ({ children, ...props }: any) => <a {...props}>{children}</a>,
+    div: ({ children, initial, animate, exit, transition, ...props }: any) => <div {...props}>{children}</div>,
+    a: ({ children, initial, animate, exit, transition, ...props }: any) => <a {...props}>{children}</a>,
   },
 }));
 
 import FloatingWidgets from '../FloatingWidgets';
 
+function baseConfig(overrides: any = {}) {
+  return {
+    social: { whatsapp: '', messengerUsername: '' },
+    store: { phone: '' },
+    order: { whatsapp: '', callNumber: '' },
+    currency: { symbol: 'Tk ' },
+    branding: { colors: { primary: '#123456', accent: '#abcdef' } },
+    ...overrides,
+  };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+
+function renderWidget() {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => {
+    root.render(<FloatingWidgets />);
+  });
+  return container;
+}
+
+function byLabel(label: string) {
+  return container.querySelector(`[aria-label="${label}"]`);
+}
+
 describe('FloatingWidgets contact branding', () => {
+  beforeEach(() => {
+    mockConfig.current = baseConfig({
+      social: { whatsapp: '8801000000000', messengerUsername: 'shop' },
+      store: { phone: '8801000000000' },
+    });
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    container?.remove();
+  });
+
   it('closed contact button uses tenant primary token, not accent/coral', () => {
-    const html = renderToString(<FloatingWidgets />);
+    const html = renderWidget().innerHTML;
     expect(html).toContain('bg-brand-blue');
     expect(html).toContain('hover:bg-brand-blue-dark/90');
     expect(html).toContain('outline-brand-blue/20');
     expect(html).not.toContain('bg-brand-coral');
     expect(html).not.toContain('outline-brand-coral');
+  });
+
+  it('hides the widget entirely when no contact channel is configured', () => {
+    mockConfig.current = baseConfig();
+    renderWidget();
+    expect(byLabel('Open chat options')).toBeNull();
+    expect(container.textContent).not.toContain('Support');
+  });
+
+  it('open state renders configured WhatsApp, Messenger and call options', () => {
+    renderWidget();
+    act(() => {
+      (byLabel('Open chat options') as HTMLButtonElement).click();
+    });
+    const wa = byLabel('WhatsApp');
+    const messenger = byLabel('Messenger');
+    const call = byLabel('Direct Call');
+    expect(wa?.getAttribute('href')).toBe('https://wa.me/8801000000000');
+    expect(messenger?.getAttribute('href')).toBe('https://m.me/shop');
+    expect(call?.getAttribute('href')).toBe('tel:+8801000000000');
+    // Channel brand colors preserved.
+    expect(wa?.innerHTML).toContain('bg-[#25D366]');
+    expect(messenger?.innerHTML).toContain('bg-[#0084FF]');
+  });
+
+  it('falls back to order-contact channels when social/store fields are empty', () => {
+    mockConfig.current = baseConfig({
+      order: { whatsapp: '+880 1711-000000', callNumber: '+8801711000000' },
+    });
+    renderWidget();
+    act(() => {
+      (byLabel('Open chat options') as HTMLButtonElement).click();
+    });
+    expect(byLabel('WhatsApp')?.getAttribute('href')).toBe('https://wa.me/8801711000000');
+    expect(byLabel('Direct Call')?.getAttribute('href')).toBe('tel:+8801711000000');
+    expect(byLabel('Messenger')).toBeNull();
   });
 });

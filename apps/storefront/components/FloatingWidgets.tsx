@@ -19,8 +19,16 @@ export default function FloatingWidgets() {
   // available on desktop PDP and on every other page.
   const isPdp = !!pathname && /^\/products\/.+/.test(pathname);
 
-  const wa = config.social.whatsapp.replace(/[^0-9]/g, '');
-  const phoneDigits = config.store.phone.replace(/[^0-9]/g, '');
+  // Contact channels: social settings first, order-contact settings as
+  // fallback — a tenant who configured only Order WhatsApp / Order Call
+  // still gets a working widget instead of an empty one.
+  const wa = (config.social.whatsapp || config.order?.whatsapp || '').replace(/[^0-9]/g, '');
+  const phoneDigits = (config.store.phone || config.order?.callNumber || '').replace(/[^0-9]/g, '');
+  const messenger = (config.social.messengerUsername || '')
+    .trim()
+    .replace(/^@/, '')
+    .replace(/^https?:\/\/(www\.)?(m\.me|facebook\.com)\//, '')
+    .replace(/\/$/, '');
 
   const chatOptions = [
     ...(wa ? [{
@@ -30,11 +38,11 @@ export default function FloatingWidgets() {
       link: `https://wa.me/${wa}`,
       delay: 0.1
     }] : []),
-    ...(config.social.messengerUsername ? [{
+    ...(messenger ? [{
       name: "Messenger",
       icon: <MessageCircleMore size={20} />,
       color: "bg-[#0084FF] text-white",
-      link: `https://m.me/${config.social.messengerUsername.replace(/^@/, '').replace(/^https?:\/\/(www\.)?m\.me\//, '').replace(/\/$/, '')}`,
+      link: `https://m.me/${messenger}`,
       delay: 0.2
     }] : []),
     ...(phoneDigits ? [{
@@ -66,7 +74,9 @@ export default function FloatingWidgets() {
         </div>
       </div>
 
-      {/* Floating Chat Button — hidden on PDP mobile */}
+      {/* Floating Chat Button — hidden on PDP mobile, and hidden entirely
+          when no contact channel is configured (never a dead-end X). */}
+      {chatOptions.length > 0 && (
       <div className={`fixed bottom-20 md:bottom-6 right-6 z-[60] flex flex-col items-end gap-3 ${isPdp ? 'max-[900px]:hidden' : ''}`}>
         <AnimatePresence>
           {isChatOpen && (
@@ -80,6 +90,7 @@ export default function FloatingWidgets() {
                 <motion.a
                   key={option.name}
                   href={option.link}
+                  aria-label={option.name}
                   target="_blank"
                   rel="noreferrer"
                   initial={{ opacity: 0, x: 20 }}
@@ -123,6 +134,7 @@ export default function FloatingWidgets() {
           </button>
         </div>
       </div>
+      )}
     </>
   );
 }
