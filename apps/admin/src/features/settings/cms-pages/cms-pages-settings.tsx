@@ -296,7 +296,6 @@ export function CmsPagesSettings() {
                   <TableRow>
                     <TableHead>Title</TableHead>
                     <TableHead>Slug</TableHead>
-                    <TableHead className='w-[80px] text-center'>Footer</TableHead>
                     <TableHead className='w-[80px] text-center'>Active</TableHead>
                     <TableHead className='w-[120px] text-right'>Actions</TableHead>
                   </TableRow>
@@ -307,9 +306,6 @@ export function CmsPagesSettings() {
                       <TableCell className='font-medium'>{p.title}</TableCell>
                       <TableCell>
                         <code className='text-xs bg-muted px-1.5 py-0.5 rounded'>{p.slug}</code>
-                      </TableCell>
-                      <TableCell className='text-center'>
-                        {p.showInFooter ? <span className='text-green-600 text-xs font-medium'>Yes</span> : <span className='text-muted-foreground text-xs'>—</span>}
                       </TableCell>
                       <TableCell className='text-center'>
                         {p.isActive ? <span className='text-green-600 text-xs font-medium'>Yes</span> : <span className='text-muted-foreground text-xs'>No</span>}
@@ -447,15 +443,11 @@ export function CmsPagesSettings() {
                   onCheckedChange={v => setForm(f => ({ ...f, isActive: v }))}
                 />
               </div>
-              <div className='flex items-center justify-between p-3 border rounded-lg'>
-                <div>
-                  <Label className='text-sm font-medium'>Show in Footer</Label>
-                  <p className='text-xs text-muted-foreground'>Display a link</p>
-                </div>
-                <Switch
-                  checked={form.showInFooter ?? false}
-                  onCheckedChange={v => setForm(f => ({ ...f, showInFooter: v }))}
-                />
+              <div className='flex items-center p-3 border rounded-lg'>
+                <p className='text-xs text-muted-foreground'>
+                  Footer links are managed in Settings → Menu → Footer Menu,
+                  where you choose the groups and which pages appear.
+                </p>
               </div>
               <div className='space-y-2'>
                 <Label htmlFor='page-sort'>Sort Order</Label>

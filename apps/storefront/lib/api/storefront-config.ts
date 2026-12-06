@@ -111,7 +111,13 @@ export interface StorefrontConfig {
   menu: {
     header: { mode: string; showAllCategories: boolean; excludedCategories: string[]; items: any[] };
     mobile: { mode: string; showAllCategories: boolean; excludedCategories: string[]; items: any[] };
-    footer: { columns: any[] };
+    footer: {
+      version?: number;
+      configured?: boolean;
+      groups: { id: string; title: string; items: { id: string; type: string; label: string; url: string }[] }[];
+      /** @deprecated back-compat alias of groups */
+      columns: any[];
+    };
   };
   faq: {
     items: { question: string; answer: string }[];

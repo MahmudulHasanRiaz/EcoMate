@@ -103,10 +103,10 @@ describe('CmsPagesSettings', () => {
     expect(putMock).toHaveBeenCalledWith('/cms-pages/tpl-1', { isActive: false })
   })
 
-  it('shows content page footer badge', async () => {
+  it('shows content page active badge (footer is managed in Menu settings)', async () => {
     const { getByText } = await renderSettings()
 
-    // content page has showInFooter + active both as "Yes"
+    // content page active shows as "Yes"; no footer column anymore
     await expect.element(getByText('Yes').first()).toBeInTheDocument()
   })
 })

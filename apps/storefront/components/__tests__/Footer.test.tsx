@@ -11,15 +11,6 @@ vi.mock('../EcoMateAttribution', () => ({
   default: () => <span>attribution</span>,
 }));
 
-// The footer renders CMS "Show in Footer" pages through an async server
-// component (CmsFooterLinks), which client-side jsdom rendering cannot
-// resolve — it would suspend the whole tree and the client island's effects
-// would never run. Stub it to nothing here; its own suite
-// (CmsFooterLinks.test.tsx) covers the link rendering via prerender.
-vi.mock('../CmsFooterLinks', () => ({
-  default: () => null,
-}));
-
 const CONFIG = {
   store: { name: 'Test Store', phone: '01700000000' },
   social: {},
@@ -215,5 +206,60 @@ describe('Footer brand fallback', () => {
     expect(html).toContain(ECOMATE_MARK);
     expect(html).toContain(V2_VIEWBOX);
     expect(html).not.toContain('/icons/ecomate.svg');
+  });
+});
+describe('Tenant-configured footer groups', () => {
+  const withFooter = (footer: unknown) =>
+    ({ ...CONFIG, menu: { footer } }) as unknown as StorefrontConfig;
+
+  it('renders only configured groups/items with resolved URLs', () => {
+    const html = renderToString(
+      <Footer
+        config={withFooter({
+          version: 1,
+          configured: true,
+          groups: [
+            {
+              id: 'g1',
+              title: 'Our Shop',
+              items: [
+                { id: 'i1', type: 'category', label: 'Clothing', url: '/category/clothing' },
+                { id: 'i2', type: 'brand', label: 'Acme', url: '/brand/acme' },
+              ],
+            },
+          ],
+          columns: [],
+        })}
+      />,
+    );
+    expect(html).toContain('Our Shop');
+    expect(html).toContain('/category/clothing');
+    expect(html).toContain('/brand/acme');
+    expect(html).not.toContain('Shop By');
+    expect(html).not.toContain('iPhone');
+  });
+
+  it('configured-empty footer stays empty — no default merge', () => {
+    const html = renderToString(
+      <Footer config={withFooter({ version: 1, configured: true, groups: [], columns: [] })} />,
+    );
+    expect(html).not.toContain('Information');
+    expect(html).not.toContain('Shop By');
+    expect(html).not.toContain('Consumer Policy');
+    expect(html).not.toContain('Samsung');
+  });
+
+  it('hides empty groups', () => {
+    const html = renderToString(
+      <Footer
+        config={withFooter({
+          version: 1,
+          configured: true,
+          groups: [{ id: 'g1', title: 'Empty Group', items: [] }],
+          columns: [],
+        })}
+      />,
+    );
+    expect(html).not.toContain('Empty Group');
   });
 });

@@ -6,6 +6,7 @@ import {
   Put,
   Body,
   Param,
+  Query,
   BadRequestException,
   ForbiddenException,
   InternalServerErrorException,
@@ -42,6 +43,17 @@ import {
   type AdminPwaBranding,
   type AdminPwaIconKind,
 } from './admin-pwa';
+import {
+  buildStarterFooter,
+  findBrokenFooterItems,
+  footerRefIds,
+  migrateLegacyFooter,
+  resolveFooterGroups,
+  validateFooterConfig,
+  type FooterConfig,
+  type FooterEntityRef,
+  type FooterPageRef,
+} from './footer-config';
 
 interface HeroSlide {
   image: string;
@@ -834,6 +846,157 @@ export class SystemSettingsController {
     }
   }
 
+  /**
+   * Footer single source of truth. Resolution order:
+   * 1. versioned typed config in menu_config.footer (configured or not)
+   * 2. one-time migration of legacy columns + CMS showInFooter (persisted)
+   * 3. content-aware starter defaults (never persisted until tenant saves)
+   * Entity refs are batch-loaded — no N+1.
+   */
+  private async loadFooterState(menuConfigRaw: string | undefined): Promise<{
+    config: FooterConfig;
+    groups: ReturnType<typeof resolveFooterGroups>;
+    brokenItemIds: string[];
+  }> {
+    let menuConfig: Record<string, any> = {};
+    try {
+      const parsed = JSON.parse(menuConfigRaw || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        menuConfig = parsed;
+      }
+    } catch {
+      menuConfig = {};
+    }
+
+    const pageSelect = {
+      id: true,
+      slug: true,
+      title: true,
+      type: true,
+      isActive: true,
+      showInFooter: true,
+      sortOrder: true,
+      content: true,
+      config: true,
+    } as const;
+
+    let config: FooterConfig | null = null;
+    const storedFooter = menuConfig.footer;
+    if (storedFooter && storedFooter.version === 1) {
+      const validated = validateFooterConfig(storedFooter);
+      if (validated.ok && validated.value) config = validated.value;
+    }
+
+    let allPages: FooterPageRef[] | null = null;
+    if (!config) {
+      try {
+        allPages = (await this.prisma.cmsPage.findMany({
+          select: pageSelect,
+        })) as FooterPageRef[];
+      } catch {
+        // Footer must never take the whole storefront config down.
+        allPages = [];
+      }
+      const migrated = migrateLegacyFooter(storedFooter?.columns, allPages);
+      if (migrated) {
+        config = migrated;
+        // Persist the migration once so the builder becomes the source
+        // of truth and CMS showInFooter stops competing. Best-effort:
+        // a failed write still serves the migrated footer this request.
+        try {
+          const nextMenu = { ...menuConfig, footer: migrated };
+          await this.prisma.systemSetting.upsert({
+            where: { tenantId_key: tenantCompound({ key: 'menu_config' }) },
+            create: { key: 'menu_config', value: JSON.stringify(nextMenu) },
+            update: { value: JSON.stringify(nextMenu) },
+          });
+        } catch {
+          /* serve migrated config without persisting */
+        }
+      } else {
+        config = buildStarterFooter(allPages);
+      }
+    }
+
+    const { pageIds, categoryIds, brandIds } = footerRefIds(config);
+    const safe = async <T,>(load: () => Promise<T[]>): Promise<T[]> => {
+      try {
+        return await load();
+      } catch {
+        return [];
+      }
+    };
+    const [pages, categories, brands] = await Promise.all([
+      allPages
+        ? Promise.resolve(allPages.filter((pg) => pageIds.includes(pg.id)))
+        : pageIds.length
+          ? safe(
+              () =>
+                this.prisma.cmsPage.findMany({
+                  where: { id: { in: pageIds } },
+                  select: pageSelect,
+                }) as Promise<FooterPageRef[]>,
+            )
+          : Promise.resolve([] as FooterPageRef[]),
+      categoryIds.length
+        ? safe(() =>
+            this.prisma.category.findMany({
+              where: { id: { in: categoryIds } },
+              select: { id: true, name: true, slug: true, isActive: true },
+            }),
+          )
+        : Promise.resolve([] as FooterEntityRef[]),
+      brandIds.length
+        ? safe(() =>
+            this.prisma.brand.findMany({
+              where: { id: { in: brandIds } },
+              select: { id: true, name: true, slug: true, isActive: true },
+            }),
+          )
+        : Promise.resolve([] as FooterEntityRef[]),
+    ]);
+
+    const groups = resolveFooterGroups(config, {
+      pages: new Map(pages.map((pg) => [pg.id, pg])),
+      categories: new Map(categories.map((c) => [c.id, c])),
+      brands: new Map(brands.map((b) => [b.id, b])),
+    });
+    const brokenItemIds = findBrokenFooterItems(config, {
+      pageIds: new Set(pages.map((pg) => pg.id)),
+      categoryIds: new Set(categories.map((c) => c.id)),
+      brandIds: new Set(brands.map((b) => b.id)),
+    });
+    return { config, groups, brokenItemIds };
+  }
+
+  /** Admin footer builder state: editable config + broken-ref warnings. */
+  @Get('footer-config')
+  @Roles('superadmin', 'admin', 'employee')
+  @RequiresFeature('admin_settings')
+  async getFooterConfig(@Query('defaults') defaults?: string) {
+    if (defaults === '1') {
+      const pages = (await this.prisma.cmsPage.findMany({
+        select: {
+          id: true,
+          slug: true,
+          title: true,
+          type: true,
+          isActive: true,
+          showInFooter: true,
+          sortOrder: true,
+          content: true,
+          config: true,
+        },
+      })) as FooterPageRef[];
+      return { config: buildStarterFooter(pages), brokenItemIds: [] as string[] };
+    }
+    const row = await this.prisma.systemSetting.findFirst({
+      where: { key: 'menu_config' },
+    });
+    const state = await this.loadFooterState(row?.value);
+    return { config: state.config, brokenItemIds: state.brokenItemIds };
+  }
+
   @Public()
   @Get('storefront')
   async getStorefrontConfig() {
@@ -949,6 +1112,7 @@ export class SystemSettingsController {
         ? this.tenantRegistry?.resolveById(tenantId)?.mainHost
         : undefined;
       const canonicalDomain = resolveCanonicalDomain(map, mainHost);
+      const footerState = await this.loadFooterState(map['menu_config']);
 
       const result = {
         storefrontUrl:
@@ -1116,7 +1280,13 @@ export class SystemSettingsController {
               excludedCategories: [],
               items: [],
             },
-            footer: menuConfig.footer || { columns: [] },
+            footer: {
+              version: 1,
+              configured: footerState.config.configured,
+              groups: footerState.groups,
+              // Back-compat alias for older storefront builds during deploy.
+              columns: footerState.groups,
+            },
           };
         })(),
         faq: {
@@ -1488,13 +1658,68 @@ export class SystemSettingsController {
       }
     }
 
+    if (key === 'menu_config') {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(value || '{}');
+      } catch {
+        throw new BadRequestException('menu_config must be valid JSON');
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new BadRequestException('menu_config must be an object');
+      }
+      const footer = (parsed as Record<string, unknown>).footer;
+      if (footer !== undefined) {
+        const validated = validateFooterConfig(footer);
+        if (!validated.ok || !validated.value) {
+          throw new BadRequestException(validated.errors.join('; '));
+        }
+        // Tenant-ref existence (batch): a footer may only reference this
+        // tenant's own pages/categories/brands. Tenant scoping is applied
+        // by the Prisma tenant guard on every query below.
+        const { pageIds, categoryIds, brandIds } = footerRefIds(validated.value);
+        const [pages, categories, brands] = await Promise.all([
+          pageIds.length
+            ? this.prisma.cmsPage.findMany({
+                where: { id: { in: pageIds } },
+                select: { id: true },
+              })
+            : Promise.resolve([]),
+          categoryIds.length
+            ? this.prisma.category.findMany({
+                where: { id: { in: categoryIds } },
+                select: { id: true },
+              })
+            : Promise.resolve([]),
+          brandIds.length
+            ? this.prisma.brand.findMany({
+                where: { id: { in: brandIds } },
+                select: { id: true },
+              })
+            : Promise.resolve([]),
+        ]);
+        const broken = findBrokenFooterItems(validated.value, {
+          pageIds: new Set(pages.map((r) => r.id)),
+          categoryIds: new Set(categories.map((r) => r.id)),
+          brandIds: new Set(brands.map((r) => r.id)),
+        });
+        if (broken.length) {
+          throw new BadRequestException(
+            'Footer references pages, categories or brands that no longer exist. Remove the highlighted items and save again.',
+          );
+        }
+        (parsed as Record<string, unknown>).footer = validated.value;
+        value = JSON.stringify(parsed);
+      }
+    }
+
     await this.prisma.systemSetting.upsert({
       where: { tenantId_key: tenantCompound({  key  }) },
       create: { key, value },
       update: { value },
     });
     await this.cache.delete(this.storefrontConfigCacheKey());
-    if (key === 'canonical_domain') {
+    if (key === 'canonical_domain' || key === 'menu_config') {
       // Best-effort on-demand invalidation of the storefront's
       // sitemap/robots caches — the same call the Purge-all button
       // makes (POST /api/revalidate, tags products,config). Never fails

@@ -193,26 +193,25 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     );
   } catch {}
 
-  // Fetch CMS content pages. The old code fetched the role-guarded list
-  // endpoint (`GET /cms-pages`) without auth and always got `[]` — no
-  // `/pages/*` URL ever entered the sitemap. The public footer endpoint
-  // (`GET /cms-pages/footer`, active + showInFooter) is the correct
-  // source and needs no auth. Template-type rows live at /<slug> and
-  // content rows at /pages/<slug> — the same split the footer renders
-  // (CmsFooterLinks); mapping every row to /pages/<slug> 404s the
-  // template ones.
+  // Fetch CMS content pages from the public active-pages endpoint.
+  // Decoupled from the footer: footer membership is owned by the
+  // tenant footer builder config, while the sitemap lists every active
+  // content page. Template pages are handled above, so only content
+  // rows (/pages/<slug>) are mapped here to avoid duplicates.
   let cmsPages: MetadataRoute.Sitemap = [];
   try {
-    const data = await serverFetch<any>('/cms-pages/footer');
+    const data = await serverFetch<any>('/cms-pages/public');
     dynamicOk = true;
     const pages = Array.isArray(data) ? data : data.data || [];
     if (Array.isArray(pages)) {
-      cmsPages = pages.map((p: any) => ({
-        url: p.type === 'template' ? `${baseUrl}/${p.slug}` : `${baseUrl}/pages/${p.slug}`,
-        lastModified: new Date(p.updatedAt),
-        changeFrequency: 'monthly' as const,
-        priority: 0.5,
-      }));
+      cmsPages = pages
+        .filter((p: any) => p.type !== 'template')
+        .map((p: any) => ({
+          url: `${baseUrl}/pages/${p.slug}`,
+          lastModified: new Date(p.updatedAt),
+          changeFrequency: 'monthly' as const,
+          priority: 0.5,
+        }));
     }
   } catch {}
 

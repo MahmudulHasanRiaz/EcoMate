@@ -9,11 +9,10 @@
 // from the same config (StoreBrand itself stays a hook-based component for
 // the client Header).
 
-import React, { Suspense } from 'react';
+import React from 'react';
 import { MapPin, Phone, Mail } from 'lucide-react';
 import EcoMateAttribution from "./EcoMateAttribution";
 import FooterAppLinks from "./FooterAppLinks";
-import CmsFooterLinks from "./CmsFooterLinks";
 import { BrandMark } from "./BrandMark";
 import { resolveBrandMark } from "@/lib/brand-mark";
 import type { StorefrontConfig } from "@/lib/api/storefront-config";
@@ -54,61 +53,21 @@ export default function Footer({ config }: { config: StorefrontConfig }) {
   const playStoreUrl = (config as any).playStoreUrl || '';
   const appStoreUrl = (config as any).appStoreUrl || '';
 
-  const footerColumns = config.menu?.footer?.columns || [];
-
-  const defaultColumns = [
-    { id: 'info', title: 'Information', items: [
-      { id: 'abt', type: 'custom', label: 'About us', url: '/about' },
-      { id: 'cnt', type: 'custom', label: 'Contact us', url: '/support' },
-      { id: 'cmp', type: 'custom', label: 'Company Information', url: '/company' },
-      { id: 'str', type: 'custom', label: `${store.name} Stores`, url: '/stores' },
-      { id: 'dwn', type: 'custom', label: 'Download App', url: '/download' },
-      { id: 'trm', type: 'custom', label: 'Terms & Conditions', url: '/terms-conditions' },
-      { id: 'prv', type: 'custom', label: 'Privacy Policy', url: '/privacy-policy' },
-      { id: 'car', type: 'custom', label: 'Careers', url: '/careers' },
-    ]},
-    { id: 'shop', title: 'Shop By', items: [
-      { id: 's1', type: 'custom', label: 'iPhone' },
-      { id: 's2', type: 'custom', label: 'Samsung' },
-      { id: 's3', type: 'custom', label: 'Google Pixel' },
-      { id: 's4', type: 'custom', label: 'Accessories' },
-      { id: 's5', type: 'custom', label: 'Smart Watches' },
-      { id: 's6', type: 'custom', label: 'Audio Gadgets' },
-      { id: 's7', type: 'custom', label: 'MacBook' },
-    ]},
-    { id: 'sup', title: 'Support', items: [
-      { id: 'su1', type: 'custom', label: 'Support Center', url: '/support' },
-      { id: 'su2', type: 'custom', label: 'How to Order' },
-      { id: 'su3', type: 'custom', label: 'Order Tracking', url: '/orders' },
-      { id: 'su4', type: 'custom', label: 'Payment' },
-      { id: 'su5', type: 'custom', label: 'Shipping Policy', url: '/shipping-policy' },
-      { id: 'su7', type: 'custom', label: 'Delivery Areas', url: '/delivery-areas' },
-      { id: 'su6', type: 'custom', label: 'FAQ', url: '/faq' },
-    ]},
-    { id: 'con', title: 'Consumer Policy', items: [
-      { id: 'co1', type: 'custom', label: 'Happy Return' },
-      { id: 'co2', type: 'custom', label: 'Refund Policy', url: '/refund-policy' },
-      { id: 'co3', type: 'custom', label: 'Exchange', url: '/exchange-policy' },
-      { id: 'co4', type: 'custom', label: 'Cancellation' },
-      { id: 'co5', type: 'custom', label: 'Pre-Order' },
-      { id: 'co6', type: 'custom', label: 'Extra Discount' },
-    ]},
-  ];
-
-  // Merge admin columns with defaults, cap at 4
-  const columns = (() => {
-    if (footerColumns.length === 0) return defaultColumns;
-    const merged = [...footerColumns];
-    for (const def of defaultColumns) {
-      if (merged.length >= 4) break;
-      if (!merged.some(c => c.title === def.title)) {
-        merged.push(def);
-      }
-    }
-    return merged;
-  })();
-
-  const colCount = columns.length;
+  // Tenant-configured footer groups, resolved server-side by the backend
+  // (single source of truth in menu_config). No runtime default merge:
+  // an unconfigured tenant gets content-aware starter groups from the
+  // backend, a configured-empty footer stays empty.
+  const groups = (config.menu?.footer?.groups || config.menu?.footer?.columns || [])
+    .filter((g: any) => g && Array.isArray(g.items) && g.items.length > 0)
+    .slice(0, 6);
+  const colCount = groups.length;
+  const colClass =
+    colCount <= 1 ? 'xl:grid-cols-1'
+    : colCount === 2 ? 'xl:grid-cols-2'
+    : colCount === 3 ? 'xl:grid-cols-3'
+    : colCount === 4 ? 'xl:grid-cols-4'
+    : colCount === 5 ? 'xl:grid-cols-5'
+    : 'xl:grid-cols-6';
 
   return (
     <footer className="bg-white pt-16 pb-0 border-t border-gray-100">
@@ -165,33 +124,14 @@ export default function Footer({ config }: { config: StorefrontConfig }) {
             </div>
           </div>
 
-          {/* Columns */}
-          <div className={`grid grid-cols-2 md:col-span-3 gap-8 md:gap-4 ${colCount === 1 ? 'md:grid-cols-1' : colCount === 2 ? 'md:grid-cols-2' : colCount === 3 ? 'md:grid-cols-3' : 'md:grid-cols-4'}`}>
-            {columns.map((col: any) => (
-              <FooterColumn
-                key={col.id}
-                title={col.title}
-                items={col.items}
-                extra={
-                  col.title === 'Information' ? (
-                    <Suspense fallback={null}>
-                      <CmsFooterLinks
-                        excludeUrls={(col.items || [])
-                          .map((i: any) =>
-                            i.type === 'category'
-                              ? i.slug
-                                ? `/products?category=${i.slug}`
-                                : `/products?categoryId=${i.categoryId || i.id}`
-                              : i.url,
-                          )
-                          .filter(Boolean)}
-                      />
-                    </Suspense>
-                  ) : undefined
-                }
-              />
-            ))}
-          </div>
+          {/* Tenant-configured link groups */}
+          {colCount > 0 && (
+            <div className={`grid grid-cols-2 md:col-span-3 md:grid-cols-3 gap-8 md:gap-4 ${colClass}`}>
+              {groups.map((group: any) => (
+                <FooterColumn key={group.id} title={group.title} items={group.items} />
+              ))}
+            </div>
+          )}
 
         </div>
 
@@ -203,35 +143,18 @@ export default function Footer({ config }: { config: StorefrontConfig }) {
   );
 }
 
-function FooterColumn({ title, items, extra }: { title: string, items: any[], extra?: React.ReactNode }) {
+function FooterColumn({ title, items }: { title: string, items: any[] }) {
   return (
     <div>
-      <h4 className="font-bold text-[14px] text-gray-800 mb-4">{title}</h4>
+      {title ? <h4 className="font-bold text-[14px] text-gray-800 mb-4">{title}</h4> : null}
       <ul className="space-y-2.5">
-        {items.map((item: any) => {
-          const href = item.type === 'category'
-            ? item.slug
-              ? `/products?category=${item.slug}`
-              : `/products?categoryId=${item.categoryId || item.id}`
-            : item.url;
-          if (href) {
-            return (
-              <li key={item.id}>
-                <Link href={href} className="text-[12px] text-gray-500 hover:text-brand-blue transition-colors text-left">
-                  {item.label}
-                </Link>
-              </li>
-            );
-          }
-          // Items with no destination are plain text, not link-looking spans:
-          // muted, no hover state, so they never read as broken navigation.
-          return (
-            <li key={item.id}>
-              <span className="text-[12px] text-gray-400">{item.label}</span>
-            </li>
-          );
-        })}
-        {extra}
+        {items.map((item: any) => (
+          <li key={item.id}>
+            <Link href={item.url} className="text-[12px] text-gray-500 hover:text-brand-blue transition-colors text-left">
+              {item.label}
+            </Link>
+          </li>
+        ))}
       </ul>
     </div>
   );

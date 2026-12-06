@@ -16,6 +16,8 @@ import {
   Minus, Edit2, X, Check, Smartphone, Layout, Columns3, List, CornerUpLeft
 } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { FooterBuilder } from './footer-builder'
+import { emptyFooterConfig, type FooterConfig } from './footer-config'
 
 interface MenuItem {
   id: string
@@ -33,16 +35,10 @@ interface MenuSection {
   items: MenuItem[]
 }
 
-interface FooterColumn {
-  id: string
-  title: string
-  items: MenuItem[]
-}
-
 interface MenuConfig {
   header: MenuSection
   mobile: MenuSection
-  footer: { columns: FooterColumn[] }
+  footer: FooterConfig
 }
 
 interface Category {
@@ -61,7 +57,7 @@ function emptySection(): MenuSection {
 }
 
 function defaultConfig(): MenuConfig {
-  return { header: emptySection(), mobile: emptySection(), footer: { columns: [] } }
+  return { header: emptySection(), mobile: emptySection(), footer: emptyFooterConfig() }
 }
 
 function catItem(cat: Category): MenuItem {
@@ -70,10 +66,6 @@ function catItem(cat: Category): MenuItem {
 
 function customItem(label?: string, url?: string): MenuItem {
   return { id: genId(), type: 'custom', label: label || 'New Link', url: url || '/', children: [] }
-}
-
-function columnItem(): FooterColumn {
-  return { id: genId(), title: '', items: [] }
 }
 
 function flattenCats(list: any[]): Category[] {
@@ -98,6 +90,7 @@ export function MenuSettings() {
   const [activeTab, setActiveTab] = useState('header')
   const [isDirty, setIsDirty] = useState(false)
   const [ready, setReady] = useState(false)
+  const [footerBrokenIds, setFooterBrokenIds] = useState<string[]>([])
 
   const { data: settings, isLoading: settingsLoading } = useQuery({
     queryKey: ['system-settings'],
@@ -118,17 +111,33 @@ export function MenuSettings() {
 
   useEffect(() => {
     if (settings && !ready) {
+      let header = emptySection()
+      let mobile = emptySection()
       try {
         const saved = JSON.parse(settings.menu_config || '{}')
-        setConfig({
-          header: { ...emptySection(), ...saved.header },
-          mobile: { ...emptySection(), ...saved.mobile },
-          footer: saved.footer || { columns: [] },
-        })
+        header = { ...emptySection(), ...saved.header }
+        mobile = { ...emptySection(), ...saved.mobile }
       } catch {
-        setConfig(defaultConfig())
+        /* keep empty sections */
       }
-      setReady(true)
+      // Footer state comes from the backend: it applies the one-time
+      // legacy/CMS migration or content-aware starter defaults and
+      // reports broken entity references.
+      apiClient
+        .get<any>('/system-settings/footer-config')
+        .then((r) => {
+          const data = r.data?.data || r.data || {}
+          setConfig({
+            header,
+            mobile,
+            footer: data.config || emptyFooterConfig(),
+          })
+          setFooterBrokenIds(data.brokenItemIds || [])
+        })
+        .catch(() => {
+          setConfig({ header, mobile, footer: emptyFooterConfig() })
+        })
+        .finally(() => setReady(true))
     }
   }, [settings, ready])
 
@@ -215,10 +224,24 @@ export function MenuSettings() {
     setIsDirty(true)
   }, [])
 
-  const updateFooter = useCallback((columns: FooterColumn[]) => {
-    setConfig(p => ({ ...p, footer: { columns } }))
+  const updateFooter = useCallback((footer: FooterConfig) => {
+    setConfig(p => ({ ...p, footer }))
     setIsDirty(true)
   }, [])
+
+  const useFooterDefaults = useCallback(() => {
+    apiClient
+      .get<any>('/system-settings/footer-config', { params: { defaults: 1 } })
+      .then((r) => {
+        const data = r.data?.data || r.data || {}
+        if (data.config) {
+          // Defaults become the tenant's own config once saved.
+          updateFooter({ ...data.config, configured: true })
+          setFooterBrokenIds([])
+        }
+      })
+      .catch(() => toast.error('Failed to load footer defaults'))
+  }, [updateFooter])
 
   if (settingsLoading || !ready) {
     return (
@@ -252,7 +275,13 @@ export function MenuSettings() {
           <MenuSectionBuilder section={config.mobile} onChange={s => updateSection('mobile', s)} categories={categories} />
         </TabsContent>
         <TabsContent value="footer" className="space-y-4 pt-4">
-          <FooterMenuBuilder columns={config.footer.columns} onChange={updateFooter} categories={categories} />
+          <FooterBuilder
+            config={config.footer}
+            onChange={updateFooter}
+            categories={categories}
+            brokenItemIds={footerBrokenIds}
+            onUseDefaults={useFooterDefaults}
+          />
         </TabsContent>
         <TabsContent value="categories" className="space-y-4 pt-4">
           <MenuCategoriesPanel />
@@ -670,79 +699,6 @@ function MenuItemRow({ item, onUpdate, onDelete, onChildrenChange, onExtractToRo
         />
       )}
     </div>
-  )
-}
-
-function FooterMenuBuilder({ columns, onChange, categories }: {
-  columns: FooterColumn[]
-  onChange: (cols: FooterColumn[]) => void
-  categories: Category[]
-}) {
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-lg">Footer Columns</CardTitle>
-        <CardDescription>Configure the column structure and links in the storefront footer.</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {columns.length === 0 ? (
-          <p className="text-sm text-muted-foreground italic py-4 text-center border rounded-lg bg-muted/20">
-            No columns yet. Add your first footer column.
-          </p>
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {columns.map((col, idx) => (
-              <FooterColumnCard
-                key={col.id}
-                column={col}
-                onChange={c => { const next = [...columns]; next[idx] = c; onChange(next) }}
-                onDelete={() => onChange(columns.filter((_, i) => i !== idx))}
-                categories={categories}
-              />
-            ))}
-          </div>
-        )}
-        <Button variant="outline" onClick={() => onChange([...columns, columnItem()])}>
-          <Plus className="h-4 w-4 mr-1" /> Add Column
-        </Button>
-      </CardContent>
-    </Card>
-  )
-}
-
-function FooterColumnCard({ column, onChange, onDelete, categories }: {
-  column: FooterColumn
-  onChange: (col: FooterColumn) => void
-  onDelete: () => void
-  categories: Category[]
-}) {
-  return (
-    <Card className="border-dashed">
-      <CardHeader className="p-3 pb-0 space-y-0">
-        <div className="flex items-center gap-2">
-          <Input
-            value={column.title}
-            onChange={e => onChange({ ...column, title: e.target.value })}
-            placeholder="Column title"
-            className="h-8 text-sm font-medium flex-1"
-          />
-          <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-destructive" onClick={onDelete}>
-            <Trash2 className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-        {!column.title && <p className="text-xs text-muted-foreground mt-1">Unnamed column</p>}
-      </CardHeader>
-      <CardContent className="p-3 space-y-2">
-        {column.items.length > 0 ? (
-          <MenuItemList items={column.items} onChange={items => onChange({ ...column, items })} categories={categories} />
-        ) : (
-          <p className="text-xs text-muted-foreground italic text-center py-2">No links yet</p>
-        )}
-        <Button variant="ghost" size="sm" className="w-full text-xs" onClick={() => onChange({ ...column, items: [...column.items, customItem()] })}>
-          <Plus className="h-3 w-3 mr-1" /> Add Link
-        </Button>
-      </CardContent>
-    </Card>
   )
 }
 

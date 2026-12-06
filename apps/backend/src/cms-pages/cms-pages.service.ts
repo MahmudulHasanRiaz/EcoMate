@@ -109,6 +109,19 @@ export class CmsPagesService implements OnModuleInit {
     });
   }
 
+  /**
+   * Public active pages for the sitemap. Decoupled from the footer:
+   * footer membership is owned by the footer builder config, while the
+   * sitemap lists every active content page regardless of footer use.
+   */
+  async findActivePublic() {
+    return this.prisma.cmsPage.findMany({
+      where: { isActive: true },
+      orderBy: [{ sortOrder: 'asc' }, { title: 'asc' }],
+      select: { id: true, slug: true, title: true, type: true, updatedAt: true },
+    });
+  }
+
   async findActiveForFooter() {
     return this.prisma.cmsPage.findMany({
       where: { isActive: true, showInFooter: true },

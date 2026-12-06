@@ -18,6 +18,12 @@ export class CmsPagesController {
   constructor(private readonly svc: CmsPagesService) {}
 
   @Public()
+  @Get('public')
+  async findActivePublic() {
+    return this.svc.findActivePublic();
+  }
+
+  @Public()
   @Get('footer')
   async findActiveForFooter() {
     return this.svc.findActiveForFooter();
