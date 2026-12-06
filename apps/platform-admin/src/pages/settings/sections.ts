@@ -8,6 +8,7 @@ import {
   Mail,
   Megaphone,
   MessageSquare,
+  MessagesSquare,
   Palette,
   Percent,
   Send,
@@ -23,6 +24,7 @@ import { LandingSection } from './landing';
 import { MaintenanceSection } from './maintenance';
 import { MediaSection } from './media';
 import { OrganizationLimitSection } from './organization-limit';
+import { InboxChannelsSection } from './inbox-channels';
 import { OAuthSection } from './oauth';
 import { PaymentMethodsSection } from './payment-methods';
 import { SaasSmsSection } from './saas-sms';
@@ -132,6 +134,13 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     icon: KeyRound,
     group: 'Auth',
     component: OAuthSection,
+  },
+  {
+    id: 'inbox-channels',
+    label: 'Inbox channels',
+    icon: MessagesSquare,
+    group: 'Auth',
+    component: InboxChannelsSection,
   },
   {
     id: 'maintenance',

@@ -16,6 +16,7 @@ import { PayloadTooLargeException } from '@nestjs/common';
 import { STORE_WEBHOOK_MAX_BODY_BYTES_DEFAULT } from './store-flags';
 
 export const STORE_WEBHOOK_PREFIX = '/api/webhooks/stores/';
+export const INBOX_WEBHOOK_PREFIX = '/api/webhooks/inbox/';
 
 /**
  * The 413 for an oversized webhook body. Thrown from a Fastify preParsing
@@ -33,7 +34,10 @@ export function payloadTooLargeError(): Error {
 
 export function isStoreWebhookPath(url: string): boolean {
   const pathname = url.split('?', 1)[0];
-  return pathname.startsWith(STORE_WEBHOOK_PREFIX);
+  return (
+    pathname.startsWith(STORE_WEBHOOK_PREFIX) ||
+    pathname.startsWith(INBOX_WEBHOOK_PREFIX)
+  );
 }
 
 export interface RawBodyCaptureOptions {

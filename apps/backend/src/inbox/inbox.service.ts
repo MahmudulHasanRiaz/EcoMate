@@ -3,7 +3,12 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
+import type { Queue } from 'bullmq';
+import { InboxChannelsService } from './inbox-channels.service';
+import { InboxEventsService } from './inbox-events.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { requireTenantId } from '../tenancy/tenant-context';
 import {
@@ -50,7 +55,14 @@ const THREAD_MESSAGE_LIMIT = 200;
 
 @Injectable()
 export class InboxService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly channels?: InboxChannelsService,
+    @Optional() private readonly events?: InboxEventsService,
+    @Optional()
+    @InjectQueue('inbox-send')
+    private readonly sendQueue?: Queue,
+  ) {}
 
   // ── Overview ────────────────────────────────────────────────────────
 
@@ -138,6 +150,7 @@ export class InboxService {
   }
 
   async listChannels() {
+    if (this.channels) return this.channels.listChannels();
     const tenantId = requireTenantId();
     const connections = await this.prisma.inboxChannelConnection.findMany({
       where: { tenantId },
@@ -148,13 +161,30 @@ export class InboxService {
     );
   }
 
+  enableWebsite() {
+    if (this.channels) return this.channels.setWebsite('CONNECTED');
+    return this.setWebsiteConnection('CONNECTED');
+  }
+
+  disableWebsite() {
+    if (this.channels) return this.channels.setWebsite('DISCONNECTED');
+    return this.setWebsiteConnection('DISCONNECTED');
+  }
+
   private async setWebsiteConnection(status: 'CONNECTED' | 'DISCONNECTED') {
     const tenantId = requireTenantId();
     const connection = await this.prisma.inboxChannelConnection.upsert({
-      where: { tenantId_channel: { tenantId, channel: 'WEBSITE' } },
+      where: {
+        tenantId_channel_externalAccountId: {
+          tenantId,
+          channel: 'WEBSITE',
+          externalAccountId: 'website',
+        },
+      },
       create: {
         tenantId,
         channel: 'WEBSITE',
+        externalAccountId: 'website',
         status,
         displayName: 'Website chat',
         connectedAt: status === 'CONNECTED' ? new Date() : null,
@@ -169,22 +199,8 @@ export class InboxService {
     return this.channelState('WEBSITE', connection);
   }
 
-  enableWebsite() {
-    return this.setWebsiteConnection('CONNECTED');
-  }
-
-  disableWebsite() {
-    return this.setWebsiteConnection('DISCONNECTED');
-  }
-
-  /**
-   * External-channel connect intent. No platform OAuth app is
-   * configured for Messenger/Instagram/WhatsApp/TikTok yet, so this
-   * reports the honest pending state — no fabricated URL, no fake
-   * connected status. When platform OAuth lands, this returns the
-   * real authorization URL.
-   */
   async connectIntent(channelParam: string) {
+    if (this.channels) return this.channels.connectIntent(channelParam);
     const tenantId = requireTenantId();
     const channel = this.assertChannel(channelParam);
     if (channel === 'WEBSITE') {
@@ -201,6 +217,30 @@ export class InboxService {
       connectUrl: null,
       message: `Platform OAuth for ${channel} is not configured yet; the channel cannot be connected from here until EcoMate enables it.`,
     };
+  }
+
+  async disconnectConnection(connectionId: string, actorUserId?: string) {
+    if (!this.channels) throw new NotFoundException('Connection not found');
+    return this.channels.disconnect(connectionId, actorUserId);
+  }
+
+  /** Cursor page of thread messages (newest first) for load-older. */
+  async listMessages(conversationId: string, cursor?: string, limit?: number) {
+    const tenantId = requireTenantId();
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id: conversationId },
+      select: { id: true },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    if (this.channels) {
+      return this.channels.messagePage(tenantId, conversationId, cursor, limit);
+    }
+    const rows = await this.prisma.inboxMessage.findMany({
+      where: { tenantId, conversationId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: Math.min(100, Math.max(1, limit || 50)),
+    });
+    return { items: rows, nextCursor: null };
   }
 
   // ── Conversations ───────────────────────────────────────────────────
@@ -353,15 +393,27 @@ export class InboxService {
     } else {
       const connection =
         await this.prisma.inboxChannelConnection.findFirst({
-          where: { tenantId, channel: conversation.channel },
+          where: { tenantId, id: conversation.connectionId },
         });
-      if (!connection || connection.status !== 'CONNECTED') {
+      const websiteOk =
+        conversation.channel === 'WEBSITE' && this.channels
+          ? await this.channels.websiteChatEnabled(tenantId)
+          : null;
+      if (
+        !connection ||
+        (conversation.channel === 'WEBSITE'
+          ? websiteOk === false
+          : connection.status !== 'CONNECTED')
+      ) {
         throw new ConflictException(
-          `${conversation.channel} is not connected for this tenant; the reply was not sent. Connect the channel first, or add an internal note.`,
+          conversation.channel === 'WEBSITE'
+            ? 'Website live chat requires Unified Inbox + Storefront and must be turned on; the reply was not sent.'
+            : `${conversation.channel} is not connected for this tenant; the reply was not sent. Connect the channel first, or add an internal note.`,
         );
       }
-      // Website chat delivers through the database. External provider
-      // sending is not wired yet, so those replies stay honestly QUEUED.
+      // Website chat delivers through the database (SENT). External
+      // channels queue for the provider send worker (QUEUED -> SENT /
+      // DELIVERED / READ / FAILED via webhook statuses).
       status = conversation.channel === 'WEBSITE' ? 'SENT' : 'QUEUED';
     }
 
@@ -376,6 +428,19 @@ export class InboxService {
       },
     });
 
+    if (dto.direction === 'OUTBOUND' && status === 'QUEUED' && this.sendQueue) {
+      await this.sendQueue.add(
+        'send',
+        { tenantId, messageId: message.id },
+        {
+          jobId: `inbox-send-${message.id}`,
+          attempts: 5,
+          backoff: { type: 'exponential', delay: 5000 },
+          removeOnComplete: 100,
+          removeOnFail: 100,
+        },
+      );
+    }
     if (dto.direction === 'OUTBOUND') {
       await this.prisma.inboxConversation.update({
         where: { id },
@@ -388,6 +453,12 @@ export class InboxService {
         },
       });
     }
+    this.events?.publish({
+      type: 'inbox.updated',
+      tenantId,
+      conversationId: id,
+      channel: conversation.channel,
+    });
     return message;
   }
 

@@ -2156,3 +2156,27 @@ model BlogPostTag {
   @@unique([postId, tagId])
   @@index([tagId])
 }
+
+/// Platform-side claim on a Unified Inbox channel account (Messenger
+/// page / Instagram account / WhatsApp number / TikTok account). The
+/// tenant backend owns the connection row; this row is the GLOBAL
+/// registry that makes an external account claimable by exactly one
+/// tenant: (channel, externalAccountId) is globally unique, so a
+/// second tenant connecting the same account gets a generic 409 with
+/// no identifying data. The tenant backend resolves inbound webhooks
+/// to a tenant through the internal resolve endpoint BEFORE any
+/// tenant-DB query. `connectionId` is the tenant DB connection id.
+/// Release deletes the row, so the account can be claimed again.
+model InboxAccountBinding {
+  id                String   @id @default(uuid())
+  channel           String
+  externalAccountId String
+  tenantId          String
+  connectionId      String
+  status            String   @default("ACTIVE")
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([channel, externalAccountId])
+  @@index([tenantId])
+}

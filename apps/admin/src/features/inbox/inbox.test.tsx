@@ -4,13 +4,15 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AxiosError } from 'axios'
 
 const mockGet = vi.hoisted(() => vi.fn())
+const mockPost = vi.hoisted(() => vi.fn())
+const mockDelete = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/api-client', () => ({
   apiClient: {
     get: mockGet,
-    post: vi.fn(),
+    post: mockPost,
     patch: vi.fn(),
-    delete: vi.fn(),
+    delete: mockDelete,
   },
 }))
 vi.mock('@tanstack/react-router', () => ({
@@ -28,6 +30,8 @@ vi.mock('@/components/layout/main', () => ({
 }))
 
 import { InboxWorkspace } from './index'
+import { InboxChannels } from './channels'
+import { ThreadView } from './thread-view'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 function renderWorkspace() {
@@ -38,6 +42,15 @@ function renderWorkspace() {
     <QueryClientProvider client={client}>
       <InboxWorkspace />
     </QueryClientProvider>,
+  )
+}
+
+function renderWithClient(node: React.ReactNode) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  return render(
+    <QueryClientProvider client={client}>{node}</QueryClientProvider>,
   )
 }
 
@@ -90,5 +103,137 @@ describe('InboxWorkspace', () => {
     await expect
       .element(screen.getByText('Unified Inbox is an add-on'))
       .toBeInTheDocument()
+  })
+
+  it('refreshes the list on an inbox.updated realtime event', async () => {
+    useEntitlementsStore.getState().setFeatures(['admin_unified_inbox'])
+    const listeners = new Map<string, (event: MessageEvent) => void>()
+    class FakeEventSource {
+      onerror: unknown = null
+      addEventListener(name: string, handler: (event: MessageEvent) => void) {
+        listeners.set(name, handler)
+      }
+      removeEventListener(name: string) {
+        listeners.delete(name)
+      }
+      close() {}
+    }
+    vi.stubGlobal('EventSource', FakeEventSource)
+    try {
+      mockGet.mockImplementation(() => Promise.resolve({ data: [] }))
+      const screen = await renderWorkspace()
+      await expect
+        .element(screen.getByText('No conversations yet'))
+        .toBeInTheDocument()
+      const callsBefore = mockGet.mock.calls.length
+      listeners.get('inbox.updated')?.({
+        data: JSON.stringify({ conversationId: 'c1', channel: 'WEBSITE' }),
+      } as MessageEvent)
+      await vi.waitFor(() =>
+        expect(mockGet.mock.calls.length).toBeGreaterThan(callsBefore),
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('groups multiple accounts per channel, disconnects, and gates website on Storefront', async () => {
+    useEntitlementsStore.getState().setFeatures(['admin_unified_inbox'])
+    mockGet.mockImplementation((url: string) =>
+      Promise.resolve({
+        data:
+          url === '/inbox/channels'
+            ? [
+                {
+                  channel: 'MESSENGER',
+                  status: 'connected',
+                  isConnected: true,
+                  connectionId: 'conn-1',
+                  displayName: 'Page One',
+                  oauthConfigured: true,
+                },
+                {
+                  channel: 'MESSENGER',
+                  status: 'connected',
+                  isConnected: true,
+                  connectionId: 'conn-2',
+                  displayName: 'Page Two',
+                  oauthConfigured: true,
+                },
+                {
+                  channel: 'WEBSITE',
+                  status: 'disabled',
+                  isConnected: false,
+                  requiresStorefront: true,
+                  storefrontEnabled: false,
+                },
+              ]
+            : [],
+      }),
+    )
+    mockDelete.mockResolvedValue({ data: {} })
+    const screen = await renderWithClient(<InboxChannels />)
+    await expect.element(screen.getByText('Page One')).toBeInTheDocument()
+    await expect.element(screen.getByText('Page Two')).toBeInTheDocument()
+    await expect
+      .element(screen.getByText(/Requires Storefront/))
+      .toBeInTheDocument()
+    const toggle = screen.getByLabelText('Enable website chat')
+    await expect.element(toggle).toBeDisabled()
+    await screen.getByRole('button', { name: 'Disconnect' }).first().click()
+    // Inline confirm: the confirm button is now the first Disconnect.
+    await expect
+      .element(screen.getByText('Disconnect this account?'))
+      .toBeInTheDocument()
+    await screen.getByRole('button', { name: 'Disconnect' }).first().click()
+    await vi.waitFor(() =>
+      expect(mockDelete).toHaveBeenCalledWith(
+        '/inbox/channels/connections/conn-1',
+      ),
+    )
+  })
+
+  it('loads older messages through the cursor endpoint', async () => {
+    useEntitlementsStore.getState().setFeatures(['admin_unified_inbox'])
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/inbox/conversations/c1/messages') {
+        return Promise.resolve({
+          data: {
+            items: [
+              { id: 'm2', body: 'Latest message', direction: 'INBOUND' },
+              { id: 'm1', body: 'Older message', direction: 'INBOUND' },
+            ],
+            nextCursor: null,
+          },
+        })
+      }
+      return Promise.resolve({ data: [] })
+    })
+    const screen = await renderWithClient(
+      <ThreadView
+        conversation={{
+          id: 'c1',
+          channel: 'WEBSITE',
+          status: 'OPEN',
+          customerName: 'Visitor',
+          unreadCount: 0,
+          tags: [],
+          messages: [{ id: 'm2', body: 'Latest message', kind: 'inbound' }],
+          customer: { name: 'Visitor', recentOrders: [] },
+        }}
+        onBack={() => {}}
+      />,
+    )
+    await expect
+      .element(screen.getByText('Latest message'))
+      .toBeInTheDocument()
+    await screen
+      .getByRole('button', { name: 'Load older messages' })
+      .click()
+    await expect.element(screen.getByText('Older message')).toBeInTheDocument()
+    expect(mockGet).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages',
+      { params: { limit: 50 } },
+    )
   })
 })

@@ -9,7 +9,13 @@ const mockApi = vi.hoisted(() => ({
 
 vi.mock('@/lib/api-client', () => ({ apiClient: mockApi }))
 
-import { INBOX_CHANNELS, inboxApi } from './api'
+import {
+  INBOX_CHANNELS,
+  groupChannels,
+  inboxApi,
+  inboxEventsUrl,
+  subscribeInboxEvents,
+} from './api'
 
 describe('inboxApi paths', () => {
   beforeEach(() => {
@@ -41,6 +47,148 @@ describe('inboxApi paths', () => {
     expect(channels.find((c) => c.channel === 'MESSENGER')?.status).toBe(
       'not_set_up',
     )
+  })
+
+  it('keeps multiple accounts per channel and website storefront flags', async () => {
+    mockApi.get.mockResolvedValue({
+      data: [
+        {
+          channel: 'MESSENGER',
+          status: 'connected',
+          isConnected: true,
+          connectionId: 'conn-1',
+          externalAccountId: 'page-1',
+          displayName: 'Page One',
+          connectedAt: '2026-12-01T00:00:00Z',
+          oauthConfigured: true,
+        },
+        {
+          channel: 'MESSENGER',
+          status: 'error',
+          isConnected: false,
+          connectionId: 'conn-2',
+          externalAccountId: 'page-2',
+          displayName: 'Page Two',
+          lastError: 'Token expired',
+          oauthConfigured: true,
+        },
+        {
+          channel: 'WEBSITE',
+          status: 'disabled',
+          isConnected: false,
+          requiresStorefront: true,
+          storefrontEnabled: false,
+        },
+      ],
+    })
+    const channels = await inboxApi.channels()
+    const messenger = channels.filter((c) => c.channel === 'MESSENGER')
+    expect(messenger).toHaveLength(2)
+    expect(messenger[0]).toMatchObject({
+      connectionId: 'conn-1',
+      displayName: 'Page One',
+      connected: true,
+      oauthConfigured: true,
+    })
+    expect(messenger[1].lastError).toBe('Token expired')
+    expect(channels.find((c) => c.channel === 'WEBSITE')).toMatchObject({
+      requiresStorefront: true,
+      storefrontEnabled: false,
+    })
+    // Unreported channels still get one honest placeholder each.
+    expect(channels.filter((c) => c.channel === 'TIKTOK')).toHaveLength(1)
+    const grouped = groupChannels(channels)
+    expect(grouped.map((g) => g.channel)).toEqual([...INBOX_CHANNELS])
+    expect(
+      grouped.find((g) => g.channel === 'MESSENGER')?.connections,
+    ).toHaveLength(2)
+  })
+
+  it('disconnects a connection and surfaces connect-intent OAuth state', async () => {
+    await inboxApi.disconnect('conn-1')
+    expect(mockApi.delete).toHaveBeenCalledWith(
+      '/inbox/channels/connections/conn-1',
+    )
+    mockApi.post.mockResolvedValue({
+      data: {
+        oauthConfigured: true,
+        connectUrl: 'https://example.test/oauth',
+        message: 'Continue',
+      },
+    })
+    const intent = await inboxApi.connectIntent('WHATSAPP')
+    expect(intent.oauthConfigured).toBe(true)
+    expect(intent.connectUrl).toBe('https://example.test/oauth')
+    mockApi.post.mockResolvedValue({
+      data: { oauthConfigured: false, message: 'Not configured yet' },
+    })
+    const blocked = await inboxApi.connectIntent('TIKTOK')
+    expect(blocked.oauthConfigured).toBe(false)
+    expect(blocked.connectUrl).toBeUndefined()
+    expect(blocked.message).toBe('Not configured yet')
+  })
+
+  it('fetches a cursor page of messages, newest-first', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'm2', body: 'newer', direction: 'INBOUND' },
+          { id: 'm1', body: 'older', direction: 'OUTBOUND' },
+        ],
+        nextCursor: 'cursor-1',
+      },
+    })
+    const page = await inboxApi.messages('c1', { cursor: 'cursor-0', limit: 50 })
+    expect(mockApi.get).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages',
+      { params: { cursor: 'cursor-0', limit: 50 } },
+    )
+    expect(page.items.map((m) => m.id)).toEqual(['m2', 'm1'])
+    expect(page.items[0].kind).toBe('inbound')
+    expect(page.nextCursor).toBe('cursor-1')
+  })
+
+  it('subscribes to inbox.updated over credentialed EventSource', () => {
+    const listeners = new Map<string, (event: MessageEvent) => void>()
+    const close = vi.fn()
+    class FakeEventSource {
+      static lastUrl = ''
+      static lastInit: unknown
+      onerror: unknown = null
+      constructor(url: string, init: unknown) {
+        FakeEventSource.lastUrl = url
+        FakeEventSource.lastInit = init
+      }
+      addEventListener(name: string, handler: (event: MessageEvent) => void) {
+        listeners.set(name, handler)
+      }
+      removeEventListener(name: string) {
+        listeners.delete(name)
+      }
+      close = close
+    }
+    vi.stubGlobal('EventSource', FakeEventSource)
+    try {
+      const onEvent = vi.fn()
+      const unsubscribe = subscribeInboxEvents(onEvent)
+      expect(FakeEventSource.lastUrl).toBe(inboxEventsUrl())
+      expect(FakeEventSource.lastUrl).toContain('/inbox/events')
+      expect(FakeEventSource.lastInit).toEqual({ withCredentials: true })
+      listeners.get('inbox.updated')?.({
+        data: JSON.stringify({ conversationId: 'c1', channel: 'WEBSITE' }),
+      } as MessageEvent)
+      expect(onEvent).toHaveBeenCalledWith({
+        conversationId: 'c1',
+        channel: 'WEBSITE',
+      })
+      // Malformed payloads degrade silently.
+      listeners.get('inbox.updated')?.({ data: 'not json' } as MessageEvent)
+      expect(onEvent).toHaveBeenCalledTimes(1)
+      unsubscribe()
+      expect(close).toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('toggles website chat and starts connect intents', async () => {

@@ -1,6 +1,8 @@
 import {
   BadGatewayException,
+  BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Get,
   Header,
@@ -57,6 +59,10 @@ import {
   assertValidAuthMailRequest,
   AuthMailSendDto,
 } from './dto/auth-mail-send.dto';
+import {
+  ClaimInboxBindingDto,
+  ReleaseInboxBindingDto,
+} from './dto/inbox-binding.dto';
 import { SaasSmsSendDto } from './dto/saas-sms-send.dto';
 import { SaasSmtpSendDto } from './dto/saas-smtp-send.dto';
 import { InternalServiceGuard } from './internal-service.guard';
@@ -428,6 +434,140 @@ export class InternalController {
   @Get('settings/shopify-oauth')
   async shopifyOAuthSettings() {
     return this.settings.getShopifyOAuth();
+  }
+
+  /**
+   * Unified Inbox channel-app config for the tenant backend
+   * (Meta/WhatsApp/TikTok connect). Returns the FULL stored config
+   * INCLUDING the decrypted secrets plus `stored` (false while no
+   * console row exists). Behind the InternalServiceGuard like
+   * settings/shopify-oauth; never expose to the console — the console
+   * uses GET /settings/inbox-channel-apps (masked public view).
+   */
+  @Get('settings/inbox-channel-apps')
+  async inboxChannelAppsSettings() {
+    return this.settings.getInboxChannelApps();
+  }
+
+  /**
+   * Claim a Unified Inbox channel account for one tenant. The
+   * (channel, externalAccountId) unique row is the global registry:
+   * a claim by another tenant is a generic 409 (no identifying data
+   * about the owner); a re-claim by the owning tenant is idempotent
+   * and refreshes the connectionId / reactivates the binding.
+   */
+  @Post('inbox-bindings/claim')
+  @HttpCode(200)
+  async claimInboxBinding(@Body() dto: ClaimInboxBindingDto) {
+    const channel = dto.channel.trim().toLowerCase();
+    const externalAccountId = dto.externalAccountId.trim();
+    const where = { channel_externalAccountId: { channel, externalAccountId } };
+    const existing = await this.prisma.inboxAccountBinding.findUnique({
+      where,
+    });
+    if (existing) {
+      if (existing.tenantId !== dto.tenantId) {
+        throw new ConflictException(
+          'This account is already connected to another store',
+        );
+      }
+      const updated = await this.prisma.inboxAccountBinding.update({
+        where,
+        data: { connectionId: dto.connectionId, status: 'ACTIVE' },
+      });
+      return this.inboxBindingView(updated);
+    }
+    try {
+      const created = await this.prisma.inboxAccountBinding.create({
+        data: {
+          channel,
+          externalAccountId,
+          tenantId: dto.tenantId,
+          connectionId: dto.connectionId,
+        },
+      });
+      return this.inboxBindingView(created);
+    } catch (err) {
+      // Lost a concurrent claim race on the unique index: re-read and
+      // apply the same owner/other-tenant rule as the fast path.
+      if ((err as { code?: string })?.code !== 'P2002') throw err;
+      const winner = await this.prisma.inboxAccountBinding.findUnique({
+        where,
+      });
+      if (!winner || winner.tenantId !== dto.tenantId) {
+        throw new ConflictException(
+          'This account is already connected to another store',
+        );
+      }
+      const updated = await this.prisma.inboxAccountBinding.update({
+        where,
+        data: { connectionId: dto.connectionId, status: 'ACTIVE' },
+      });
+      return this.inboxBindingView(updated);
+    }
+  }
+
+  /**
+   * Resolve an inbound channel account to its owning tenant (webhook
+   * routing, before any tenant-DB query). 404 when unbound.
+   */
+  @Get('inbox-bindings/resolve')
+  async resolveInboxBinding(
+    @Query('channel') channel?: string,
+    @Query('externalAccountId') externalAccountId?: string,
+  ) {
+    if (!channel?.trim() || !externalAccountId?.trim()) {
+      throw new BadRequestException(
+        'channel and externalAccountId are required',
+      );
+    }
+    const binding = await this.prisma.inboxAccountBinding.findUnique({
+      where: {
+        channel_externalAccountId: {
+          channel: channel.trim().toLowerCase(),
+          externalAccountId: externalAccountId.trim(),
+        },
+      },
+    });
+    if (!binding) throw new NotFoundException('Inbox binding not found');
+    return {
+      tenantId: binding.tenantId,
+      connectionId: binding.connectionId,
+      status: binding.status,
+    };
+  }
+
+  /**
+   * Release a channel-account binding. Only the owning tenant can
+   * release it: a release naming another tenant (or an unbound
+   * account) is a 404 and deletes nothing.
+   */
+  @Post('inbox-bindings/release')
+  @HttpCode(200)
+  async releaseInboxBinding(@Body() dto: ReleaseInboxBindingDto) {
+    const channel = dto.channel.trim().toLowerCase();
+    const externalAccountId = dto.externalAccountId.trim();
+    const { count } = await this.prisma.inboxAccountBinding.deleteMany({
+      where: { channel, externalAccountId, tenantId: dto.tenantId },
+    });
+    if (count === 0) throw new NotFoundException('Inbox binding not found');
+    return { released: true, channel, externalAccountId };
+  }
+
+  private inboxBindingView(binding: {
+    channel: string;
+    externalAccountId: string;
+    tenantId: string;
+    connectionId: string;
+    status: string;
+  }) {
+    return {
+      channel: binding.channel,
+      externalAccountId: binding.externalAccountId,
+      tenantId: binding.tenantId,
+      connectionId: binding.connectionId,
+      status: binding.status,
+    };
   }
 
   /** Active payment methods, for the tenant billing page (via the backend). */

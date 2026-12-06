@@ -28,6 +28,7 @@ import { UpdateMaintenanceSettingsDto } from './dto/update-maintenance-settings.
 import { UpdateOrganizationLimitSettingsDto } from './dto/update-organization-limit-settings.dto';
 import { UpdateOAuthSettingsDto } from './dto/update-oauth-settings.dto';
 import { UpdateShopifyOAuthSettingsDto } from './dto/update-shopify-oauth-settings.dto';
+import { UpdateInboxChannelAppsSettingsDto } from './dto/update-inbox-channel-apps.dto';
 import { UpdateSaasSmsSettingsDto } from './dto/update-saas-sms-settings.dto';
 import { UpdateSaasSmtpSettingsDto } from './dto/update-saas-smtp-settings.dto';
 import { UpdateSmsGatewaySettingsDto } from './dto/update-sms-gateway-settings.dto';
@@ -365,6 +366,37 @@ export class SettingsController {
       action: 'settings.shopify-oauth.update',
       entity: 'PlatformSetting',
       entityId: 'shopify_oauth',
+      before,
+      after: next,
+    });
+    return next;
+  }
+
+  @Get('inbox-channel-apps')
+  @Roles(...READ_ROLES)
+  getInboxChannelApps() {
+    return this.settings.getInboxChannelAppsPublic();
+  }
+
+  /**
+   * Unified Inbox channel-app credentials (Meta/WhatsApp/TikTok). The
+   * audit record carries the public view only — the secrets never
+   * appear in before/after. The tenant backend reads the stored row
+   * through the internal endpoint.
+   */
+  @Patch('inbox-channel-apps')
+  @Roles('SUPERADMIN')
+  async updateInboxChannelApps(
+    @Body() dto: UpdateInboxChannelAppsSettingsDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    const before = this.settings.getInboxChannelAppsPublic();
+    const next = await this.settings.updateInboxChannelApps(dto);
+    await this.audit.record({
+      actorId: user?.id,
+      action: 'settings.inbox-channel-apps.update',
+      entity: 'PlatformSetting',
+      entityId: 'inbox_channel_apps',
       before,
       after: next,
     });

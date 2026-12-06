@@ -398,7 +398,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No job-posting or application management in the HR panel; the public careers page stays up but shows no openings.',
   },
 
-  // ── J: Marketing & Content (9) ──
+  // ── J: Marketing & Content (10) ──
   admin_email_campaigns: {
     kind: INITIAL,
     category: 'J: Marketing & Content',
@@ -415,6 +415,13 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
     withoutAccess:
       'No campaign screens; email campaigns and templates cannot be created, scheduled, or sent.',
   },
+  // Boss 2026-12-06 (recorded, not yet implemented): Landing Pages is
+  // part of the Storefront feature family, with a configurable maximum
+  // landing-page limit; a tenant may buy landing-pages-only without
+  // full Storefront, priced/resource-measured like Storefront. Kind,
+  // add-on row and limit wiring land with that work (post-production
+  // polish) — do not flip kind here alone, it would change seed/trial
+  // behaviour without the purchase path.
   admin_landing_pages: {
     kind: INITIAL,
     category: 'J: Marketing & Content',
@@ -467,9 +474,24 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
     kind: ADD_ON,
     category: 'J: Marketing & Content',
     scope:
-      'Unified Inbox: Messenger, Instagram, WhatsApp, TikTok, and website chat conversations in one admin workplace, with assignment, tags, internal notes, saved replies, tenant-configured auto-reply rules, customer order context, and staff performance.',
+      'Unified Inbox: Messenger, Instagram, WhatsApp, TikTok, and website chat conversations in one admin workplace, with assignment, tags, internal notes, saved replies, tenant-configured auto-reply rules, customer order context, and staff performance. Website live chat additionally requires the Storefront feature; the other channels do not.',
     withoutAccess:
       'No Unified Inbox workplace; customer messages on each channel must be handled outside EcoMate, with no assignment, tags, or order context.',
+  },
+  // Boss 2026-12-06: website live chat is a Unified Inbox feature but
+  // requires Storefront to activate — recorded as the
+  // storefront_live_chat catalogue key with dependencies
+  // ['storefront', 'admin_unified_inbox'] (shared-types). Inbox itself
+  // stays purchasable without Storefront; acquiring Storefront later
+  // auto-enables website chat when Inbox already exists. Not sold
+  // separately, so initial (dependency-gated, like pwa_setup).
+  storefront_live_chat: {
+    kind: INITIAL,
+    category: 'J: Marketing & Content',
+    scope:
+      'Website live chat: the storefront contact widget opens a live chat handled in the Unified Inbox. Requires both the Storefront and Unified Inbox features; default on when both exist.',
+    withoutAccess:
+      'No website live chat widget; storefront visitors cannot start a chat, and an Inbox tenant without Storefront cannot activate the website channel.',
   },
 
   // ── K: Inventory & Fulfillment (10) ──
@@ -1088,7 +1110,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     slug: 'admin-unified-inbox',
     name: 'Unified Inbox',
     description:
-      'Messenger, Instagram, WhatsApp, TikTok, and website chat in one inbox, with assignment, tags, saved replies, and customer order context.',
+      'Messenger, Instagram, WhatsApp, TikTok, and website chat in one inbox, with assignment, tags, saved replies, and customer order context. Website live chat also requires the Storefront feature.',
     price: 399,
     features: ['admin_unified_inbox'],
     sortOrder: 93,

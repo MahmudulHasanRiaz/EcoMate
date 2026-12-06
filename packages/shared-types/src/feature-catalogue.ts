@@ -91,6 +91,10 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // recipient lists, it never reads the customers module. Added
   // 2026-11-22 (was backend-gated but missing from the catalogue).
   admin_campaigns: { key: 'admin_campaigns', enabled: true },
+  // Landing Pages (Boss 2026-12-06): Storefront-family feature with a
+  // configurable maximum landing-page limit; landing-only purchase
+  // without full Storefront is allowed, so NO storefront dependency.
+  // Resource/pricing measured like Storefront. Polish post-production.
   admin_landing_pages: { key: 'admin_landing_pages', enabled: true },
   admin_cms_pages: { key: 'admin_cms_pages', enabled: true },
   // CMS pages + store locations (cms-pages.controller + store-locations.
@@ -105,6 +109,11 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // Website chat in one admin workplace. Separate add-on — never in the
   // default/trial bundle (excluded in the platform seed's trial v1).
   admin_unified_inbox: { key: 'admin_unified_inbox', enabled: true },
+  // Website live chat (Boss 2026-12-06): Unified Inbox feature that
+  // additionally requires Storefront. Default ON when both exist;
+  // enforced in backend websiteChatEnabled(), not by blocking the
+  // Inbox add-on purchase itself.
+  storefront_live_chat: { key: 'storefront_live_chat', enabled: true, dependencies: ['storefront', 'admin_unified_inbox'] },
 
   // ── K: Inventory & Fulfillment (10) ──
   admin_inventory: { key: 'admin_inventory', enabled: true, dependencies: ['admin_products'] },

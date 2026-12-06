@@ -25,6 +25,7 @@ import {
   CONVERSATION_STATUSES,
   inboxApi,
   type ConversationDetail,
+  type InboxMessage,
 } from './api'
 import { CustomerPanel } from './customer-panel'
 import { ChannelBadge, relativeTime } from './shared'
@@ -53,7 +54,14 @@ export function ThreadView({
   const [kind, setKind] = useState<'reply' | 'note'>('reply')
   const [tagDraft, setTagDraft] = useState('')
   const [showCustomer, setShowCustomer] = useState(false)
+  // Older pages fetched via the cursor endpoint, oldest-first.
+  // nextCursor: undefined = not fetched yet, null = no older page.
+  const [olderMessages, setOlderMessages] = useState<InboxMessage[]>([])
+  const [nextCursor, setNextCursor] = useState<string | null | undefined>(
+    undefined,
+  )
   const scrollRef = useRef<HTMLDivElement>(null)
+  const scrollAdjustRef = useRef<number | null>(null)
 
   const staffQuery = useQuery({
     queryKey: ['inbox-staff-candidates'],
@@ -76,8 +84,50 @@ export function ThreadView({
 
   useEffect(() => {
     const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [conversation.id, conversation.messages.length])
+    if (!el) return
+    if (scrollAdjustRef.current !== null) {
+      // Older messages were prepended: keep the reading position.
+      el.scrollTop += el.scrollHeight - scrollAdjustRef.current
+      scrollAdjustRef.current = null
+      return
+    }
+    el.scrollTop = el.scrollHeight
+  }, [conversation.id, conversation.messages.length, olderMessages.length])
+
+  const loadOlderMutation = useMutation({
+    mutationFn: () =>
+      inboxApi.messages(conversation.id, {
+        cursor: nextCursor ?? undefined,
+        limit: 50,
+      }),
+    onSuccess: (page) => {
+      const el = scrollRef.current
+      scrollAdjustRef.current = el ? el.scrollHeight : null
+      setNextCursor(page.nextCursor)
+      // Page is newest-first; store oldest-first, deduped against
+      // everything already shown (the first page overlaps the
+      // thread's initial load).
+      const known = new Set([
+        ...conversation.messages.map((m) => m.id),
+        ...olderMessages.map((m) => m.id),
+      ])
+      const fresh = [...page.items]
+        .reverse()
+        .filter((m) => m.id && !known.has(m.id))
+      if (fresh.length > 0) {
+        setOlderMessages((current) => [...fresh, ...current])
+      } else {
+        scrollAdjustRef.current = null
+      }
+    },
+    onError: () => toast.error('Could not load older messages.'),
+  })
+
+  const currentIds = new Set(conversation.messages.map((m) => m.id))
+  const visibleMessages = [
+    ...olderMessages.filter((m) => !currentIds.has(m.id)),
+    ...conversation.messages,
+  ]
 
   const onError = (fallback: string) => () => toast.error(fallback)
 
@@ -279,13 +329,28 @@ export function ThreadView({
           ref={scrollRef}
           className='min-h-0 flex-1 overflow-y-auto px-3 py-3'
         >
-          {conversation.messages.length === 0 ? (
+          {nextCursor !== null && visibleMessages.length > 0 && (
+            <div className='mb-2 flex justify-center'>
+              <Button
+                size='sm'
+                variant='outline'
+                className='h-7 px-2.5 text-xs'
+                disabled={loadOlderMutation.isPending}
+                onClick={() => loadOlderMutation.mutate()}
+              >
+                {loadOlderMutation.isPending
+                  ? 'Loading…'
+                  : 'Load older messages'}
+              </Button>
+            </div>
+          )}
+          {visibleMessages.length === 0 ? (
             <p className='py-8 text-center text-sm text-muted-foreground'>
               No messages in this conversation yet.
             </p>
           ) : (
             <ul className='flex flex-col gap-2'>
-              {conversation.messages.map((message) => {
+              {visibleMessages.map((message) => {
                 const inbound = message.kind === 'inbound'
                 const note = message.kind === 'note'
                 return (

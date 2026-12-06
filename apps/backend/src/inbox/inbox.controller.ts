@@ -7,9 +7,12 @@ import {
   Patch,
   Post,
   Query,
+  Sse,
 } from '@nestjs/common';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { InboxService } from './inbox.service';
+import { InboxEventsService } from './inbox-events.service';
+import { requireTenantId } from '../tenancy/tenant-context';
 import {
   AddConversationTagDto,
   CreateAutoReplyRuleDto,
@@ -37,7 +40,10 @@ import {
 @Roles('superadmin', 'admin', 'employee')
 @Controller('inbox')
 export class InboxController {
-  constructor(private readonly svc: InboxService) {}
+  constructor(
+    private readonly svc: InboxService,
+    private readonly events: InboxEventsService,
+  ) {}
 
   @Permissions('view_inbox')
   @Get('overview')
@@ -63,6 +69,21 @@ export class InboxController {
   @Post('channels/website/disable')
   disableWebsite() {
     return this.svc.disableWebsite();
+  }
+
+  @Permissions('manage_channels_inbox')
+  @Delete('channels/connections/:id')
+  disconnectConnection(
+    @Param('id') id: string,
+    @CurrentUser() user: { userId: string },
+  ) {
+    return this.svc.disconnectConnection(id, user?.userId);
+  }
+
+  @Permissions('view_inbox')
+  @Sse('events')
+  eventsStream() {
+    return this.events.stream(requireTenantId());
   }
 
   @Permissions('manage_channels_inbox')
@@ -191,6 +212,20 @@ export class InboxController {
     @Body() dto: UpdateConversationDto,
   ) {
     return this.svc.updateConversation(id, dto);
+  }
+
+  @Permissions('view_inbox')
+  @Get('conversations/:id/messages')
+  listMessages(
+    @Param('id') id: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.svc.listMessages(
+      id,
+      cursor,
+      limit ? parseInt(limit, 10) : undefined,
+    );
   }
 
   @Permissions('create_inbox')

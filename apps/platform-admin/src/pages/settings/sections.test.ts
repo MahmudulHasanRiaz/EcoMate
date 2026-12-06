@@ -26,10 +26,12 @@ describe('settings sections registry', () => {
     // the 9th; Ad tracking (CMS batch 2, item 21) is the 10th;
     // Organization limit (Phase 4, D12) is the 11th; SMS gateway +
     // SaaS SMS (SMS-balance rate + expiry) are the 12th and 13th;
-    // OAuth providers (Google/GitHub/Facebook) are the 14th.
+    // OAuth providers (Google/GitHub/Facebook) are the 14th;
+    // Inbox channel apps (Meta/WhatsApp/TikTok) are the 15th.
     expect(SETTINGS_SECTIONS.map((s) => s.id).sort()).toEqual([
       'ad-tracking',
       'branding',
+      'inbox-channels',
       'landing',
       'maintenance',
       'media',

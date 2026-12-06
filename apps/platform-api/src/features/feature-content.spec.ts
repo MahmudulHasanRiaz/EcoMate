@@ -6,16 +6,16 @@ import {
 } from './feature-content';
 
 describe('feature-content', () => {
-  it('covers every catalogue key exactly once (94 features)', () => {
+  it('covers every catalogue key exactly once (95 features)', () => {
     const catalogueKeys = Object.keys(FEATURES).sort();
     const contentKeys = Object.keys(FEATURE_CONTENT).sort();
     expect(contentKeys).toEqual(catalogueKeys);
-    expect(contentKeys).toHaveLength(94);
+    expect(contentKeys).toHaveLength(95);
   });
 
-  it('classifies 67 initial / 27 add-on', () => {
+  it('classifies 68 initial / 27 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
-    expect(kinds.filter((k) => k === 'initial')).toHaveLength(67);
+    expect(kinds.filter((k) => k === 'initial')).toHaveLength(68);
     expect(kinds.filter((k) => k === 'add-on')).toHaveLength(27);
   });
 
@@ -95,6 +95,21 @@ describe('feature-content', () => {
         'admin_unified_inbox',
       ].sort(),
     );
+  });
+
+  it('records website live chat as requiring storefront, without gating the Inbox add-on (Boss 2026-12-06)', () => {
+    // Exact catalogue key: storefront_live_chat, dependencies
+    // ['storefront', 'admin_unified_inbox'] in shared-types. Platform
+    // content mirrors it as dependency-gated initial, not a separate
+    // purchasable add-on.
+    expect(FEATURE_CONTENT.storefront_live_chat.kind).toBe('initial');
+    // The dependency is channel-activation metadata only: Inbox stays
+    // its own add-on row granting just admin_unified_inbox, purchasable
+    // without Storefront.
+    const row = ADD_ON_SEED_ROWS.find(
+      (r) => r.slug === 'admin-unified-inbox',
+    );
+    expect(row?.features).toEqual(['admin_unified_inbox']);
   });
 
   it('keeps seo_suite, pwa_setup, and admin_email_campaigns initial (Boss §0.5)', () => {

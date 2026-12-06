@@ -158,7 +158,13 @@ describe('InboxService channels', () => {
     expect(enabled.isConnected).toBe(true);
     expect(prisma.inboxChannelConnection.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { tenantId_channel: { tenantId: TENANT, channel: 'WEBSITE' } },
+        where: {
+          tenantId_channel_externalAccountId: {
+            tenantId: TENANT,
+            channel: 'WEBSITE',
+            externalAccountId: 'website',
+          },
+        },
         create: expect.objectContaining({
           tenantId: TENANT,
           channel: 'WEBSITE',

@@ -1,8 +1,10 @@
 import {
   BadGatewayException,
   BadRequestException,
+  ConflictException,
   HttpException,
   HttpStatus,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InternalController } from './internal.controller';
@@ -19,6 +21,41 @@ function makeController() {
     platformSetting: {
       findUnique: jest.fn().mockResolvedValue(null),
     },
+    inboxAccountBinding: (() => {
+      const rows = new Map<string, any>();
+      const keyOf = (channel: string, externalAccountId: string) =>
+        `${channel}:${externalAccountId}`;
+      return {
+        rows,
+        findUnique: jest.fn(async ({ where }: any) => {
+          const { channel, externalAccountId } =
+            where.channel_externalAccountId;
+          return rows.get(keyOf(channel, externalAccountId)) ?? null;
+        }),
+        create: jest.fn(async ({ data }: any) => {
+          const row = { id: 'binding-1', status: 'ACTIVE', ...data };
+          rows.set(keyOf(data.channel, data.externalAccountId), row);
+          return row;
+        }),
+        update: jest.fn(async ({ where, data }: any) => {
+          const { channel, externalAccountId } =
+            where.channel_externalAccountId;
+          const row = {
+            ...rows.get(keyOf(channel, externalAccountId)),
+            ...data,
+          };
+          rows.set(keyOf(channel, externalAccountId), row);
+          return row;
+        }),
+        deleteMany: jest.fn(async ({ where }: any) => {
+          const key = keyOf(where.channel, where.externalAccountId);
+          const row = rows.get(key);
+          if (!row || row.tenantId !== where.tenantId) return { count: 0 };
+          rows.delete(key);
+          return { count: 1 };
+        }),
+      };
+    })(),
     auditLog: {
       findFirst: jest.fn().mockResolvedValue(null),
     },
@@ -57,6 +94,12 @@ function makeController() {
       google: { enabled: true, clientId: 'g-id', clientSecret: 'g-secret' },
       github: { enabled: false, clientId: null, clientSecret: null },
       facebook: { enabled: false, clientId: null, clientSecret: null },
+    }),
+    getInboxChannelApps: jest.fn().mockReturnValue({
+      meta: { enabled: true, appId: 'app', appSecret: 'secret' },
+      whatsapp: { enabled: false, configId: null },
+      tiktok: { enabled: false, clientId: null, clientSecret: null },
+      stored: true,
     }),
     getBillingSettings: jest.fn().mockReturnValue({
       minDepositBdt: 2000,
@@ -878,5 +921,86 @@ describe('InternalController — SMS relay', () => {
     const { controller, smsBalance } = makeController();
     await controller.createTenantSmsTopUp(TENANT_ID, { amountBDT: 500 });
     expect(smsBalance.createTopUp).toHaveBeenCalledWith(TENANT_ID, 500);
+  });
+});
+
+describe('InternalController — inbox channel apps + bindings', () => {
+  const claim = {
+    channel: 'Messenger',
+    externalAccountId: 'page-123',
+    tenantId: TENANT_ID,
+    connectionId: 'conn-1',
+  };
+
+  it('settings/inbox-channel-apps returns the full stored config', async () => {
+    const { controller, settings } = makeController();
+    const result = await controller.inboxChannelAppsSettings();
+    expect(settings.getInboxChannelApps).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ stored: true });
+  });
+
+  it('claim creates, re-claim by same tenant is idempotent', async () => {
+    const { controller } = makeController();
+    await expect(controller.claimInboxBinding(claim)).resolves.toEqual({
+      channel: 'messenger',
+      externalAccountId: 'page-123',
+      tenantId: TENANT_ID,
+      connectionId: 'conn-1',
+      status: 'ACTIVE',
+    });
+    await expect(
+      controller.claimInboxBinding({ ...claim, connectionId: 'conn-2' }),
+    ).resolves.toMatchObject({ connectionId: 'conn-2', status: 'ACTIVE' });
+  });
+
+  it('claim by another tenant conflicts (409) without owner data', async () => {
+    const { controller } = makeController();
+    await controller.claimInboxBinding(claim);
+    const err = await controller
+      .claimInboxBinding({ ...claim, tenantId: 'other-tenant' })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getStatus()).toBe(409);
+    expect(err.message).not.toContain(TENANT_ID);
+  });
+
+  it('resolve returns owner, 404 when unbound, 400 when params missing', async () => {
+    const { controller } = makeController();
+    await expect(
+      controller.resolveInboxBinding('messenger', 'page-123'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await controller.claimInboxBinding(claim);
+    await expect(
+      controller.resolveInboxBinding('messenger', 'page-123'),
+    ).resolves.toEqual({
+      tenantId: TENANT_ID,
+      connectionId: 'conn-1',
+      status: 'ACTIVE',
+    });
+    await expect(controller.resolveInboxBinding()).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
+
+  it('release only by the owning tenant; then the account is claimable', async () => {
+    const { controller } = makeController();
+    await controller.claimInboxBinding(claim);
+    await expect(
+      controller.releaseInboxBinding({
+        channel: 'messenger',
+        externalAccountId: 'page-123',
+        tenantId: 'other-tenant',
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      controller.releaseInboxBinding({
+        channel: 'messenger',
+        externalAccountId: 'page-123',
+        tenantId: TENANT_ID,
+      }),
+    ).resolves.toMatchObject({ released: true });
+    await expect(
+      controller.claimInboxBinding({ ...claim, tenantId: 'other-tenant' }),
+    ).resolves.toMatchObject({ tenantId: 'other-tenant' });
   });
 });

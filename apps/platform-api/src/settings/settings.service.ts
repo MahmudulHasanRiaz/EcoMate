@@ -45,6 +45,13 @@ import {
   type ShopifyOAuthSettings,
   type ShopifyOAuthSettingsPublic,
 } from './shopify-oauth-settings';
+import {
+  DEFAULT_INBOX_CHANNEL_APPS_SETTINGS,
+  INBOX_CHANNEL_APPS_SETTING_KEY,
+  toInboxChannelAppsPublic,
+  type InboxChannelAppsSettings,
+  type InboxChannelAppsSettingsPublic,
+} from './inbox-channel-apps';
 import { LeadStatus } from '../generated/prisma/client';
 import {
   DEFAULT_ORGANIZATION_LIMIT,
@@ -240,6 +247,8 @@ export interface AllSettings {
   oauth: OAuthSettingsPublic;
   /** Shopify OAuth app (one-click store connect) — the `shopify_oauth` row. */
   shopifyOAuth: ShopifyOAuthSettingsPublic;
+  /** Unified Inbox channel apps — the `inbox_channel_apps` row. */
+  inboxChannelApps: InboxChannelAppsSettingsPublic;
   /** Max organizations per user (D12) — the `organization_limit` row. */
   organizationLimit: { limit: number; source: 'setting' | 'default' };
   /** Billing enforcement settings (2C) — the `billing_settings` row. */
@@ -453,6 +462,19 @@ export class SettingsService implements OnModuleInit {
     ...DEFAULT_SHOPIFY_OAUTH_SETTINGS,
   };
   private shopifyOAuthStored = false;
+  /**
+   * Stored Unified Inbox channel-app config (decrypted secrets held in
+   * memory, same posture as the Shopify clientSecret). The tenant
+   * backend reads it through GET /internal/settings/inbox-channel-apps.
+   * `inboxChannelAppsStored` distinguishes "no console row yet" from a
+   * saved-but-disabled row (authoritative: channel connect off).
+   */
+  private inboxChannelApps: InboxChannelAppsSettings = {
+    meta: { ...DEFAULT_INBOX_CHANNEL_APPS_SETTINGS.meta },
+    whatsapp: { ...DEFAULT_INBOX_CHANNEL_APPS_SETTINGS.whatsapp },
+    tiktok: { ...DEFAULT_INBOX_CHANNEL_APPS_SETTINGS.tiktok },
+  };
+  private inboxChannelAppsStored = false;
   private adTracking: AdTrackingSettingsInternal = defaultAdTracking();
   /**
    * Organization limit (D12) — cached like every other setting (loaded
@@ -499,6 +521,7 @@ export class SettingsService implements OnModuleInit {
       saasSms: this.getSaasSms(),
       oauth: this.getOAuthPublic(),
       shopifyOAuth: this.getShopifyOAuthPublic(),
+      inboxChannelApps: this.getInboxChannelAppsPublic(),
       adTracking: this.getAdTracking(),
       organizationLimit: this.getOrganizationLimit(),
       billing: this.getBillingSettings(),
@@ -711,6 +734,27 @@ export class SettingsService implements OnModuleInit {
       hasClientSecret: Boolean(cfg.clientSecret?.trim()),
       configured: isShopifyOAuthConfigured(cfg),
     };
+  }
+
+  /**
+   * Full stored Unified Inbox channel-app config (INCLUDING the
+   * decrypted secrets) for the tenant backend
+   * (GET /internal/settings/inbox-channel-apps). Never expose via a
+   * console API — the controller uses getInboxChannelAppsPublic().
+   * `stored` is false while no console row exists. Deep copy.
+   */
+  getInboxChannelApps(): InboxChannelAppsSettings & { stored: boolean } {
+    return {
+      meta: { ...this.inboxChannelApps.meta },
+      whatsapp: { ...this.inboxChannelApps.whatsapp },
+      tiktok: { ...this.inboxChannelApps.tiktok },
+      stored: this.inboxChannelAppsStored,
+    };
+  }
+
+  /** Public channel-apps view: secrets never leave this service. */
+  getInboxChannelAppsPublic(): InboxChannelAppsSettingsPublic {
+    return toInboxChannelAppsPublic(this.inboxChannelApps);
   }
 
   /**
@@ -1304,6 +1348,119 @@ export class SettingsService implements OnModuleInit {
     return this.getShopifyOAuthPublic();
   }
 
+  /**
+   * Update the stored Unified Inbox channel-app config. Per channel,
+   * omitted fields keep their stored value; an explicit empty string
+   * clears the field (secrets included); `enabled` omitted keeps its
+   * stored value. The secrets are re-encrypted at rest by store(); the
+   * cache is reloaded (decrypted) afterwards. Returns the public view
+   * (never the secrets).
+   */
+  async updateInboxChannelApps(input: {
+    meta?: Partial<InboxChannelAppsSettings['meta']>;
+    whatsapp?: Partial<InboxChannelAppsSettings['whatsapp']>;
+    tiktok?: Partial<InboxChannelAppsSettings['tiktok']>;
+  }): Promise<InboxChannelAppsSettingsPublic> {
+    const stored = await this.readInboxChannelAppsStored();
+    const current: Partial<InboxChannelAppsSettings> = isRecord(stored)
+      ? (stored as Partial<InboxChannelAppsSettings>)
+      : {};
+    const pick = (
+      next: string | null | undefined,
+      prev: unknown,
+      field: string,
+      maxLength = 512,
+    ): string | null => {
+      const value =
+        next === undefined || next === null
+          ? asString(prev as string) || null
+          : next.trim() || null;
+      if (value !== null && value.length > maxLength) {
+        throw new BadRequestException(
+          `${field} must be at most ${maxLength} characters`,
+        );
+      }
+      return value;
+    };
+    const metaPrev: Partial<InboxChannelAppsSettings['meta']> =
+      current.meta ?? {};
+    const whatsappPrev: Partial<InboxChannelAppsSettings['whatsapp']> =
+      current.whatsapp ?? {};
+    const tiktokPrev: Partial<InboxChannelAppsSettings['tiktok']> =
+      current.tiktok ?? {};
+    const authUrl = pick(
+      input.tiktok?.authUrl,
+      tiktokPrev.authUrl,
+      'tiktok authUrl',
+      2048,
+    );
+    if (authUrl !== null && !/^https?:\/\/[^\s/$.?#].[^\s]*$/.test(authUrl)) {
+      throw new BadRequestException('tiktok authUrl must be an http(s) URL');
+    }
+    const next: InboxChannelAppsSettings = {
+      meta: {
+        enabled:
+          input.meta?.enabled !== undefined
+            ? input.meta.enabled
+            : asBoolean(metaPrev.enabled, false),
+        appId: pick(input.meta?.appId, metaPrev.appId, 'meta appId'),
+        appSecret: pick(
+          input.meta?.appSecret,
+          metaPrev.appSecret,
+          'meta appSecret',
+        ),
+        configId: pick(
+          input.meta?.configId,
+          metaPrev.configId,
+          'meta configId',
+        ),
+        verifyToken: pick(
+          input.meta?.verifyToken,
+          metaPrev.verifyToken,
+          'meta verifyToken',
+        ),
+        graphVersion: pick(
+          input.meta?.graphVersion,
+          metaPrev.graphVersion,
+          'meta graphVersion',
+          32,
+        ),
+      },
+      whatsapp: {
+        enabled:
+          input.whatsapp?.enabled !== undefined
+            ? input.whatsapp.enabled
+            : asBoolean(whatsappPrev.enabled, false),
+        configId: pick(
+          input.whatsapp?.configId,
+          whatsappPrev.configId,
+          'whatsapp configId',
+        ),
+      },
+      tiktok: {
+        enabled:
+          input.tiktok?.enabled !== undefined
+            ? input.tiktok.enabled
+            : asBoolean(tiktokPrev.enabled, false),
+        clientId: pick(
+          input.tiktok?.clientId,
+          tiktokPrev.clientId,
+          'tiktok clientId',
+        ),
+        clientSecret: pick(
+          input.tiktok?.clientSecret,
+          tiktokPrev.clientSecret,
+          'tiktok clientSecret',
+        ),
+        authUrl,
+      },
+    };
+    await this.store(INBOX_CHANNEL_APPS_SETTING_KEY, next);
+    await this.loadInboxChannelApps();
+    this.logger.log('Inbox channel app settings updated');
+    return this.getInboxChannelAppsPublic();
+  }
+
   /** Mirror of updateSaasSmtp for the SMS rate rules (unit PER_SMS|PER_1000). */
   async updateSaasSms(input: {
     unit?: string;
@@ -1579,6 +1736,7 @@ export class SettingsService implements OnModuleInit {
     await this.loadSmsGateway();
     await this.loadOAuth();
     await this.loadShopifyOAuth();
+    await this.loadInboxChannelApps();
     await this.loadSaasSms();
     await this.loadAdTracking();
     const organizationLimit = await this.readStored(
@@ -1698,6 +1856,49 @@ export class SettingsService implements OnModuleInit {
       enabled: asBoolean(stored.enabled, false),
       clientId: asString(stored.clientId) || null,
       clientSecret: asString(stored.clientSecret) || null,
+    };
+  }
+
+  /**
+   * Unified Inbox channel-app setting: the stored PlatformSetting,
+   * defensively parsed (a malformed row falls back to all channels
+   * disabled, never crashing the boot). The secrets arrive decrypted
+   * via readInboxChannelAppsStored.
+   */
+  private async loadInboxChannelApps(): Promise<void> {
+    const stored = await this.readInboxChannelAppsStored();
+    if (!isRecord(stored)) {
+      this.inboxChannelApps = {
+        meta: { ...DEFAULT_INBOX_CHANNEL_APPS_SETTINGS.meta },
+        whatsapp: { ...DEFAULT_INBOX_CHANNEL_APPS_SETTINGS.whatsapp },
+        tiktok: { ...DEFAULT_INBOX_CHANNEL_APPS_SETTINGS.tiktok },
+      };
+      this.inboxChannelAppsStored = false;
+      return;
+    }
+    const meta = isRecord(stored.meta) ? stored.meta : {};
+    const whatsapp = isRecord(stored.whatsapp) ? stored.whatsapp : {};
+    const tiktok = isRecord(stored.tiktok) ? stored.tiktok : {};
+    this.inboxChannelAppsStored = true;
+    this.inboxChannelApps = {
+      meta: {
+        enabled: asBoolean(meta.enabled, false),
+        appId: asString(meta.appId) || null,
+        appSecret: asString(meta.appSecret) || null,
+        configId: asString(meta.configId) || null,
+        verifyToken: asString(meta.verifyToken) || null,
+        graphVersion: asString(meta.graphVersion) || null,
+      },
+      whatsapp: {
+        enabled: asBoolean(whatsapp.enabled, false),
+        configId: asString(whatsapp.configId) || null,
+      },
+      tiktok: {
+        enabled: asBoolean(tiktok.enabled, false),
+        clientId: asString(tiktok.clientId) || null,
+        clientSecret: asString(tiktok.clientSecret) || null,
+        authUrl: asString(tiktok.authUrl) || null,
+      },
     };
   }
 
@@ -2084,6 +2285,61 @@ export class SettingsService implements OnModuleInit {
     return stored;
   }
 
+  /**
+   * Read the stored inbox_channel_apps setting with each secret
+   * (meta.appSecret, meta.verifyToken, tiktok.clientSecret) decrypted
+   * when it is ciphertext. A secret that cannot be decrypted disables
+   * just that channel (same posture as readOAuthStored). A legacy
+   * PLAINTEXT secret is returned as-is for this boot and re-encrypted
+   * at rest (when a key is configured).
+   */
+  private async readInboxChannelAppsStored(): Promise<unknown> {
+    const stored = await this.readStored(INBOX_CHANNEL_APPS_SETTING_KEY);
+    if (!isRecord(stored)) return stored;
+    const secretFields: [string, string][] = [
+      ['meta', 'appSecret'],
+      ['meta', 'verifyToken'],
+      ['tiktok', 'clientSecret'],
+    ];
+    let migrated = false;
+    const next: Record<string, unknown> = { ...stored };
+    for (const [channel, field] of secretFields) {
+      const row = next[channel];
+      if (!isRecord(row)) continue;
+      const secret = asString(row[field]);
+      if (!secret) continue;
+      if (EncryptionService.isEncrypted(secret)) {
+        try {
+          next[channel] = { ...row, [field]: this.encryption.decrypt(secret) };
+        } catch (err) {
+          this.logger.error(
+            `Stored inbox ${channel} ${field} cannot be decrypted (APP_ENCRYPTION_KEY missing or rotated); ${channel} channel connect is disabled until the secret is re-entered: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          next[channel] = { ...row, [field]: undefined, enabled: false };
+        }
+      } else if (this.encryption.isConfigured()) {
+        migrated = true;
+      }
+    }
+    if (migrated) {
+      try {
+        await this.store(INBOX_CHANNEL_APPS_SETTING_KEY, stored);
+        this.logger.log(
+          'Migrated legacy plaintext inbox channel app secrets to encrypted storage',
+        );
+      } catch (err) {
+        this.logger.warn(
+          `Inbox channel app secret re-encryption failed; using the plaintext row this boot: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+    return next;
+  }
+
   private async store(key: string, value: unknown): Promise<void> {
     // The SMTP password is encrypted at rest (AES-256-GCM); every other
     // setting is stored as-is. An already-encrypted value is left alone.
@@ -2139,6 +2395,25 @@ export class SettingsService implements OnModuleInit {
       if (secret && !EncryptionService.isEncrypted(secret)) {
         value = { ...value, clientSecret: this.encryption.encrypt(secret) };
       }
+    }
+    // Unified Inbox channel-app secrets, encrypted the same way, per
+    // channel (meta.appSecret, meta.verifyToken, tiktok.clientSecret).
+    if (key === INBOX_CHANNEL_APPS_SETTING_KEY && isRecord(value)) {
+      const secretFields: [string, string][] = [
+        ['meta', 'appSecret'],
+        ['meta', 'verifyToken'],
+        ['tiktok', 'clientSecret'],
+      ];
+      const next: Record<string, unknown> = { ...value };
+      for (const [channel, field] of secretFields) {
+        const row = next[channel];
+        if (!isRecord(row)) continue;
+        const secret = asString(row[field]);
+        if (secret && !EncryptionService.isEncrypted(secret)) {
+          next[channel] = { ...row, [field]: this.encryption.encrypt(secret) };
+        }
+      }
+      value = next;
     }
     await this.prisma.platformSetting.upsert({
       where: { key },

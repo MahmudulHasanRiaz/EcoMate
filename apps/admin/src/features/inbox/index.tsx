@@ -1,5 +1,5 @@
-import { useDeferredValue, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useDeferredValue, useEffect, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { MessagesSquare, Search } from 'lucide-react'
 import { Input } from '@/components/ui/input'
@@ -9,6 +9,7 @@ import {
   CONVERSATION_STATUSES,
   INBOX_CHANNELS,
   inboxApi,
+  subscribeInboxEvents,
 } from './api'
 import {
   ChannelBadge,
@@ -232,7 +233,13 @@ function ThreadPane({
       <InboxErrorState error={query.error} onRetry={() => query.refetch()} />
     )
   }
-  return <ThreadView conversation={query.data} onBack={onBack} />
+  return (
+    <ThreadView
+      key={conversationId}
+      conversation={query.data}
+      onBack={onBack}
+    />
+  )
 }
 
 /**
@@ -242,6 +249,24 @@ function ThreadPane({
  */
 export function InboxWorkspace() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const queryClient = useQueryClient()
+
+  // Realtime: an inbox.updated event refreshes the list, overview and
+  // the affected thread. The subscription degrades silently when the
+  // stream is unavailable (see subscribeInboxEvents).
+  useEffect(
+    () =>
+      subscribeInboxEvents((event) => {
+        queryClient.invalidateQueries({ queryKey: ['inbox-conversations'] })
+        queryClient.invalidateQueries({ queryKey: ['inbox-overview'] })
+        queryClient.invalidateQueries({
+          queryKey: event.conversationId
+            ? ['inbox-conversation', event.conversationId]
+            : ['inbox-conversation'],
+        })
+      }),
+    [queryClient],
+  )
 
   return (
     <InboxShell title='Inbox' flush>

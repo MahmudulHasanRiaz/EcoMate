@@ -9,6 +9,7 @@ import { StorefrontConfigProvider } from "@/context/StorefrontConfigContext";
 import TrackingScripts from "@/components/TrackingScripts";
 import { PageViewTracker } from "@/components/PageViewTracker";
 import OfflineBanner from "@/components/OfflineBanner";
+import WebsiteChatWidget from "@/components/WebsiteChatWidget";
 import { Toaster } from "sonner";
 import { getStorefrontConfigServer, StorefrontConfigError } from "@/lib/api/storefront-config-server";
 import { pickCriticalConfig } from "@/lib/api/storefront-config-split";
@@ -277,6 +278,12 @@ export default async function RootLayout({
               duration={4000}
             />
             <OfflineBanner />
+            {/* Website live chat: renders only when the public status
+                endpoint reports it enabled and the contact-widget
+                setting is not off; no dead widget otherwise. */}
+            {!configError && !initialConfig?.features?.maintenanceMode && (
+              <WebsiteChatWidget />
+            )}
             </StorefrontConfigProvider>
             <PageViewTracker />
             </WishlistProvider>

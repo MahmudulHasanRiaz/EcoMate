@@ -6648,6 +6648,13 @@ model InboxChannelConnection {
   externalAccountId String?
   displayName       String?
   credentialRef     String?
+  // Provider access/refresh tokens, AES-256-GCM encrypted at rest
+  // (EncryptionService). Never exposed through any API view.
+  accessTokenEnc    String?   @db.Text
+  refreshTokenEnc   String?   @db.Text
+  tokenExpiresAt    DateTime?
+  scopes            String[]  @default([])
+  metadata          Json?
   lastError         String?   @db.Text
   connectedAt       DateTime?
   createdAt         DateTime  @default(now())
@@ -6655,9 +6662,10 @@ model InboxChannelConnection {
 
   conversations InboxConversation[]
 
-  // V1: one connection per channel per tenant. Multi-account per channel
-  // is a later migration (drop this unique, key on externalAccountId).
-  @@unique([tenantId, channel])
+  // Multi-account per channel: one row per external account. Website
+  // chat uses the fixed externalAccountId 'website'.
+  @@unique([tenantId, channel, externalAccountId])
+  @@index([tenantId, channel, status])
   @@index([tenantId, status])
 }
 
@@ -6686,7 +6694,8 @@ model InboxConversation {
   messages InboxMessage[]
   tags     InboxConversationTag[]
 
-  @@unique([tenantId, channel, externalThreadId])
+  @@unique([tenantId, connectionId, externalThreadId])
+  @@index([tenantId, channel, externalThreadId])
   @@index([tenantId, status, lastMessageAt])
   @@index([tenantId, channel, status])
   @@index([tenantId, assignedToUserId, status])
@@ -6704,14 +6713,17 @@ model InboxMessage {
   body              String   @db.Text
   senderUserId      String?
   externalMessageId String?
-  // RECEIVED (inbound) | SENT (website, delivered via DB) | QUEUED
-  // (external channel recorded, provider send not wired yet) |
-  // RECORDED (internal note) | FAILED
+  // RECEIVED | SENT | DELIVERED | READ | QUEUED | RECORDED | FAILED
   status            String   @default("RECORDED")
+  attempts          Int      @default(0)
+  lastError         String?  @db.Text
+  metadata          Json?
   createdAt         DateTime @default(now())
+  updatedAt         DateTime @default(now()) @updatedAt
 
+  @@unique([tenantId, externalMessageId])
   @@index([tenantId, conversationId, createdAt])
-  @@index([tenantId, externalMessageId])
+  @@index([tenantId, status, createdAt])
 }
 
 model InboxTag {
@@ -6774,4 +6786,31 @@ model InboxAutoReplyRule {
 
   @@index([tenantId, isEnabled])
   @@index([tenantId, channel])
+}
+
+model InboxWebhookEvent {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id          String   @id @default(uuid())
+  provider    String
+  eventId     String
+  payload     Json
+  processedAt DateTime?
+  createdAt   DateTime @default(now())
+
+  @@unique([tenantId, provider, eventId])
+  @@index([tenantId, provider, createdAt])
+}
+
+model InboxAuditLog {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id         String   @id @default(uuid())
+  action     String
+  channel    String?
+  entityId   String?
+  actorUserId String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([tenantId, action, createdAt])
+  @@index([tenantId, entityId])
 }

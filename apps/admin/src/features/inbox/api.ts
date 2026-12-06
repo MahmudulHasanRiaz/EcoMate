@@ -59,13 +59,36 @@ export interface ChannelState {
   configured?: boolean
   accountName?: string
   message?: string
+  /** One row per connected account; absent on a not-set-up placeholder. */
+  connectionId?: string
+  externalAccountId?: string
+  displayName?: string
+  lastError?: string
+  connectedAt?: string
+  oauthConfigured?: boolean
+  /** Website live chat needs the Storefront feature (Boss 2026-12-06). */
+  requiresStorefront?: boolean
+  storefrontEnabled?: boolean
 }
 
 export interface ConnectIntentResult {
   status?: string
   message?: string
   url?: string
+  connectUrl?: string
   configured?: boolean
+  oauthConfigured?: boolean
+}
+
+export interface MessagePage {
+  /** Newest-first, as returned by the cursor endpoint. */
+  items: InboxMessage[]
+  nextCursor: string | null
+}
+
+export interface InboxRealtimeEvent {
+  conversationId?: string
+  channel?: string
 }
 
 export interface ConversationSummary {
@@ -307,14 +330,90 @@ function normalizeChannel(rawInput: unknown): ChannelState | null {
   const status = (asString(raw.status) ?? '').toLowerCase()
   const connected =
     raw.connected === true || raw.isConnected === true || status === 'connected' || status === 'active'
+  const displayName = asString(pick(raw, ['displayName', 'accountName', 'name']))
+  const oauthConfigured =
+    typeof raw.oauthConfigured === 'boolean' ? raw.oauthConfigured : undefined
   return {
     channel: channel as InboxChannel,
     status: status || (connected ? 'connected' : 'not_connected'),
     connected,
     enabled: raw.enabled === true || connected,
-    configured: typeof raw.configured === 'boolean' ? raw.configured : undefined,
-    accountName: asString(pick(raw, ['accountName', 'displayName', 'name'])),
+    configured:
+      typeof raw.configured === 'boolean' ? raw.configured : oauthConfigured,
+    accountName: displayName,
+    displayName,
     message: asString(raw.message),
+    connectionId: asString(pick(raw, ['connectionId', 'id'])),
+    externalAccountId: asString(raw.externalAccountId),
+    lastError: asString(pick(raw, ['lastError', 'error'])),
+    connectedAt: asString(raw.connectedAt),
+    oauthConfigured,
+    requiresStorefront:
+      typeof raw.requiresStorefront === 'boolean'
+        ? raw.requiresStorefront
+        : undefined,
+    storefrontEnabled:
+      typeof raw.storefrontEnabled === 'boolean'
+        ? raw.storefrontEnabled
+        : undefined,
+  }
+}
+
+/** Group connection rows by channel, in canonical channel order. */
+export function groupChannels(
+  states: ChannelState[],
+): { channel: InboxChannel; connections: ChannelState[] }[] {
+  return INBOX_CHANNELS.map((channel) => ({
+    channel,
+    connections: states.filter((s) => s.channel === channel),
+  }))
+}
+
+/**
+ * SSE endpoint. Admin auth is the httpOnly Better Auth session cookie
+ * sent with `withCredentials` (see lib/api-client.ts), so EventSource
+ * with `withCredentials: true` authenticates the same way — no token
+ * in the URL. Base mirrors api-client's resolveApiUrl().
+ */
+export function inboxEventsUrl(): string {
+  const base = import.meta.env.VITE_API_URL || '/api'
+  return `${String(base).replace(/\/+$/, '')}/inbox/events`
+}
+
+/**
+ * Subscribe to `inbox.updated` realtime events. Degrades silently:
+ * no EventSource support, a blocked/failed stream, or malformed
+ * payloads never throw into the UI — the workspace keeps working on
+ * manual refresh / React Query staleness. Returns an unsubscribe fn.
+ */
+export function subscribeInboxEvents(
+  onEvent: (event: InboxRealtimeEvent) => void,
+): () => void {
+  if (typeof EventSource === 'undefined') return () => {}
+  let source: EventSource
+  try {
+    source = new EventSource(inboxEventsUrl(), { withCredentials: true })
+  } catch {
+    return () => {}
+  }
+  const handler = (raw: MessageEvent) => {
+    try {
+      const data = JSON.parse(String(raw.data ?? '{}')) as Raw
+      onEvent({
+        conversationId: asString(pick(data, ['conversationId', 'id'])),
+        channel: asString(data.channel),
+      })
+    } catch {
+      // Malformed event: ignore, never break the workspace.
+    }
+  }
+  source.addEventListener('inbox.updated', handler)
+  source.onerror = () => {
+    // Silent: EventSource reconnects natively on transient drops.
+  }
+  return () => {
+    source.removeEventListener('inbox.updated', handler)
+    source.close()
   }
 }
 
@@ -342,22 +441,37 @@ export const inboxApi = {
       } as InboxOverview
     }),
 
-  /** All five channels, merged over honest "not set up" defaults. */
+  /**
+   * One row per connection (multi-account: several rows per channel,
+   * website single), plus an honest "not set up" placeholder for any
+   * channel the backend did not report at all.
+   */
   channels: () =>
     apiClient.get('/inbox/channels').then((res) => {
       const reported = unwrapList(res.data, ['channels'])
         .map(normalizeChannel)
         .filter((c): c is ChannelState => c !== null)
-      return INBOX_CHANNELS.map(
-        (channel) =>
-          reported.find((c) => c.channel === channel) ?? {
-            channel,
-            status: 'not_set_up',
-            connected: false,
-            enabled: false,
-          },
-      )
+      return INBOX_CHANNELS.flatMap((channel) => {
+        const rows = reported.filter((c) => c.channel === channel)
+        return rows.length > 0
+          ? rows
+          : [
+              {
+                channel,
+                status: 'not_set_up',
+                connected: false,
+                enabled: false,
+              } as ChannelState,
+            ]
+      })
     }),
+
+  disconnect: (connectionId: string) =>
+    apiClient
+      .delete(
+        `/inbox/channels/connections/${encodeURIComponent(connectionId)}`,
+      )
+      .then((res) => res.data),
 
   enableWebsite: () =>
     apiClient.post('/inbox/channels/website/enable').then((res) => res.data),
@@ -370,16 +484,22 @@ export const inboxApi = {
       .post(`/inbox/channels/${channel.toLowerCase()}/connect-intent`)
       .then((res) => {
         const raw = unwrapObject(res.data)
+        const connectUrl = asString(
+          pick(raw, ['connectUrl', 'url', 'redirectUrl']),
+        )
+        const oauthConfigured =
+          typeof raw.oauthConfigured === 'boolean'
+            ? raw.oauthConfigured
+            : typeof raw.configured === 'boolean'
+              ? raw.configured
+              : undefined
         return {
           status: asString(raw.status),
           message: asString(pick(raw, ['message', 'detail'])),
-          url: asString(pick(raw, ['url', 'connectUrl', 'redirectUrl'])),
-          configured:
-            typeof raw.oauthConfigured === 'boolean'
-              ? raw.oauthConfigured
-              : typeof raw.configured === 'boolean'
-                ? raw.configured
-                : undefined,
+          url: connectUrl,
+          connectUrl,
+          configured: oauthConfigured,
+          oauthConfigured,
         } as ConnectIntentResult
       }),
 
@@ -406,6 +526,26 @@ export const inboxApi = {
         customer: normalizeCustomer(raw, summary),
       } as ConversationDetail
     }),
+
+  /** Cursor page of messages, newest-first (for load-older). */
+  messages: (
+    id: string,
+    options: { cursor?: string; limit?: number } = {},
+  ): Promise<MessagePage> =>
+    apiClient
+      .get(`/inbox/conversations/${id}/messages`, {
+        params: {
+          ...(options.cursor ? { cursor: options.cursor } : {}),
+          ...(options.limit ? { limit: options.limit } : {}),
+        },
+      })
+      .then((res) => {
+        const raw = asRecord(res.data)
+        return {
+          items: unwrapList(res.data, ['messages']).map(normalizeMessage),
+          nextCursor: asString(raw.nextCursor) ?? null,
+        }
+      }),
 
   /** UI patch keys map to backend: assigneeId -> assignedToUserId. */
   updateConversation: (

@@ -919,6 +919,36 @@ export interface ShopifyOAuthSettingsPublic {
   configured: boolean;
 }
 
+/**
+ * Unified Inbox channel apps, public view. Ids and secrets are NEVER
+ * in this shape — the has* flags say whether one is stored.
+ * `configured` is true when the channel is enabled AND every field
+ * it needs is stored.
+ */
+export interface InboxChannelAppsSettingsPublic {
+  meta: {
+    enabled: boolean;
+    hasAppId: boolean;
+    hasAppSecret: boolean;
+    hasConfigId: boolean;
+    hasVerifyToken: boolean;
+    graphVersion: string | null;
+    configured: boolean;
+  };
+  whatsapp: {
+    enabled: boolean;
+    hasConfigId: boolean;
+    configured: boolean;
+  };
+  tiktok: {
+    enabled: boolean;
+    hasClientId: boolean;
+    hasClientSecret: boolean;
+    authUrl: string | null;
+    configured: boolean;
+  };
+}
+
 export interface SaasSmsSettings {
   unit: 'PER_SMS' | 'PER_1000';
   /** BDT per unit. null = SaaS SMS not priced yet → top-ups disabled. */
@@ -959,6 +989,8 @@ export interface PlatformSettings {
   oauth?: OAuthSettingsPublic;
   /** Shopify OAuth app (one-click store connect). Optional like oauth. */
   shopifyOAuth?: ShopifyOAuthSettingsPublic;
+  /** Unified Inbox channel apps (Meta/WhatsApp/TikTok). Optional like oauth. */
+  inboxChannelApps?: InboxChannelAppsSettingsPublic;
   /** Per-platform ad tracking config (CMS batch 2, item 21). */
   adTracking: AdTrackingSettings;
   /**
