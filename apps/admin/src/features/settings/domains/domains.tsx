@@ -468,6 +468,7 @@ export function DomainsSettings() {
                 const trafficExpected = recheck?.checks.traffic
                   ? recheck.checks.traffic.expected.join(' or ')
                   : recheck?.checks.cname.expected
+                const trafficFound = traffic?.found[0]
                 return (
                   <li key={domain.id} className='rounded-lg border p-4'>
                     <div className='flex flex-wrap items-center gap-2'>
@@ -544,8 +545,8 @@ export function DomainsSettings() {
                               ? 'points to EcoMate'
                               : traffic?.result === 'resolver-error'
                                 ? 'lookup failed on our side — we keep retrying, no change needed yet'
-                                : (traffic?.found?.length ?? 0) > 0
-                                  ? `points to ${traffic.found[0]} — expected ${trafficExpected}`
+                                : trafficFound !== undefined
+                                  ? `points to ${trafficFound} — expected ${trafficExpected}`
                                   : `not pointing to ${trafficExpected} yet`}
                           </li>
                         </ul>
