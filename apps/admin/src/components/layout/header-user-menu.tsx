@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   CircleUser,
+  Download,
   KeyRound,
   LogOut,
   Monitor,
@@ -30,6 +31,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { SignOutDialog } from '@/components/sign-out-dialog'
+import { usePwaInstall } from '@/lib/pwa'
+import { toast } from 'sonner'
 import { useMyHrProfileQuery } from '@/features/hr-attendance/hooks'
 
 const THEME_OPTIONS = [
@@ -49,6 +52,7 @@ export function HeaderUserMenu() {
   const [open, setOpen] = useDialogState()
   const user = useAuthStore((s) => s.auth.user)
   const { theme, setTheme } = useTheme()
+  const pwaInstall = usePwaInstall()
 
   const email = user?.email || ''
   const role = user?.role || 'admin'
@@ -172,6 +176,24 @@ export function HeaderUserMenu() {
                 Preferences
               </Link>
             </DropdownMenuItem>
+            {(pwaInstall.canPrompt || pwaInstall.showIosGuidance) && (
+              <DropdownMenuItem
+                className='rounded px-2.5 py-2 text-[13px]'
+                onSelect={(event) => {
+                  event.preventDefault()
+                  if (pwaInstall.canPrompt) {
+                    void pwaInstall.promptInstall()
+                  } else {
+                    toast.info(
+                      'Tap Share, then Add to Home Screen to install this admin app.'
+                    )
+                  }
+                }}
+              >
+                <Download className='size-4' />
+                Install app
+              </DropdownMenuItem>
+            )}
             <DropdownMenuSub>
               <DropdownMenuSubTrigger className='rounded px-2.5 py-2 text-[13px] [&_svg]:size-4 [&_svg]:text-muted-foreground'>
                 <Sun className='size-4' />

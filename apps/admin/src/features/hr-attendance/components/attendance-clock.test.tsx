@@ -6,6 +6,8 @@ import { AttendanceClock } from './attendance-clock'
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 vi.mock('@tanstack/react-router', () => ({
+  useNavigate: () => vi.fn(),
+  useLocation: () => ({ pathname: '/op/overview', href: '/op/overview' }),
   Link: ({ children, to, ...rest }: { children?: React.ReactNode; to: string }) => (
     <a href={to} {...rest}>{children}</a>
   ),
@@ -83,7 +85,7 @@ describe('AttendanceClock', () => {
     auth.isSignedIn = false
     mockRoutes({ state: 'before_work', ...BASE })
     wrap(<AttendanceClock />)
-    expect(document.querySelector('[aria-label="Attendance clock"]')).toBeNull()
+    expect(document.querySelector('[aria-label^="Attendance:"]')).toBeNull()
   })
 
   it('renders nothing when no Employee record is linked to the account', async () => {
@@ -91,7 +93,7 @@ describe('AttendanceClock', () => {
     wrap(<AttendanceClock />)
     // Give the 404 probe a chance to resolve.
     await new Promise((r) => setTimeout(r, 50))
-    expect(document.querySelector('[aria-label="Attendance clock"]')).toBeNull()
+    expect(document.querySelector('[aria-label^="Attendance:"]')).toBeNull()
   })
 
   it('still renders for a staff member with NO access preset permissions', async () => {
@@ -101,7 +103,7 @@ describe('AttendanceClock', () => {
     mockRoutes({ state: 'before_work', ...BASE })
     wrap(<AttendanceClock />)
     await vi.waitFor(() => {
-      expect(document.querySelector('[aria-label="Attendance clock"]')).not.toBeNull()
+      expect(document.querySelector('[aria-label^="Attendance:"]')).not.toBeNull()
     })
   })
 
@@ -114,7 +116,7 @@ describe('AttendanceClock', () => {
     })
     wrap(<AttendanceClock />)
     await vi.waitFor(() => {
-      expect(document.querySelector('[aria-label="Attendance clock"]')).toBeNull()
+      expect(document.querySelector('[aria-label^="Attendance:"]')).toBeNull()
     })
   })
 
@@ -122,7 +124,7 @@ describe('AttendanceClock', () => {
     mockRoutes({ state: 'before_work', ...BASE })
     wrap(<AttendanceClock />)
     const trigger = await vi.waitFor(() => {
-      const el = document.querySelector('[aria-label="Attendance clock"]')
+      const el = document.querySelector('[aria-label^="Attendance:"]')
       expect(el).not.toBeNull()
       return el as HTMLElement
     })
@@ -133,7 +135,7 @@ describe('AttendanceClock', () => {
     mockRoutes({ state: 'before_work', ...BASE })
     wrap(<AttendanceClock />)
     const trigger = await vi.waitFor(() => {
-      const el = document.querySelector('[aria-label="Attendance clock"]')
+      const el = document.querySelector('[aria-label^="Attendance:"]')
       expect(el).not.toBeNull()
       return el as HTMLElement
     })
@@ -145,7 +147,7 @@ describe('AttendanceClock', () => {
     mockRoutes({ state: 'working', checkInAt: '2026-08-24T03:02:00.000Z', ...BASE })
     wrap(<AttendanceClock />)
     await vi.waitFor(() => {
-      expect(document.querySelector('[aria-label="Attendance clock"]')?.textContent).toContain(
+      expect(document.querySelector('[aria-label^="Attendance:"]')?.textContent).toContain(
         'Working'
       )
     })
@@ -160,7 +162,7 @@ describe('AttendanceClock', () => {
     })
     wrap(<AttendanceClock />)
     await vi.waitFor(() => {
-      expect(document.querySelector('[aria-label="Attendance clock"]')?.textContent).toContain(
+      expect(document.querySelector('[aria-label^="Attendance:"]')?.textContent).toContain(
         'Checked Out'
       )
     })
@@ -178,7 +180,7 @@ describe('AttendanceClock actions', () => {
     mockRoutes({ state: 'before_work', ...BASE })
     wrap(<AttendanceClock />)
     const trigger = await vi.waitFor(() => {
-      const el = document.querySelector('[aria-label="Attendance clock"]')
+      const el = document.querySelector('[aria-label^="Attendance:"]')
       expect(el).not.toBeNull()
       return el as HTMLElement
     })
@@ -195,7 +197,7 @@ describe('AttendanceClock actions', () => {
     mockRoutes({ state: 'working', checkInAt: '2026-08-24T03:02:00.000Z', ...BASE })
     wrap(<AttendanceClock />)
     const trigger = await vi.waitFor(() => {
-      const el = document.querySelector('[aria-label="Attendance clock"]')
+      const el = document.querySelector('[aria-label^="Attendance:"]')
       expect(el).not.toBeNull()
       return el as HTMLElement
     })
@@ -212,7 +214,7 @@ describe('AttendanceClock actions', () => {
     mockRoutes({ state: 'on_break', checkInAt: '2026-08-24T03:02:00.000Z', ...BASE })
     wrap(<AttendanceClock />)
     const trigger = await vi.waitFor(() => {
-      const el = document.querySelector('[aria-label="Attendance clock"]')
+      const el = document.querySelector('[aria-label^="Attendance:"]')
       expect(el).not.toBeNull()
       return el as HTMLElement
     })
@@ -233,7 +235,7 @@ describe('AttendanceClock actions', () => {
     })
     wrap(<AttendanceClock />)
     const trigger = await vi.waitFor(() => {
-      const el = document.querySelector('[aria-label="Attendance clock"]')
+      const el = document.querySelector('[aria-label^="Attendance:"]')
       expect(el).not.toBeNull()
       return el as HTMLElement
     })
@@ -247,7 +249,7 @@ describe('AttendanceClock actions', () => {
     mockRoutes({ state: 'before_work', ...BASE })
     wrap(<AttendanceClock />)
     const trigger = await vi.waitFor(() => {
-      const el = document.querySelector('[aria-label="Attendance clock"]')
+      const el = document.querySelector('[aria-label^="Attendance:"]')
       expect(el).not.toBeNull()
       return el as HTMLElement
     })

@@ -47,8 +47,12 @@
     <meta property="twitter:description" content="Admin Dashboard." />
 
     <meta name="theme-color" content="#ffffff" />
+    <link rel="manifest" href="/admin/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <link rel="apple-touch-icon" href="/admin/images/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-title" content="Admin" />
+    <link rel="apple-touch-icon" href="/admin/apple-touch-icon.png" />
     <link rel="mask-icon" href="/admin/images/safari-pinned-tab.svg" color="#2563eb" />
 
     <!--
@@ -138,7 +142,7 @@
           root.classList.add(theme);
           root.style.colorScheme = theme;
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', theme === 'dark' ? '#020817' : '#ffffff');
+          if (meta) meta.setAttribute('content', '#ffffff'); // tenant primary applied below from cache
 
           // Tenant accent from the previous visit's cached branding payload.
           var primary = null;
@@ -161,6 +165,7 @@
             // computed by brandAccentVars() in brand-paint.ts (one
             // implementation) and applied before React renders.
             root.style.setProperty('--brand-accent', primary.trim());
+            if (meta) meta.setAttribute('content', primary.trim());
           }
         } catch (_) {}
       })();
@@ -211,6 +216,12 @@
             }
             if (prev.adminTitle) {
               document.title = prev.adminTitle;
+              var appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+              if (appleTitle) appleTitle.setAttribute('content', prev.adminTitle);
+            }
+            if (prev.colors && prev.colors.primary) {
+              var themeMeta = document.querySelector('meta[name="theme-color"]');
+              if (themeMeta) themeMeta.setAttribute('content', prev.colors.primary);
             }
           }
         } catch (_) {}
@@ -235,6 +246,12 @@
                 if (og) og.setAttribute('content', data.adminTitle);
                 var tw = document.querySelector('meta[property="twitter:title"]');
                 if (tw) tw.setAttribute('content', data.adminTitle);
+                var appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+                if (appleTitle) appleTitle.setAttribute('content', data.adminTitle);
+              }
+              if (data.colors && data.colors.primary) {
+                var themeMeta = document.querySelector('meta[name="theme-color"]');
+                if (themeMeta) themeMeta.setAttribute('content', data.colors.primary);
               }
               if (data.adminFavicon) {
                 var href = data.adminFavicon;

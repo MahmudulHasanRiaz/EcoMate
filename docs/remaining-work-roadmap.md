@@ -368,8 +368,11 @@ Details: docs/tenant-admin-gap-log.md §D. Deploy + live re-verify pending.
 Tenant chooses one verified main host (root, www, or any subdomain;
 root/subdomain-only allowed, no forced root↔www pairing). Other hosts
 redirect only as explicitly added + verified aliases: Caddy 308,
-path+query preserved, incl. /admin; /api never redirected. Apex uses
-A/AAAA to console-published edge IPs; subdomain/www uses CNAME.
+path+query preserved, incl. /admin; /api never redirected. Normal/default
+setup is a subdomain (www/shop/etc.) with exactly one CNAME + one TXT and
+no extra DNS record; EcoMate handles routing/TLS/canonical/PWA after that.
+Root/apex A/AAAA—or ALIAS/ANAME/CNAME flattening where supported—is only
+an optional alternative for tenants who explicitly want root.
 Cloudflare-proxied hosts verify by TXT + signed HTTP probe
 (Flexible/Full during cert issuance → Full (Strict) after), never by
 visible origin records. Procedure: deployment-guide §3.4. Status:

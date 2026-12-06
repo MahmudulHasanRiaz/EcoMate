@@ -426,7 +426,7 @@ export function DomainsPage() {
               </span>
             </label>
             <label className="inline-field">
-              <span>Custom-domain edge IPv4 (apex A, comma separated)</span>
+              <span>Optional root edge IPv4 (apex A, comma separated)</span>
               <input
                 value={edgeIpv4}
                 onChange={(event) => setEdgeIpv4(event.target.value)}
@@ -434,12 +434,13 @@ export function DomainsPage() {
                 aria-label="Custom domain edge IPv4"
               />
               <span className="sub">
-                Published to tenants for root/apex domains. Per
-                environment — never hardcode in tenant instructions.
+                Only for tenants who explicitly choose a root domain.
+                Normal subdomain setup needs exactly one CNAME + one TXT
+                and never uses this field.
               </span>
             </label>
             <label className="inline-field">
-              <span>Custom-domain edge IPv6 (apex AAAA, comma separated)</span>
+              <span>Optional root edge IPv6 (apex AAAA, comma separated)</span>
               <input
                 value={edgeIpv6}
                 onChange={(event) => setEdgeIpv6(event.target.value)}
@@ -579,7 +580,7 @@ export function DomainsPage() {
           <div>
             <h2>Add tenant domain</h2>
             <p>
-              Custom hosts verify by TXT ownership + routing proof (CNAME, apex A/AAAA, or proxied HTTP probe) before routing and TLS. Main/redirect is explicit per host; root, www, or any subdomain can be main.
+              Normal setup is a subdomain (www/shop/etc.) with exactly one CNAME + one TXT; no extra DNS record is required. Root/apex A/AAAA—or ALIAS/ANAME/CNAME flattening where supported—is only an optional alternative for tenants who explicitly want root. EcoMate handles routing, TLS, canonical redirects, and PWA identity after verification.
             </p>
           </div>
         </div>

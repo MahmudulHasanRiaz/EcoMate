@@ -10,6 +10,7 @@ import {
   ForbiddenException,
   InternalServerErrorException,
   Optional,
+  Res,
 } from '@nestjs/common';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { PrismaService } from '../prisma/prisma.service';
@@ -33,6 +34,14 @@ import {
   validateMetaDestinations,
 } from '../tracking/destinations';
 import * as nodemailer from 'nodemailer';
+import type { FastifyReply } from 'fastify';
+import {
+  buildAdminPwaManifest,
+  buildStorefrontPwaManifest,
+  renderAdminPwaIcon,
+  type AdminPwaBranding,
+  type AdminPwaIconKind,
+} from './admin-pwa';
 
 interface HeroSlide {
   image: string;
@@ -656,6 +665,152 @@ export class SystemSettingsController {
       // https://auth.staging.em.commercians.com in the stack env.
       centralAuthHost: this.centralAuthHost(),
     };
+  }
+
+  private async adminPwaBranding(): Promise<AdminPwaBranding> {
+    const settings = await this.prisma.systemSetting.findMany({
+      where: {
+        key: {
+          in: [
+            'store_name',
+            'admin_title',
+            'admin_favicon',
+            'storefront_favicon',
+            'store_logo',
+            'brand_primary',
+            'brand_bg',
+          ],
+        },
+      },
+    });
+    const map: Record<string, string> = {};
+    for (const setting of settings) map[setting.key] = setting.value;
+    return {
+      storeName: map['store_name'] || '',
+      adminTitle: map['admin_title'] || '',
+      adminFavicon: map['admin_favicon'] || '',
+      storefrontFavicon: map['storefront_favicon'] || '',
+      storeLogo: map['store_logo'] || '',
+      primary: this.brandColor(map, 'brand_primary', '#1446CB'),
+      background: this.brandColor(map, 'brand_bg', '#FFFFFF'),
+    };
+  }
+
+  /**
+   * Tenant-admin PWA manifest. Caddy exposes this at
+   * /admin/manifest.webmanifest after canonical-host redirect handling,
+   * so the installed identity belongs to the tenant's main host. The
+   * purpose is only standalone app feel; no private data is included.
+   */
+  @Public()
+  @Get('admin-pwa-manifest')
+  async getAdminPwaManifest(@Res() reply: FastifyReply) {
+    const manifest = buildAdminPwaManifest(await this.adminPwaBranding());
+    return reply
+      .header('Content-Type', 'application/manifest+json; charset=utf-8')
+      .header('Cache-Control', 'no-cache')
+      .send(manifest);
+  }
+
+  @Public()
+  @Get('admin-pwa-icon/:kind')
+  async getAdminPwaIcon(
+    @Param('kind') kind: string,
+    @Res() reply: FastifyReply,
+  ) {
+    const allowed: AdminPwaIconKind[] = [
+      '192',
+      '512',
+      'maskable-512',
+      'apple-180',
+    ];
+    if (!allowed.includes(kind as AdminPwaIconKind)) {
+      return reply.status(404).send({ message: 'Icon not found' });
+    }
+    const branding = await this.adminPwaBranding();
+    const source = await this.adminPwaIconSource(branding);
+    const icon = await renderAdminPwaIcon(
+      branding,
+      kind as AdminPwaIconKind,
+      source,
+    );
+    return reply
+      .header('Content-Type', 'image/png')
+      .header('Cache-Control', 'public, max-age=86400, immutable')
+      .send(icon);
+  }
+
+  @Public()
+  @Get('storefront-pwa-manifest')
+  async getStorefrontPwaManifest(@Res() reply: FastifyReply) {
+    const manifest = buildStorefrontPwaManifest(
+      await this.adminPwaBranding(),
+    );
+    return reply
+      .header('Content-Type', 'application/manifest+json; charset=utf-8')
+      .header('Cache-Control', 'no-cache')
+      .send(manifest);
+  }
+
+  @Public()
+  @Get('storefront-pwa-icon/:kind')
+  async getStorefrontPwaIcon(
+    @Param('kind') kind: string,
+    @Res() reply: FastifyReply,
+  ) {
+    const allowed: AdminPwaIconKind[] = [
+      '192',
+      '512',
+      'maskable-512',
+      'apple-180',
+    ];
+    if (!allowed.includes(kind as AdminPwaIconKind)) {
+      return reply.status(404).send({ message: 'Icon not found' });
+    }
+    const branding = await this.adminPwaBranding();
+    const source = await this.adminPwaIconSource(branding, true);
+    const icon = await renderAdminPwaIcon(
+      branding,
+      kind as AdminPwaIconKind,
+      source,
+    );
+    return reply
+      .header('Content-Type', 'image/png')
+      .header('Cache-Control', 'public, max-age=86400, immutable')
+      .send(icon);
+  }
+
+  private async adminPwaIconSource(
+    branding: AdminPwaBranding,
+    storefront = false,
+  ): Promise<Buffer | null> {
+    const candidates = (
+      storefront
+        ? [branding.storefrontFavicon, branding.storeLogo, branding.adminFavicon]
+        : [branding.adminFavicon, branding.storefrontFavicon, branding.storeLogo]
+    ).filter(Boolean) as string[];
+    for (const candidate of candidates) {
+      let pathname = '';
+      try {
+        pathname = candidate.startsWith('/')
+          ? candidate.split('?')[0]
+          : new URL(candidate).pathname;
+      } catch {
+        continue;
+      }
+      // Only tenant media already in EcoMate storage may be read. An
+      // arbitrary external branding URL is never fetched server-side;
+      // it simply falls back to the branded initials icon.
+      if (!pathname.startsWith('/uploads/')) continue;
+      const filename = decodeURIComponent(pathname.split('/').pop() || '');
+      if (!filename) continue;
+      try {
+        return await this.storage.readMediaOriginal(filename, candidate);
+      } catch {
+        continue;
+      }
+    }
+    return null;
   }
 
   /**

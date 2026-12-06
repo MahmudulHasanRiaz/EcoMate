@@ -197,13 +197,25 @@ never skip building it and never hardcode a provider value in env/compose.
       Any other host redirects ONLY if the tenant explicitly adds it as
       a redirect alias and it verifies (TXT ownership + routing proof).
       An unadded or unverified host never redirects and never gets a cert.
-- [ ] **Custom-domain DNS records:** subdomain/`www` → CNAME to the target
-      shown in tenant admin. Apex/root cannot use a standard CNAME → A
-      record to the edge IPv4 published in the SaaS console (Domains
-      config), plus AAAA only if the console publishes an IPv6 edge
-      (otherwise no AAAA). Console is the source of truth for edge IPs
-      per environment; never hardcode them in docs or instructions.
-      Publish edge IPs in the console before tenants add root domains.
+- [ ] **Custom-domain DNS records:** normal/default setup is a subdomain
+      (`www`, `shop`, etc.) with **exactly one CNAME + one TXT** and no
+      extra DNS record. EcoMate handles subdomain routing, TLS,
+      canonical redirects, and PWA identity after verification.
+      Root/apex is only an optional alternative for a tenant who
+      explicitly wants the root itself to work: A to the console-published
+      edge IPv4, plus AAAA only if an IPv6 edge is published, or
+      ALIAS/ANAME/CNAME flattening where the provider supports it.
+      Never require root/`www` pairing or extra records for normal setup.
+- [ ] **Tenant-admin + storefront PWA:** each tenant host serves a dynamic
+      storefront manifest at `/manifest.webmanifest` (scope `/`) and a
+      minimal tenant-admin manifest at `/admin/manifest.webmanifest`
+      (id/scope/start under `/admin/`, standalone). Purpose is only
+      installable app feel/no browser bar/no repeated link visit — no
+      offline business work, push, or native/Flutter benefits. Workers
+      are network-only for API/auth/private/non-GET traffic, cache only
+      hashed static assets/icons, and show a truthful offline fallback
+      instead of stale data. Storefront worker excludes `/admin`, `/pos`,
+      and `/api`. Redirect aliases install from the canonical main host.
 - [ ] **Cloudflare-proxied tenants (orange cloud):** public DNS returns
       Cloudflare IPs, so the origin A/CNAME is invisible and is not
       required to verify. Verification = exact TXT token at

@@ -1,37 +1,16 @@
-// SECURITY (2026-10-25, F21): v5 — sensitive shells are never cached.
-const CACHE_VERSION = 'v5';
-const CACHE_NAMES = {
-  pages: `ecomate-pages-${CACHE_VERSION}`,
-  static: `ecomate-static-${CACHE_VERSION}`,
-  images: `ecomate-images-${CACHE_VERSION}`,
-  scripts: `ecomate-scripts-${CACHE_VERSION}`,
-};
-
-const ALL_CACHES = Object.values(CACHE_NAMES);
-
-const PRECACHE_ASSETS = [
-  '/',
-  '/favicon.svg',
-  '/manifest.json',
-  '/placeholder.svg',
-];
-
-const THIRD_PARTY_SCRIPT_DOMAINS = [
-  'connect.facebook.net',
-  'static.cloudflareinsights.com',
-  'www.googletagmanager.com',
-  'analytics.tiktok.com',
-];
-
-const OFFLINE_IMAGE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300"><rect fill="#f3f4f6" width="400" height="300"/><circle fill="#d1d5db" cx="200" cy="130" r="40"/><path fill="#d1d5db" d="M60 250 L140 180 L220 250 L300 160 L340 250 Z"/><text fill="#9ca3af" font-family="system-ui,sans-serif" font-size="14" text-anchor="middle" x="200" y="215">Image unavailable offline</text></svg>`;
+/* EcoMate storefront PWA worker. Root scope, but admin/POS/API/auth
+ * traffic is never intercepted or cached. Navigation is network-first;
+ * offline shows a truthful fallback instead of stale store data.
+ */
+const VERSION = 'v1';
+const SHELL_CACHE = `ecomate-storefront-shell-${VERSION}`;
+const STATIC_CACHE = `ecomate-storefront-static-${VERSION}`;
+const OFFLINE_URL = '/offline.html';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAMES.static).then((cache) =>
-      cache.addAll(PRECACHE_ASSETS)
-    )
+    caches.open(SHELL_CACHE).then((cache) => cache.add(OFFLINE_URL)),
   );
-  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
@@ -39,114 +18,87 @@ self.addEventListener('activate', (event) => {
     (async () => {
       const keys = await caches.keys();
       await Promise.all(
-        keys.filter((k) => !ALL_CACHES.includes(k)).map((k) => caches.delete(k))
+        keys
+          .filter(
+            (key) =>
+              ((key.startsWith('ecomate-storefront-') &&
+                key !== SHELL_CACHE &&
+                key !== STATIC_CACHE) ||
+                /^ecomate-(pages|static|images|scripts)-v\d+$/.test(key)),
+          )
+          .map((key) => caches.delete(key)),
       );
-    })()
+      await self.clients.claim();
+    })(),
   );
-  self.clients.claim();
 });
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
+});
+
+function isExcluded(pathname) {
+  return (
+    pathname === '/admin' ||
+    pathname.startsWith('/admin/') ||
+    pathname === '/pos' ||
+    pathname.startsWith('/pos/') ||
+    pathname.startsWith('/api/') ||
+    pathname.includes('/better-auth/') ||
+    pathname === '/manifest.webmanifest' ||
+    pathname === '/sw.js'
+  );
+}
+
+function isCacheableStatic(url) {
+  return (
+    url.pathname.startsWith('/_next/static/') ||
+    url.pathname === '/pwa-icon-192.png' ||
+    url.pathname === '/pwa-icon-512.png' ||
+    url.pathname === '/pwa-maskable-icon-512.png' ||
+    url.pathname === '/apple-touch-icon.png'
+  );
+}
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
+  if (request.method !== 'GET') return;
   const url = new URL(request.url);
-
-  // SECURITY (2026-10-25, F21): checkout/account/orders/cart/wishlist
-  // shells must never be served from cache — a stale cached shell can
-  // show one shopper's account/order state to the next, or a signed-out
-  // shell to a signed-in shopper. Network-only: no cache put, no cache
-  // match, and a network failure is a real failure (no stale fallback).
-  const NETWORK_ONLY_PREFIXES = ['/checkout', '/account', '/orders', '/cart', '/wishlist'];
-  if (
-    request.mode === 'navigate' &&
-    NETWORK_ONLY_PREFIXES.some(
-      (p) => url.pathname === p || url.pathname.startsWith(p + '/'),
-    )
-  ) {
-    event.respondWith(fetch(request));
-    return;
-  }
+  if (url.origin !== self.location.origin) return;
+  if (isExcluded(url.pathname)) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith(networkFirst(request, CACHE_NAMES.pages));
+    event.respondWith(
+      fetch(request).catch(async () => {
+        const cache = await caches.open(SHELL_CACHE);
+        return (
+          (await cache.match(OFFLINE_URL)) ||
+          new Response('You are offline.', {
+            status: 503,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          })
+        );
+      }),
+    );
     return;
   }
 
-  if (url.pathname.startsWith('/api/images/resize')) {
-    event.respondWith(cacheFirst(request, CACHE_NAMES.images));
-    return;
-  }
+  if (!isCacheableStatic(url)) return;
 
-  if (url.pathname.startsWith('/api/')) {
-    return;
-  }
-
-  if (url.pathname.startsWith('/_next/static/')) {
-    event.respondWith(cacheFirst(request, CACHE_NAMES.static));
-    return;
-  }
-
-  if (
-    url.pathname.startsWith('/uploads/') ||
-    url.pathname.startsWith('/assets/') ||
-    request.destination === 'image' ||
-    request.headers.get('Accept')?.includes('image/')
-  ) {
-    event.respondWith(imageFirst(request));
-    return;
-  }
-
-  if (THIRD_PARTY_SCRIPT_DOMAINS.some((d) => url.hostname.includes(d))) {
-    event.respondWith(cacheFirst(request, CACHE_NAMES.scripts));
-    return;
-  }
-
-  event.respondWith(networkFirst(request, CACHE_NAMES.pages));
+  event.respondWith(
+    (async () => {
+      const cache = await caches.open(STATIC_CACHE);
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      const response = await fetch(request);
+      if (
+        response.ok &&
+        response.type === 'basic' &&
+        !/no-store|private/i.test(response.headers.get('Cache-Control') || '')
+      ) {
+        await cache.put(request, response.clone());
+      }
+      return response;
+    })(),
+  );
 });
-
-async function networkFirst(request, cacheName) {
-  try {
-    const response = await fetch(request);
-    if (response.ok) {
-      const cache = await caches.open(cacheName);
-      cache.put(request, response.clone());
-    }
-    return response;
-  } catch {
-    const cached = await caches.match(request);
-    if (cached) return cached;
-    throw new Error('Offline');
-  }
-}
-
-async function cacheFirst(request, cacheName) {
-  const cached = await caches.match(request);
-  if (cached) return cached;
-  try {
-    const response = await fetch(request);
-    if (response.ok) {
-      const cache = await caches.open(cacheName);
-      cache.put(request, response.clone());
-    }
-    return response;
-  } catch {
-    return new Response(null, { status: 404 });
-  }
-}
-
-async function imageFirst(request) {
-  const cached = await caches.match(request);
-  if (cached) return cached;
-  try {
-    const response = await fetch(request);
-    if (response.ok) {
-      const cache = await caches.open(CACHE_NAMES.images);
-      cache.put(request, response.clone());
-    }
-    return response;
-  } catch {
-    return new Response(OFFLINE_IMAGE_SVG, {
-      status: 200,
-      headers: { 'Content-Type': 'image/svg+xml' },
-    });
-  }
-}

@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { AlertTriangle, Check, KeyRound, Monitor, Moon, Palette, Save, ShieldCheck, Sun, User } from 'lucide-react'
+import { AlertTriangle, Check, KeyRound, Download, Monitor, Moon, Palette, Save, ShieldCheck, Sun, User } from 'lucide-react'
 import { apiClient } from '@/lib/api-client'
 import { useAuthStore } from '@/stores/auth-store'
 import { useTheme } from '@/context/theme-provider'
+import { usePwaInstall } from '@/lib/pwa'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -341,6 +342,7 @@ const THEME_OPTIONS = [
 
 function PreferencesForm() {
   const { theme, setTheme } = useTheme()
+  const pwaInstall = usePwaInstall()
   return (
     <Card className='rounded-md'>
       <CardHeader className='pb-3'>
@@ -379,6 +381,27 @@ function PreferencesForm() {
             account menu.
           </p>
         </div>
+        {(pwaInstall.canPrompt || pwaInstall.showIosGuidance) && (
+          <div className='flex items-center justify-between gap-3 border-t pt-3'>
+            <div>
+              <p className='text-sm font-medium'>Install app</p>
+              <p className='text-xs text-muted-foreground'>
+                {pwaInstall.canPrompt
+                  ? 'Open this admin panel like an app, without the browser bar.'
+                  : 'Tap Share, then Add to Home Screen.'}
+              </p>
+            </div>
+            {pwaInstall.canPrompt && (
+              <Button
+                type='button'
+                size='sm'
+                onClick={() => void pwaInstall.promptInstall()}
+              >
+                <Download className='me-1 size-4' /> Install
+              </Button>
+            )}
+          </div>
+        )}
       </CardContent>
     </Card>
   )

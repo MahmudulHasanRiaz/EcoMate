@@ -12,7 +12,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { handleQueryError } from '@/lib/query-error-handler'
 import { queryRetryDelay, shouldRetryQuery } from '@/lib/api-error'
 import { APP_BASEPATH } from '@/lib/app-href'
-import { cleanupOldServiceWorker } from '@/lib/sw-cleanup'
+import { initPwaInstallCapture, registerAdminPwa } from '@/lib/pwa'
 import { initCacheVersionCheck } from '@/lib/cache-version'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
@@ -34,9 +34,11 @@ import { applyCachedBrandPaint, applyInitialThemeClass } from '@/lib/brand-paint
 applyCachedBrandPaint()
 applyInitialThemeClass()
 
-// PWA stays only on the storefront (Boss 2026-12-04): the admin registers
-// no service worker; unregister + clear the old admin SW/caches once.
-void cleanupOldServiceWorker()
+// Minimal tenant-admin PWA: installable standalone feel only. Capture
+// the browser prompt early; register the /admin/ worker in production
+// after legacy-worker migration. No offline business data is cached.
+initPwaInstallCapture()
+void registerAdminPwa()
 
 // "Purge all cache" version check (P0 stale-bundle round): reload once
 // when the backend's cache_version changes (see lib/cache-version).

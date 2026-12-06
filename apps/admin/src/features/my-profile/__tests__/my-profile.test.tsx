@@ -5,7 +5,7 @@ import { MyProfilePage } from '../index'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
-  useLocation: () => ({ pathname: '/op/my-profile' }),
+  useLocation: () => ({ pathname: '/op/my-profile', href: '/op/my-profile' }),
   Link: ({ children, to, ...rest }: { children?: React.ReactNode; to: string }) => (
     <a href={to} {...rest}>{children}</a>
   ),

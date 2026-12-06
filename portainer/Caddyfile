@@ -245,6 +245,62 @@
 			header_up X-Edge-Token {env.TLS_ASK_TOKEN}
 		}
 
+		# Tenant-admin PWA identity: dynamic per-tenant manifest/icons.
+		# These exact page paths stay AFTER forward_auth, so a redirect
+		# alias sends installation to the canonical main host first.
+		@admin_pwa_manifest path /admin/manifest.webmanifest
+		handle @admin_pwa_manifest {
+			rewrite * /api/system-settings/admin-pwa-manifest
+			reverse_proxy backend:4000
+		}
+		@admin_pwa_icon_192 path /admin/pwa-icon-192.png
+		handle @admin_pwa_icon_192 {
+			rewrite * /api/system-settings/admin-pwa-icon/192
+			reverse_proxy backend:4000
+		}
+		@admin_pwa_icon_512 path /admin/pwa-icon-512.png
+		handle @admin_pwa_icon_512 {
+			rewrite * /api/system-settings/admin-pwa-icon/512
+			reverse_proxy backend:4000
+		}
+		@admin_pwa_maskable path /admin/pwa-maskable-icon-512.png
+		handle @admin_pwa_maskable {
+			rewrite * /api/system-settings/admin-pwa-icon/maskable-512
+			reverse_proxy backend:4000
+		}
+		@admin_pwa_apple path /admin/apple-touch-icon.png
+		handle @admin_pwa_apple {
+			rewrite * /api/system-settings/admin-pwa-icon/apple-180
+			reverse_proxy backend:4000
+		}
+
+		# Storefront PWA identity (root scope; worker excludes admin/POS/API).
+		@storefront_pwa_manifest path /manifest.webmanifest
+		handle @storefront_pwa_manifest {
+			rewrite * /api/system-settings/storefront-pwa-manifest
+			reverse_proxy backend:4000
+		}
+		@storefront_pwa_icon_192 path /pwa-icon-192.png
+		handle @storefront_pwa_icon_192 {
+			rewrite * /api/system-settings/storefront-pwa-icon/192
+			reverse_proxy backend:4000
+		}
+		@storefront_pwa_icon_512 path /pwa-icon-512.png
+		handle @storefront_pwa_icon_512 {
+			rewrite * /api/system-settings/storefront-pwa-icon/512
+			reverse_proxy backend:4000
+		}
+		@storefront_pwa_maskable path /pwa-maskable-icon-512.png
+		handle @storefront_pwa_maskable {
+			rewrite * /api/system-settings/storefront-pwa-icon/maskable-512
+			reverse_proxy backend:4000
+		}
+		@storefront_pwa_apple path /apple-touch-icon.png
+		handle @storefront_pwa_apple {
+			rewrite * /api/system-settings/storefront-pwa-icon/apple-180
+			reverse_proxy backend:4000
+		}
+
 		# Caddy's path matcher does NOT match the bare path (/admin/*
 		# misses /admin) — list both, or bare /admin falls through to
 		# the storefront.

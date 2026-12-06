@@ -114,6 +114,9 @@ describe('DomainsSettings', () => {
     // DNS instructions for the pending custom domain are shown.
     expect(screen.getByText('cname.ecomate.bd')).toBeInTheDocument()
     expect(screen.getByText('tok-abc-123')).toBeInTheDocument()
+    expect(screen.getByText(/exactly one CNAME and/)).toBeInTheDocument()
+    expect(screen.getByText(/exactly these two records/)).toBeInTheDocument()
+    expect(screen.getByText(/No other DNS record is required/)).toBeInTheDocument()
     expect(
       screen.queryByText('Custom domains are locked'),
     ).not.toBeInTheDocument()

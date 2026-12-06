@@ -123,11 +123,24 @@ function DnsInstructionsCard({
   return (
     <div className='space-y-3'>
       <p className='text-sm text-muted-foreground'>
-        Add these records at your domain provider to connect{' '}
-        <span className='font-medium text-foreground'>{host}</span>. The{' '}
-        {dns.mode === 'apex' ? 'A/AAAA records route' : 'CNAME routes'}{' '}
-        visitors to your store; the TXT record proves you own the domain.
-        EcoMate checks them automatically.
+        {dns.mode === 'apex' ? (
+          <>
+            Root domains are optional. Add these records only if you
+            explicitly want <span className='font-medium text-foreground'>{host}</span>{' '}
+            itself to work; the TXT record proves ownership. If your
+            provider supports ALIAS, ANAME, or CNAME flattening, that can
+            satisfy the root instead of A/AAAA.
+          </>
+        ) : (
+          <>
+            Add exactly these two records at your domain provider to
+            connect <span className='font-medium text-foreground'>{host}</span>:
+            one CNAME routes visitors to your store, and one TXT proves
+            you own the domain. No other DNS record is required.
+          </>
+        )}{' '}
+        EcoMate checks them automatically and handles routing, TLS,
+        canonical redirects, and PWA identity after verification.
       </p>
       {dns.mode === 'apex' && dns.edgeConfigured === false ? (
         <p className='text-sm text-destructive'>
@@ -352,9 +365,10 @@ export function DomainsSettings() {
           <CardHeader>
             <CardTitle>Add a custom domain</CardTitle>
             <CardDescription>
-              Enter a root domain, www, or any subdomain (e.g. shop.example.com).
-              Choose whether it becomes your main domain, redirects to
-              your main domain, or serves as an additional domain.
+              Recommended: use a subdomain such as www.example.com or
+              shop.example.com. Normal setup needs exactly one CNAME and
+              one TXT record — nothing else. A root domain is optional,
+              only if you explicitly want the root itself to work.
             </CardDescription>
           </CardHeader>
           <CardContent>

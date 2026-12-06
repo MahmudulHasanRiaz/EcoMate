@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { cleanupOldServiceWorker } from './sw-cleanup'
 
-function fakeSw(controller: object | null, scopes = ['https://x/admin/']) {
+function fakeSw(controller: object | null, scopes = ['https://x/admin/'], scriptURL?: string) {
   const unregister = vi.fn(async () => true)
   return {
     sw: {
       controller,
       getRegistrations: vi.fn(async () =>
-        scopes.map((scope) => ({ scope, unregister })),
+        scopes.map((scope) => ({ scope, unregister, active: scriptURL ? { scriptURL } : undefined })),
       ),
     } as unknown as ServiceWorkerContainer,
     unregister,
@@ -49,6 +49,25 @@ describe('cleanupOldServiceWorker', () => {
     await cleanupOldServiceWorker({ serviceWorker: sw, caches, reload, storage })
     await cleanupOldServiceWorker({ serviceWorker: sw, caches, reload, storage })
     expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves the new admin worker and storefront caches', async () => {
+    const { sw, unregister } = fakeSw(
+      { scriptURL: 'https://x/admin/sw.js' },
+      ['https://x/admin/', 'https://x/'],
+      'https://x/admin/sw.js',
+    )
+    const { caches, del } = fakeCaches([
+      'workbox-precache',
+      'ecomate-admin-static-v1',
+      'ecomate-storefront-static-v1',
+    ])
+    const reload = vi.fn()
+    await cleanupOldServiceWorker({ serviceWorker: sw, caches, reload, storage: memStorage() })
+    expect(unregister).not.toHaveBeenCalled()
+    expect(del).toHaveBeenCalledTimes(1)
+    expect(del).toHaveBeenCalledWith('workbox-precache')
+    expect(reload).not.toHaveBeenCalled()
   })
 
   it('is a no-op without service-worker support and never throws', async () => {

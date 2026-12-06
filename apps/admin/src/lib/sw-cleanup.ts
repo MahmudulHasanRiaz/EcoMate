@@ -1,13 +1,12 @@
 /**
- * Old service-worker cleanup (PWA removal, Boss 2026-12-04).
+ * Legacy admin service-worker migration.
  *
- * PWA stays only on the storefront. The admin no longer registers a
- * service worker, but browsers that visited the old admin still hold its
- * registration + precache, which can keep serving stale hashed assets.
- * On boot: unregister every registration for this origin, delete its
- * caches, and — only if an old worker was actually controlling this page
- * — reload once (sessionStorage-guarded, so it can never loop) to run
- * fully uncontrolled. No-op without service-worker support; never throws.
+ * Tenant admin now has a minimal installable PWA worker at
+ * /admin/sw.js. Browsers that visited the old admin may still hold a
+ * legacy registration + precache. Unregister only legacy /admin/
+ * workers, delete only legacy caches, and never touch the new admin
+ * worker or the storefront root worker/caches. Reload once only when
+ * a legacy worker controlled the page.
  *
  * Dependencies are injectable so tests never touch a real service worker.
  */
@@ -36,14 +35,20 @@ export async function cleanupOldServiceWorker(
         : undefined
   if (!sw) return
 
-  const wasControlled = !!sw.controller
+  const controllerUrl = (sw.controller as ServiceWorker | null)?.scriptURL
+  const wasControlled =
+    !!sw.controller &&
+    (!controllerUrl || new URL(controllerUrl).pathname !== '/admin/sw.js')
   try {
     const registrations = await sw.getRegistrations()
     await Promise.all(
       registrations
         .filter((r) => {
           try {
-            return new URL(r.scope).pathname.startsWith('/admin/')
+            if (!new URL(r.scope).pathname.startsWith('/admin/')) return false
+            const scriptUrl =
+              r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL
+            return !scriptUrl || new URL(scriptUrl).pathname !== '/admin/sw.js'
           } catch {
             return false
           }
@@ -62,10 +67,13 @@ export async function cleanupOldServiceWorker(
         : undefined
   if (cacheStorage) {
     try {
-      // Same origin as the storefront (which keeps its PWA): only delete
-      // the old admin Workbox caches, never storefront caches.
-      const keys = (await cacheStorage.keys()).filter((k) =>
-        /workbox|precache|api-cache/i.test(k),
+      // Same origin as the storefront: delete only legacy admin caches.
+      // Preserve ecomate-admin-* (new worker) and ecomate-storefront-*.
+      const keys = (await cacheStorage.keys()).filter(
+        (k) =>
+          /workbox|precache|api-cache/i.test(k) &&
+          !k.startsWith('ecomate-admin-') &&
+          !k.startsWith('ecomate-storefront-'),
       )
       await Promise.all(keys.map((k) => cacheStorage.delete(k).catch(() => false)))
     } catch {
