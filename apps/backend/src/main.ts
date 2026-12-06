@@ -36,6 +36,7 @@ import { getTenantAuthMode } from './common/tenant-auth-mode';
 import { randomUUID } from 'crypto';
 import { parseWorkerMode } from './common/worker-mode';
 import { assertProdEnv } from './common/prod-env';
+import { InboxRedisIoAdapter } from './inbox/inbox-redis-io.adapter';
 
 async function bootstrap() {
   // Load .env — try project root, backend root, then cwd
@@ -460,6 +461,12 @@ async function bootstrap() {
   // Each of its 13 behaviours (H1-H13) has an explicit new home; the
   // table lives in the Phase 3 evidence
   // (central-auth-phase3-backend-verify/BUILD-SUMMARY.md).
+
+  // Socket.IO (Unified Inbox realtime): Redis adapter for rooms/presence
+  // across replicas; in-memory fallback when Redis is unconfigured.
+  const redisIoAdapter = new InboxRedisIoAdapter(app);
+  await redisIoAdapter.connectToRedis();
+  app.useWebSocketAdapter(redisIoAdapter);
 
   const port = process.env['PORT'] || 4000;
   await app.listen(port, '0.0.0.0');

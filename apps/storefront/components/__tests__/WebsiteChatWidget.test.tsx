@@ -13,6 +13,17 @@ vi.mock('@/context/StorefrontConfigContext', () => ({
   useStorefrontConfig: () => ({ config: mockConfig.current }),
 }));
 
+const mockSocket = vi.hoisted(() => ({
+  connected: false,
+  on: vi.fn(),
+  emit: vi.fn(),
+  disconnect: vi.fn(),
+  timeout: vi.fn(() => ({
+    emitWithAck: vi.fn().mockResolvedValue({ ok: true, messages: [] }),
+  })),
+}));
+vi.mock('socket.io-client', () => ({ io: vi.fn(() => mockSocket) }));
+
 import WebsiteChatWidget from '../WebsiteChatWidget';
 
 function baseConfig(overrides: any = {}) {
@@ -124,10 +135,11 @@ describe('WebsiteChatWidget', () => {
     const create = calls.find((c) => c.url.endsWith('/conversations'));
     expect(JSON.parse(create!.init.body)).toEqual({ name: 'Ayesha' });
     const send = calls.find((c) => c.url.endsWith('/conv-1/messages'));
-    expect(JSON.parse(send!.init.body)).toEqual({
-      visitorToken: 'tok-1',
-      body: 'Hello there',
-    });
+    const sendBody = JSON.parse(send!.init.body);
+    expect(sendBody.visitorToken).toBe('tok-1');
+    expect(sendBody.body).toBe('Hello there');
+    expect(typeof sendBody.clientMessageId).toBe('string');
+    expect(sendBody.clientMessageId.length).toBeGreaterThan(8);
   });
 
   it('loads an existing thread for a returning visitor, hiding internal notes', async () => {

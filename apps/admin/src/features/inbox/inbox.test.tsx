@@ -15,6 +15,19 @@ vi.mock('@/lib/api-client', () => ({
     delete: mockDelete,
   },
 }))
+const mockSocket = vi.hoisted(() => {
+  const listeners = new Map<string, (event: unknown) => void>()
+  return {
+    listeners,
+    connected: true,
+    on: vi.fn((name: string, handler: (event: unknown) => void) => listeners.set(name, handler)),
+    off: vi.fn((name: string) => listeners.delete(name)),
+    emit: vi.fn(),
+    disconnect: vi.fn(),
+    timeout: vi.fn(() => ({ emitWithAck: vi.fn().mockResolvedValue({ ok: true, messages: [] }) })),
+  }
+})
+vi.mock('socket.io-client', () => ({ io: vi.fn(() => mockSocket) }))
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children?: React.ReactNode }) => <span>{children}</span>,
 }))
@@ -107,34 +120,22 @@ describe('InboxWorkspace', () => {
 
   it('refreshes the list on an inbox.updated realtime event', async () => {
     useEntitlementsStore.getState().setFeatures(['admin_unified_inbox'])
-    const listeners = new Map<string, (event: MessageEvent) => void>()
-    class FakeEventSource {
-      onerror: unknown = null
-      addEventListener(name: string, handler: (event: MessageEvent) => void) {
-        listeners.set(name, handler)
-      }
-      removeEventListener(name: string) {
-        listeners.delete(name)
-      }
-      close() {}
-    }
-    vi.stubGlobal('EventSource', FakeEventSource)
-    try {
-      mockGet.mockImplementation(() => Promise.resolve({ data: [] }))
-      const screen = await renderWorkspace()
-      await expect
-        .element(screen.getByText('No conversations yet'))
-        .toBeInTheDocument()
-      const callsBefore = mockGet.mock.calls.length
-      listeners.get('inbox.updated')?.({
-        data: JSON.stringify({ conversationId: 'c1', channel: 'WEBSITE' }),
-      } as MessageEvent)
-      await vi.waitFor(() =>
-        expect(mockGet.mock.calls.length).toBeGreaterThan(callsBefore),
-      )
-    } finally {
-      vi.unstubAllGlobals()
-    }
+    mockGet.mockImplementation(() => Promise.resolve({ data: [] }))
+    mockPost.mockResolvedValue({ data: { ticket: 'ticket-1' } })
+    const screen = await renderWorkspace()
+    await expect
+      .element(screen.getByText('No conversations yet'))
+      .toBeInTheDocument()
+    const callsBefore = mockGet.mock.calls.length
+    mockSocket.listeners.get('inbox.updated')?.({
+      id: 'evt-workspace-1',
+      type: 'inbox.updated',
+      conversationId: 'c1',
+      channel: 'WEBSITE',
+    })
+    await vi.waitFor(() =>
+      expect(mockGet.mock.calls.length).toBeGreaterThan(callsBefore),
+    )
   })
 
   it('groups multiple accounts per channel, disconnects, and gates website on Storefront', async () => {

@@ -1,5 +1,14 @@
 import type { ReactNode } from 'react'
-import { Lock, MessagesSquare, ShieldAlert } from 'lucide-react'
+import { Bookmark, Lock, MessagesSquare, Plug, Settings, ShieldAlert, TrendingUp, Zap } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { Button } from '@/components/ui/button'
@@ -64,6 +73,37 @@ export function InboxShell({
           <span className='hidden shrink-0 rounded-full border bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground sm:inline'>
             {title}
           </span>
+          <span className='min-w-0 flex-1' />
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size='sm'
+                variant='ghost'
+                className='size-8 shrink-0 px-0'
+                aria-label='Inbox settings'
+                title='Inbox settings'
+              >
+                <Settings className='size-4' aria-hidden />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align='end' className='w-[min(240px,calc(100vw-16px))]'>
+              <DropdownMenuLabel>Inbox settings</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              {[
+                { title: 'Channels', url: '/inbox/channels', icon: Plug },
+                { title: 'Saved Replies', url: '/inbox/saved-replies', icon: Bookmark },
+                { title: 'Auto Replies', url: '/inbox/auto-replies', icon: Zap },
+                { title: 'Analytics & Performance', url: '/inbox/performance', icon: TrendingUp },
+              ].map((link) => (
+                <DropdownMenuItem key={link.url} asChild>
+                  <Link to={link.url} className='flex items-center gap-2'>
+                    <link.icon className='size-3.5' aria-hidden />
+                    {link.title}
+                  </Link>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </Header>
       <Main

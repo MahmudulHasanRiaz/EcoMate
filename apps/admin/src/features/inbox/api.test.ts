@@ -9,11 +9,26 @@ const mockApi = vi.hoisted(() => ({
 
 vi.mock('@/lib/api-client', () => ({ apiClient: mockApi }))
 
+const mockSocket = vi.hoisted(() => {
+  const listeners = new Map<string, (event: unknown) => void>()
+  return {
+    listeners,
+    connected: true,
+    on: vi.fn((name: string, handler: (event: unknown) => void) => listeners.set(name, handler)),
+    off: vi.fn((name: string) => listeners.delete(name)),
+    emit: vi.fn(),
+    disconnect: vi.fn(),
+    timeout: vi.fn(() => ({ emitWithAck: vi.fn().mockResolvedValue({ ok: true }) })),
+  }
+})
+const mockIo = vi.hoisted(() => vi.fn(() => mockSocket))
+vi.mock('socket.io-client', () => ({ io: mockIo }))
+
 import {
   INBOX_CHANNELS,
   groupChannels,
   inboxApi,
-  inboxEventsUrl,
+  inboxSocketTarget,
   subscribeInboxEvents,
 } from './api'
 
@@ -148,47 +163,43 @@ describe('inboxApi paths', () => {
     expect(page.nextCursor).toBe('cursor-1')
   })
 
-  it('subscribes to inbox.updated over credentialed EventSource', () => {
-    const listeners = new Map<string, (event: MessageEvent) => void>()
-    const close = vi.fn()
-    class FakeEventSource {
-      static lastUrl = ''
-      static lastInit: unknown
-      onerror: unknown = null
-      constructor(url: string, init: unknown) {
-        FakeEventSource.lastUrl = url
-        FakeEventSource.lastInit = init
-      }
-      addEventListener(name: string, handler: (event: MessageEvent) => void) {
-        listeners.set(name, handler)
-      }
-      removeEventListener(name: string) {
-        listeners.delete(name)
-      }
-      close = close
-    }
-    vi.stubGlobal('EventSource', FakeEventSource)
-    try {
-      const onEvent = vi.fn()
-      const unsubscribe = subscribeInboxEvents(onEvent)
-      expect(FakeEventSource.lastUrl).toBe(inboxEventsUrl())
-      expect(FakeEventSource.lastUrl).toContain('/inbox/events')
-      expect(FakeEventSource.lastInit).toEqual({ withCredentials: true })
-      listeners.get('inbox.updated')?.({
-        data: JSON.stringify({ conversationId: 'c1', channel: 'WEBSITE' }),
-      } as MessageEvent)
-      expect(onEvent).toHaveBeenCalledWith({
-        conversationId: 'c1',
-        channel: 'WEBSITE',
-      })
-      // Malformed payloads degrade silently.
-      listeners.get('inbox.updated')?.({ data: 'not json' } as MessageEvent)
-      expect(onEvent).toHaveBeenCalledTimes(1)
-      unsubscribe()
-      expect(close).toHaveBeenCalled()
-    } finally {
-      vi.unstubAllGlobals()
-    }
+  it('subscribes over Socket.IO with a fresh ticket auth callback', async () => {
+    mockApi.post.mockResolvedValue({ data: { ticket: 'ticket-1' } })
+    const onEvent = vi.fn()
+    const unsubscribe = subscribeInboxEvents(onEvent)
+    expect(inboxSocketTarget()).toEqual({ url: '/inbox', path: '/api/socket.io' })
+    expect(mockIo).toHaveBeenCalledWith(
+      '/inbox',
+      expect.objectContaining({
+        path: '/api/socket.io',
+        transports: ['websocket', 'polling'],
+        withCredentials: true,
+      }),
+    )
+    const options = (mockIo.mock.calls as any[])[0][1]
+    const callback = vi.fn()
+    options.auth(callback)
+    await vi.waitFor(() => expect(callback).toHaveBeenCalledWith({ ticket: 'ticket-1' }))
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/realtime-ticket')
+    mockSocket.listeners.get('inbox.updated')?.({
+      id: 'evt-1',
+      type: 'inbox.updated',
+      conversationId: 'c1',
+      channel: 'WEBSITE',
+    })
+    expect(onEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'c1', channel: 'WEBSITE' }),
+    )
+    // Duplicate delivery ids are deduped.
+    mockSocket.listeners.get('inbox.updated')?.({
+      id: 'evt-1',
+      type: 'inbox.updated',
+      conversationId: 'c1',
+      channel: 'WEBSITE',
+    })
+    expect(onEvent).toHaveBeenCalledTimes(1)
+    unsubscribe()
+    expect(mockSocket.disconnect).toHaveBeenCalled()
   })
 
   it('toggles website chat and starts connect intents', async () => {

@@ -142,3 +142,46 @@ export function verifyHmacSha256Hex(
   const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
 }
+
+/** Short-lived Socket.IO handshake ticket (60s). Issued only by an
+ * already-authenticated HTTP endpoint (admin session + feature +
+ * permission, or visitor token + conversation), so the socket layer
+ * never accepts a long-lived credential in a URL and reconnects fetch
+ * a fresh ticket through Socket.IO's auth callback. */
+export const INBOX_SOCKET_TICKET_TTL_MS = 60 * 1000;
+
+export interface InboxSocketTicket {
+  kind: 'inbox-socket';
+  tenantId: string;
+  actor: 'admin' | 'visitor';
+  userId?: string;
+  permissions?: string[];
+  conversationId?: string;
+  nonce: string;
+  exp: number;
+}
+
+export function signInboxSocketTicket(
+  input: Omit<InboxSocketTicket, 'kind' | 'nonce' | 'exp'>,
+): string {
+  return sign({
+    kind: 'inbox-socket',
+    ...input,
+    nonce: randomUUID(),
+    exp: Date.now() + INBOX_SOCKET_TICKET_TTL_MS,
+  });
+}
+
+export function verifyInboxSocketTicket(
+  token: string,
+): InboxSocketTicket | null {
+  const payload = verify<InboxSocketTicket & Record<string, unknown>>(
+    token,
+    'inbox-socket',
+  );
+  if (!payload?.tenantId) return null;
+  if (payload.actor === 'admin' && !payload.userId) return null;
+  if (payload.actor === 'visitor' && !payload.conversationId) return null;
+  if (payload.actor !== 'admin' && payload.actor !== 'visitor') return null;
+  return payload as InboxSocketTicket;
+}

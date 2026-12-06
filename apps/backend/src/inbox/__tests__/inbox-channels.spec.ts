@@ -72,7 +72,7 @@ function makeService(features: string[], connection: unknown = null) {
     encrypt: (v: string) => `enc:${v}`,
     decrypt: (v: string) => v.replace(/^enc:/, ''),
   };
-  const events: any = { publish: jest.fn() };
+  const events: any = { publish: jest.fn(), publishMessage: jest.fn() };
   const entitlements: any = {
     canUse: (key: string) => features.includes(key),
   };

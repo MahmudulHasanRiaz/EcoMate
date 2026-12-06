@@ -9,6 +9,7 @@ import {
 } from './inbox-webhooks.controller';
 import { ChannelAppsClient } from './channel-apps.client';
 import { InboxEventsService } from './inbox-events.service';
+import { InboxRealtimeGateway } from './inbox-realtime.gateway';
 import { InboxSendProcessor } from './inbox-send.processor';
 import { EncryptionService } from '../common/utils/encryption';
 import { processorsEnabled } from '../common/worker-mode';
@@ -21,6 +22,7 @@ import { processorsEnabled } from '../common/worker-mode';
     InboxChannelsService,
     ChannelAppsClient,
     InboxEventsService,
+    InboxRealtimeGateway,
     EncryptionService,
     ...(processorsEnabled() ? [InboxSendProcessor] : []),
   ],

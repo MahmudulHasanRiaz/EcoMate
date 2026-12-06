@@ -18,7 +18,6 @@ import { isWebsiteLiveChatSettingOn } from "@/lib/api/storefront-config";
 
 const CONVERSATION_KEY = "ecomate.websiteChat.conversationId";
 const TOKEN_KEY = "ecomate.websiteChat.visitorToken";
-const POLL_MS = 15_000;
 
 interface ChatMessage {
   id: string;
@@ -26,6 +25,10 @@ interface ChatMessage {
   /** true = sent by this visitor, false = store reply. */
   mine: boolean;
   createdAt?: string;
+  clientMessageId?: string;
+  pending?: boolean;
+  failed?: boolean;
+  status?: string;
 }
 
 type Raw = Record<string, unknown>;
@@ -47,6 +50,13 @@ function normalizeMessage(input: unknown): ChatMessage | null {
     body,
     mine: direction === "INBOUND" || direction === "INCOMING" || direction === "VISITOR" || direction === "CUSTOMER",
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : undefined,
+    clientMessageId:
+      typeof raw.clientMessageId === "string"
+        ? raw.clientMessageId
+        : typeof asRecord(raw.metadata).clientMessageId === "string"
+          ? String(asRecord(raw.metadata).clientMessageId)
+          : undefined,
+    status: typeof raw.status === "string" ? raw.status : undefined,
   };
 }
 
@@ -65,6 +75,22 @@ async function fetchJson(path: string, init?: RequestInit): Promise<{ ok: boolea
   return { ok: res.ok, status: res.status, data };
 }
 
+function mergeMessages(current: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
+  const byId = new Map<string, ChatMessage>();
+  const clientIds = new Set<string>();
+  for (const message of incoming) {
+    byId.set(message.id, message);
+    if (message.clientMessageId) clientIds.add(message.clientMessageId);
+  }
+  for (const message of current) {
+    if (message.clientMessageId && clientIds.has(message.clientMessageId)) continue;
+    if (!byId.has(message.id)) byId.set(message.id, message);
+  }
+  return [...byId.values()].sort((a, b) =>
+    String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")),
+  );
+}
+
 export default function WebsiteChatWidget() {
   const { config } = useStorefrontConfig();
   const settingOn = isWebsiteLiveChatSettingOn(config);
@@ -78,7 +104,16 @@ export default function WebsiteChatWidget() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [hasConversation, setHasConversation] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [storeTyping, setStoreTyping] = useState(false);
+  const [storeOnline, setStoreOnline] = useState(false);
+  const [seen, setSeen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const socketRef = useRef<any>(null);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const lastTypingEmit = useRef(0);
+  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  messagesRef.current = messages;
 
   const stored = useCallback(() => {
     try {
@@ -141,41 +176,140 @@ export default function WebsiteChatWidget() {
         .filter((m): m is ChatMessage => m !== null)
         .reverse();
       setNextCursor(typeof data.nextCursor === "string" ? data.nextCursor : null);
-      setMessages((current) => {
-        const byId = new Map(current.map((m) => [m.id, m]));
-        for (const message of page) byId.set(message.id, message);
-        return [...byId.values()].sort((a, b) =>
-          String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")),
-        );
-      });
+      setMessages((current) => mergeMessages(current, page));
     },
     [stored, clearStored],
   );
 
-  // Load + poll while the panel is open.
+  // Load once when opened; realtime arrives over Socket.IO (below),
+  // never polling. Reconnect resumes from the durable message cursor.
   useEffect(() => {
     if (!open || !enabled) return;
     const { conversationId, visitorToken } = stored();
     setHasConversation(Boolean(conversationId && visitorToken));
     loadMessages().catch(() => {});
-    const timer = window.setInterval(() => {
-      loadMessages().catch(() => {});
-    }, POLL_MS);
-    return () => window.clearInterval(timer);
   }, [open, enabled, stored, loadMessages]);
+
+  useEffect(() => {
+    if (!open || !enabled || !hasConversation) return;
+    const { conversationId, visitorToken } = stored();
+    if (!conversationId || !visitorToken) return;
+    let cancelled = false;
+    let socket: any = null;
+    const seenEvents = new Set<string>();
+
+    import("socket.io-client")
+      .then(({ io }) => {
+        if (cancelled) return;
+        socket = io("/inbox", {
+          path: "/api/socket.io",
+          transports: ["websocket", "polling"],
+          withCredentials: true,
+          reconnectionDelay: 500,
+          reconnectionDelayMax: 5000,
+          randomizationFactor: 0.5,
+          timeout: 10000,
+          auth: (callback: (data: Record<string, unknown>) => void) => {
+            fetchJson(
+              `/api/inbox/public/website/conversations/${encodeURIComponent(conversationId)}/realtime-ticket`,
+              { method: "POST", body: JSON.stringify({ visitorToken }) },
+            )
+              .then(({ ok, data }) =>
+                callback({ ticket: ok ? String(data.ticket ?? "") : "" }),
+              )
+              .catch(() => callback({ ticket: "" }));
+          },
+        });
+        socketRef.current = socket;
+
+        socket.on("connect", async () => {
+          setConnected(true);
+          const latest = [...messagesRef.current]
+            .filter((m) => !m.pending && m.createdAt)
+            .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+            .pop();
+          try {
+            const resumed = await socket
+              .timeout(8000)
+              .emitWithAck("resume", {
+                cursor: latest ? `${latest.createdAt}|${latest.id}` : undefined,
+              });
+            const missed = (Array.isArray(resumed?.messages) ? resumed.messages : [])
+              .map(normalizeMessage)
+              .filter((m: ChatMessage | null): m is ChatMessage => m !== null);
+            if (missed.length) {
+              setMessages((current) => mergeMessages(current, missed));
+            }
+          } catch {
+            loadMessages().catch(() => {});
+          }
+          socket.emit("read", {});
+        });
+        socket.on("disconnect", () => setConnected(false));
+        socket.on("inbox.message", (event: any) => {
+          if (event?.id) {
+            if (seenEvents.has(event.id)) return;
+            seenEvents.add(event.id);
+          }
+          const message = normalizeMessage(event?.message);
+          if (!message) return;
+          setMessages((current) => mergeMessages(current, [message]));
+          if (!message.mine) socket.emit("read", {});
+        });
+        socket.on("inbox.typing", (event: any) => {
+          if (event?.actor !== "admin") return;
+          setStoreTyping(Boolean(event.typing));
+          if (typingTimer.current) clearTimeout(typingTimer.current);
+          if (event.typing) {
+            typingTimer.current = setTimeout(() => setStoreTyping(false), 4000);
+          }
+        });
+        socket.on("inbox.presence", (event: any) => {
+          setStoreOnline(Number(event?.presence?.admins ?? 0) > 0);
+        });
+        socket.on("inbox.read", (event: any) => {
+          if (event?.actor === "admin") setSeen(true);
+        });
+      })
+      .catch(() => setConnected(false));
+
+    return () => {
+      cancelled = true;
+      if (typingTimer.current) clearTimeout(typingTimer.current);
+      socket?.disconnect();
+      if (socketRef.current === socket) socketRef.current = null;
+      setConnected(false);
+    };
+  }, [open, enabled, hasConversation, stored, loadMessages]);
 
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length, open]);
+  }, [messages.length, open, storeTyping]);
 
   if (!settingOn || !enabled) return null;
 
   const send = async () => {
     const body = draft.trim();
     if (!body || sending) return;
+    const clientMessageId =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `c-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setSending(true);
     setError("");
+    setDraft("");
+    setMessages((current) => [
+      ...current,
+      {
+        id: `optimistic:${clientMessageId}`,
+        clientMessageId,
+        body,
+        mine: true,
+        createdAt: new Date().toISOString(),
+        pending: true,
+      },
+    ]);
     try {
       let { conversationId, visitorToken } = stored();
       if (!conversationId || !visitorToken) {
@@ -197,24 +331,46 @@ export default function WebsiteChatWidget() {
         } catch {}
         setHasConversation(true);
       }
-      const sent = await fetchJson(
-        `/api/inbox/public/website/conversations/${encodeURIComponent(conversationId)}/messages`,
-        {
-          method: "POST",
-          body: JSON.stringify({ visitorToken, body }),
-        },
-      );
-      if (!sent.ok) throw new Error("send failed");
-      setDraft("");
-      const message = normalizeMessage(sent.data.message ?? sent.data);
-      if (message) {
-        setMessages((current) =>
-          current.some((m) => m.id === message.id) ? current : [...current, { ...message, mine: true }],
+
+      let message: ChatMessage | null = null;
+      const socket = socketRef.current;
+      if (socket?.connected) {
+        try {
+          const ack = await socket
+            .timeout(10000)
+            .emitWithAck("message:send", { body, clientMessageId });
+          if (!ack?.ok) throw new Error(String(ack?.error ?? "send failed"));
+          message = normalizeMessage(ack.message);
+        } catch (error) {
+          // Timeout only: HTTP retry below is idempotent by clientMessageId.
+          if (!(error instanceof Error) || !/timeout/i.test(error.message)) throw error;
+        }
+      }
+      if (!message) {
+        const sent = await fetchJson(
+          `/api/inbox/public/website/conversations/${encodeURIComponent(conversationId)}/messages`,
+          {
+            method: "POST",
+            body: JSON.stringify({ visitorToken, body, clientMessageId }),
+          },
         );
+        if (!sent.ok) throw new Error("send failed");
+        message = normalizeMessage(sent.data.message ?? sent.data);
+      }
+      if (message) {
+        setMessages((current) => mergeMessages(current, [{ ...message, mine: true }]));
       } else {
         await loadMessages();
       }
+      socketRef.current?.emit("typing", { typing: false });
     } catch {
+      setMessages((current) =>
+        current.map((m) =>
+          m.clientMessageId === clientMessageId
+            ? { ...m, pending: false, failed: true }
+            : m,
+        ),
+      );
       setError("Message could not be sent. Please try again.");
     } finally {
       setSending(false);
@@ -230,8 +386,21 @@ export default function WebsiteChatWidget() {
           aria-label="Live chat"
           className="flex max-h-[min(480px,calc(100dvh-8rem))] w-[min(340px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-brand-border bg-white shadow-2xl"
         >
-          <header className="flex items-center gap-2 bg-brand-blue px-3 py-2.5 text-white">
-            <p className="min-w-0 flex-1 truncate text-sm font-semibold">{storeName}</p>
+          <header className="flex items-center gap-2 bg-brand-blue px-3 py-2 text-white">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm leading-tight font-semibold">{storeName}</p>
+              <p className="truncate text-[11px] leading-tight text-white/80" role="status">
+                {storeTyping
+                  ? "Typing…"
+                  : storeOnline
+                    ? "Online"
+                    : connected
+                      ? "Connected"
+                      : hasConversation
+                        ? "Connecting…"
+                        : "We usually reply here"}
+              </p>
+            </div>
             <button
               type="button"
               aria-label="Close live chat"
@@ -242,7 +411,7 @@ export default function WebsiteChatWidget() {
             </button>
           </header>
 
-          <div ref={scrollRef} className="min-h-32 flex-1 overflow-y-auto px-3 py-3">
+          <div ref={scrollRef} className="min-h-32 flex-1 overflow-y-auto px-2.5 py-2">
             {nextCursor && (
               <div className="mb-2 flex justify-center">
                 <button
@@ -259,7 +428,7 @@ export default function WebsiteChatWidget() {
                 Send us a message and we will reply here.
               </p>
             ) : (
-              <ul className="flex flex-col gap-2">
+              <ul className="flex flex-col gap-1">
                 {messages.map((message) => (
                   <li key={message.id} className={`flex ${message.mine ? "justify-end" : "justify-start"}`}>
                     <span
@@ -268,6 +437,11 @@ export default function WebsiteChatWidget() {
                       }`}
                     >
                       {message.body}
+                      {(message.pending || message.failed) && (
+                        <span className="mt-0.5 block text-[10px] opacity-75">
+                          {message.failed ? "Failed" : "Sending…"}
+                        </span>
+                      )}
                     </span>
                   </li>
                 ))}
@@ -295,12 +469,27 @@ export default function WebsiteChatWidget() {
             </div>
           )}
 
+          {storeTyping && (
+            <p className="px-3 pt-1 text-[11px] text-gray-500" role="status">Store is typing…</p>
+          )}
+          {seen && messages.some((m) => m.mine && !m.pending && !m.failed) && (
+            <p className="px-3 pt-1 text-right text-[10px] text-gray-400">Seen</p>
+          )}
           {error && <p className="px-3 pt-2 text-xs text-brand-danger">{error}</p>}
 
-          <div className="flex items-end gap-2 px-3 py-2.5">
+          <div className="flex items-end gap-2 px-2.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
             <textarea
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                const now = Date.now();
+                if (now - lastTypingEmit.current > 1500) {
+                  lastTypingEmit.current = now;
+                  socketRef.current?.emit("typing", {
+                    typing: Boolean(e.target.value.trim()),
+                  });
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();

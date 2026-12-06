@@ -7,11 +7,10 @@ import {
   Patch,
   Post,
   Query,
-  Sse,
 } from '@nestjs/common';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { InboxService } from './inbox.service';
-import { InboxEventsService } from './inbox-events.service';
+import { signInboxSocketTicket } from './inbox-state';
 import { requireTenantId } from '../tenancy/tenant-context';
 import {
   AddConversationTagDto,
@@ -44,10 +43,7 @@ import {
 @Roles('superadmin', 'admin', 'employee')
 @Controller('inbox')
 export class InboxController {
-  constructor(
-    private readonly svc: InboxService,
-    private readonly events: InboxEventsService,
-  ) {}
+  constructor(private readonly svc: InboxService) {}
 
   @Permissions('view_inbox')
   @Get('overview')
@@ -110,10 +106,25 @@ export class InboxController {
     return this.svc.disconnectConnection(id, user?.userId);
   }
 
+  /**
+   * Mint a 60s Socket.IO ticket. This endpoint carries the full HTTP
+   * guard chain (tenant, subscription, feature, role, permission), so
+   * the socket handshake itself only verifies the signed ticket.
+   */
   @Permissions('view_inbox')
-  @Sse('events')
-  eventsStream() {
-    return this.events.stream(requireTenantId());
+  @Post('realtime-ticket')
+  realtimeTicket(
+    @CurrentUser() user: { userId: string; permissions?: string[] },
+  ) {
+    return {
+      ticket: signInboxSocketTicket({
+        tenantId: requireTenantId(),
+        actor: 'admin',
+        userId: user.userId,
+        permissions: user.permissions ?? [],
+      }),
+      expiresInSeconds: 60,
+    };
   }
 
   @Permissions('manage_channels_inbox')

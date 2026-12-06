@@ -52,7 +52,7 @@ import {
   whatsappSendText,
   whatsappSubscribe,
 } from './providers';
-import { signInboxState, verifyInboxState, verifyVisitorToken, signVisitorToken } from './inbox-state';
+import { signInboxSocketTicket, signInboxState, verifyInboxState, verifyVisitorToken, signVisitorToken } from './inbox-state';
 import { InboxEventsService } from './inbox-events.service';
 import {
   CreateInboxEntityDto,
@@ -790,7 +790,7 @@ export class InboxChannelsService {
       } else if (conversation.channel === 'TIKTOK') {
         externalId = await tiktokSendText(connection.externalAccountId as string, token, conversation.externalThreadId, message.body);
       }
-      await this.prisma.inboxMessage.update({
+      const sent = await this.prisma.inboxMessage.update({
         where: { id: message.id },
         data: {
           status: 'SENT',
@@ -799,12 +799,7 @@ export class InboxChannelsService {
           lastError: null,
         },
       });
-      this.events.publish({
-        type: 'inbox.updated',
-        tenantId,
-        conversationId: conversation.id,
-        channel: conversation.channel,
-      });
+      this.events.publishMessage({ tenantId, channel: conversation.channel, message: sent });
       return true;
     } catch (error) {
       const providerError =
@@ -890,8 +885,9 @@ export class InboxChannelsService {
         ...(input.customerPhone ? { customerPhone: input.customerPhone } : {}),
       },
     });
+    let inbound;
     try {
-      await this.prisma.inboxMessage.create({
+      inbound = await this.prisma.inboxMessage.create({
         data: {
           tenantId,
           conversationId: conversation.id,
@@ -904,12 +900,7 @@ export class InboxChannelsService {
     } catch {
       return false; // duplicate externalMessageId
     }
-    this.events.publish({
-      type: 'inbox.updated',
-      tenantId,
-      conversationId: conversation.id,
-      channel: input.channel,
-    });
+    this.events.publishMessage({ tenantId, channel: input.channel, message: inbound });
     return true;
   }
 
@@ -928,15 +919,11 @@ export class InboxChannelsService {
     });
     if (!message) return;
     if ((rank[status] ?? 0) < (rank[message.status] ?? 0) && message.status !== 'FAILED') return;
-    await this.prisma.inboxMessage.update({
+    const updated = await this.prisma.inboxMessage.update({
       where: { id: message.id },
       data: { status, ...(error ? { lastError: error } : {}) },
     });
-    this.events.publish({
-      type: 'inbox.updated',
-      tenantId,
-      conversationId: message.conversationId,
-    });
+    this.events.publishMessage({ tenantId, message: updated });
   }
 
   // ── Website live chat (public visitor) ─────────────────────────────
@@ -1008,14 +995,41 @@ export class InboxChannelsService {
     return conversation;
   }
 
-  async visitorSend(conversationId: string, token: string, bodyRaw: string) {
+  async visitorSend(conversationId: string, token: string, bodyRaw: string, clientMessageIdRaw?: string) {
     const tenantId = requireTenantId();
     const body = bodyRaw?.trim();
     if (!body) throw new BadRequestException('body must not be empty');
     if (body.length > 4000) throw new BadRequestException('Message too long');
     const conversation = await this.visitorConversation(conversationId, token);
+    return this.createVisitorMessage(conversation, body, clientMessageIdRaw);
+  }
+
+  /** Socket path: ticket already proved tenant+conversation ownership. */
+  async visitorSendByTicket(conversationId: string, bodyRaw: string, clientMessageIdRaw?: string) {
+    const tenantId = requireTenantId();
+    const body = bodyRaw?.trim();
+    if (!body) throw new BadRequestException('body must not be empty');
+    if (body.length > 4000) throw new BadRequestException('Message too long');
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id: conversationId, channel: 'WEBSITE' },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    return this.createVisitorMessage(conversation, body, clientMessageIdRaw);
+  }
+
+  private async createVisitorMessage(
+    conversation: { id: string },
+    body: string,
+    clientMessageIdRaw?: string,
+  ) {
+    const tenantId = requireTenantId();
     if (!(await this.websiteChatEnabled(tenantId))) {
       throw new ForbiddenException('Website live chat is not available for this store');
+    }
+    const clientMessageId = this.cleanClientMessageId(clientMessageIdRaw);
+    if (clientMessageId) {
+      const existing = await this.findByClientMessageId(conversation.id, clientMessageId);
+      if (existing) return existing;
     }
     const message = await this.prisma.inboxMessage.create({
       data: {
@@ -1024,6 +1038,7 @@ export class InboxChannelsService {
         direction: 'INBOUND',
         body,
         status: 'RECEIVED',
+        ...(clientMessageId ? { metadata: { clientMessageId } as never } : {}),
       },
     });
     await this.prisma.inboxConversation.update({
@@ -1035,13 +1050,114 @@ export class InboxChannelsService {
         lastMessagePreview: body.slice(0, 200),
       },
     });
-    this.events.publish({
-      type: 'inbox.updated',
-      tenantId,
-      conversationId: conversation.id,
-      channel: 'WEBSITE',
-    });
+    this.events.publishMessage({ tenantId, channel: 'WEBSITE', message });
     return message;
+  }
+
+  cleanClientMessageId(raw?: string): string | undefined {
+    const value = raw?.trim();
+    if (!value) return undefined;
+    if (!/^[A-Za-z0-9._:-]{8,100}$/.test(value)) {
+      throw new BadRequestException('Invalid clientMessageId');
+    }
+    return value;
+  }
+
+  async findByClientMessageId(conversationId: string, clientMessageId: string) {
+    const tenantId = requireTenantId();
+    return this.prisma.inboxMessage.findFirst({
+      where: {
+        tenantId,
+        conversationId,
+        metadata: { path: ['clientMessageId'], equals: clientMessageId },
+      } as never,
+    });
+  }
+
+  /** Mint a 60s socket ticket after full visitor-token verification. */
+  async visitorRealtimeTicket(conversationId: string, token: string) {
+    const tenantId = requireTenantId();
+    await this.visitorConversation(conversationId, token);
+    if (!(await this.websiteChatEnabled(tenantId))) {
+      throw new ForbiddenException('Website live chat is not available for this store');
+    }
+    return {
+      ticket: signInboxSocketTicket({ tenantId, actor: 'visitor', conversationId }),
+      expiresInSeconds: 60,
+    };
+  }
+
+  /** Visitor saw the thread: outbound website replies become READ. */
+  async visitorMarkRead(conversationId: string) {
+    const tenantId = requireTenantId();
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id: conversationId, channel: 'WEBSITE' },
+      select: { id: true },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    const latest = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, conversationId, direction: 'OUTBOUND' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, createdAt: true },
+    });
+    await this.prisma.inboxMessage.updateMany({
+      where: { tenantId, conversationId, direction: 'OUTBOUND', status: { in: ['SENT', 'DELIVERED'] } },
+      data: { status: 'READ' },
+    });
+    this.events.publish({
+      type: 'inbox.read',
+      tenantId,
+      conversationId,
+      channel: 'WEBSITE',
+      actor: 'visitor',
+      readThrough: latest ? `${latest.createdAt.toISOString()}|${latest.id}` : undefined,
+    });
+    this.events.publish({ type: 'inbox.updated', tenantId, conversationId, channel: 'WEBSITE' });
+    return { ok: true };
+  }
+
+  /**
+   * Durable resume page: messages strictly after `cursor`
+   * (`<createdAt ISO>|<id>`), oldest first. Visitor scope is one
+   * conversation and public directions only; admin scope may be the
+   * whole tenant or one conversation.
+   */
+  async messagesAfter(input: {
+    cursor?: string;
+    conversationId?: string;
+    publicOnly?: boolean;
+    limit?: number;
+  }) {
+    const tenantId = requireTenantId();
+    const limit = Math.min(200, Math.max(1, input.limit || 100));
+    const where: Record<string, unknown> = { tenantId };
+    if (input.conversationId) where['conversationId'] = input.conversationId;
+    if (input.publicOnly) where['direction'] = { in: ['INBOUND', 'OUTBOUND'] };
+    if (input.cursor) {
+      const [createdAt, id] = input.cursor.split('|');
+      const at = new Date(createdAt);
+      if (!id || Number.isNaN(at.getTime())) {
+        throw new BadRequestException('Invalid resume cursor');
+      }
+      where['OR'] = [
+        { createdAt: { gt: at } },
+        { createdAt: at, id: { gt: id } },
+      ];
+    }
+    const rows = await this.prisma.inboxMessage.findMany({
+      where: where as never,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: limit + 1,
+    });
+    const items = rows.slice(0, limit);
+    const last = items[items.length - 1];
+    return {
+      items,
+      nextCursor:
+        rows.length > limit && last
+          ? `${last.createdAt.toISOString()}|${last.id}`
+          : null,
+    };
   }
 
   async visitorMessages(

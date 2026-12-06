@@ -743,7 +743,32 @@ export class InboxService {
         },
       },
     });
+    if (dto.markRead) {
+      this.events?.publish({
+        type: 'inbox.read',
+        tenantId,
+        conversationId: id,
+        channel: existing.channel,
+        actor: 'admin',
+      });
+    }
+    this.events?.publish({
+      type: 'inbox.updated',
+      tenantId,
+      conversationId: id,
+      channel: existing.channel,
+    });
     return this.conversationView(updated);
+  }
+
+  async assertConversation(id: string) {
+    const tenantId = requireTenantId();
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id },
+      select: { id: true, channel: true },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    return conversation;
   }
 
   async postMessage(id: string, dto: PostMessageDto, userId?: string) {
@@ -754,6 +779,11 @@ export class InboxService {
       where: { tenantId, id },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
+    const clientMessageId = this.channels?.cleanClientMessageId(dto.clientMessageId);
+    if (clientMessageId && this.channels) {
+      const existing = await this.channels.findByClientMessageId(id, clientMessageId);
+      if (existing) return existing;
+    }
 
     let status: string;
     if (dto.direction === 'INTERNAL_NOTE') {
@@ -793,6 +823,7 @@ export class InboxService {
         body,
         senderUserId: userId ?? null,
         status,
+        ...(clientMessageId ? { metadata: { clientMessageId } as never } : {}),
       },
     });
 
@@ -821,12 +852,7 @@ export class InboxService {
         },
       });
     }
-    this.events?.publish({
-      type: 'inbox.updated',
-      tenantId,
-      conversationId: id,
-      channel: conversation.channel,
-    });
+    this.events?.publishMessage({ tenantId, channel: conversation.channel, message });
     return message;
   }
 

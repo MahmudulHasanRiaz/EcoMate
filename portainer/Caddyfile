@@ -241,6 +241,16 @@
 			reverse_proxy storefront:3000
 		}
 
+		# Unified Inbox Socket.IO: WebSocket upgrade + Engine.IO polling.
+		# flush_interval -1 disables proxy buffering so realtime frames
+		# are never held back; long-lived connections stay open.
+		@inbox_socket path /api/socket.io /api/socket.io/*
+		handle @inbox_socket {
+			reverse_proxy backend:4000 {
+				flush_interval -1
+			}
+		}
+
 		# /api answers on main AND alias hosts (never redirected).
 		@api path /api/*
 		handle @api {

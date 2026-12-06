@@ -58,6 +58,12 @@ export class PostMessageDto {
   @IsString()
   @MaxLength(10000)
   body: string;
+
+  /** Client-generated idempotency key for optimistic realtime sends. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  clientMessageId?: string;
 }
 
 export class AddConversationTagDto {

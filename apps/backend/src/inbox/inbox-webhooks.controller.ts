@@ -324,9 +324,23 @@ export class InboxPublicController {
   @Post('conversations/:id/messages')
   send(
     @Param('id') id: string,
-    @Body() body: { visitorToken?: string; body?: string },
+    @Body() body: { visitorToken?: string; body?: string; clientMessageId?: string },
   ) {
-    return this.channels.visitorSend(id, body?.visitorToken ?? '', body?.body ?? '');
+    return this.channels.visitorSend(
+      id,
+      body?.visitorToken ?? '',
+      body?.body ?? '',
+      body?.clientMessageId,
+    );
+  }
+
+  /** 60s Socket.IO ticket; visitor token travels in the POST body only. */
+  @Post('conversations/:id/realtime-ticket')
+  realtimeTicket(
+    @Param('id') id: string,
+    @Body() body: { visitorToken?: string },
+  ) {
+    return this.channels.visitorRealtimeTicket(id, body?.visitorToken ?? '');
   }
 
   @Get('conversations/:id/messages')

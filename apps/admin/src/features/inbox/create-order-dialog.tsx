@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ShoppingCart, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { ShoppingBag } from 'lucide-react'
 import {
   Dialog,
   DialogContent,
@@ -165,10 +166,7 @@ export function CreateOrderDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size='sm' className='h-8 shrink-0'>
-          <ShoppingCart className='size-3.5' aria-hidden />
-          Create order
-        </Button>
+        <Button size='sm' className='h-8 shrink-0 px-2' aria-label='Create order' title='Create order'><ShoppingBag className='size-3.5' aria-hidden /><span className='hidden lg:inline'>Create order</span></Button>
       </DialogTrigger>
       <DialogContent className='max-h-[90dvh] overflow-y-auto sm:max-w-lg'>
         <DialogHeader>

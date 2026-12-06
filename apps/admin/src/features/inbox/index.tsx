@@ -186,6 +186,9 @@ function ConversationList({
     assigned, tag, activityFrom, activityTo, customerState, orderState,
     unreadOnly ? 'unread' : '',
   ].filter(Boolean).length
+  const filterCount =
+    advancedCount +
+    [channel, account, status, sort !== 'newest' ? sort : ''].filter(Boolean).length
   const hasFilters = Boolean(
     deferredSearch || channel || account || status || queue !== 'all' ||
       sort !== 'newest' || advancedCount,
@@ -260,11 +263,11 @@ function ConversationList({
 
   return (
     <div className='flex min-h-0 w-full flex-col md:w-80 md:shrink-0 md:border-r lg:w-96'>
-      <div className='shrink-0 border-b px-3 py-2'>
+      <div className='shrink-0 border-b px-2.5 py-2'>
         <div className='flex items-center gap-2'>
           <h2 className='text-sm font-semibold'>Conversations</h2>
           {total !== undefined && (
-            <span className='text-[11px] text-muted-foreground'>{total}</span>
+            <span className='text-[11px] text-muted-foreground tabular-nums'>{total}</span>
           )}
           <span className='flex-1' />
           <span
@@ -275,7 +278,7 @@ function ConversationList({
           </span>
         </div>
 
-        <div className='mt-2 flex gap-1 overflow-x-auto pb-0.5' role='tablist' aria-label='Work queues'>
+        <div className='mt-1.5 flex gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden' role='tablist' aria-label='Work queues'>
           {QUEUES.map((q) => (
             <button
               key={q.id}
@@ -284,7 +287,7 @@ function ConversationList({
               aria-selected={queue === q.id}
               onClick={() => setQueue(q.id)}
               className={cn(
-                'h-7 shrink-0 rounded-full border px-2 text-[11px] font-medium',
+                'h-6 shrink-0 rounded-full border px-2 text-[11px] font-medium',
                 queue === q.id
                   ? 'border-primary bg-primary-soft text-primary-ink'
                   : 'text-muted-foreground hover:bg-muted',
@@ -298,86 +301,87 @@ function ConversationList({
           ))}
         </div>
 
-        <div className='relative mt-2'>
-          <Search
-            className='pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground'
-            aria-hidden
-          />
-          <Input
-            id='inbox-search'
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder='Search name, phone, message…'
-            aria-label='Search conversations'
-            className='h-8 pl-7 text-sm'
-          />
-        </div>
-
-        <div className='mt-2 flex gap-2'>
-          <select
-            aria-label='Filter by channel'
-            className={selectClass}
-            value={channel}
-            onChange={(e) => { setChannel(e.target.value); setAccount('') }}
-          >
-            <option value=''>All channels</option>
-            {INBOX_CHANNELS.map((c) => (
-              <option key={c} value={c}>
-                {CHANNEL_LABELS[c]}
-                {overview?.byChannel?.[c] !== undefined
-                  ? ` (${overview.byChannel[c]})`
-                  : ''}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label='Filter by status'
-            className={selectClass}
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-          >
-            <option value=''>All statuses</option>
-            {CONVERSATION_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {s.charAt(0) + s.slice(1).toLowerCase()}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className='mt-2 flex gap-2'>
-          <div className='min-w-0 flex-1'>
-            <SearchableSelect
-              options={accountOptions}
-              value={account}
-              onChange={pickAccount}
-              placeholder={channel ? 'All accounts in channel' : 'All accounts / entities'}
-              searchPlaceholder='Search page, account, entity…'
-              emptyMessage='No connected entity or account'
-              loading={entitiesQuery.isPending || channelsQuery.isPending}
+        <div className='mt-1.5 flex items-center gap-1.5'>
+          <div className='relative min-w-0 flex-1'>
+            <Search
+              className='pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground'
+              aria-hidden
+            />
+            <Input
+              id='inbox-search'
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder='Search name, phone, message…'
+              aria-label='Search conversations'
+              className='h-8 pl-7 text-sm'
             />
           </div>
-          <select
-            aria-label='Sort conversations'
-            className='h-8 w-28 shrink-0 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
-            value={sort}
-            onChange={(e) => setSort(e.target.value)}
-          >
-            <option value='newest'>Newest</option>
-            <option value='waiting'>Waiting longest</option>
-            <option value='unread'>Most unread</option>
-            <option value='oldest'>Oldest</option>
-          </select>
           <Popover>
             <PopoverTrigger asChild>
-              <Button size='sm' variant='outline' className='h-8 shrink-0 px-2 text-xs' aria-label='More filters'>
+              <Button size='sm' variant='outline' className='relative h-8 shrink-0 px-2 text-xs' aria-label='Filters'>
                 <SlidersHorizontal className='size-3.5' aria-hidden />
-                {advancedCount > 0 ? ` ${advancedCount}` : ''}
+                <span className='hidden sm:inline'>Filters</span>
+                {filterCount > 0 && (
+                  <span className='rounded-full bg-primary px-1.5 py-px text-[10px] font-semibold text-primary-foreground tabular-nums'>
+                    {filterCount}
+                  </span>
+                )}
               </Button>
             </PopoverTrigger>
-            <PopoverContent align='end' className='w-[min(320px,calc(100vw-16px))] p-3'>
+            <PopoverContent align='end' className='max-h-[min(560px,calc(100dvh-96px))] w-[min(340px,calc(100vw-16px))] overflow-y-auto p-3'>
               <div className='flex flex-col gap-2.5'>
-                <p className='text-xs font-semibold'>More filters</p>
+                <div className='flex items-center gap-2'>
+                  <p className='flex-1 text-xs font-semibold'>Filters</p>
+                  {filterCount > 0 && (
+                    <button type='button' onClick={clearAll} className='text-[11px] font-medium text-primary-ink hover:underline'>
+                      Clear all
+                    </button>
+                  )}
+                </div>
+                <label className='flex flex-col gap-1 text-[11px] font-medium'>
+                  Channel
+                  <select aria-label='Filter by channel' className={selectClass} value={channel} onChange={(e) => { setChannel(e.target.value); setAccount('') }}>
+                    <option value=''>All channels</option>
+                    {INBOX_CHANNELS.map((c) => (
+                      <option key={c} value={c}>
+                        {CHANNEL_LABELS[c]}
+                        {overview?.byChannel?.[c] !== undefined ? ` (${overview.byChannel[c]})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className='flex flex-col gap-1 text-[11px] font-medium'>
+                  Account / entity
+                  <SearchableSelect
+                    options={accountOptions}
+                    value={account}
+                    onChange={pickAccount}
+                    placeholder={channel ? 'All accounts in channel' : 'All accounts / entities'}
+                    searchPlaceholder='Search page, account, entity…'
+                    emptyMessage='No connected entity or account'
+                    loading={entitiesQuery.isPending || channelsQuery.isPending}
+                  />
+                </label>
+                <div className='grid grid-cols-2 gap-2'>
+                  <label className='flex flex-col gap-1 text-[11px] font-medium'>
+                    Status
+                    <select aria-label='Filter by status' className={selectClass} value={status} onChange={(e) => setStatus(e.target.value)}>
+                      <option value=''>All statuses</option>
+                      {CONVERSATION_STATUSES.map((st) => (
+                        <option key={st} value={st}>{st.charAt(0) + st.slice(1).toLowerCase()}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className='flex flex-col gap-1 text-[11px] font-medium'>
+                    Sort
+                    <select aria-label='Sort conversations' className={selectClass} value={sort} onChange={(e) => setSort(e.target.value)}>
+                      <option value='newest'>Newest</option>
+                      <option value='waiting'>Waiting longest</option>
+                      <option value='unread'>Most unread</option>
+                      <option value='oldest'>Oldest</option>
+                    </select>
+                  </label>
+                </div>
                 <label className='flex flex-col gap-1 text-[11px] font-medium'>
                   Assigned
                   {staff.length > 5 ? (
@@ -385,7 +389,7 @@ function ConversationList({
                       options={[
                         { id: 'me', label: 'Assigned to me' },
                         { id: 'unassigned', label: 'Unassigned' },
-                        ...staff.map((s) => ({ id: s.id, label: s.name })),
+                        ...staff.map((st) => ({ id: st.id, label: st.name })),
                       ]}
                       value={assigned}
                       onChange={setAssigned}
@@ -397,28 +401,18 @@ function ConversationList({
                       <option value=''>Anyone</option>
                       <option value='me'>Assigned to me</option>
                       <option value='unassigned'>Unassigned</option>
-                      {staff.map((s) => (
-                        <option key={s.id} value={s.id}>{s.name}</option>
-                      ))}
+                      {staff.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
                     </select>
                   )}
                 </label>
                 <label className='flex flex-col gap-1 text-[11px] font-medium'>
                   Tag
                   {tags.length > 5 ? (
-                    <SearchableSelect
-                      options={tags.map((t) => ({ id: t, label: t }))}
-                      value={tag}
-                      onChange={setTag}
-                      placeholder='Any tag'
-                      searchPlaceholder='Search tags…'
-                    />
+                    <SearchableSelect options={tags.map((t) => ({ id: t, label: t }))} value={tag} onChange={setTag} placeholder='Any tag' searchPlaceholder='Search tags…' />
                   ) : (
                     <select aria-label='Filter by tag' className={selectClass} value={tag} onChange={(e) => setTag(e.target.value)}>
                       <option value=''>Any tag</option>
-                      {tags.map((t) => (
-                        <option key={t} value={t}>{t}</option>
-                      ))}
+                      {tags.map((t) => <option key={t} value={t}>{t}</option>)}
                     </select>
                   )}
                 </label>
@@ -432,54 +426,48 @@ function ConversationList({
                     <Input type='date' value={activityTo} onChange={(e) => setActivityTo(e.target.value)} className='h-8 text-xs' aria-label='Activity to' />
                   </label>
                 </div>
-                <label className='flex flex-col gap-1 text-[11px] font-medium'>
-                  Customer
-                  <select aria-label='Filter by customer state' className={selectClass} value={customerState} onChange={(e) => setCustomerState(e.target.value)}>
-                    <option value=''>Any customer</option>
-                    <option value='matched'>Known customer</option>
-                    <option value='unmatched'>Unknown customer</option>
-                  </select>
-                </label>
-                <label className='flex flex-col gap-1 text-[11px] font-medium'>
-                  Orders
-                  <select aria-label='Filter by order state' className={selectClass} value={orderState} onChange={(e) => setOrderState(e.target.value)}>
-                    <option value=''>Any order history</option>
-                    <option value='has_orders'>Has orders</option>
-                    <option value='no_orders'>No orders</option>
-                  </select>
-                </label>
+                <div className='grid grid-cols-2 gap-2'>
+                  <label className='flex flex-col gap-1 text-[11px] font-medium'>
+                    Customer
+                    <select aria-label='Filter by customer state' className={selectClass} value={customerState} onChange={(e) => setCustomerState(e.target.value)}>
+                      <option value=''>Any customer</option>
+                      <option value='matched'>Known customer</option>
+                      <option value='unmatched'>Unknown customer</option>
+                    </select>
+                  </label>
+                  <label className='flex flex-col gap-1 text-[11px] font-medium'>
+                    Orders
+                    <select aria-label='Filter by order state' className={selectClass} value={orderState} onChange={(e) => setOrderState(e.target.value)}>
+                      <option value=''>Any order history</option>
+                      <option value='has_orders'>Has orders</option>
+                      <option value='no_orders'>No orders</option>
+                    </select>
+                  </label>
+                </div>
                 <label className='flex items-center gap-2 text-xs'>
                   <input type='checkbox' checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} />
                   Unread only
                 </label>
-                {advancedCount > 0 && (
-                  <Button size='sm' variant='ghost' className='h-7 self-start px-2 text-xs' onClick={() => {
-                    setAssigned(''); setTag(''); setActivityFrom(''); setActivityTo('')
-                    setCustomerState(''); setOrderState(''); setUnreadOnly(false)
-                  }}>
-                    Clear these filters
-                  </Button>
-                )}
               </div>
             </PopoverContent>
           </Popover>
         </div>
 
         {chips.length > 0 && (
-          <div className='mt-2 flex flex-wrap items-center gap-1'>
+          <div className='mt-1.5 flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'>
             {chips.map((chip) => (
               <button
                 key={chip.label}
                 type='button'
                 onClick={chip.clear}
-                className='inline-flex h-6 items-center gap-1 rounded-full bg-muted px-2 text-[11px] font-medium hover:bg-muted/70'
+                className='inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-muted px-2 text-[11px] font-medium hover:bg-muted/70'
                 aria-label={`Clear filter ${chip.label}`}
               >
                 {chip.label}
                 <X className='size-3' aria-hidden />
               </button>
             ))}
-            <button type='button' onClick={clearAll} className='text-[11px] font-medium text-primary-ink hover:underline'>
+            <button type='button' onClick={clearAll} className='shrink-0 text-[11px] font-medium text-primary-ink hover:underline'>
               Clear all
             </button>
           </div>
@@ -557,7 +545,7 @@ function ConversationList({
                 <li
                   key={conversation.id}
                   className={cn(
-                    'flex items-start gap-1 border-b px-2 py-2 hover:bg-muted/60',
+                    'flex items-start gap-1 border-b px-2 py-1.5 hover:bg-muted/60',
                     selectedId === conversation.id && 'bg-primary-soft/60',
                   )}
                 >
@@ -605,7 +593,7 @@ function ConversationList({
                         {conversation.lastMessagePreview}
                       </span>
                     )}
-                    <span className='flex flex-wrap items-center gap-1.5'>
+                    <span className='flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap'>
                       <ChannelBadge channel={conversation.channel} />
                       {(conversation.salesChannelEntityName || conversation.accountName) && (
                         <span className='max-w-36 truncate text-[11px] font-medium'>
@@ -686,13 +674,29 @@ export function InboxWorkspace() {
   useEffect(
     () =>
       subscribeInboxEvents((event) => {
+        if (event.type === 'inbox.message' && event.conversationId && event.message) {
+          const message = event.message
+          queryClient.setQueryData(
+            ['inbox-conversation', event.conversationId],
+            (current: { messages?: typeof message[] } | undefined) => {
+              if (!current?.messages) return current
+              if (current.messages.some((m) => m.id === message.id)) return current
+              const withoutOptimistic = current.messages.filter(
+                (m) => !message.clientMessageId || m.clientMessageId !== message.clientMessageId,
+              )
+              return { ...current, messages: [...withoutOptimistic, message] }
+            },
+          )
+        }
         queryClient.invalidateQueries({ queryKey: ['inbox-conversations'] })
         queryClient.invalidateQueries({ queryKey: ['inbox-overview'] })
-        queryClient.invalidateQueries({
-          queryKey: event.conversationId
-            ? ['inbox-conversation', event.conversationId]
-            : ['inbox-conversation'],
-        })
+        if (event.type !== 'inbox.message') {
+          queryClient.invalidateQueries({
+            queryKey: event.conversationId
+              ? ['inbox-conversation', event.conversationId]
+              : ['inbox-conversation'],
+          })
+        }
       }),
     [queryClient],
   )

@@ -1,3 +1,4 @@
+import { io, type Socket } from 'socket.io-client'
 import { apiClient } from '@/lib/api-client'
 
 /**
@@ -117,8 +118,16 @@ export interface MessagePage {
 }
 
 export interface InboxRealtimeEvent {
+  id?: string
+  type?: string
   conversationId?: string
   channel?: string
+  message?: InboxMessage
+  actor?: 'admin' | 'visitor'
+  typing?: boolean
+  presence?: { admins: number; visitors: number }
+  readThrough?: string
+  at?: string
 }
 
 export interface ConversationSummary {
@@ -148,6 +157,11 @@ export interface InboxMessage {
   kind: 'reply' | 'note' | 'inbound' | string
   senderName?: string
   createdAt?: string
+  status?: string
+  clientMessageId?: string
+  /** Optimistic local row awaiting the server ack. */
+  pending?: boolean
+  failed?: boolean
 }
 
 export interface RecentOrder {
@@ -324,6 +338,10 @@ function normalizeMessage(rawInput: unknown): InboxMessage {
     senderName:
       asString(pick(raw, ['senderName', 'authorName'])) ?? asString(sender.name),
     createdAt: asString(pick(raw, ['createdAt', 'sentAt'])),
+    status: asString(raw.status),
+    clientMessageId:
+      asString(raw.clientMessageId) ??
+      asString(asRecord(raw.metadata).clientMessageId),
   }
 }
 
@@ -434,51 +452,179 @@ export function groupChannels(
 }
 
 /**
- * SSE endpoint. Admin auth is the httpOnly Better Auth session cookie
- * sent with `withCredentials` (see lib/api-client.ts), so EventSource
- * with `withCredentials: true` authenticates the same way — no token
- * in the URL. Base mirrors api-client's resolveApiUrl().
+ * Socket.IO realtime (WebSocket primary, Engine.IO polling fallback).
+ * A fresh 60s ticket is minted over the guarded HTTP API on every
+ * connect/reconnect through the auth callback — no long-lived
+ * credential ever sits in a URL. One shared socket per workspace.
  */
-export function inboxEventsUrl(): string {
-  const base = import.meta.env.VITE_API_URL || '/api'
-  return `${String(base).replace(/\/+$/, '')}/inbox/events`
+export function inboxSocketTarget(): { url: string; path: string } {
+  const base = String(import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '')
+  if (/^https?:\/\//.test(base)) {
+    const parsed = new URL(base)
+    return { url: `${parsed.origin}/inbox`, path: `${parsed.pathname}/socket.io` }
+  }
+  return { url: '/inbox', path: `${base}/socket.io` }
 }
 
-/**
- * Subscribe to `inbox.updated` realtime events. Degrades silently:
- * no EventSource support, a blocked/failed stream, or malformed
- * payloads never throw into the UI — the workspace keeps working on
- * manual refresh / React Query staleness. Returns an unsubscribe fn.
- */
+let inboxSocket: Socket | null = null
+let inboxSocketUsers = 0
+const seenEventIds = new Set<string>()
+
+export function getInboxSocket(): Socket {
+  if (inboxSocket) return inboxSocket
+  const { url, path } = inboxSocketTarget()
+  inboxSocket = io(url, {
+    path,
+    transports: ['websocket', 'polling'],
+    withCredentials: true,
+    reconnectionDelay: 500,
+    reconnectionDelayMax: 5000,
+    randomizationFactor: 0.5,
+    timeout: 10000,
+    auth: (callback) => {
+      apiClient
+        .post('/inbox/realtime-ticket')
+        .then((res) => callback({ ticket: asString(asRecord(res.data).ticket) ?? '' }))
+        .catch(() => callback({ ticket: '' }))
+    },
+  })
+  return inboxSocket
+}
+
+function releaseInboxSocket() {
+  inboxSocketUsers = Math.max(0, inboxSocketUsers - 1)
+  if (inboxSocketUsers === 0 && inboxSocket) {
+    inboxSocket.disconnect()
+    inboxSocket = null
+  }
+}
+
+const REALTIME_EVENTS = [
+  'inbox.message',
+  'inbox.updated',
+  'inbox.typing',
+  'inbox.presence',
+  'inbox.read',
+] as const
+
 export function subscribeInboxEvents(
   onEvent: (event: InboxRealtimeEvent) => void,
 ): () => void {
-  if (typeof EventSource === 'undefined') return () => {}
-  let source: EventSource
-  try {
-    source = new EventSource(inboxEventsUrl(), { withCredentials: true })
-  } catch {
-    return () => {}
+  const socket = getInboxSocket()
+  inboxSocketUsers += 1
+  const handler = (raw: unknown) => {
+    const data = asRecord(raw)
+    const id = asString(data.id)
+    if (id) {
+      if (seenEventIds.has(id)) return
+      seenEventIds.add(id)
+      if (seenEventIds.size > 500) {
+        const first = seenEventIds.values().next().value
+        if (first) seenEventIds.delete(first)
+      }
+    }
+    onEvent({
+      id,
+      type: asString(data.type),
+      conversationId: asString(data.conversationId),
+      channel: asString(data.channel),
+      message: data.message ? normalizeMessage(data.message) : undefined,
+      actor:
+        data.actor === 'admin' || data.actor === 'visitor'
+          ? data.actor
+          : undefined,
+      typing: typeof data.typing === 'boolean' ? data.typing : undefined,
+      presence:
+        data.presence && typeof data.presence === 'object'
+          ? (data.presence as { admins: number; visitors: number })
+          : undefined,
+      readThrough: asString(data.readThrough),
+      at: asString(data.at),
+    })
   }
-  const handler = (raw: MessageEvent) => {
+  for (const name of REALTIME_EVENTS) socket.on(name, handler)
+  return () => {
+    for (const name of REALTIME_EVENTS) socket.off(name, handler)
+    releaseInboxSocket()
+  }
+}
+
+/** Join a thread room (presence/typing/message fan-out) + durable resume. */
+export async function joinInboxConversation(
+  conversationId: string,
+  cursor?: string,
+): Promise<InboxMessage[]> {
+  const socket = getInboxSocket()
+  inboxSocketUsers += 1
+  try {
+    await socket.timeout(8000).emitWithAck('conversation:join', { conversationId })
+    if (!cursor) return []
+    const resumed = asRecord(
+      await socket
+        .timeout(8000)
+        .emitWithAck('resume', { conversationId, cursor }),
+    )
+    return unwrapList(resumed.messages).map(normalizeMessage)
+  } catch {
+    return []
+  } finally {
+    releaseInboxSocket()
+  }
+}
+
+export function leaveInboxConversation() {
+  inboxSocket?.emit('conversation:leave')
+}
+
+export function emitInboxTyping(typing: boolean) {
+  inboxSocket?.emit('typing', { typing })
+}
+
+export function emitInboxRead(conversationId: string) {
+  inboxSocket?.emit('read', { conversationId })
+}
+
+/**
+ * Send over the socket and await the server ack. Falls back to the
+ * HTTP endpoint (same idempotency key) when the socket is down, so a
+ * reply is never lost to a transient disconnect.
+ */
+export async function sendInboxMessageRealtime(input: {
+  conversationId: string
+  body: string
+  kind: 'reply' | 'note'
+  clientMessageId: string
+}): Promise<InboxMessage> {
+  const socket = inboxSocket
+  if (socket?.connected) {
     try {
-      const data = JSON.parse(String(raw.data ?? '{}')) as Raw
-      onEvent({
-        conversationId: asString(pick(data, ['conversationId', 'id'])),
-        channel: asString(data.channel),
-      })
-    } catch {
-      // Malformed event: ignore, never break the workspace.
+      const ack = asRecord(
+        await socket.timeout(10000).emitWithAck('message:send', {
+          conversationId: input.conversationId,
+          body: input.body,
+          kind: input.kind,
+          clientMessageId: input.clientMessageId,
+        }),
+      )
+      if (ack.ok === true && ack.message) return normalizeMessage(ack.message)
+      throw new Error(asString(ack.error) ?? 'send_failed')
+    } catch (error) {
+      if (error instanceof Error && error.message !== 'send_failed' && !/timeout/i.test(error.message)) {
+        throw error
+      }
+      // Timeout/disconnect: HTTP retry with the same clientMessageId is
+      // idempotent on the server, so this cannot double-send.
     }
   }
-  source.addEventListener('inbox.updated', handler)
-  source.onerror = () => {
-    // Silent: EventSource reconnects natively on transient drops.
-  }
-  return () => {
-    source.removeEventListener('inbox.updated', handler)
-    source.close()
-  }
+  const res = await apiClient.post(
+    `/inbox/conversations/${input.conversationId}/messages`,
+    {
+      body: input.body,
+      direction: input.kind === 'note' ? 'INTERNAL_NOTE' : 'OUTBOUND',
+      clientMessageId: input.clientMessageId,
+    },
+  )
+  return normalizeMessage(res.data)
 }
 
 // ---------------------------------------------------------------------------
@@ -729,11 +875,17 @@ export const inboxApi = {
       .patch(`/inbox/conversations/${id}`, { markRead: true })
       .then((res) => res.data),
 
-  sendMessage: (id: string, body: string, kind: 'reply' | 'note') =>
+  sendMessage: (
+    id: string,
+    body: string,
+    kind: 'reply' | 'note',
+    clientMessageId?: string,
+  ) =>
     apiClient
       .post(`/inbox/conversations/${id}/messages`, {
         body,
         direction: kind === 'note' ? 'INTERNAL_NOTE' : 'OUTBOUND',
+        ...(clientMessageId ? { clientMessageId } : {}),
       })
       .then((res) => res.data),
 

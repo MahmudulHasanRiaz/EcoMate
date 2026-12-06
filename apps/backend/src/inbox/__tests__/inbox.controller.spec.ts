@@ -30,6 +30,7 @@ describe('InboxController metadata', () => {
 
   it.each([
     ['overview', ['view_inbox']],
+    ['realtimeTicket', ['view_inbox']],
     ['listChannels', ['view_inbox']],
     ['enableWebsite', ['manage_channels_inbox']],
     ['disableWebsite', ['manage_channels_inbox']],
