@@ -6,7 +6,8 @@ import { SETTINGS_SECTIONS, settingsGroups } from './sections';
 /**
  * Settings nav — StackMate SettingsShell pattern: a 240px column beside
  * the main nav rail, with a brand block ("Settings") and the sections
- * grouped under headings. Desktop only (the shell hides it ≤900px).
+ * grouped behind clean dividers only (no visual group-name labels;
+ * names are aria-labels). Desktop only (the shell hides it ≤900px).
  * "← Back to admin" is pinned at the bottom (StackMate pattern) — the
  * main nav rail stays visible beside this column, but the explicit exit
  * link is the spec behaviour.
@@ -19,8 +20,12 @@ export function SettingsNav({ activeId }: { activeId: string }) {
         <span>Settings</span>
       </div>
       {settingsGroups().map((group) => (
-        <div className="settings-nav-group" key={group}>
-          <div className="settings-nav-group-label">{group}</div>
+        <div
+          className="settings-nav-group"
+          key={group}
+          role="group"
+          aria-label={group}
+        >
           {SETTINGS_SECTIONS.filter((s) => s.group === group).map(
             (section) => {
               const Icon = section.icon;

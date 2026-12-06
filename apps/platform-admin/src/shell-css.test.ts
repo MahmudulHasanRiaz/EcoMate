@@ -15,6 +15,13 @@ describe('console shell viewport safety', () => {
     expect(css).toContain('env(safe-area-inset-bottom)');
   });
 
+  it('separates sidebar groups with dividers only, no visual group labels', () => {
+    expect(css).not.toContain('.nav-group-label');
+    expect(css).not.toContain('.settings-nav-group-label');
+    expect(css).toContain('.nav-group + .nav-group');
+    expect(css).toContain('.settings-nav-group + .settings-nav-group');
+  });
+
   it('caps account menu to the viewport', () => {
     expect(css).toContain('width: min(320px, calc(100vw - 16px))');
     expect(css).toContain(

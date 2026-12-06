@@ -34,8 +34,9 @@ import { SearchPalette } from './search-palette';
 
 /* Nav icons (lucide-react 1.x: Building / ChartColumn are the current
  * names — Building2 / BarChart3 were removed as deprecated aliases).
- * Live StackMate behaviour: the sidebar nav is grouped under 12px muted
- * labels with thin dividers between groups (not a flat list). */
+ * Sidebar groups are separated by a clean divider only — no visual
+ * group-name label (Boss, 2026-12-06); the group name survives as the
+ * group's aria-label for screen readers. */
 const NAV_GROUPS: {
   label: string;
   items: { to: string; label: string; icon: LucideIcon }[];
@@ -271,8 +272,12 @@ export function AppShell({
         </Link>
         <nav className="nav" aria-label="SaaS navigation">
           {NAV_GROUPS.map((group) => (
-            <div className="nav-group" key={group.label}>
-              <div className="nav-group-label">{group.label}</div>
+            <div
+              className="nav-group"
+              key={group.label}
+              role="group"
+              aria-label={group.label}
+            >
               {group.items.map((item) => {
                 const Icon = item.icon;
                 return (

@@ -100,7 +100,7 @@ button {
   word-break: break-word;
 }
 
-/* Group/section labels: 12px normal case, never uppercase (Neon). */
+/* Page eyebrow labels: 12px normal case, never uppercase (Neon). */
 .eyebrow {
   font-size: 12px;
   font-weight: 600;
@@ -210,23 +210,16 @@ button {
   gap: 4px;
 }
 
-/* Nav groups (live StackMate): 12px muted labels, thin dividers
-   between groups. Single-item groups keep their label — the label is
-   the section name, not decoration. */
+/* Nav groups: clean divider only between groups — no visual
+   group-name label (Boss, 2026-12-06); names are aria-labels. */
 .nav-group {
   display: grid;
   gap: 4px;
 }
 .nav-group + .nav-group {
   margin-top: 8px;
-  padding-top: 12px;
+  padding-top: 8px;
   border-top: 1px solid var(--em-border);
-}
-.nav-group-label {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--em-muted);
-  padding: 0 var(--em-space-3) 2px;
 }
 
 .nav-link {
@@ -305,9 +298,7 @@ button {
 /* Collapsed sidebar = 64px icon rail (desktop only; mobile keeps the
    drawer). Labels hide, but the LAYOUT must not change on expand: the
    icon column stays left-aligned at the expanded padding (icons never
-   jump sideways), group labels stay visible but small (9px, full rail
-   width — Boss, 2026-11-18: the rail felt empty without them) on their
-   pinned 18px row, and group dividers/spacing stay — so hovering the rail
+   jump sideways) and group dividers/spacing stay — so hovering the rail
    only reveals labels, and nothing on screen moves. (Position changes
    on expand are bad UX: the item under the cursor must stay put.)
    Hovering (or keyboard-focusing into) the rail temporarily expands the
@@ -343,21 +334,6 @@ button {
   .shell[data-nav-collapsed='true'] .nav-label {
     display: none;
   }
-  /* Group labels STAY VISIBLE in the rail, small (Boss, 2026-11-18: the
-     rail felt empty without them). They use the full 64px rail width —
-     negative margins escape the sidebar's 12px padding — at 9px,
-     centred, with ellipsis for the longest name ("Administration").
-     The row keeps its 18px height (16px line-height + 2px padding),
-     so no row moves vertically on expand. */
-  .shell[data-nav-collapsed='true'] .nav-group-label {
-    font-size: 9px;
-    padding: 0 2px 2px;
-    margin: 0 calc(var(--em-space-3) * -1);
-    text-align: center;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
   /* The expansion is also gated on data-flyout-suppressed: after a toggle
      click the pointer still rests over the rail, and without the gate the
      hover would re-expand at once and mask the collapse. */
@@ -366,16 +342,6 @@ button {
   .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']) .sidebar:hover .nav-label,
   .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']) .sidebar:focus-within .nav-label {
     display: initial;
-  }
-  .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']) .sidebar:hover .nav-group-label,
-  .shell[data-nav-collapsed='true']:not([data-secondary-nav='true']):not([data-flyout-suppressed='true']) .sidebar:focus-within .nav-group-label {
-    font-size: 12px;
-    padding: 0 var(--em-space-3) 2px;
-    margin: 0;
-    text-align: left;
-    white-space: normal;
-    overflow: visible;
-    text-overflow: clip;
   }
 }
 
@@ -739,7 +705,7 @@ kbd,
 /* ---------- settings nav ---------- */
 
 /* StackMate SettingsShell pattern: a 240px column beside the main nav
-   rail, grouped under headings. Desktop only — mobile gets the tab strip. */
+   rail, groups split by dividers only. Desktop only — mobile gets the tab strip. */
 .settings-nav {
   width: var(--em-settings-nav-width);
   flex: none;
@@ -769,11 +735,11 @@ kbd,
   color: var(--em-text);
 }
 
-.settings-nav-group-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--em-text-muted);
-  padding: var(--em-space-3) var(--em-space-2-5) var(--em-space-1);
+/* Divider only between settings groups — no visual group name. */
+.settings-nav-group + .settings-nav-group {
+  margin-top: var(--em-space-2);
+  padding-top: var(--em-space-2);
+  border-top: 1px solid var(--em-border);
 }
 
 .settings-nav-link {

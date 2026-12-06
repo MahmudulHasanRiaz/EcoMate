@@ -86,8 +86,17 @@ export function SidebarNav({ className, items, groups, ...props }: SidebarNavPro
           {...props}
         >
           {groups
-            ? groups.map(group => (
-                <div key={group.groupLabel} className='flex space-x-2'>
+            ? groups.map((group, groupIndex) => (
+                <div
+                  key={group.groupLabel}
+                  role='group'
+                  aria-label={group.groupLabel}
+                  className={cn(
+                    'flex space-x-2',
+                    // Divider only between groups — no visual group name.
+                    groupIndex > 0 && 'border-l border-border/70 pl-2'
+                  )}
+                >
                   {group.items.map(item => (
                     <Link
                       key={item.href}
@@ -138,11 +147,18 @@ export function SidebarNav({ className, items, groups, ...props }: SidebarNavPro
           {...props}
         >
           {groups
-            ? groups.map(group => (
-                <div key={group.groupLabel} className='space-y-0.5'>
-                  <h4 className='px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60'>
-                    {group.groupLabel}
-                  </h4>
+            ? groups.map((group, groupIndex) => (
+                <div
+                  key={group.groupLabel}
+                  role='group'
+                  aria-label={group.groupLabel}
+                  className={cn(
+                    'space-y-0.5',
+                    // Divider only between groups — the group name is
+                    // accessibility-only, never a visual heading.
+                    groupIndex > 0 && 'mt-2 border-t border-border/70 pt-2'
+                  )}
+                >
                   {group.items.map(item => (
                     <Link
                       key={item.href}

@@ -9,7 +9,6 @@ import {
 } from '@/components/ui/collapsible'
 import {
   SidebarGroup,
-  SidebarGroupLabel,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -94,8 +93,11 @@ export function NavGroup({ title, items }: NavGroupProps) {
     )
   }
 
-  // Group the flat items by their presentational section, rendering a
-  // non-clickable label between groups. Order is preserved; nothing is dropped.
+  // Group the flat items by their presentational section. Groups are
+  // separated by a clean divider only — no visual group-name label
+  // (Boss, 2026-12-06: the names were noisy and ate sidebar space).
+  // The section name survives as the menu's aria-label for screen
+  // readers. Order is preserved; nothing is dropped.
   const renderBlocks = () => {
     const blocks: ReactNode[] = []
     let currentSection: string | null = null
@@ -105,7 +107,11 @@ export function NavGroup({ title, items }: NavGroupProps) {
     const flush = () => {
       if (currentItems.length > 0) {
         blocks.push(
-          <SidebarMenu key={`m-${n++}`} className="space-y-0.5 px-1.5">
+          <SidebarMenu
+            key={`m-${n++}`}
+            className="space-y-0.5 px-1.5"
+            aria-label={currentSection ?? undefined}
+          >
             {currentItems.map((item) => renderItem(item, `${item.title}`))}
           </SidebarMenu>
         )
@@ -117,25 +123,19 @@ export function NavGroup({ title, items }: NavGroupProps) {
       const s = item.section ?? null
       if (s !== currentSection) {
         flush()
-        // Console reference (platform-admin): a thin hairline separates
-        // nav blocks, so every section after the first content block gets
-        // a border-top — including the first section that follows the
-        // section-less Dashboard item.
+        // Every block after the first content block gets a hairline
+        // divider — including the first section that follows the
+        // section-less Dashboard item. No divider at the very top.
         const hasPreceding = blocks.length > 0
         currentSection = s
-        if (s) {
+        if (hasPreceding) {
           blocks.push(
-            <SidebarGroupLabel
-              key={`l-${n++}`}
-              className={cn(
-                // Console label style: 12px, normal case, muted — never
-                // uppercase. No hue: one tenant brand accent only.
-                'px-2.5 pb-1 pt-1 text-xs font-normal tracking-normal text-ink-muted normal-case select-none',
-                hasPreceding && 'mt-2 border-t border-border/70 pt-3',
-              )}
-            >
-              {s}
-            </SidebarGroupLabel>
+            <div
+              key={`d-${n++}`}
+              data-sidebar-group-divider
+              aria-hidden
+              className="mx-2.5 my-2 border-t border-border/70"
+            />
           )
         }
       }
@@ -181,12 +181,8 @@ export function NavGroup({ title, items }: NavGroupProps) {
   }, [href, openKey, activeKey, activeClosed, state, isMobile, openMobile])
 
   return (
-    <SidebarGroup className="py-1" ref={navRef}>
-      {title && (
-        <SidebarGroupLabel className="px-2.5 pt-1.5 pb-1 text-xs font-normal tracking-normal text-ink-muted normal-case select-none">
-          {title}
-        </SidebarGroupLabel>
-      )}
+    // No visual group-name label — the title is accessibility-only.
+    <SidebarGroup className="py-1" ref={navRef} aria-label={title || undefined}>
       {renderBlocks()}
     </SidebarGroup>
   )

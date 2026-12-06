@@ -17,7 +17,6 @@ vi.mock('@tanstack/react-router', () => ({
 
 vi.mock('@/components/ui/sidebar', () => ({
   SidebarGroup: ({ children, ...props }: any) => <div {...props}>{children}</div>,
-  SidebarGroupLabel: ({ children, ...props }: any) => <div {...props}>{children}</div>,
   SidebarMenu: ({ children, ...props }: any) => <ul {...props}>{children}</ul>,
   SidebarMenuButton: ({ children, isActive, tooltip, asChild, ...props }: any) => (
     <button {...props}>{children}</button>
@@ -215,15 +214,27 @@ describe('NavGroup expand indicator (+/- only)', () => {
     ).not.toBeNull()
   })
 
-  it('renders section labels between groups', async () => {
+  it('separates sections with dividers only — names are aria-labels, never visual labels', async () => {
     const items: NavItem[] = [
       { title: 'Dashboard', url: '/op/overview' },
       { title: 'Orders', url: '/op/orders', section: 'Sell' },
       { title: 'Payments', url: '/op/payments', section: 'Money' },
     ]
     const screen = await render(<NavGroup title="" items={items} />)
-    await expect.element(screen.getByText('Sell')).toBeVisible()
-    await expect.element(screen.getByText('Money')).toBeVisible()
+    // No visual group-name text anywhere.
+    expect(screen.container.textContent).not.toContain('Sell')
+    expect(screen.container.textContent).not.toContain('Money')
+    // One divider per section boundary after the first block.
+    expect(
+      screen.container.querySelectorAll('[data-sidebar-group-divider]'),
+    ).toHaveLength(2)
+    // Screen readers still get the group names.
+    expect(
+      screen.container.querySelector('ul[aria-label="Sell"]'),
+    ).not.toBeNull()
+    expect(
+      screen.container.querySelector('ul[aria-label="Money"]'),
+    ).not.toBeNull()
   })
 })
 

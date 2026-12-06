@@ -103,7 +103,11 @@ export function HeaderUserMenu() {
                 {initials}
               </AvatarFallback>
             </Avatar>
-            <span className='hidden max-w-32 truncate text-[13px] font-medium text-ink md:block'>
+            {/* Desktop shows a full reasonable name (the old max-w-32 cut
+                "Features Test Store" mid-word at 1412px); the flexible
+                header middle/search shrinks instead. Mobile stays
+                avatar-only, title/aria carry the full name. */}
+            <span className='hidden max-w-44 truncate text-[13px] font-medium text-ink md:block lg:max-w-60 xl:max-w-72'>
               {displayName}
             </span>
             <ChevronDown
