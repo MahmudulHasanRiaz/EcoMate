@@ -970,6 +970,14 @@ export class InboxChannelsService {
       );
     }
     const connection = await this.ensureWebsiteConnection(tenantId);
+    // Boss 2026-12-07: if this phone is already known to the tenant,
+    // never ask for the name again — greet with the known name and go
+    // straight to chat. Privacy: a phone number alone is not proof of
+    // identity, so the lookup returns ONLY a greeting name (first
+    // name); no address, email, or order details ever leave here.
+    const known = await this.lookupKnownVisitor(tenantId, customerPhone);
+    const customerName =
+      input.name?.trim().slice(0, 120) || known?.name || null;
     const visitorId = randomUUID();
     const conversation = await this.prisma.inboxConversation.create({
       data: {
@@ -977,7 +985,8 @@ export class InboxChannelsService {
         connectionId: connection.id,
         channel: 'WEBSITE',
         externalThreadId: visitorId,
-        customerName: input.name?.trim().slice(0, 120) || null,
+        customerId: known?.customerId ?? null,
+        customerName,
         customerPhone,
         status: 'OPEN',
       },
@@ -985,7 +994,83 @@ export class InboxChannelsService {
     return {
       conversationId: conversation.id,
       visitorToken: signVisitorToken(tenantId, conversation.id, visitorId),
+      // First name only — enough for a welcome-back greeting, nothing more.
+      knownName: known ? known.name.split(/\s+/)[0] : null,
     };
+  }
+
+  /**
+   * Tenant-scoped identity lookup by normalized phone across customer
+   * profiles (primary + linked phones), prior inbox conversations,
+   * and order identity snapshots. Selects name/id only — sensitive
+   * fields (address, email, order contents) are never read here.
+   */
+  private async lookupKnownVisitor(
+    tenantId: string,
+    customerPhone: string,
+  ): Promise<{ name: string; customerId: string | null } | null> {
+    // Match legacy stored forms too; all are the same BD mobile.
+    const local = `0${customerPhone.slice(4)}`;
+    const variants = [customerPhone, customerPhone.slice(1), local];
+    const clean = (value?: string | null) =>
+      value?.trim().replace(/\s+/g, ' ').slice(0, 120) || null;
+
+    const linked = await this.prisma.customerPhone.findFirst({
+      where: { tenantId, phone: { in: variants } },
+      select: { customerProfile: { select: { id: true, name: true } } },
+    });
+    const linkedName = clean(linked?.customerProfile?.name);
+    if (linkedName) {
+      return { name: linkedName, customerId: linked!.customerProfile.id };
+    }
+
+    const profile = await this.prisma.customerProfile.findFirst({
+      where: { tenantId, phone: { in: variants } },
+      select: { id: true, name: true },
+    });
+    const profileName = clean(profile?.name);
+    if (profileName) return { name: profileName, customerId: profile!.id };
+
+    const prior = await this.prisma.inboxConversation.findFirst({
+      where: {
+        tenantId,
+        customerPhone: { in: variants },
+        customerName: { not: null },
+      },
+      orderBy: { updatedAt: 'desc' },
+      select: { customerName: true, customerId: true },
+    });
+    const priorName = clean(prior?.customerName);
+    if (priorName) {
+      return { name: priorName, customerId: prior?.customerId ?? null };
+    }
+
+    const order = await this.prisma.order.findFirst({
+      where: {
+        tenantId,
+        OR: [
+          { customerPhone: { in: variants } },
+          { guestPhone: { in: variants } },
+          { secondaryPhone: { in: variants } },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        customerId: true,
+        customerFirstName: true,
+        customerLastName: true,
+        guestName: true,
+      },
+    });
+    const orderName = clean(
+      [order?.customerFirstName, order?.customerLastName]
+        .filter(Boolean)
+        .join(' ') || order?.guestName,
+    );
+    if (orderName) {
+      return { name: orderName, customerId: order?.customerId ?? null };
+    }
+    return null;
   }
 
   /** Optional conversational name step; never blocks chatting. */

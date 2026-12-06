@@ -54,6 +54,9 @@ function makeService(features: string[], connection: unknown = null) {
       create: jest.fn().mockResolvedValue({}),
     },
     inboxAuditLog: { create: jest.fn().mockResolvedValue({}) },
+    customerPhone: { findFirst: jest.fn().mockResolvedValue(null) },
+    customerProfile: { findFirst: jest.fn().mockResolvedValue(null) },
+    order: { findFirst: jest.fn().mockResolvedValue(null) },
     salesChannelEntity: {
       findFirst: jest.fn().mockResolvedValue(null),
       findMany: jest.fn().mockResolvedValue([]),
@@ -167,6 +170,43 @@ describe('website live chat dependency (Boss 2026-12-06)', () => {
       expect(prisma.inboxConversation.update).toHaveBeenCalledWith({
         where: { id: 'conv-1' }, data: { customerName: 'Ayesha' },
       });
+    });
+  });
+  it('known phone greets by name and never re-asks; only first name returned', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront']);
+    prisma.customerPhone.findFirst.mockResolvedValue({
+      customerProfile: { id: 'cust-1', name: 'Ayesha Rahman' },
+    });
+    await inTenant(async () => {
+      const started: any = await svc.startVisitorConversation({ phone: '01712345678' });
+      expect(started.knownName).toBe('Ayesha');
+      expect(Object.keys(started).sort()).toEqual(
+        ['conversationId', 'knownName', 'visitorToken'],
+      );
+      expect(prisma.inboxConversation.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          customerId: 'cust-1',
+          customerName: 'Ayesha Rahman',
+          customerPhone: '+8801712345678',
+        }),
+      });
+      // Tenant-scoped, name/id select only — no address/order fields read.
+      const lookup = prisma.customerPhone.findFirst.mock.calls[0][0];
+      expect(lookup.where.tenantId).toBe(TENANT);
+      expect(JSON.stringify(lookup.select)).not.toMatch(/address|email|order/i);
+    });
+  });
+  it('unknown phone returns no known name so the optional step still shows', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront']);
+    prisma.inboxConversation.findFirst.mockResolvedValue(null);
+    await inTenant(async () => {
+      const started: any = await svc.startVisitorConversation({ phone: '01812345678' });
+      expect(started.knownName).toBeNull();
+      expect(prisma.order.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ tenantId: TENANT }),
+        }),
+      );
     });
   });
   it('connect intent is honest when platform app unconfigured', async () => {

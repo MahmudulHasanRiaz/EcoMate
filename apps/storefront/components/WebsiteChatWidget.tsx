@@ -433,8 +433,19 @@ export default function WebsiteChatWidget() {
       setHasConversation(true);
       await wait(450);
       setIntroTyping(false);
-      pushIntro("Thanks! What should we call you? You can skip this.", false);
-      setStep("name");
+      // Known phone: the store already has their name — never ask
+      // again, greet them with it and go straight to chat.
+      const knownName =
+        typeof created.data.knownName === "string"
+          ? created.data.knownName.trim().slice(0, 60)
+          : "";
+      if (knownName) {
+        pushIntro(`Welcome back, ${knownName}! How can we help?`, false);
+        setStep("chat");
+      } else {
+        pushIntro("Thanks! What should we call you? You can skip this.", false);
+        setStep("name");
+      }
     } catch {
       setIntroTyping(false);
       pushIntro("Sorry, that did not go through. Please check the number and try again.", false);

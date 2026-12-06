@@ -152,6 +152,25 @@ describe('WebsiteChatWidget', () => {
     expect(byLabel('Message')).not.toBeNull();
   });
 
+  it('known phone is greeted by name and never asked again', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/status')) return jsonResponse({ enabled: true });
+      if (url.endsWith('/conversations')) {
+        return jsonResponse({ conversationId: 'conv-3', visitorToken: 'tok-3', knownName: 'Ayesha' });
+      }
+      return jsonResponse({}, false, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderWidget();
+    await act(async () => (byLabel('Open live chat') as HTMLButtonElement).click());
+    await act(async () => setValue(byLabel('Mobile number'), '01712345678'));
+    await act(async () => { (byLabel('Send message') as HTMLButtonElement).click(); await sleep(500); });
+    expect(container.textContent).toContain('Welcome back, Ayesha! How can we help?');
+    expect(container.textContent).not.toContain('What should we call you?');
+    expect(byLabel('Name (optional)')).toBeNull();
+    expect(byLabel('Message')).not.toBeNull();
+  });
+
   it('loads an existing thread for a returning visitor, hiding internal notes', async () => {
     window.localStorage.setItem('ecomate.websiteChat.conversationId', 'conv-9');
     window.localStorage.setItem('ecomate.websiteChat.visitorToken', 'tok-9');
