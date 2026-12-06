@@ -214,10 +214,13 @@ function NavBadge({ children }: { children: ReactNode }) {
 
 function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
   const { setOpenMobile } = useSidebar()
-  const isExternal =
-    !item.url!.startsWith('/op/') &&
-    !item.url!.startsWith('/mon/') &&
-    !item.url!.startsWith('/hr/')
+  // Internal routes are app-relative paths for ANY panel (/op, /mon, /hr,
+  // /inbox, …) and must go through the router <Link> so the /admin
+  // basepath is applied. Only absolute URLs (e.g. the POS Terminal origin)
+  // are external. A prefix whitelist here silently turned every Unified
+  // Inbox sidebar link into a raw anchor to /inbox/... — a 404 outside
+  // the admin basepath.
+  const isExternal = !item.url!.startsWith('/') || item.url!.startsWith('//')
   const isActive = isExternal ? false : checkIsActive(href, item)
 
   return (

@@ -238,6 +238,45 @@ describe('NavGroup expand indicator (+/- only)', () => {
   })
 })
 
+describe('NavGroup link routing (basepath)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    hrefState.href = '/inbox'
+  })
+
+  it('renders every Unified Inbox sidebar route as an internal router link, never a raw external anchor', async () => {
+    const items: NavItem[] = [
+      { title: 'Inbox', url: '/inbox' },
+      { title: 'Channels', url: '/inbox/channels', section: 'Setup' },
+      { title: 'Saved Replies', url: '/inbox/saved-replies', section: 'Setup' },
+      { title: 'Auto Replies', url: '/inbox/auto-replies', section: 'Setup' },
+      { title: 'Performance', url: '/inbox/performance', section: 'Insights' },
+    ]
+    const screen = await render(<NavGroup title="" items={items} />)
+
+    for (const item of items) {
+      const link = screen.getByRole('link', { name: item.title, exact: true }).element()
+      expect(link.getAttribute('href')).toBe(item.url)
+      // External rendering opens a new tab and bypasses the router
+      // basepath (/admin) — that is what 404'd /inbox/channels live.
+      expect(link.getAttribute('target')).toBeNull()
+      expect(link.getAttribute('rel')).toBeNull()
+    }
+  })
+
+  it('keeps absolute URLs (POS Terminal) external in a new tab', async () => {
+    const items: NavItem[] = [
+      { title: 'POS Terminal', url: 'https://pos.example.com/pos' },
+    ]
+    const screen = await render(<NavGroup title="" items={items} />)
+
+    const link = screen.getByRole('link', { name: 'POS Terminal', exact: true }).element()
+    expect(link.getAttribute('href')).toBe('https://pos.example.com/pos')
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toContain('noopener')
+  })
+})
+
 describe('sidebarRevealDelta', () => {
   const scroller = { top: 100, bottom: 600 }
   it('is 0 when the expanded group already fits', () => {
