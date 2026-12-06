@@ -200,7 +200,11 @@ function Sidebar({
             <SheetTitle>Sidebar</SheetTitle>
             <SheetDescription>Displays the mobile sidebar.</SheetDescription>
           </SheetHeader>
-          <div className='flex min-h-0 w-full flex-1 flex-col'>{children}</div>
+          {/* overflow-y-auto on the column itself: SidebarContent
+              shrinks to 0 at very short heights, but header+footer
+              alone can still exceed the drawer — without this the
+              footer is pushed past the bottom edge, unreachable. */}
+          <div className='flex min-h-0 w-full flex-1 flex-col overflow-y-auto overscroll-contain'>{children}</div>
         </SheetContent>
       </Sheet>
     )

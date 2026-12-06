@@ -196,32 +196,32 @@ export function ChannelsOverviewPage() {
       orders: ordersFor(['WEBSITE']), foot: websiteOpenIssues
         ? <span className="font-bold text-destructive">{plural(websiteOpenIssues,'open issue')}</span>
         : websitePending
-          ? <span className="font-bold text-amber-600">{plural(websitePending,'store')} pending setup</span>
+          ? <span className="font-bold text-amber-600 dark:text-amber-400">{plural(websitePending,'store')} pending setup</span>
           : websiteProblems ? <span className="font-bold text-destructive">{plural(websiteProblems,'store')} {websiteProblems===1?'needs':'need'} attention</span>
           : !websiteTotal ? <span className="font-bold text-muted-foreground">No stores yet</span>
           : websiteConnected === websiteTotal
-            ? <span className="font-bold text-emerald-600">All connected</span>
-            : <span className="font-bold text-amber-600">{websiteTotal - websiteConnected} not connected</span> },
+            ? <span className="font-bold text-emerald-600 dark:text-emerald-400">All connected</span>
+            : <span className="font-bold text-amber-600 dark:text-amber-400">{websiteTotal - websiteConnected} not connected</span> },
     { code: 'Showrooms', title: 'Point of Sale', to: '/op/channels/pos', icon: <Store className="h-[19px] w-[19px]" />,
       count: posShowrooms, label: posShowrooms===1?'showroom':'showrooms',
       sub: `${posOpenNow} open now · ${posTerminalsOnline}/${posTerminalsTotal} terminals online`,
       orders: ordersFor(['POS']), foot: posMismatch
-        ? <span className="font-bold text-amber-600">Open count mismatch</span>
+        ? <span className="font-bold text-amber-600 dark:text-amber-400">Open count mismatch</span>
         : posTerminalsTotal > posTerminalsOnline
           ? <span className="font-bold text-destructive">{plural(posTerminalsTotal - posTerminalsOnline,'terminal')} offline{posOfflineQueue ? ` · ${posOfflineQueue} queued` : ''}</span>
           : !posShowrooms ? <span className="font-bold text-muted-foreground">No showrooms yet</span>
-          : posOpenNow === 0 ? <span className="font-bold text-amber-600">0 open now</span>
-          : posOpenNow < posShowrooms ? <span className="font-bold text-amber-600">{posOpenNow} of {posShowrooms} open</span>
-          : !posTerminalsTotal ? <span className="font-bold text-amber-600">No terminals yet</span>
-          : posOfflineQueue ? <span className="font-bold text-amber-600">{posOfflineQueue} queued to sync</span>
-          : <span className="font-bold text-emerald-600">All open</span> },
+          : posOpenNow === 0 ? <span className="font-bold text-amber-600 dark:text-amber-400">0 open now</span>
+          : posOpenNow < posShowrooms ? <span className="font-bold text-amber-600 dark:text-amber-400">{posOpenNow} of {posShowrooms} open</span>
+          : !posTerminalsTotal ? <span className="font-bold text-amber-600 dark:text-amber-400">No terminals yet</span>
+          : posOfflineQueue ? <span className="font-bold text-amber-600 dark:text-amber-400">{posOfflineQueue} queued to sync</span>
+          : <span className="font-bold text-emerald-600 dark:text-emerald-400">All open</span> },
     { code: 'Accounts', title: 'Messaging', to: '/op/channels/messaging', icon: <MessageCircle className="h-[19px] w-[19px]" />,
       count: data?.messaging.entities ?? 0, label: (data?.messaging.entities ?? 0)===1?'account':'accounts', sub: `${data?.messaging.active ?? 0} active · ${data?.messaging.paused ?? 0} paused`,
       orders: ordersFor(['MESSAGING', 'FACEBOOK', 'INSTAGRAM', 'WHATSAPP', 'TIKTOK', 'MESSENGER', 'THREADS']),
-      foot: !data?.messaging.entities ? <span className="font-bold text-muted-foreground">No accounts yet</span> : data?.messaging.paused ? <span className="font-bold text-amber-600">{data.messaging.paused} paused</span> : (data?.messaging.active ?? 0) === data.messaging.entities ? <span className="font-bold text-emerald-600">All active</span> : <span className="font-bold text-amber-600">Status mismatch</span> },
+      foot: !data?.messaging.entities ? <span className="font-bold text-muted-foreground">No accounts yet</span> : data?.messaging.paused ? <span className="font-bold text-amber-600 dark:text-amber-400">{data.messaging.paused} paused</span> : (data?.messaging.active ?? 0) === data.messaging.entities ? <span className="font-bold text-emerald-600 dark:text-emerald-400">All active</span> : <span className="font-bold text-amber-600 dark:text-amber-400">Status mismatch</span> },
     { code: 'Call centers', title: 'Phone Call', to: '/op/channels/phone', icon: <Phone className="h-[19px] w-[19px]" />,
       count: data?.phone.entities ?? 0, label: (data?.phone.entities ?? 0)===1?'call center':'call centers', sub: `${data?.phone.active ?? 0} active · ${data?.phone.paused ?? 0} paused`,
-      orders: ordersFor(['PHONE_CALL', 'CALL']), foot: !data?.phone.entities ? <span className="font-bold text-muted-foreground">No call centers yet</span> : data?.phone.paused ? <span className="font-bold text-amber-600">{data.phone.paused} paused</span> : (data?.phone.active ?? 0) === data.phone.entities ? <span className="font-bold text-emerald-600">All lines active</span> : <span className="font-bold text-amber-600">Status mismatch</span> },
+      orders: ordersFor(['PHONE_CALL', 'CALL']), foot: !data?.phone.entities ? <span className="font-bold text-muted-foreground">No call centers yet</span> : data?.phone.paused ? <span className="font-bold text-amber-600 dark:text-amber-400">{data.phone.paused} paused</span> : (data?.phone.active ?? 0) === data.phone.entities ? <span className="font-bold text-emerald-600 dark:text-emerald-400">All lines active</span> : <span className="font-bold text-amber-600 dark:text-amber-400">Status mismatch</span> },
   ]
   const totalOrders = (data?.ordersToday ?? []).reduce((a, o) => a + o.orders, 0)
   if (isError && !data) return <Shell title="Sales Channels" icon={<Store className="h-5 w-5" />}>
@@ -420,9 +420,9 @@ function RolesMatrix() {
     </tr></thead><tbody>
       {POS_PERMISSIONS.map(([label, per]) => <tr key={label} className="border-b last:border-0">
         <td className="px-3 py-1.5">{label}</td>
-        <td className="px-2 py-1.5 text-center"><Check className="mx-auto h-4 w-4 text-emerald-600" /></td>
+        <td className="px-2 py-1.5 text-center"><Check className="mx-auto h-4 w-4 text-emerald-600 dark:text-emerald-400" /></td>
         {roles.map(r => <td key={r} className="px-2 py-1.5 text-center">{per[r]
-          ? <Check className="mx-auto h-4 w-4 text-emerald-600" /> : <Minus className="mx-auto h-4 w-4 text-muted-foreground" />}</td>)}
+          ? <Check className="mx-auto h-4 w-4 text-emerald-600 dark:text-emerald-400" /> : <Minus className="mx-auto h-4 w-4 text-muted-foreground" />}</td>)}
       </tr>)}
     </tbody></table>
   </div>

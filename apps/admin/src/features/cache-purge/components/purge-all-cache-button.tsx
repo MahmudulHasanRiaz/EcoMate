@@ -1,7 +1,6 @@
 import { useState } from 'react'
-import { createPortal } from 'react-dom'
 import { useMutation } from '@tanstack/react-query'
-import { RefreshCw } from 'lucide-react'
+import { Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -14,8 +13,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { useAuthStore } from '@/stores/auth-store'
-import { useHeaderSlot } from '@/components/layout/use-header-slot'
 import { rememberCacheVersion } from '@/lib/cache-version'
 import {
   PURGE_LAYER_LABELS,
@@ -27,17 +31,24 @@ import {
 
 /**
  * "Purge all cache" — the manual escape hatch for stale devices
- * (P0 stale-bundle round, 2026-11-12; owner-approved design).
+ * (P0 stale-bundle round, 2026-11-12; edge-tab redesign).
  *
- * Renders as a small button inside the current page's <Header> (ported into
- * the shell's header-actions slot), NOT pinned to the bottom-right corner:
- * a floating button there sat underneath sonner toasts and the
- * courier-settlement value inspector in the same corner, so the control the
- * operator wanted was covered by the feedback it had just triggered.
- * Superadmin-only; confirmation before purging (it is heavy — the site is
- * slower for a bit while caches rebuild — and it affects the live
- * storefront). Mobile visibility is not important: hidden below the md
- * breakpoint.
+ * Desktop: a tiny reversed-D tab pinned to the right edge around the
+ * vertical middle — flat against the screen edge, semicircular bulge
+ * into the page, one minimal trash icon, no label. Clicking it opens
+ * the options menu; purging still requires the confirmation below.
+ * It sits at z-40, under dialogs/toasts, so feedback is never covered
+ * by the control that triggered it, and it takes no header space.
+ *
+ * Mobile: NO floating tab (it would cover content on small screens).
+ * Eligible roles reach the same flow from the account widget's
+ * utility section instead (HeaderUserMenu renders the menu item and
+ * mounts PurgeCacheDialogs outside the dropdown, so closing the menu
+ * cannot unmount the confirmation).
+ *
+ * Superadmin-only, matching the backend @Roles('superadmin') gate;
+ * confirmation before purging (it is heavy — the site is slower for
+ * a bit while caches rebuild — and it affects the live storefront).
  *
  * Honest boundary, stated in the confirmation and the result: a server
  * button cannot clear the cache on a specific phone or browser
@@ -73,16 +84,64 @@ const LAYER_STATUS_META: Record<
 
 export function PurgeAllCacheButton() {
   const role = useAuthStore((s) => s.auth.user?.role)
+  const [confirmOpen, setConfirmOpen] = useState(false)
   // The role gate lives outside the mutation: non-superadmin users never
   // mount any query machinery (this also keeps the layout usable in
   // contexts without a QueryClientProvider, e.g. layout tests).
   if (role !== 'superadmin') return null
-  return <PurgeAllCacheButtonInner />
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type='button'
+            aria-label='Purge cache'
+            title='Purge cache'
+            className='fixed right-0 top-1/2 z-40 hidden h-12 w-7 -translate-y-1/2 items-center justify-center rounded-l-full rounded-r-none border border-r-0 border-border bg-background/90 text-muted-foreground shadow-sm backdrop-blur transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:flex'
+          >
+            <Trash2 className='h-3.5 w-3.5' aria-hidden />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side='left' align='center' sideOffset={6}>
+          <DropdownMenuItem onSelect={() => setConfirmOpen(true)}>
+            <Trash2 className='h-4 w-4' aria-hidden />
+            Purge all cache
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <PurgeCacheDialogs open={confirmOpen} onOpenChange={setConfirmOpen} />
+    </>
+  )
 }
 
-function PurgeAllCacheButtonInner() {
-  const headerSlot = useHeaderSlot('[data-header-actions-slot]')
-  const [confirmOpen, setConfirmOpen] = useState(false)
+/**
+ * Confirmation + result dialogs, controlled by the caller. The mobile
+ * account-widget entry mounts this outside its dropdown menu.
+ */
+export function PurgeCacheDialogs({
+  open: confirmOpen,
+  onOpenChange: setConfirmOpen,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const role = useAuthStore((s) => s.auth.user?.role)
+  if (role !== 'superadmin') return null
+  return (
+    <PurgeCacheDialogsInner
+      open={confirmOpen}
+      onOpenChange={setConfirmOpen}
+    />
+  )
+}
+
+function PurgeCacheDialogsInner({
+  open: confirmOpen,
+  onOpenChange: setConfirmOpen,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
   const [result, setResult] = useState<PurgeAllResult | null>(null)
 
   const purgeMut = useMutation({
@@ -109,24 +168,6 @@ function PurgeAllCacheButtonInner() {
 
   return (
     <>
-      {headerSlot
-        ? createPortal(
-            <Button
-              type='button'
-              variant='ghost'
-              size='sm'
-              aria-label='Purge all cache'
-              title='Purge all cache'
-              onClick={() => setConfirmOpen(true)}
-              className='hidden h-8 gap-1.5 rounded-md px-2 text-xs md:inline-flex'
-            >
-              <RefreshCw className='h-3.5 w-3.5' />
-              Purge cache
-            </Button>,
-            headerSlot,
-          )
-        : null}
-
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}

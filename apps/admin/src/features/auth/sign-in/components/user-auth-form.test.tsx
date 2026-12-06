@@ -482,6 +482,26 @@ describe('UserAuthForm (Phase 3)', () => {
 
     await expect.element(screen.getByLabelText('Password')).toBeInTheDocument()
     expect(toastError).toHaveBeenCalledWith('Mail service down')
+    expect(toastError).toHaveBeenCalledTimes(1)
+  })
+
+  it('email-OTP only: a send failure stays on the email step with the error inline and one toast', async () => {
+    brandingMethods.value = {
+      password: false,
+      emailOtp: true,
+      phoneOtp: false,
+      default: 'emailOtp',
+    }
+    sendVerificationOtp.mockResolvedValue({
+      error: { message: 'Mail service down' },
+    })
+    const screen = await render(<UserAuthForm />)
+    await userEvent.fill(screen.getByLabelText('Email address'), 'admin@example.com')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
+
+    await expect.element(screen.getByText('Mail service down')).toBeInTheDocument()
+    await expect.element(screen.getByLabelText('Email address')).toBeInTheDocument()
+    expect(toastError).toHaveBeenCalledTimes(1)
   })
 
   it('uses the password default while branding is still loading', async () => {

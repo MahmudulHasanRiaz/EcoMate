@@ -22,7 +22,7 @@ type Team = {
 }
 
 export function TeamSwitcher() {
-  const { isMobile } = useSidebar()
+  const { isMobile, setOpenMobile } = useSidebar()
   const { activePanel, setActivePanel } = usePanel()
   const role = useAuthStore(s => s.auth.user?.role || 'admin')
   const canViewHr = usePermission('view_hr')
@@ -93,6 +93,7 @@ export function TeamSwitcher() {
                     key={team.key}
                     onClick={() => {
                       setActivePanel(team.key as PanelType)
+                      setOpenMobile(false)
                       navigate({ to: team.route })
                     }}
                     className={`flex items-center gap-2.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${

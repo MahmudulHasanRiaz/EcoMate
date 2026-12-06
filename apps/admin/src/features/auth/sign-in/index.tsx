@@ -28,9 +28,22 @@ export function SignIn() {
   const { redirect, expired, customer, registered, error } = useSearch({
     from: '/(auth)/sign-in',
   })
-  // The form's no-access banner outranks the session-expired banner:
-  // never stack both warnings (Boss screenshot 2026-12-06).
+  // Single-banner priority: the form's no-access banner outranks every
+  // page banner; among page banners, social error > customer bounce >
+  // registered > session-expired. Never stack warnings (Boss
+  // screenshot 2026-12-06).
   const [blocked, setBlocked] = useState(false)
+  const banner = blocked
+    ? null
+    : error
+      ? 'error'
+      : customer === '1'
+        ? 'customer'
+        : registered === '1'
+          ? 'registered'
+          : expired === '1'
+            ? 'expired'
+            : null
 
   return (
     <AuthLayout>
@@ -39,7 +52,7 @@ export function SignIn() {
           <div className='mb-4'>
             <AuthBrandHeader />
           </div>
-          {error && (
+          {banner === 'error' && (
             <div
               role='alert'
               className='mb-4 flex items-start gap-2 rounded-[3px] border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
@@ -52,7 +65,7 @@ export function SignIn() {
               </span>
             </div>
           )}
-          {expired === '1' && !blocked && (
+          {banner === 'expired' && (
             <div
               role='status'
               className='mb-4 flex items-start gap-2 rounded-[3px] border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
@@ -61,7 +74,7 @@ export function SignIn() {
               <span>Your session has expired. Please sign in again.</span>
             </div>
           )}
-          {customer === '1' && (
+          {banner === 'customer' && (
             <div
               role='alert'
               className='mb-4 flex items-start gap-2 rounded-[3px] border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
@@ -73,7 +86,7 @@ export function SignIn() {
               </span>
             </div>
           )}
-          {registered === '1' && (
+          {banner === 'registered' && (
             <div
               role='status'
               className='mb-4 flex items-start gap-2 rounded-[3px] border border-green-300 bg-green-50 p-3 text-sm text-green-800 dark:border-green-800 dark:bg-green-950/40 dark:text-green-300'

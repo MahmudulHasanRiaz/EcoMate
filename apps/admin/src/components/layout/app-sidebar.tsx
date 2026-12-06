@@ -10,6 +10,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from '@/components/ui/sidebar'
 import {
   DropdownMenu,
@@ -40,6 +41,7 @@ const INBOX_SETTINGS_LINKS = [
 ] as const
 
 function InboxSettingsGear() {
+  const { setOpenMobile } = useSidebar()
   const href = useLocation({ select: (location) => location.href })
   const isActive = INBOX_SETTINGS_LINKS.some((link) =>
     href.startsWith(link.url),
@@ -83,6 +85,7 @@ function InboxSettingsGear() {
                 >
                   <Link
                     to={link.url}
+                    onClick={() => setOpenMobile(false)}
                     className='flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors text-muted-foreground hover:text-foreground hover:bg-surface-raised'
                   >
                     <span className='nav-chip' aria-hidden>

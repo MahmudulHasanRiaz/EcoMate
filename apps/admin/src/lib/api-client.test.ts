@@ -94,6 +94,34 @@ describe('apiClient 401 handling (Phase 3)', () => {
     }
   })
 
+  it('latches concurrent 401s: one session check and one redirect for the burst', async () => {
+    getSession.mockClear()
+    useAuthStore.getState().auth.setSignedIn(true)
+    let releaseSession!: (v: unknown) => void
+    getSession.mockImplementation(
+      () => new Promise((resolve) => { releaseSession = resolve }),
+    )
+    const originalUrl = window.location.pathname + window.location.search
+    window.history.pushState({}, '', '/admin/op/orders')
+    try {
+      const burst = Promise.allSettled([
+        apiClient.get('/a'),
+        apiClient.get('/b'),
+        apiClient.get('/c'),
+      ])
+      // Let all three 401s reach the interceptor while the session
+      // check is still in flight.
+      await new Promise((r) => setTimeout(r, 20))
+      releaseSession({ data: null, error: null })
+      const results = await burst
+      expect(results.every((r) => r.status === 'rejected')).toBe(true)
+      expect(getSession).toHaveBeenCalledTimes(1)
+      expect(assignSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      window.history.pushState({}, '', originalUrl)
+    }
+  })
+
   it('does NOT reset or redirect on a 401 when the BA session is still alive', async () => {
     // Live 2026-11-27: the backend guard 401s while the BA session is
     // alive, and the old bounce sent a signed-in user to sign-in with a

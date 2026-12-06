@@ -11,6 +11,7 @@ import {
   Moon,
   Palette,
   Sun,
+  Trash2,
   UserCog,
 } from "lucide-react";
 import useDialogState from "@/hooks/use-dialog-state";
@@ -28,6 +29,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SignOutDialog } from "@/components/sign-out-dialog";
+import { PurgeCacheDialogs } from "@/features/cache-purge/components/purge-all-cache-button";
 import { usePwaInstall } from "@/lib/pwa";
 import { toast } from "sonner";
 import { useMyHrProfileQuery } from "@/features/hr-attendance/hooks";
@@ -43,11 +45,14 @@ const THEME_OPTIONS = [
  * (StackMate/Neon pattern). Identity is real session/API data; the menu
  * contains only user-profile options — never panel, store, billing or
  * app settings. Theme lives here (System/Dark/Light), not as a
- * standalone header toggle.
+ * standalone header toggle. One utility exception: on mobile the
+ * superadmin "Purge cache" entry lives here, because the desktop
+ * edge tab is hidden on small screens.
  */
 export function HeaderUserMenu() {
   const [open, setOpen] = useDialogState();
   const [themeOpen, setThemeOpen] = useState(false);
+  const [purgeOpen, setPurgeOpen] = useState(false);
   const user = useAuthStore((s) => s.auth.user);
   const { theme, setTheme } = useTheme();
   const pwaInstall = usePwaInstall();
@@ -223,6 +228,15 @@ export function HeaderUserMenu() {
                 Install app
               </DropdownMenuItem>
             )}
+            {role === "superadmin" && (
+              <DropdownMenuItem
+                className="rounded px-2.5 py-2 text-[13px] md:hidden"
+                onSelect={() => setPurgeOpen(true)}
+              >
+                <Trash2 className="size-4" />
+                Purge cache
+              </DropdownMenuItem>
+            )}
             {/* Theme expands inline inside the account menu on every
                 screen size. A fly-out submenu from a right-edge menu
                 lands offscreen on mobile, and branching on a mobile
@@ -279,6 +293,9 @@ export function HeaderUserMenu() {
       </DropdownMenu>
 
       <SignOutDialog open={!!open} onOpenChange={setOpen} />
+      {/* Outside the dropdown: closing the menu must not unmount the
+          purge confirmation/result dialogs. */}
+      <PurgeCacheDialogs open={purgeOpen} onOpenChange={setPurgeOpen} />
     </>
   );
 }

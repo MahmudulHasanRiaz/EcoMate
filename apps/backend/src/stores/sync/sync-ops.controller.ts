@@ -306,9 +306,11 @@ export class SyncOpsController {
   @Get('sync/issues')
   async issues(@Query('storeId') storeId?: string, @Query('status') status?: string) {
     gate();
+    // No row cap: the deduped list length is the Issues badge count and
+    // must agree with the Sales Channels overview rollup at any scale.
     const rows = await this.prisma.storeSyncIssue.findMany({
       where: { ...(storeId ? { storeId } : {}), ...(status ? { status: status as any } : {}) },
-      orderBy: { lastSeenAt: 'desc' }, take: 500,
+      orderBy: { lastSeenAt: 'desc' },
     });
     // Collapse exact duplicates (same store/code/message/product/field/
     // status — uniqueness is per objectKey, so one failure can fan out
@@ -334,7 +336,6 @@ export class SyncOpsController {
     }
     const candidates: any[] = await this.prisma.storeSyncIssue.findMany({
       where: { storeId: target.storeId, code: target.code, status: target.status },
-      take: 500,
     });
     const key = issueDedupeKey(target);
     const ids = candidates.filter((r) => issueDedupeKey(r) === key).map((r) => r.id);
@@ -538,7 +539,6 @@ export class SyncOpsController {
         this.prisma.storeSyncIssue.findMany({
           where: { storeId: s.id, status: 'OPEN' },
           select: { storeId: true, code: true, message: true, productId: true, field: true, status: true },
-          take: 500,
         }).then((rows: any[]) => dedupedIssueCountsByStore(rows).get(s.id) ?? 0).catch(() => 0),
         this.prisma.syncRun.count({ where: { storeId: s.id, status: 'RUNNING' } }).catch(() => 0),
         this.prisma.syncRun.findFirst({ where: { storeId: s.id }, orderBy: { startedAt: 'desc' },

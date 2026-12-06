@@ -92,6 +92,15 @@ apiClient.interceptors.request.use((config) => {
   return config
 })
 
+/**
+ * Concurrent-401 latch: a burst of in-flight requests failing together
+ * (session expiry mid-page) must confirm/reset/redirect ONCE, not once
+ * per request. The first 401 owns the handling; later 401s reject
+ * immediately while it runs. Released when handling finishes, so a
+ * later genuine expiry is still handled.
+ */
+let sessionExpiryHandling: Promise<void> | null = null
+
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -121,27 +130,38 @@ apiClient.interceptors.response.use(
     // reject the error so the caller (React Query retries) can recover.
     // Only bounce when the session is proven gone (or the check itself
     // cannot confirm it — fail closed, as before).
-    let sessionAlive = false
-    try {
-      const { data } = await authClient.getSession()
-      sessionAlive = !!data?.session
-    } catch {
-      sessionAlive = false
-    }
-    if (sessionAlive) {
+    if (sessionExpiryHandling) {
       return Promise.reject(error)
     }
+    sessionExpiryHandling = (async () => {
+      let sessionAlive = false
+      try {
+        const { data } = await authClient.getSession()
+        sessionAlive = !!data?.session
+      } catch {
+        sessionAlive = false
+      }
+      if (sessionAlive) return
 
-    // Clear auth (user + session flag) so any other in-flight request /
-    // protected UI sees a logged-out state immediately.
-    const wasSignedIn = useAuthStore.getState().auth.isSignedIn
-    useAuthStore.getState().auth.reset()
+      // Clear auth (user + session flag) so any other in-flight request /
+      // protected UI sees a logged-out state immediately.
+      const wasSignedIn = useAuthStore.getState().auth.isSignedIn
+      useAuthStore.getState().auth.reset()
 
-    // Attach ?expired=1 so the sign-in page can show a "session expired" banner.
-    if (shouldRedirectOnSessionExpiry(wasSignedIn, window.location.pathname)) {
-      sessionRedirect.assign(
-        buildSessionExpiredRedirect(window.location.pathname, window.location.search),
-      )
+      // Attach ?expired=1 so the sign-in page can show a "session expired" banner.
+      if (shouldRedirectOnSessionExpiry(wasSignedIn, window.location.pathname)) {
+        sessionRedirect.assign(
+          buildSessionExpiredRedirect(window.location.pathname, window.location.search),
+        )
+      }
+    })()
+    const handling = sessionExpiryHandling
+    try {
+      await handling
+    } catch {
+      // Handling failures must not swallow the original 401 below.
+    } finally {
+      if (sessionExpiryHandling === handling) sessionExpiryHandling = null
     }
     return Promise.reject(error)
   },

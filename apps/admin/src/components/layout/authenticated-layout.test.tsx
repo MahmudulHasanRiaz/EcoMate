@@ -102,7 +102,7 @@ vi.mock('@/components/layout/brand-accent', () => ({ useBrandAccent: () => null 
 vi.mock('@/features/hr-attendance/components/attendance-clock', () => ({ AttendanceClock: () => null }))
 // Same for the purge button: its mutation needs a QueryClient the layout
 // test does not provide; the button itself is covered by its own tests.
-vi.mock('@/features/cache-purge/components/purge-all-cache-button', () => ({ PurgeAllCacheButton: () => null }))
+vi.mock('@/features/cache-purge/components/purge-all-cache-button', () => ({ PurgeAllCacheButton: () => null, PurgeCacheDialogs: () => null }))
 vi.mock('@/components/skip-to-main', () => ({ SkipToMain: () => null }))
 vi.mock('@/components/layout/header', () => ({ Header: () => null }))
 vi.mock('@/components/layout/main', () => ({ Main: ({ children }: any) => children }))

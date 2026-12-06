@@ -54,20 +54,7 @@ const RESULT: PurgeAllResult = {
   },
 }
 
-/**
- * The control renders inside the current page's <Header> (ported into the
- * shell's header-actions slot) instead of floating in the bottom-right
- * corner, so the test provides that slot the way a real page's <Header> does.
- */
-function mountHeaderSlot() {
-  const slot = document.createElement('div')
-  slot.setAttribute('data-header-actions-slot', '')
-  document.body.appendChild(slot)
-  return slot
-}
-
 function renderButton() {
-  mountHeaderSlot()
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -78,11 +65,13 @@ function renderButton() {
   )
 }
 
+async function openConfirm() {
+  await userEvent.click(page.getByRole('button', { name: 'Purge cache', exact: true }))
+  await userEvent.click(page.getByRole('menuitem', { name: /Purge all cache/i }))
+}
+
 describe('PurgeAllCacheButton', () => {
   beforeEach(() => {
-    // Slots are appended to document.body, so drop any left by the previous
-    // test before mounting a fresh one.
-    document.querySelectorAll('[data-header-actions-slot]').forEach((el) => el.remove())
     authState.role = 'superadmin'
     mockPost.mockReset()
     toastError.mockReset()
@@ -92,16 +81,16 @@ describe('PurgeAllCacheButton', () => {
     authState.role = 'admin'
     renderButton()
     await expect
-      .element(page.getByRole('button', { name: /Purge all cache/i }))
+      .element(page.getByRole('button', { name: 'Purge cache', exact: true }))
       .not.toBeInTheDocument()
   })
 
   it('renders for superadmin and asks for confirmation before purging', async () => {
     renderButton()
     await expect
-      .element(page.getByRole('button', { name: /Purge all cache/i }))
+      .element(page.getByRole('button', { name: 'Purge cache', exact: true }))
       .toBeInTheDocument()
-    await userEvent.click(page.getByRole('button', { name: /Purge all cache/i }))
+    await openConfirm()
     await expect
       .element(page.getByText('Purge all cache?'))
       .toBeInTheDocument()
@@ -118,7 +107,7 @@ describe('PurgeAllCacheButton', () => {
 
   it('does not purge when the confirmation is cancelled', async () => {
     renderButton()
-    await userEvent.click(page.getByRole('button', { name: /Purge all cache/i }))
+    await openConfirm()
     await userEvent.click(page.getByRole('button', { name: 'Cancel' }))
     expect(mockPost).not.toHaveBeenCalled()
   })
@@ -126,7 +115,7 @@ describe('PurgeAllCacheButton', () => {
   it('purges on confirm and reports every layer, including Cloudflare not configured', async () => {
     mockPost.mockResolvedValueOnce({ data: RESULT })
     renderButton()
-    await userEvent.click(page.getByRole('button', { name: /Purge all cache/i }))
+    await openConfirm()
     await userEvent.click(
       page
         .getByRole('button', { name: 'Purge all cache', exact: true })
@@ -175,7 +164,7 @@ describe('PurgeAllCacheButton', () => {
       },
     })
     renderButton()
-    await userEvent.click(page.getByRole('button', { name: /Purge all cache/i }))
+    await openConfirm()
     await userEvent.click(
       page
         .getByRole('button', { name: 'Purge all cache', exact: true })
@@ -192,7 +181,7 @@ describe('PurgeAllCacheButton', () => {
   it('shows an error toast and no result when the purge request itself fails', async () => {
     mockPost.mockRejectedValueOnce(new Error('network down'))
     renderButton()
-    await userEvent.click(page.getByRole('button', { name: /Purge all cache/i }))
+    await openConfirm()
     await userEvent.click(
       page
         .getByRole('button', { name: 'Purge all cache', exact: true })

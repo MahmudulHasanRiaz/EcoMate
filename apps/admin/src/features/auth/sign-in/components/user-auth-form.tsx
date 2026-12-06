@@ -261,6 +261,28 @@ export function UserAuthForm({
       : 'email'
 
   /**
+   * Where a blocked / failed sign-in lands: the first ENABLED method,
+   * never a hardcoded password step the tenant may have disabled.
+   * Password keeps the known email; email/phone OTP restart at the
+   * first step with that method's field.
+   */
+  function goToFirstEnabledMethod() {
+    if (methods.password) {
+      setStep1Mode('email')
+      setStage('password')
+    } else if (methods.emailOtp) {
+      setStep1Mode('email')
+      setStage('email')
+    } else if (methods.phoneOtp) {
+      setStep1Mode('phone')
+      setStage('email')
+    } else {
+      setStep1Mode('email')
+      setStage('email')
+    }
+  }
+
+  /**
    * Step 1 → step 2: the email is kept, and the step that opens is
    * the tenant's DEFAULT method (login round 2) — the password step
    * when password is default, the code boxes (code sent first) when
@@ -285,8 +307,9 @@ export function UserAuthForm({
       // yet from the setEmail above, so the sender must not read it.
       const error = await sendSignInCode(data.email)
       if (!error) return
+      // sendSignInCode already showed the single toast and set the
+      // inline error; falling back must not toast a second time.
       if (methods.password) {
-        toast.error(error)
         setStage('password')
       }
       return
@@ -499,15 +522,16 @@ export function UserAuthForm({
       // never land in the shell. A 403 here is the cross-tenant case
       // (valid identity, not a member of THIS store) — say so plainly.
       await authClient.signOut().catch(() => {})
+      auth.reset()
       const status = err?.response?.status ?? err?.status
       if (status === 403) {
         setCustomerBlocked(
           'This account does not have access to this store. Sign in with an account that is a member of this store.',
         )
-        setStage('password')
       } else {
         toast.error('Could not load your account. Please try again.')
       }
+      goToFirstEnabledMethod()
       return
     }
 
@@ -517,7 +541,7 @@ export function UserAuthForm({
       setCustomerBlocked(
         'You are signed in with a customer account. Customer accounts cannot access the admin application.',
       )
-      setStage('password')
+      goToFirstEnabledMethod()
       return
     }
 
@@ -876,6 +900,11 @@ export function UserAuthForm({
                   </FormItem>
                 )}
               />
+              {otpError && (
+                <p role='alert' className='text-sm text-destructive'>
+                  {otpError}
+                </p>
+              )}
               <Button
                 className='auth-btn auth-btn-primary mt-2'
                 disabled={isLoading}

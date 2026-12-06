@@ -207,8 +207,11 @@ export class ChannelEntitiesService {
     const where: any = { showroomId, ...(Object.keys(createdAt).length ? { createdAt } : {}) };
     if (staffId) where.posSession = { cashierId: staffId };
     if (payment) where.payments = { some: { gatewayCode: payment, status: 'PAID' } };
+    // No row cap: orders/sales/byStaff/byDay are rollups over this set
+    // (and rows feed the CSV export) — a 500 cap silently under-reported
+    // busy showrooms. The date range bounds the set.
     const orders = await this.prisma.order.findMany({
-      where, orderBy: { createdAt: 'desc' }, take: 500,
+      where, orderBy: { createdAt: 'desc' },
       select: { id: true, displayId: true, total: true, createdAt: true, posSession: { select: { cashierId: true } }, payments: { where: { status: 'PAID' }, select: { gatewayCode: true, amount: true } } },
     });
     const sales = orders.reduce((a, o) => a + Number(o.total), 0);
@@ -303,15 +306,14 @@ export class ChannelEntitiesService {
       this.prisma.posTerminal.findMany({ where: { isActive: true },
         select: { id: true, name: true, showroomId: true, lastSeenAt: true, offlineQueueCount: true,
           showroom: { select: { name: true } } } }),
-      // Deduped count — same identity as the issues list/badge. The
-      // orderBy must match GET /sync/issues (lastSeenAt desc) too: both
-      // window the same 500 rows, so an unordered window would count a
-      // different set of issues at scale and the Overview would disagree
-      // with the Issues badge.
+      // Deduped count — same identity as the issues list/badge. No row
+      // cap: a 500-row window silently truncated the rollup at scale
+      // (and disagreed with any uncapped surface). Only the dedupe
+      // identity columns are selected, so the full open set is cheap.
       this.prisma.storeSyncIssue.findMany({ where: { status: 'OPEN' },
         orderBy: { lastSeenAt: 'desc' },
         select: { storeId: true, code: true, message: true, productId: true, field: true, status: true },
-        take: 500 }).catch(() => []),
+      }).catch(() => []),
     ]);
     const issueMap = dedupedIssueCountsByStore(openIssues as any[]);
     const latestRuns = stores.length && this.prisma.syncRun?.findMany

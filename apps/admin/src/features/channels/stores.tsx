@@ -151,7 +151,7 @@ export function ChannelsStores() {
             </button>
             <span className="w-[170px] shrink-0 max-md:order-3 max-md:w-full max-md:pl-[44px]">
               <Pill tone={st.tone}>{st.label}</Pill>
-              {st.detail && <span className={`mt-0.5 block min-w-0 break-words text-[11.5px] font-semibold leading-snug ${st.tone === 'a' ? 'text-amber-600' : 'text-destructive'}`}>{st.detail}</span>}
+              {st.detail && <span className={`mt-0.5 block min-w-0 break-words text-[11.5px] font-semibold leading-snug ${st.tone === 'a' ? 'text-amber-600 dark:text-amber-400' : 'text-destructive'}`}>{st.detail}</span>}
             </span>
             <span className="hidden w-[96px] shrink-0 text-right min-[1100px]:block">
               <span className="block text-[13px] font-extrabold">{store.ordersToday ?? 0}</span>
