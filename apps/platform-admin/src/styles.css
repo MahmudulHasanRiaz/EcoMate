@@ -1920,6 +1920,61 @@ kbd,
   flex: 1 1 220px;
 }
 
+/* Pending/failed custom-domain DNS setup: full copyable records,
+   compact enough to live in the host cell. */
+.domain-dns {
+  display: grid;
+  gap: 6px;
+  min-width: 280px;
+  max-width: 420px;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--em-border);
+  border-radius: var(--em-radius-md);
+  background: var(--em-surface-raised);
+}
+
+.domain-dns-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--em-text-muted);
+}
+
+.domain-dns-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+
+.domain-dns-type {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--em-text);
+  padding-top: 2px;
+}
+
+.domain-dns-values {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.domain-dns-values .mono {
+  white-space: normal;
+  font-size: 12px;
+  user-select: all;
+}
+
+.domain-dns-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
 /* File-upload drop area (branding logo/favicon). */
 .domain-config-grid--gap-top {
   margin-top: 14px;

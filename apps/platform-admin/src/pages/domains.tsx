@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
-import { Globe } from 'lucide-react';
+import { Check, Copy, Globe } from 'lucide-react';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
+import { domainDnsInstructions } from '../lib/domain-dns';
 import { formatDateTime, formatStatus } from '../lib/format';
 import type {
   DomainConfig,
@@ -20,6 +21,54 @@ import {
 } from '../components/ui';
 
 const DOMAIN_STATUSES = ['', 'PENDING', 'VERIFIED', 'FAILED'];
+
+export function DomainDnsInstructions({
+  domain,
+  config,
+  copiedKey,
+  onCopy,
+}: {
+  domain: TenantDomain;
+  config: DomainConfig;
+  copiedKey: string | null;
+  onCopy: (key: string, value: string) => void;
+}) {
+  const instructions = domainDnsInstructions(domain, config);
+  if (!instructions) return null;
+  return (
+    <div className="domain-dns" aria-label={`DNS records for ${domain.host}`}>
+      <span className="domain-dns-title">DNS records</span>
+      {instructions.records.map((record) => {
+        const key = `${domain.id}:${record.type}:${record.name}:${record.value}`;
+        const copied = copiedKey === key;
+        return (
+          <div className="domain-dns-row" key={key}>
+            <span className="domain-dns-type">{record.type}</span>
+            <span className="domain-dns-values">
+              <span className="mono break">{record.name}</span>
+              <span className="mono break">{record.value}</span>
+            </span>
+            <button
+              type="button"
+              className="button button--ghost domain-dns-copy"
+              aria-label={`Copy ${record.type} value for ${domain.host}`}
+              onClick={() => onCopy(key, record.value)}
+            >
+              {copied ? <Check size={14} /> : <Copy size={14} />}
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+        );
+      })}
+      {instructions.missingEdgeIp ? (
+        <span className="sub">
+          Set the custom-domain edge IPv4/IPv6 above to show the apex
+          traffic record.
+        </span>
+      ) : null}
+    </div>
+  );
+}
 
 export function DomainsPage() {
   const { api } = useAuth();
@@ -54,6 +103,7 @@ export function DomainsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [confirmRemove, setConfirmRemove] = useState<TenantDomain | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setBusy('load');
@@ -207,6 +257,19 @@ export function DomainsPage() {
       setError(errorMessage(err));
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function copyDnsValue(key: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(
+        () => setCopiedKey((current) => (current === key ? null : current)),
+        1600,
+      );
+    } catch {
+      setError('Copy failed — select the DNS value and copy it manually.');
     }
   }
 
@@ -655,13 +718,12 @@ export function DomainsPage() {
                   <tr key={domain.id}>
                     <td>
                       <span className="mono">{domain.host}</span>
-                      {domain.status === 'PENDING' &&
-                      domain.verificationToken ? (
-                        <span className="sub">
-                          TXT _ecomate-verify.{domain.host} ·{' '}
-                          {domain.verificationToken.slice(0, 12)}…
-                        </span>
-                      ) : null}
+                      <DomainDnsInstructions
+                        domain={domain}
+                        config={config}
+                        copiedKey={copiedKey}
+                        onCopy={(key, value) => void copyDnsValue(key, value)}
+                      />
                     </td>
                     <td>
                       {domain.tenant ? (
