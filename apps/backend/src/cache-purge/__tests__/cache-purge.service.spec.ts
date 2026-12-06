@@ -47,6 +47,7 @@ describe('CachePurgeService', () => {
     delete process.env['CLOUDFLARE_ZONE_ID'];
     delete process.env['REVALIDATION_SECRET'];
     delete process.env['STOREFRONT_URL'];
+    delete process.env['STOREFRONT_INTERNAL_URL'];
     delete process.env['CLIENT_DOMAIN'];
     process.env['DEFAULT_TENANT_ID'] = TENANT_ID;
     versionCounter = 1000;
@@ -274,6 +275,29 @@ describe('CachePurgeService', () => {
 
     expect(result.storefrontUrl).toBe('https://settings.example.com');
     expect(calls[0].url).toContain('https://settings.example.com/api/revalidate');
+  });
+
+  it('revalidates via STOREFRONT_INTERNAL_URL when set, tenant-scoped', async () => {
+    process.env['STOREFRONT_URL'] = 'https://shop.example.com';
+    process.env['STOREFRONT_INTERNAL_URL'] = 'http://storefront:3000/';
+    process.env['REVALIDATION_SECRET'] = 'reval-secret';
+    const { calls } = mockFetchOnce([
+      { ok: true, status: 200, body: { revalidated: true } },
+    ]);
+
+    const result = await service.purgeAll();
+
+    expect(result.layers.storefront.status).toBe('purged');
+    // Reported URL stays the tenant's public storefront…
+    expect(result.storefrontUrl).toBe('https://shop.example.com');
+    // …but the fetch goes server-to-server, not via the public edge
+    // (where /api/* routes to the backend and 404s this route).
+    expect(calls[0].url).toBe(
+      `http://storefront:3000/api/revalidate?tags=products,config&tenantId=${TENANT_ID}`,
+    );
+    expect(calls[0].init.headers['x-revalidation-secret']).toBe(
+      'reval-secret',
+    );
   });
 
   it('bumps the version strictly monotonically even within the same millisecond', async () => {

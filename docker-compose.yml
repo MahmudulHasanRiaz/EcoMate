@@ -256,6 +256,10 @@ services:
       CORS_ORIGIN: http://localhost:3000,https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
       APP_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
       STOREFRONT_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
+      # Server-to-server origin for POST /api/revalidate (Purge Cache).
+      # The public tenant host routes /api/* to the backend at the edge,
+      # so the backend must not call its own public URL for this.
+      STOREFRONT_INTERNAL_URL: ${STOREFRONT_INTERNAL_URL:-http://storefront:3000}
       BACKUP_MAX_UPLOAD_BYTES: ${BACKUP_MAX_UPLOAD_BYTES:-107374182400}
       BACKUP_MAX_RESTORE_BYTES: ${BACKUP_MAX_RESTORE_BYTES:-107374182400}
       BACKUP_STORAGE_DIR: ${BACKUP_STORAGE_DIR:-/app/backup-storage}

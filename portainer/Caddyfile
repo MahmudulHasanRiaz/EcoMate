@@ -230,6 +230,17 @@
 			reverse_proxy auth-service:4200
 		}
 
+		# Storefront-owned revalidation route. This exact path MUST stay
+		# above the backend /api/* catch-all below (first-match-wins):
+		# the Next route handler lives in the storefront, so routing it
+		# to the backend 404s the Purge Cache storefront layer. The
+		# handler itself fails closed without REVALIDATION_SECRET and
+		# only invalidates tags scoped to the tenantId in the request.
+		@storefront_revalidate path /api/revalidate
+		handle @storefront_revalidate {
+			reverse_proxy storefront:3000
+		}
+
 		# /api answers on main AND alias hosts (never redirected).
 		@api path /api/*
 		handle @api {

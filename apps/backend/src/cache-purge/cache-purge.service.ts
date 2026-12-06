@@ -25,7 +25,11 @@ import { PrismaService } from '../prisma/prisma.service';
  *     server-side env, never in the client bundle, never logged. When
  *     unset the layer reports `not_configured` with the owner-side step.
  *  3. storefront — POST the storefront's /api/revalidate (tags products,
- *     config) with the shared REVALIDATION_SECRET. When unset the layer
+ *     config) with the shared REVALIDATION_SECRET, tenantId-scoped.
+ *     Server-to-server via STOREFRONT_INTERNAL_URL when set (compose
+ *     defaults it to the storefront service), so the call never depends
+ *     on public DNS / the edge /api/* -> backend routing; otherwise the
+ *     tenant's public storefront URL. When the secret is unset the layer
  *     reports `not_configured`.
  *  4. versionBump — upserts SystemSetting `cache_version` to a strictly
  *     increasing value. Runs LAST and always: a failure in another layer
@@ -250,8 +254,15 @@ export class CachePurgeService {
       };
     }
     try {
+      // Prefer the internal storefront origin: the public tenant host
+      // routes /api/* to THIS backend at the edge, so a public-URL call
+      // only reaches the storefront route via the exact-path Caddy
+      // exception. Internal keeps Purge Cache working regardless.
+      const base = (
+        process.env['STOREFRONT_INTERNAL_URL']?.trim() || url
+      ).replace(/\/+$/, '');
       const revalidateUrl =
-        `${url.replace(/\/$/, '')}/api/revalidate` +
+        `${base}/api/revalidate` +
         `?tags=products,config&tenantId=${encodeURIComponent(tenantId)}`;
       const res = await fetch(revalidateUrl, {
         method: 'POST',
