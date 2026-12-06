@@ -497,7 +497,9 @@ void main() {
   });
 
   group('EcoMate loader', () {
-    testWidgets('renders the blue mark in light mode', (tester) async {
+    testWidgets('renders the blue assembling-leaf mark in light mode', (
+      tester,
+    ) async {
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.light,
@@ -506,11 +508,21 @@ void main() {
       );
       await tester.pump();
 
-      expect(svgAsset(tester, 'EcoMate'), 'assets/brand/ecomate_mark.svg');
+      final paint = tester.widget<CustomPaint>(
+        find.descendant(
+          of: find.byType(EcoMateLoader),
+          matching: find.byType(CustomPaint),
+        ),
+      );
+      expect(
+        (paint.painter! as EcoMateLoaderPainter).color,
+        const Color(0xFF1446CB),
+      );
+      expect(find.bySemanticsLabel('Loading'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
     });
 
-    testWidgets('renders the white mark in dark mode', (tester) async {
+    testWidgets('renders the lifted-blue mark in dark mode', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.dark,
@@ -521,22 +533,40 @@ void main() {
       );
       await tester.pump();
 
-      expect(svgAsset(tester, 'EcoMate'), 'assets/brand/ecomate_mark_white.svg');
+      final paint = tester.widget<CustomPaint>(
+        find.descendant(
+          of: find.byType(EcoMateLoader),
+          matching: find.byType(CustomPaint),
+        ),
+      );
+      expect(
+        (paint.painter! as EcoMateLoaderPainter).color,
+        const Color(0xFF5B8CFF),
+      );
       expect(find.byType(CircularProgressIndicator), findsNothing);
     });
 
-    testWidgets('white variant forces the white mark on light surfaces', (tester) async {
+    testWidgets('white variant forces the white mark on light surfaces', (
+      tester,
+    ) async {
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.light,
-          home: const Scaffold(
-            body: Center(child: EcoMateLoader(white: true)),
-          ),
+          home: const Scaffold(body: Center(child: EcoMateLoader(white: true))),
         ),
       );
       await tester.pump();
 
-      expect(svgAsset(tester, 'EcoMate'), 'assets/brand/ecomate_mark_white.svg');
+      final paint = tester.widget<CustomPaint>(
+        find.descendant(
+          of: find.byType(EcoMateLoader),
+          matching: find.byType(CustomPaint),
+        ),
+      );
+      expect(
+        (paint.painter! as EcoMateLoaderPainter).color,
+        const Color(0xFFFFFFFF),
+      );
     });
 
     testWidgets('social row uses the white GitHub mark in dark mode', (tester) async {

@@ -4,14 +4,15 @@ import { EcoMateLoader } from './ecomate-loader'
 
 /**
  * The tenant admin has ONE loader: the V2 Polished three-leaf "E"
- * mark, gently spinning. This locks that in — the real EcoMate mark
- * (same three paths as `EcoMateLogo`), spinning, with role=status —
+ * mark. This locks that in — the real EcoMate mark (same three
+ * paths as `EcoMateLogo`), leaves assembling top-to-bottom, holding solid, then releasing, never
+ * spinning as a whole, with role=status —
  * never a lucide loader icon and never a border-circle spinner.
  * Boss rule (2026-11-30): every loader everywhere is our latest
  * icon, animated; no shadcn loader icon may remain.
  */
 describe('EcoMateLoader (V2 brand loader)', () => {
-  it('renders the V2 three-leaf mark, spinning, with role=status', async () => {
+  it('renders the V2 three-leaf mark assembling leaf-by-leaf, never spinning, with role=status', async () => {
     const screen = await render(<EcoMateLoader size='lg' />)
     const svg = screen.container.querySelector('svg#ecomate-logo')
     expect(svg).not.toBeNull()
@@ -20,7 +21,13 @@ describe('EcoMateLoader (V2 brand loader)', () => {
     expect(svg?.innerHTML).toContain('M 98.33 26.71')
     expect(svg?.getAttribute('role')).toBe('status')
     expect(svg?.getAttribute('aria-label')).toBe('Loading')
-    expect(svg?.getAttribute('class')).toContain('animate-spin')
+    expect(svg?.getAttribute('class')).toContain('ecomate-loader')
+    expect(svg?.getAttribute('class')).not.toContain('animate-spin')
+    const leaves = svg?.querySelectorAll('path.ecomate-loader__leaf')
+    expect(leaves?.length).toBe(3)
+    expect(leaves?.[0]?.getAttribute('style')).toContain('animation-delay: 0ms')
+    expect(leaves?.[1]?.getAttribute('style')).toContain('animation-delay: 160ms')
+    expect(leaves?.[2]?.getAttribute('style')).toContain('animation-delay: 320ms')
     expect(svg?.getAttribute('class')).toContain('h-12')
     // Theme-aware per the brand guideline: brand blue on light,
     // lifted blue on dark — never plain blue on a dark background.
