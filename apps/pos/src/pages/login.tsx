@@ -265,7 +265,7 @@ export function LoginPage({ onSuccess }: Props) {
                 ? handleOtpCodeSubmit
                 : handleSubmit
         }
-        className="glass-dark relative z-10 w-full max-w-md rounded-2xl p-8 text-white shadow-2xl transition-all duration-300"
+        className="glass-dark relative z-10 w-full max-w-md rounded-2xl p-5 sm:p-8 text-white shadow-2xl transition-all duration-300"
       >
         <div className="mb-8 flex flex-col items-center">
           {storeLogo ? (

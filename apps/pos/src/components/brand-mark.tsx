@@ -30,7 +30,7 @@ export function BrandMark({ name, faviconUrl }: BrandMarkProps) {
           label.charAt(0).toUpperCase()
         )}
       </span>
-      <span className="truncate text-base font-extrabold tracking-tight text-slate-900">
+      <span className="truncate text-sm font-extrabold sm:text-base tracking-tight text-slate-900">
         {label} <span className="text-emerald-600">POS</span>
       </span>
     </div>

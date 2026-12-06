@@ -144,7 +144,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
 
   if (loading) {
     return (
-      <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 animate-pulse">
+      <div className="grid grid-cols-2 gap-2 p-3 sm:gap-3 sm:p-4 min-[480px]:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 animate-pulse">
         {Array.from({ length: 12 }).map((_, idx) => (
           <div key={idx} className="flex flex-col items-center rounded-2xl bg-white p-4 border border-slate-100 shadow-xs">
             <div className="mb-3 w-full aspect-square max-w-[96px] rounded-xl bg-slate-100" />
@@ -205,7 +205,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
           </span>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2 p-3 sm:gap-3 sm:p-4 min-[480px]:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
         {products.map((p: any) => {
           const imgUrl = productImageUrl(p)
           const isVariable = p.type === 'variable' && p.variants && p.variants.length > 0
@@ -242,7 +242,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
               </div>
 
               {/* Product Meta padding */}
-              <div className="px-3 pt-2 pb-1 flex flex-col items-center flex-1">
+              <div className="px-2 pt-2 pb-1 sm:px-3 flex flex-col items-center flex-1">
                 <p className="line-clamp-2 text-center text-xs font-bold text-slate-700 group-hover:text-slate-900 transition-colors min-h-[2rem]">
                   {p.name}
                 </p>

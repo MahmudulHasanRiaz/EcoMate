@@ -304,6 +304,33 @@
 		# Caddy's path matcher does NOT match the bare path (/admin/*
 		# misses /admin) — list both, or bare /admin falls through to
 		# the storefront.
+		# POS PWA identity: separate installable app under /pos/ scope.
+		@pos_pwa_manifest path /pos/manifest.webmanifest
+		handle @pos_pwa_manifest {
+			rewrite * /api/system-settings/pos-pwa-manifest
+			reverse_proxy backend:4000
+		}
+		@pos_pwa_icon_192 path /pos/pwa-icon-192.png
+		handle @pos_pwa_icon_192 {
+			rewrite * /api/system-settings/pos-pwa-icon/192
+			reverse_proxy backend:4000
+		}
+		@pos_pwa_icon_512 path /pos/pwa-icon-512.png
+		handle @pos_pwa_icon_512 {
+			rewrite * /api/system-settings/pos-pwa-icon/512
+			reverse_proxy backend:4000
+		}
+		@pos_pwa_maskable path /pos/pwa-maskable-icon-512.png
+		handle @pos_pwa_maskable {
+			rewrite * /api/system-settings/pos-pwa-icon/maskable-512
+			reverse_proxy backend:4000
+		}
+		@pos_pwa_apple path /pos/apple-touch-icon.png
+		handle @pos_pwa_apple {
+			rewrite * /api/system-settings/pos-pwa-icon/apple-180
+			reverse_proxy backend:4000
+		}
+
 		@admin path /admin /admin/*
 		handle @admin {
 			reverse_proxy admin:80

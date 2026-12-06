@@ -11,7 +11,14 @@
   --color-primary-950: #022c22;
 }
 
+html,
+body,
+#root {
+  height: 100%;
+}
+
 body {
+  overflow-x: hidden;
   font-family: 'Outfit', sans-serif;
   background-color: #f8fafc;
   color: #0f172a;
@@ -151,4 +158,11 @@ body {
     transform: none;
     filter: none;
   }
+}
+
+/* Small-screen safety: dialogs never exceed the viewport (incl. landscape
+   phones and safe areas); content scrolls inside instead of clipping. */
+[role='dialog'] {
+  max-width: calc(100dvw - 24px);
+  max-height: calc(100dvh - 24px);
 }

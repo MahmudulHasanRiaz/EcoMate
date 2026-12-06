@@ -38,6 +38,7 @@ import * as nodemailer from 'nodemailer';
 import type { FastifyReply } from 'fastify';
 import {
   buildAdminPwaManifest,
+  buildPosPwaManifest,
   buildStorefrontPwaManifest,
   renderAdminPwaIcon,
   type AdminPwaBranding,
@@ -787,6 +788,45 @@ export class SystemSettingsController {
       kind as AdminPwaIconKind,
       source,
       'storefront',
+    );
+    return reply
+      .header('Content-Type', 'image/png')
+      .header('Cache-Control', 'public, max-age=86400, immutable')
+      .send(icon);
+  }
+
+  @Public()
+  @Get('pos-pwa-manifest')
+  async getPosPwaManifest(@Res() reply: FastifyReply) {
+    const manifest = buildPosPwaManifest(await this.adminPwaBranding());
+    return reply
+      .header('Content-Type', 'application/manifest+json; charset=utf-8')
+      .header('Cache-Control', 'no-cache')
+      .send(manifest);
+  }
+
+  @Public()
+  @Get('pos-pwa-icon/:kind')
+  async getPosPwaIcon(
+    @Param('kind') kind: string,
+    @Res() reply: FastifyReply,
+  ) {
+    const allowed: AdminPwaIconKind[] = [
+      '192',
+      '512',
+      'maskable-512',
+      'apple-180',
+    ];
+    if (!allowed.includes(kind as AdminPwaIconKind)) {
+      return reply.status(404).send({ message: 'Icon not found' });
+    }
+    const branding = await this.adminPwaBranding();
+    const source = await this.adminPwaIconSource(branding);
+    const icon = await renderAdminPwaIcon(
+      branding,
+      kind as AdminPwaIconKind,
+      source,
+      'pos',
     );
     return reply
       .header('Content-Type', 'image/png')

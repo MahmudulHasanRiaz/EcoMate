@@ -29,7 +29,7 @@ export function SearchBar({ searchQuery, onSearchChange, onSearchSubmit }: Props
       {/* Combined Input Field */}
       <input
         ref={inputRef}
-        className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-24 text-sm outline-none transition focus:border-emerald-500 focus:bg-white focus:ring-2 focus:ring-emerald-500/10"
+        className="w-full rounded-xl border border-slate-200 bg-slate-50 min-h-11 py-2.5 pl-10 pr-16 text-base sm:pr-24 sm:text-sm outline-none transition focus:border-emerald-500 focus:bg-white focus:ring-2 focus:ring-emerald-500/10"
         placeholder="Search products by name, SKU or scan barcode..."
         value={searchQuery}
         onChange={(e) => onSearchChange(e.target.value)}
@@ -42,12 +42,12 @@ export function SearchBar({ searchQuery, onSearchChange, onSearchSubmit }: Props
       />
 
       {/* Right Inner Badges & Clear button */}
-      <div className="absolute right-3.5 top-1/2 -translate-y-1/2 flex items-center gap-2">
+      <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
         {searchQuery && (
           <button 
             type="button"
             onClick={() => onSearchChange('')}
-            className="rounded-md p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition cursor-pointer"
           >
             <X size={14} />
           </button>

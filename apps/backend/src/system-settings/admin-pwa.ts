@@ -11,7 +11,7 @@ export interface AdminPwaBranding {
 }
 
 export type AdminPwaIconKind = '192' | '512' | 'maskable-512' | 'apple-180';
-export type PwaIconVariant = 'admin' | 'storefront';
+export type PwaIconVariant = 'admin' | 'storefront' | 'pos';
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
@@ -233,6 +233,47 @@ export function buildStorefrontPwaManifest(branding: AdminPwaBranding) {
       },
       {
         src: `/pwa-maskable-icon-512.png?v=${version}`,
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'maskable',
+      },
+    ],
+  };
+}
+
+export function buildPosPwaManifest(branding: AdminPwaBranding) {
+  const store = cleanName(branding.storeName);
+  const version = adminPwaVersion(branding);
+  const base = store ? wholeWords(store, 10) || initials(store) : '';
+  return {
+    id: '/pos/',
+    name: store ? `${store} POS` : 'EcoMate POS',
+    short_name: base ? `${base} POS` : 'EcoMate POS',
+    description: `Point of sale for ${store || 'your store'}`,
+    lang: 'en',
+    dir: 'ltr',
+    start_url: '/pos/?source=pwa',
+    scope: '/pos/',
+    display: 'standalone',
+    orientation: 'any',
+    background_color: color(branding.background, '#FFFFFF'),
+    theme_color: color(branding.primary, '#1446CB'),
+    categories: ['business', 'productivity'],
+    icons: [
+      {
+        src: `/pos/pwa-icon-192.png?v=${version}`,
+        sizes: '192x192',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: `/pos/pwa-icon-512.png?v=${version}`,
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: `/pos/pwa-maskable-icon-512.png?v=${version}`,
         sizes: '512x512',
         type: 'image/png',
         purpose: 'maskable',

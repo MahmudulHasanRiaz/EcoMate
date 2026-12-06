@@ -2,7 +2,7 @@
 import { Component, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanupOldServiceWorker } from "./sw-cleanup";
+import { registerPosServiceWorker } from "./sw-cleanup";
 import { App } from "./App";
 import "./index.css";
 
@@ -49,9 +49,9 @@ const queryClient = new QueryClient({
   },
 });
 
-// PWA stays only on the storefront (Boss 2026-12-04): no POS service
-// worker; unregister + clear the old POS SW/caches once.
-void cleanupOldServiceWorker();
+// Separate installable POS PWA under /pos/ scope (Boss 2026-12-06);
+// worker caches hashed assets/icons only, never private/API data.
+void registerPosServiceWorker();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

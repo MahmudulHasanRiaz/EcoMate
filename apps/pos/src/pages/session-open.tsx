@@ -54,14 +54,14 @@ export function SessionOpenPage({ onOpened }: Props) {
   }
 
   return (
-    <div className="relative flex h-screen items-center justify-center overflow-hidden bg-slate-950 p-6">
+    <div className="relative flex min-h-dvh items-center justify-center overflow-y-auto bg-slate-950 p-4 sm:p-6">
       {/* Background radial glowing blobs */}
       <div className="absolute -left-20 -top-20 h-96 w-96 rounded-full bg-emerald-500/5 blur-[120px]" />
       <div className="absolute -bottom-20 -right-20 h-96 w-96 rounded-full bg-teal-500/5 blur-[120px]" />
 
       <form 
         onSubmit={handleSubmit} 
-        className="glass-dark relative z-10 w-full max-w-md rounded-2xl p-8 text-white shadow-2xl transition-all duration-300"
+        className="glass-dark relative z-10 w-full max-w-md rounded-2xl p-5 sm:p-8 text-white shadow-2xl transition-all duration-300"
       >
         <button 
           type="button"

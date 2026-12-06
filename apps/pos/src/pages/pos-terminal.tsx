@@ -185,10 +185,10 @@ export function PosTerminalPage({ onCloseSession }: Props) {
   }
 
   return (
-    <div className="flex h-screen flex-col bg-slate-50 text-slate-800 antialiased">
+    <div className="flex h-dvh flex-col overflow-hidden bg-slate-50 text-slate-800 antialiased">
       {/* Top Header */}
-      <header className="sticky top-0 z-40 flex items-center justify-between border-b border-slate-200/80 bg-white/80 px-4 py-2.5 backdrop-blur-md md:px-6">
-        <div className="flex items-center gap-3">
+      <header className="sticky top-0 z-40 flex items-center justify-between border-b border-slate-200/80 bg-white/80 gap-2 px-3 py-2 backdrop-blur-md sm:px-4 md:px-6">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           <button 
             onClick={() => {
               if (window.innerWidth < 768) {
@@ -197,7 +197,7 @@ export function PosTerminalPage({ onCloseSession }: Props) {
                 setIsSidebarCollapsed(!isSidebarCollapsed)
               }
             }}
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
             title="Toggle Categories"
           >
             {isSidebarOpen || !isSidebarCollapsed ? <X size={20} /> : <Menu size={20} />}
@@ -206,20 +206,20 @@ export function PosTerminalPage({ onCloseSession }: Props) {
           <BrandMark name={showroomName} faviconUrl={brandFavicon} />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {/* Connection Status */}
-          <div className="flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-[11px] font-bold text-slate-600 transition">
+          <div className="flex items-center gap-1.5 rounded-full bg-slate-100 px-2 py-1.5 sm:px-3 text-[11px] font-bold text-slate-600 transition">
             <Wifi size={12} className={online ? 'text-emerald-500' : 'text-rose-500'} />
             <span className="hidden sm:inline">{online ? 'Online Terminal' : 'Offline — sales unavailable'}</span>
           </div>
 
-          <div className="h-4 w-px bg-slate-200" />
+          <div className="hidden h-4 w-px bg-slate-200 sm:block" />
 
           {/* Dashboard Button */}
           <button
             onClick={() => setIsDashboardOpen(true)}
             title="Session Dashboard"
-            className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-100 text-slate-500 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-200 transition cursor-pointer"
+            className="flex h-10 w-10 items-center justify-center rounded-xl sm:h-9 sm:w-9 bg-slate-100 text-slate-500 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-200 transition cursor-pointer"
           >
             <BarChart3 size={15} />
           </button>
@@ -228,7 +228,7 @@ export function PosTerminalPage({ onCloseSession }: Props) {
           <button
             onClick={() => setIsAnalyticsOpen(true)}
             title="Sales Analytics"
-            className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-100 text-slate-500 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-200 transition cursor-pointer"
+            className="flex h-10 w-10 items-center justify-center rounded-xl sm:h-9 sm:w-9 bg-slate-100 text-slate-500 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-200 transition cursor-pointer"
           >
             <PieChart size={15} />
           </button>
@@ -238,17 +238,17 @@ export function PosTerminalPage({ onCloseSession }: Props) {
             <button
               onClick={() => setIsProfileOpen((v) => !v)}
               title="Cashier Profile"
-              className="flex h-8 items-center gap-2 rounded-xl bg-slate-100 border border-slate-200 pl-1.5 pr-2.5 text-slate-600 hover:bg-slate-200 transition cursor-pointer"
+              className="flex h-10 items-center gap-2 rounded-xl sm:h-9 bg-slate-100 border border-slate-200 pl-1.5 pr-2.5 text-slate-600 hover:bg-slate-200 transition cursor-pointer"
             >
               <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-emerald-500 text-white font-black text-[11px] shadow-sm">
                 {cashierName ? cashierName.charAt(0).toUpperCase() : <User size={12} />}
               </div>
-              <span className="hidden text-xs font-bold sm:block max-w-[80px] truncate">{cashierName || 'Cashier'}</span>
+              <span className="hidden text-xs font-bold lg:block max-w-[80px] truncate">{cashierName || 'Cashier'}</span>
             </button>
 
             {/* Popover Dropdown */}
             {isProfileOpen && (
-              <div className="absolute right-0 top-full mt-2 w-60 rounded-2xl border border-slate-200 bg-white shadow-xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+              <div className="absolute right-0 top-full mt-2 w-[min(15rem,calc(100vw-24px))] rounded-2xl border border-slate-200 bg-white shadow-xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
                 {/* Profile Header */}
                 <div className="px-4 py-3.5 bg-gradient-to-br from-slate-50 to-emerald-50 border-b border-slate-100">
                   <div className="flex items-center gap-3">
@@ -295,7 +295,7 @@ export function PosTerminalPage({ onCloseSession }: Props) {
         {/* Category Sidebar: Slide-out on Mobile, Collapsible on Desktop */}
         <aside className={`
           absolute inset-y-0 left-0 z-30 bg-white border-r border-slate-200/80 transform transition-all duration-355 ease-in-out md:relative md:translate-x-0
-          ${isSidebarOpen ? 'translate-x-0 w-64' : '-translate-x-full'}
+          ${isSidebarOpen ? 'translate-x-0 w-[min(16rem,85vw)]' : '-translate-x-full'}
           ${isSidebarCollapsed ? 'md:w-0 md:opacity-0 md:pointer-events-none md:border-r-0' : 'md:w-64 md:opacity-100'}
         `}>
           <CategorySidebar 
@@ -316,9 +316,9 @@ export function PosTerminalPage({ onCloseSession }: Props) {
         )}
 
         {/* Central area: Search & Grid */}
-        <main className="flex flex-1 flex-col overflow-hidden bg-slate-50/50">
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-slate-50/50">
           {/* Sticky Search bar row */}
-          <div className="border-b border-slate-200/60 bg-white/70 px-4 py-3 backdrop-blur-xs md:px-6">
+          <div className="border-b border-slate-200/60 bg-white/70 px-3 py-2.5 sm:px-4 md:px-6 backdrop-blur-xs md:px-6">
             <SearchBar
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
@@ -327,7 +327,7 @@ export function PosTerminalPage({ onCloseSession }: Props) {
           </div>
 
           {/* Product grid viewport */}
-          <div className="flex-1 overflow-y-auto">
+          <div className="flex-1 overflow-y-auto pb-24 md:pb-0">
             <ProductGrid
               categoryId={selectedCategory}
               searchQuery={searchQuery}
@@ -340,7 +340,7 @@ export function PosTerminalPage({ onCloseSession }: Props) {
 
         {/* Cart Panel: Slide-out Drawer on Mobile, Fixed Panel on Desktop */}
         <aside className={`
-          absolute inset-y-0 right-0 z-30 w-full max-w-md bg-white border-l border-slate-200/80 transform transition-transform duration-300 ease-in-out md:relative md:translate-x-0 md:w-96 md:shrink-0
+          absolute inset-y-0 right-0 z-30 w-full sm:max-w-md bg-white border-l border-slate-200/80 transform transition-transform duration-300 ease-in-out md:relative md:translate-x-0 md:w-96 md:shrink-0
           ${isCartOpen ? 'translate-x-0' : 'translate-x-full'}
         `}>
           <CartPanel onCloseSession={onCloseSession} isMobileDrawer={true} onCloseDrawer={() => setIsCartOpen(false)} />
@@ -356,9 +356,11 @@ export function PosTerminalPage({ onCloseSession }: Props) {
       </div>
 
       {/* Floating Action Button (FAB) for Cart on Mobile */}
+      {!isCartOpen && (
       <button
         onClick={() => setIsCartOpen(true)}
-        className="fixed bottom-6 right-6 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500 text-slate-950 shadow-xl border border-emerald-400 hover:bg-emerald-400 hover:scale-105 active:scale-95 transition-all md:hidden cursor-pointer"
+        aria-label="Open cart"
+        className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] right-4 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500 text-slate-950 shadow-xl border border-emerald-400 hover:bg-emerald-400 hover:scale-105 active:scale-95 transition-all md:hidden cursor-pointer"
       >
         <div className="relative">
           <ShoppingCart size={22} />
@@ -369,6 +371,7 @@ export function PosTerminalPage({ onCloseSession }: Props) {
           )}
         </div>
       </button>
+      )}
 
       {/* Variant selection modal for exact match lookup triggers */}
       <VariantModal 
