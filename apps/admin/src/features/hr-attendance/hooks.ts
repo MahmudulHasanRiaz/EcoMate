@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth-store'
 import {
   hrAttendanceApi,
   hrMyAttendanceApi,
@@ -221,14 +222,32 @@ const MY_PROFILE_KEY = 'hr-my-profile'
  * the expected "not an employee" answer, so it resolves to `null` rather than
  * throwing — callers hide the widget on a falsy result.
  */
+function useMyHrQueryScope() {
+  const user = useAuthStore((s) => s.auth.user)
+  const host = typeof window === 'undefined' ? '' : window.location.hostname
+  // Tenant is resolved from the host and Employee linkage from the account:
+  // an unscoped cache could carry one store/account's "not an employee"
+  // answer into another and hide attendance from a real employee.
+  return [host, user?.id || user?.email || 'anonymous'] as const
+}
+
 export function useMyHrProfileQuery(enabled: boolean) {
+  const scope = useMyHrQueryScope()
   return useQuery({
-    queryKey: [MY_PROFILE_KEY],
+    queryKey: [MY_PROFILE_KEY, ...scope],
     queryFn: () =>
       hrMyAttendanceApi
         .profile()
         .then((r) => r.data)
-        .catch(() => null),
+        .catch((error: unknown) => {
+          // Only the backend's explicit no-Employee-record answer means
+          // "hide attendance". Other failures must not be cached as a
+          // successful null for five minutes.
+          const status = (error as { response?: { status?: number } })?.response
+            ?.status
+          if (status === 404) return null
+          throw error
+        }),
     enabled,
     staleTime: 5 * 60 * 1000,
     retry: false,
@@ -236,8 +255,9 @@ export function useMyHrProfileQuery(enabled: boolean) {
 }
 
 export function useMyAttendanceTodayQuery(enabled: boolean) {
+  const scope = useMyHrQueryScope()
   return useQuery({
-    queryKey: [MY_TODAY_KEY],
+    queryKey: [MY_TODAY_KEY, ...scope],
     queryFn: () => hrMyAttendanceApi.today().then((r) => r.data),
     enabled,
     // The clock sits on every page; keep it fresh without hammering the API.

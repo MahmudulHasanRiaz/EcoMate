@@ -466,11 +466,13 @@ describe('OperationalKpiStrip', () => {
       await vi.waitFor(() => {
         const grid = view.container.querySelector('.grid') as HTMLElement
         expect(grid).toBeTruthy()
-        // Tiles fill the row at any width (auto-fit), wrapping to fewer
-        // columns on narrow screens instead of fixed breakpoint counts.
+        // Compact capped tracks: few tiles do not stretch full-width,
+        // and many tiles wrap instead of using fixed breakpoint counts.
         expect(grid.className).toContain('gap-3')
         expect(grid.style.gridTemplateColumns).toContain('auto-fit')
         expect(grid.style.gridTemplateColumns).toContain('minmax')
+        expect(grid.style.gridTemplateColumns).toContain('220px')
+        expect(grid.style.gridTemplateColumns).not.toContain('1fr')
       })
     })
   })

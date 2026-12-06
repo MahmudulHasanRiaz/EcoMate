@@ -79,7 +79,7 @@ export function OrgSwitcher() {
         <Button
           variant='outline'
           size='sm'
-          className='h-8 min-w-0 max-w-[min(160px,30vw)] shrink gap-1.5 rounded-md px-2 text-xs font-medium sm:max-w-[min(220px,32vw)] lg:max-w-[min(320px,32vw)]'
+          className='h-8 min-w-0 max-w-[min(160px,30vw)] shrink gap-1.5 rounded-md px-2 text-xs font-medium sm:max-w-[min(280px,38vw)] sm:shrink-0 lg:max-w-[min(360px,40vw)]'
           aria-label='Switch store'
         >
           <span title={active?.name} className='min-w-0 truncate'>

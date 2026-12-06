@@ -110,9 +110,9 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
           />
 
           {/* Level 2: Main Workspace */}
-          <div className="grid grid-cols-1 lg:grid-cols-10 gap-6">
-            {/* Left 70% Column */}
-            <div className="lg:col-span-7 space-y-6 animate-rise" style={riseStyle(1)}>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(320px,3fr)]">
+            {/* Main column: flexible, but never squeezes the rail below 320px. */}
+            <div className="min-w-0 space-y-6 animate-rise" style={riseStyle(1)}>
               <PendingOrders
                 dateRange={dateRange}
                 preset={preset}
@@ -129,8 +129,8 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
               />
             </div>
 
-            {/* Right 30% Column */}
-            <div className="lg:col-span-3 space-y-6 animate-rise" style={riseStyle(2)}>
+            {/* Rail: 320px minimum so panel headings do not wrap word-by-word. */}
+            <div className="min-w-0 space-y-6 animate-rise" style={riseStyle(2)}>
               <SystemAlerts
                 dateRange={dateRange}
                 preset={preset}

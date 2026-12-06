@@ -39,9 +39,9 @@ export function LowStockAlert(_props: WidgetProps) {
       icon={<Boxes className="h-4 w-4" />}
       iconTone="violet"
       action={
-        <Link to="/op/inventory">
+        <Link to="/op/inventory" aria-label="View inventory">
           <Button variant="ghost" size="sm" className="tap-h text-xs font-semibold px-2 hover:bg-muted text-primary">
-            View Inventory
+            Inventory
             <ChevronRight className="ml-1 h-3.5 w-3.5" />
           </Button>
         </Link>

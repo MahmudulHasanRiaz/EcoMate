@@ -11,6 +11,7 @@ export interface AdminPwaBranding {
 }
 
 export type AdminPwaIconKind = '192' | '512' | 'maskable-512' | 'apple-180';
+export type PwaIconVariant = 'admin' | 'storefront';
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
@@ -22,6 +23,31 @@ function cleanName(value: string | undefined): string {
   return (value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
 }
 
+function wholeWords(value: string, maxLength: number): string {
+  const words = value.split(/\s+/).filter(Boolean);
+  let result = '';
+  for (const word of words) {
+    const candidate = result ? `${result} ${word}` : word;
+    if (candidate.length > maxLength) break;
+    result = candidate;
+  }
+  return result;
+}
+
+function initials(value: string): string {
+  return value
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 3)
+    .map((word) => word[0]?.toUpperCase())
+    .join('');
+}
+
+function shortStoreName(store: string): string {
+  if (!store) return 'EcoMate';
+  return wholeWords(store, 16) || initials(store) || 'EcoMate';
+}
+
 export function adminPwaNames(branding: AdminPwaBranding): {
   name: string;
   shortName: string;
@@ -29,11 +55,11 @@ export function adminPwaNames(branding: AdminPwaBranding): {
   const store = cleanName(branding.storeName);
   const title = cleanName(branding.adminTitle);
   const name = title || (store ? `${store} Admin` : 'EcoMate Admin');
-  const shortSource = store || name.replace(/\s+Admin$/i, '');
-  const shortName =
-    shortSource.length <= 12
-      ? shortSource
-      : shortSource.slice(0, 12).trimEnd() || 'EcoMate';
+  const base = store || name.replace(/\s+Admin$/i, '');
+  // Whole words only: "Features Test Store" becomes "Features Admin",
+  // never the mid-word truncation "Features Tes".
+  const adminBase = wholeWords(base, 10) || initials(base);
+  const shortName = adminBase ? `${adminBase} Admin` : 'EcoMate Admin';
   return { name, shortName };
 }
 
@@ -41,6 +67,7 @@ export function adminPwaVersion(branding: AdminPwaBranding): string {
   return createHash('sha256')
     .update(
       [
+        'pwa-icon-v2',
         branding.storeName,
         branding.adminTitle,
         branding.adminFavicon,
@@ -100,42 +127,72 @@ export function adminPwaIconSize(kind: AdminPwaIconKind): number {
   return kind === '192' ? 192 : kind === 'apple-180' ? 180 : 512;
 }
 
-function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+function fallbackSvg(
+  branding: AdminPwaBranding,
+  size: number,
+  variant: PwaIconVariant,
+): Buffer {
+  const primary = color(branding.primary, '#1446CB');
+  // Font-free vector glyphs: the production container has no dependable
+  // Arial/sans font, so SVG <text> initials rendered as tofu boxes.
+  const glyph =
+    variant === 'admin'
+      ? `<rect x="104" y="104" width="304" height="304" rx="42" fill="#ffffff"/>` +
+        `<g stroke="${primary}" stroke-width="30" stroke-linecap="round">` +
+        `<path d="M164 196h184M164 256h184M164 316h184"/></g>` +
+        `<g fill="${primary}" stroke="#ffffff" stroke-width="12">` +
+        `<circle cx="216" cy="196" r="30"/><circle cx="306" cy="256" r="30"/>` +
+        `<circle cx="196" cy="316" r="30"/></g>`
+      : `<g fill="#ffffff">` +
+        `<path d="M116 196l28-72h224l28 72c0 34-27 58-58 58-24 0-44-13-54-34-10 21-30 34-54 34s-44-13-54-34c-10 21-30 34-54 34-31 0-58-24-58-58z"/>` +
+        `<path d="M144 282h224v118H144z" opacity="0.92"/>` +
+        `<rect x="226" y="318" width="60" height="82" rx="6" fill="${primary}"/></g>`;
+  return Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 512 512">` +
+      `<rect width="512" height="512" fill="${primary}"/>${glyph}</svg>`,
+  );
 }
 
-function fallbackSvg(branding: AdminPwaBranding, size: number): Buffer {
-  const { shortName } = adminPwaNames(branding);
-  const initials = shortName
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
-    .join('') || 'E';
+function adminBadgeSvg(
+  branding: AdminPwaBranding,
+  size: number,
+  maskable: boolean,
+): Buffer {
   const primary = color(branding.primary, '#1446CB');
-  const fontSize = Math.round(size * (initials.length > 1 ? 0.34 : 0.46));
+  const center = maskable ? 368 : 400;
+  const radius = maskable ? 56 : 68;
+  const line = Math.round(radius * 0.72);
+  const knob = Math.round(radius * 0.24);
+  const rows = [-0.34, 0, 0.34]
+    .map((offset, index) => {
+      const y = center + Math.round(radius * offset);
+      const knobX = center + Math.round(radius * [-0.28, 0.3, -0.42][index]);
+      return (
+        `<path d="M${center - line} ${y}h${line * 2}" stroke="#ffffff" ` +
+        `stroke-width="${Math.max(6, Math.round(radius * 0.16))}" stroke-linecap="round"/>` +
+        `<circle cx="${knobX}" cy="${y}" r="${knob}" fill="#ffffff"/>`
+      );
+    })
+    .join('');
   return Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">` +
-      `<rect width="${size}" height="${size}" fill="${primary}"/>` +
-      `<text x="50%" y="54%" text-anchor="middle" dominant-baseline="middle" ` +
-      `font-family="Arial, sans-serif" font-size="${fontSize}" font-weight="700" fill="#ffffff">` +
-      `${escapeXml(initials)}</text></svg>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 512 512">` +
+      `<circle cx="${center}" cy="${center}" r="${radius}" fill="${primary}" ` +
+      `stroke="#ffffff" stroke-width="${Math.max(8, Math.round(radius * 0.18))}"/>${rows}</svg>`,
   );
 }
 
 /**
  * Render a square PNG. Tenant source bytes are supplied by the caller only
  * after storage-ownership checks; arbitrary external URLs are never fetched
- * here. Invalid/oversized sources fall back to a branded initials icon.
+ * here. Invalid/oversized sources fall back to a font-free branded glyph.
+ * Admin icons carry a sliders badge so they differ from storefront icons
+ * even when both use the same tenant logo.
  */
 export async function renderAdminPwaIcon(
   branding: AdminPwaBranding,
   kind: AdminPwaIconKind,
   source?: Buffer | null,
+  variant: PwaIconVariant = 'admin',
 ): Promise<Buffer> {
   const size = adminPwaIconSize(kind);
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -164,7 +221,12 @@ export async function renderAdminPwaIcon(
           background,
         },
       })
-        .composite([{ input: logo, gravity: 'center' }])
+        .composite([
+          { input: logo, gravity: 'center' },
+          ...(variant === 'admin'
+            ? [{ input: adminBadgeSvg(branding, size, kind === 'maskable-512') }]
+            : []),
+        ])
         .png()
         .toBuffer();
     } catch {
@@ -172,7 +234,7 @@ export async function renderAdminPwaIcon(
     }
   }
 
-  return sharp(fallbackSvg(branding, size), { density: 300 })
+  return sharp(fallbackSvg(branding, size, variant), { density: 300 })
     .resize(size, size)
     .png()
     .toBuffer();
@@ -184,7 +246,7 @@ export function buildStorefrontPwaManifest(branding: AdminPwaBranding) {
   return {
     id: '/',
     name: store,
-    short_name: store.length <= 12 ? store : store.slice(0, 12).trimEnd(),
+    short_name: shortStoreName(store),
     lang: 'en',
     dir: 'ltr',
     start_url: '/?source=pwa',

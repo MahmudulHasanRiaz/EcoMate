@@ -29,7 +29,7 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
     return (
       <Card className={className}>
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="text-sm font-medium">{title}</CardTitle>
+          <CardTitle className="text-sm font-medium leading-tight">{title}</CardTitle>
         </CardHeader>
         <CardContent>
           <div className="flex flex-col items-center justify-center py-8 text-center">
@@ -61,13 +61,13 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
   }
 
   return (
-    <Card className={cn('chart-card', className)}>
+    <Card className={cn('chart-card min-w-0', className)}>
       <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 pb-3">
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
           {icon ? <span className={cn('chart-card-header-icon shrink-0 border', TONE_SOFT_BADGE[iconTone])}>{icon}</span> : null}
           <div className="min-w-0">
-            <CardTitle className="text-sm font-medium">{title}</CardTitle>
-            {description && <CardDescription className="text-xs mt-0.5">{description}</CardDescription>}
+            <CardTitle className="text-sm font-medium leading-tight">{title}</CardTitle>
+            {description && <CardDescription className="mt-0.5 text-xs leading-snug">{description}</CardDescription>}
           </div>
         </div>
         {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}

@@ -733,6 +733,7 @@ export class SystemSettingsController {
       branding,
       kind as AdminPwaIconKind,
       source,
+      'admin',
     );
     return reply
       .header('Content-Type', 'image/png')
@@ -773,6 +774,7 @@ export class SystemSettingsController {
       branding,
       kind as AdminPwaIconKind,
       source,
+      'storefront',
     );
     return reply
       .header('Content-Type', 'image/png')

@@ -15,7 +15,7 @@ describe('tenant-admin PWA manifest', () => {
     expect(manifest).toMatchObject({
       id: '/admin/',
       name: 'Panjabi Club Admin',
-      short_name: 'Panjabi Club',
+      short_name: 'Panjabi Admin',
       start_url: '/admin/?source=pwa',
       scope: '/admin/',
       display: 'standalone',
@@ -37,6 +37,16 @@ describe('tenant-admin PWA manifest', () => {
       scope: '/',
       display: 'standalone',
     });
+  });
+
+  it('uses whole-word short names instead of mid-word truncation', () => {
+    expect(
+      buildAdminPwaManifest({ storeName: 'Features Test Store' }).short_name,
+    ).toBe('Features Admin');
+    expect(
+      buildStorefrontPwaManifest({ storeName: 'Features Test Store' })
+        .short_name,
+    ).toBe('Features Test');
   });
 
   it('falls back safely without tenant branding', () => {
@@ -63,5 +73,21 @@ describe('tenant-admin PWA manifest', () => {
       expect(meta.width).toBe(size);
       expect(meta.height).toBe(size);
     }
+  });
+
+  it('renders visually distinct admin and storefront icons', async () => {
+    const branding = { storeName: 'Features Test Store', primary: '#1446CB' };
+    const [admin, storefront] = await Promise.all([
+      renderAdminPwaIcon(branding, '512', null, 'admin'),
+      renderAdminPwaIcon(branding, '512', null, 'storefront'),
+    ]);
+    expect(admin.equals(storefront)).toBe(false);
+
+    // Same tenant logo source: the admin sliders badge still distinguishes it.
+    const [adminLogo, storefrontLogo] = await Promise.all([
+      renderAdminPwaIcon(branding, '512', storefront, 'admin'),
+      renderAdminPwaIcon(branding, '512', storefront, 'storefront'),
+    ]);
+    expect(adminLogo.equals(storefrontLogo)).toBe(false);
   });
 });
