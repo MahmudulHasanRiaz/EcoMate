@@ -874,6 +874,8 @@ export interface SmsGatewaySettingsPublic {
   senderId: string | null;
   endpoint: string | null;
   configured: boolean;
+  /** Fields overridden by SMS_* env vars (names only, never values). */
+  envOverrides?: string[];
 }
 
 /**
@@ -887,6 +889,9 @@ export interface OAuthProviderSettingsPublic {
   hasClientId: boolean;
   hasClientSecret: boolean;
   configured: boolean;
+  /** True when a complete AUTH_<PROVIDER>_ID/_SECRET env pair wins
+   * over the stored credentials (presence only, never values). */
+  envOverride?: boolean;
 }
 
 export interface OAuthSettingsPublic {

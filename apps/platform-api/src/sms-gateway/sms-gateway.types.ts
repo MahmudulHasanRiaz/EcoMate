@@ -52,6 +52,81 @@ export interface SmsGatewayPublic {
   senderId: string | null;
   endpoint: string | null;
   configured: boolean;
+  /**
+   * Fields currently overridden by SMS_* env vars on the platform-api
+   * (env wins over the stored console setting). Field names only —
+   * never values — so the console can badge the override instead of
+   * letting an operator edit a setting that has no effect.
+   */
+  envOverrides: string[];
+}
+
+/** SMS_* env vars that override the stored gateway setting, by field. */
+export const SMS_ENV_OVERRIDES: Record<string, string> = {
+  provider: 'SMS_PROVIDER',
+  apiKey: 'SMS_API_KEY',
+  username: 'SMS_USERNAME',
+  senderId: 'SMS_SENDER_ID',
+  endpoint: 'SMS_ENDPOINT',
+};
+
+/** Field names whose SMS_* env override is set (non-empty) right now. */
+export function smsEnvOverrides(
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  return Object.entries(SMS_ENV_OVERRIDES)
+    .filter(([, varName]) => (env[varName] ?? '').trim() !== '')
+    .map(([field]) => field);
+}
+
+function isPrivateOrReservedIp(host: string): boolean {
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return (
+      a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 169 && b === 254) || // link-local / cloud metadata
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) || // CGNAT
+      (a === 198 && (b === 18 || b === 19)) // benchmarking
+    );
+  }
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    h === '::1' || h === '::' ||
+    h.startsWith('fe8') || h.startsWith('fe9') ||
+    h.startsWith('fea') || h.startsWith('feb') || // fe80::/10
+    h.startsWith('fc') || h.startsWith('fd') // fc00::/7 unique-local
+  );
+}
+
+/**
+ * The Automas endpoint is fetched server-side with the API key in the
+ * request body, so it must be https (no key over plaintext) on a
+ * public host (no SSRF into localhost/private/metadata addresses, no
+ * embedded credentials). DNS rebinding is out of scope here — the
+ * operator copies this URL from the provider panel.
+ */
+export function isPublicHttpsUrl(value: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host || host === 'localhost' ||
+    host.endsWith('.localhost') || host.endsWith('.local') ||
+    host.endsWith('.internal') || !host.includes('.')
+  ) {
+    return false;
+  }
+  return !isPrivateOrReservedIp(host);
 }
 
 /** What an adapter needs for one send (already resolved + normalized). */

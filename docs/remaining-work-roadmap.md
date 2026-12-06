@@ -1,11 +1,13 @@
 # EcoMate — Remaining Work Roadmap
 
-Snapshot: **2026-12-06**. Staging head `a11c44fa` before the §0.5
-custom-domain round (Build Images #165 + Deploy SaaS #40 green;
-tenant-admin live re-audit pending). Merge staging → `main`
-**pending**; production deploy **OFF** (Boss order: full cleanup
-first, then merge, do not deploy main/production, continue remaining
-work on `staging`).
+Snapshot: **2026-12-06**. Staging head `9196eb17` (attribute-value
+unique + remote-deleted recovery + Shopify variant-image identity),
+plus the final web batch in §0.6 landing on top of it. Merge
+staging → `main` **pending**; production deploy **OFF** (Boss order:
+full cleanup first, then merge, do not deploy main/production,
+continue remaining work on `staging`). **Web is the completion
+track; Flutter is held last** (§5) until the web surface is clear
+and Boss orders it.
 
 Read with: `docs/architecture-governance.md` (whole-project organised
 structure — binding on every agent/developer),
@@ -384,6 +386,39 @@ no redirect/cert, main host no loop. Test tenants after deploy:
 configure panjabiclub.com → www.panjabiclub.com and
 zammam.com → www.zammam.com (console edge IPs first, then DNS).
 
+### 0.6 Final web batch (2026-12-06, on `9196eb17`)
+
+- **Dead dependencies removed** (re-verified against staging code,
+  not the stale mirror): 30 declarations proven unimported removed
+  across root/admin/backend/auth-service/platform-api/landing/pos/
+  storefront; `vite-plugin-compression` moved root → admin (its only
+  consumer); missing declarations added where imports were proven
+  (admin `@testing-library/react` + `@tanstack/router-core`, backend
+  `express` + `@jest/globals`, auth-service `@better-auth/core` +
+  `@better-auth/utils`). Kept deliberately: `fast-uri`/`js-yaml`
+  exact pins and `@tiptap/extension-youtube` (Boss decisions still
+  open, §6); platform-api `@nestjs/testing` and pos
+  `@testing-library/react` are **used on staging** (newer specs) and
+  stay. Lockfile regenerated coherently (no unrelated version bumps).
+- **Console OAuth:** per-provider **Clear credentials** (Google/
+  GitHub/Facebook, matching Shopify), **Env override active** badge
+  when a complete `AUTH_<provider>_ID/_SECRET` pair wins over the
+  stored credentials, and the stale "restart the auth service" copy
+  removed — the auth-service refresher applies saved changes
+  automatically.
+- **SMS gateway:** Automas endpoint is **required** copy (panel-copied,
+  never guessed) and validated as **https on a public host** at save
+  time and at send time (env path included); **env-override
+  indicator** lists overridden fields by name; empty-string `SMS_*`
+  env vars no longer shadow the stored console setting.
+- **Landing:** self-canonical `alternates.canonical` per route on
+  the console-managed origin; the `NEXT_PUBLIC_PRIMARY_DOMAIN`
+  fallback host is validated (bare public hostname only) before it
+  can reach canonical/tenant links.
+- **Purge Cache:** desktop reversed-D edge tab + mobile account-widget
+  entry shipped (`889b8b72`); eligible roles only, same confirm/
+  result flow. Live re-verification rides the next deploy (§1).
+
 ### 1. Re-audit staging until clear
 
 After redesign deploy: hard-reload Features tenant
@@ -449,8 +484,9 @@ manifest) and Flutter downloads (landing `/download`, compose
 ### 3. Pre-merge safety check
 
 Verify no workflow auto-deploys production on push to `main`
-(check every `.github/workflows/*` trigger + deploy jobs). This check
-has **not** been completed yet. Do not merge before it passes.
+(check every `.github/workflows/*` trigger + deploy jobs).
+**PASS 2026-12-05:** no workflow auto-deploys production on push to
+`main`. Re-verify if any workflow changes before the merge.
 
 ### 4. Merge staging → main (no production deploy)
 
@@ -461,10 +497,13 @@ established: no proven prod build path/server setup; prod
 DNS/TLS/OAuth/SMS/Turnstile unproven. Never touch existing
 single-tenant DNS on `ecomate.bd`; only create new records.
 
-### 5. Flutter apps — build order
+### 5. Flutter apps — HELD LAST (after web completion)
 
-Foundation (multi-app builds + permission system) → **Desktop
-Packing** → **Order Management** → **POS last**.
+Flutter work is **held until the web surface is complete/clear and
+Boss orders it** — do not start or resume Flutter rounds ahead of
+the web track. When released, build order is: Foundation (multi-app
+builds + permission system) → **Desktop Packing** → **Order
+Management** → **POS last**.
 
 Model (Boss, 2026-12-02): one Flutter codebase (`apps/packing`)
 builds EcoMate (all-in-one), EcoMate Packing, EcoMate Order
@@ -490,14 +529,17 @@ spooler; iOS BLE/MFi only — document limits in help page).
 
 - Manual store-reconnect entitlement bypass: close it or exempt OAuth
   reconnect too? (Recommendation: close the manual hole.)
-- Dead dependencies: 31 truly dead + `@tiptap/extension-youtube`
-  maybe-future; pins `fast-uri` 3.1.9 / `js-yaml` 5.4.2 — deliberate?
-  Keep/drop YouTube extension?
+- Dead dependencies: **DONE 2026-12-06** (§0.6) except the two Boss
+  decisions deliberately left in place: pins `fast-uri` 3.1.9 /
+  `js-yaml` 5.4.2 — deliberate version-forcing? and
+  `@tiptap/extension-youtube` keep/drop?
 - COD-row backend `deriveOrderDue` fix: queued, needs explicit Boss
   approval, separate commit. Silence is not approval.
-- SMS: BulkSMSBD + Automas accounts/keys; Automas send/balance
-  endpoint from support (never guess); UmmahHostBD API docs;
-  MiMSMS whitelist approval follow-up.
+- SMS (**external blockers**): BulkSMSBD + Automas accounts/keys;
+  Automas send/balance endpoint from support (never guess);
+  UmmahHostBD API docs; MiMSMS whitelist approval follow-up
+  (whitelist IP + staging host saved, provider approval pending;
+  API key still to enter in staging SMS config).
 - OAuth: GitHub/Facebook apps not created yet. One central redirect
   only (staging `auth.staging.em.commercians.com`, production
   `auth.em.commercians.com`); platform-level config default for all
@@ -562,6 +604,18 @@ that must be proven during implementation.
   is the one real toggle. Still pending: platform OAuth connect flows,
   provider webhook ingestion + sending, realtime, storefront website
   chat widget, admin Workplace UI, live verification.
+- **Inbox state update (2026-12-06):** Website Live Chat is
+  live-proven on staging; the other channels remain honestly
+  **not configured** until their platform apps/OAuth are connected
+  (external blocker, §6). Multi-account is the model — a tenant may
+  connect **multiple accounts per channel**, and channel/account
+  management lives behind the **gear/settings** surface, not mixed
+  into the conversation list. Conversation **filters** follow the
+  agreed hierarchy (channel/account first, then status/assignment),
+  and ops surfaces (assignment, saved replies, auto-reply rules,
+  staff performance) stay inside the Workplace workspace. Do not
+  claim Messenger/Instagram/WhatsApp/TikTok live until each is
+  connected and live-verified per account.
 - Channels are exactly **Messenger, Instagram, WhatsApp, TikTok, and
   Website chat**. **No email in V1.** The channel model must remain
   extensible for future platforms without redesigning conversations,

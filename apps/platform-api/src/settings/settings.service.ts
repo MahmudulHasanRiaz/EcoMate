@@ -24,6 +24,8 @@ import {
 } from '../sms-balance/sms-balance.utils';
 import {
   SMS_PROVIDERS,
+  isPublicHttpsUrl,
+  smsEnvOverrides,
   type SmsGatewayPublic,
   type SmsGatewaySettings,
   type SmsProviderId,
@@ -668,6 +670,7 @@ export class SettingsService implements OnModuleInit {
       senderId: cfg.senderId ?? null,
       endpoint: cfg.endpoint ?? null,
       configured: isStoredSmsGatewayConfigured(cfg),
+      envOverrides: smsEnvOverrides(),
     };
   }
 
@@ -706,6 +709,12 @@ export class SettingsService implements OnModuleInit {
         hasClientId: Boolean(cfg.clientId?.trim()),
         hasClientSecret: Boolean(cfg.clientSecret?.trim()),
         configured: isOAuthProviderConfigured(cfg),
+        // Presence only (never values): the auth-service loader
+        // prefers a complete env pair over the stored credentials.
+        envOverride: Boolean(
+          (process.env[`AUTH_${provider.toUpperCase()}_ID`] ?? '').trim() &&
+            (process.env[`AUTH_${provider.toUpperCase()}_SECRET`] ?? '').trim(),
+        ),
       };
       redirectUris[provider] = authHost
         ? buildOAuthCallbackUrl(authHost, provider)
@@ -1219,8 +1228,10 @@ export class SettingsService implements OnModuleInit {
     if (senderId !== null && senderId.length > 64) {
       throw new BadRequestException('senderId must be at most 64 characters');
     }
-    if (endpoint !== null && !/^https?:\/\/[^\s/$.?#].[^\s]*$/.test(endpoint)) {
-      throw new BadRequestException('endpoint must be an http(s) URL');
+    if (endpoint !== null && !isPublicHttpsUrl(endpoint)) {
+      throw new BadRequestException(
+        'endpoint must be an https URL on a public host (no http, localhost, or private addresses)',
+      );
     }
     const next: SmsGatewaySettings = {
       provider,

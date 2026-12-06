@@ -47,6 +47,14 @@ export interface OAuthProviderPublic {
   /** Stored row alone is usable (env overrides are layered by the
    * auth-service loader). */
   configured: boolean;
+  /**
+   * True when AUTH_<PROVIDER>_ID + _SECRET are both set in the
+   * environment: the auth-service loader then prefers the env pair
+   * over the stored credentials, so the console badges it instead of
+   * letting an operator edit values that have no effect. Presence
+   * only — secret values never leave the server.
+   */
+  envOverride: boolean;
 }
 
 /** Public view of the OAuth config (what GET /settings returns). */

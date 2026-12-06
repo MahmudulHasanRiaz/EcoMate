@@ -631,6 +631,16 @@ services:
       SMS_USERNAME: ${SMS_USERNAME:-}
       SMS_SENDER_ID: ${SMS_SENDER_ID:-}
       SMS_ENDPOINT: ${SMS_ENDPOINT:-}
+      # OAuth env-override presence for the console badge (the
+      # auth-service loader prefers a complete AUTH_<provider> pair
+      # over console-saved credentials). Platform-api reads presence
+      # only — values are never returned by any API.
+      AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}
+      AUTH_GOOGLE_SECRET: ${AUTH_GOOGLE_SECRET:-}
+      AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:-}
+      AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:-}
+      AUTH_FACEBOOK_ID: ${AUTH_FACEBOOK_ID:-}
+      AUTH_FACEBOOK_SECRET: ${AUTH_FACEBOOK_SECRET:-}
       PLATFORM_MAIL_FROM: ${PLATFORM_MAIL_FROM:-EcoMate <no-reply@ecomate.bd>}
       # SMTP_FROM falls back to PLATFORM_MAIL_FROM in code (?? chain) —
       # an empty value here would BREAK that fallback, so the default

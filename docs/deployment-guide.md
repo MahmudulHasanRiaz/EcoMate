@@ -10,7 +10,8 @@
 > **Secrets policy.** This guide lists env var and secret **names only**.
 > Never write a secret value in this file, in chat, or in the repo.
 
-Last reviewed: 2026-12-06.
+Last reviewed: 2026-12-06 (final web batch: IMAGE_TAG/DEPLOYMENT_ENV,
+backup auth, monitoring, rollback).
 
 ---
 
@@ -169,6 +170,35 @@ token for an NXDOMAIN host.
   `PLATFORM_ADMIN_EMAIL`, `PLATFORM_ADMIN_PASSWORD`, `PLATFORM_ADMIN_NAME`.
 - **Signup protection:** `TURNSTILE_SECRET_KEY` (Cloudflare Turnstile;
   staging widget "EcoMate SaaS Signup").
+- **Image tag / environment marker:** `IMAGE_TAG` (default `latest`;
+  every app service image is `…:${IMAGE_TAG:-latest}` — set it to a
+  previous known-good commit-SHA tag to roll the whole stack back,
+  §7; one tag for all app services, per-service tags would need
+  nested `${}` defaults Portainer mangles) and `DEPLOYMENT_ENV`
+  (default `staging`; the **production stack MUST set
+  `DEPLOYMENT_ENV=production`** or strict prod env validation —
+  required secrets, no localhost/staging hosts — stays off with a
+  loud boot warning. Staging also runs `NODE_ENV=production`, hence
+  the separate marker).
+- **Backup (names only):** `BACKUP_STORAGE_DIR`, `BACKUP_WORK_DIR`,
+  `BACKUP_MAX_UPLOAD_BYTES`, `BACKUP_MAX_RESTORE_BYTES`,
+  `BACKUP_DUMP_TIMEOUT`, `BACKUP_ARCHIVE_TIMEOUT`,
+  `BACKUP_RESTORE_TIMEOUT`, `BACKUP_WRITE_DRAIN_TIMEOUT`,
+  `BACKUP_QUEUE_DRAIN_TIMEOUT`, `BACKUP_DOWNLOAD_TTL_MS`,
+  `BACKUP_RESTORE_DATABASE_URL`, and the optional off-site copy
+  `BACKUP_R2_ENDPOINT` / `BACKUP_R2_ACCESS_KEY` /
+  `BACKUP_R2_SECRET_KEY` / `BACKUP_R2_BUCKET`. **Backup auth:**
+  backup/restore/download operations are authenticated admin
+  operations — never public links; downloads are short-lived
+  (`BACKUP_DOWNLOAD_TTL_MS`), the R2 keys and restore DB URL live
+  only in stack env (never git/chat/console), and a restore target
+  is a separate database URL, never the live tenant DB by default.
+- **Monitoring:** `SENTRY_DSN` (empty = error reporting off; set per
+  environment, never commit a DSN with credentials beyond the
+  public key form), service `healthcheck`s in compose, and the
+  §5 step 6–7 Portainer task-timestamp + live-surface checks.
+  A green build/deploy is not monitoring proof — verify the running
+  tasks and the changed surface every deploy.
 - **Feature kill switches (all OFF at launch — do not delete):**
   `THIRD_PARTY_STORES_ENABLED`, `store_sync_enabled`,
   `store_product_sync_enabled`, `store_product_import_enabled`,
@@ -180,6 +210,14 @@ token for an NXDOMAIN host.
 gateway are configured **from the console UI**. A feature that is not
 configured yet is still built — it hides at runtime until configured;
 never skip building it and never hardcode a provider value in env/compose.
+Env `AUTH_<provider>_ID/_SECRET` and `SMS_*` exist only as overrides:
+a complete OAuth env pair wins over console credentials (the console
+badges "Env override active"; platform-api reads presence only), and
+non-empty `SMS_*` fields override the stored gateway (console lists
+the overridden fields; empty strings mean "no override"). The
+Automas `SMS_ENDPOINT`/console endpoint must be https on a public
+host. Saved OAuth changes apply automatically via the auth-service
+refresher — no restart.
 
 ### 3.4 DNS / Cloudflare / external
 
@@ -399,11 +437,16 @@ Build rules:
   verification order, rollback = flip back; rehearsed and proven
   2026-11-28). `CONSOLE_AUTH_MODE` likewise for the console. Flag flips
   take effect via stack env + redeploy of the affected service.
-- **Code rollback:** redeploy the previous known-good commit — point the
-  stack git ref at that commit (or revert on `staging`), re-run Build
-  Images for affected services (or pull the short-sha tagged images), then
-  Deploy SaaS and re-verify §5 steps 6–7. Database migrations are
-  forward-only: check migration compatibility before rolling code back.
+- **Code rollback:** fastest is `IMAGE_TAG` — set it in the stack env
+  to the previous known-good commit-SHA image tag and redeploy (whole
+  stack, no compose edit; §3.3). Otherwise redeploy the previous
+  known-good commit — point the stack git ref at that commit (or
+  revert on `staging`), re-run Build Images for affected services,
+  then Deploy SaaS and re-verify §5 steps 6–7 (task timestamps new,
+  changed surface live). Database migrations are forward-only: check
+  migration compatibility before rolling code back, and never roll
+  `DEPLOYMENT_ENV` back to `staging` on the production stack to
+  silence prod validation.
 - **Kill switches:** third-party store sync features default OFF (§3.3);
   turning one off is an env change + redeploy, no code change.
 
@@ -455,9 +498,11 @@ section before merging:
 
 - **`:latest` services may not restart** on stack redeploy if their spec
   is unchanged — always check task timestamps (§5 step 6). (2026-12-02)
-- **Auth-service OAuth loader resolves config once at boot** with no
-  retry: booting before `platform-api` is ready leaves OAuth empty until
-  the next restart. Restart `auth-service` after platform config changes.
+- ~~**Auth-service OAuth loader resolves config once at boot**~~ —
+  fixed 2026-12-05: boot resolves with bounded retry/backoff and a
+  background refresher rebuilds/swaps the Better Auth instance when
+  resolved credentials change. Console OAuth saves apply
+  automatically; no auth-service restart.
 - **Staging apex `staging.ecomate.bd` (no www) has no TLS/site** — the
   working staging landing is `www.staging.ecomate.bd`. The apex was never
   routed; do not change core routing to chase it without a decision.

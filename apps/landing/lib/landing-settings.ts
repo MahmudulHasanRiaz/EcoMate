@@ -23,9 +23,36 @@ export interface LandingSettings {
   tenantDomain: string;
 }
 
+const HOSTNAME_RE =
+  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
+
+/**
+ * Validate a fallback tenant domain (env var or API value): a bare
+ * public hostname only — no scheme, path, port, credentials, or
+ * localhost. Anything else falls back to the built-in domain, so a
+ * mis-set NEXT_PUBLIC_PRIMARY_DOMAIN can never poison canonical URLs
+ * or tenant sign-in links.
+ */
+export function validatedTenantDomain(
+  value: string | null | undefined,
+): string | null {
+  const host = (value ?? '').trim().toLowerCase();
+  if (
+    !HOSTNAME_RE.test(host) ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return null;
+  }
+  return host;
+}
+
 function defaultTenantDomain(): string {
   return (
-    (process.env.NEXT_PUBLIC_PRIMARY_DOMAIN ?? '').trim() || 'ecomate.bd'
+    validatedTenantDomain(process.env.NEXT_PUBLIC_PRIMARY_DOMAIN) ??
+    'ecomate.bd'
   );
 }
 
@@ -50,9 +77,6 @@ function platformApiBase(): string {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-
-const HOSTNAME_RE =
-  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
 
 function isValidHttpUrl(value: string): boolean {
   try {
@@ -81,10 +105,9 @@ export async function fetchLandingSettings(): Promise<LandingSettings> {
         ? data.landingUrl.trim().replace(/\/+$/, '')
         : DEFAULT_LANDING_SETTINGS.landingUrl;
     const tenantDomain =
-      typeof data.tenantDomain === 'string' &&
-      HOSTNAME_RE.test(data.tenantDomain.trim().toLowerCase())
-        ? data.tenantDomain.trim().toLowerCase()
-        : DEFAULT_LANDING_SETTINGS.tenantDomain;
+      (typeof data.tenantDomain === 'string'
+        ? validatedTenantDomain(data.tenantDomain)
+        : null) ?? DEFAULT_LANDING_SETTINGS.tenantDomain;
     return {
       defaultLocale:
         data.defaultLocale === 'en' || data.defaultLocale === 'bn'

@@ -89,6 +89,11 @@ export async function generateMetadata(): Promise<Metadata> {
     // landingUrl, else https://www.ecomate.bd). Without this Next.js
     // resolves social images against localhost during the build.
     metadataBase: new URL(settings.landingUrl),
+    // Self-canonical per route, resolved against metadataBase (the
+    // console-managed landing origin): every page canonicalizes to
+    // itself on the canonical host instead of whichever host served
+    // it. Pages with their own alternates (blog posts) override this.
+    alternates: { canonical: './' },
     title,
     description,
     openGraph: {

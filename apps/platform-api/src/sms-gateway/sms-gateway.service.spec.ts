@@ -1,6 +1,10 @@
 import { normalizeBdMobile } from './normalize';
 import { SmsGatewayService } from './sms-gateway.service';
-import { SmsFetch, SmsGatewaySettings } from './sms-gateway.types';
+import {
+  isPublicHttpsUrl,
+  type SmsFetch,
+  type SmsGatewaySettings,
+} from './sms-gateway.types';
 import { MimsmsProvider } from './providers/mimsms.provider';
 import { BulksmsbdProvider } from './providers/bulksmsbd.provider';
 import { AutomasProvider } from './providers/automas.provider';
@@ -303,5 +307,103 @@ describe('SmsGatewayService', () => {
       unit: null,
       provider: 'mimsms',
     });
+  });
+});
+
+describe('isPublicHttpsUrl (Automas endpoint validation)', () => {
+  it('accepts https on a public host', () => {
+    expect(isPublicHttpsUrl('https://sms.automas.com.bd/api/send')).toBe(true);
+  });
+
+  it('rejects http, localhost, private/metadata IPs, and credentials', () => {
+    for (const bad of [
+      'http://sms.automas.com.bd/api/send',
+      'https://localhost/api',
+      'https://127.0.0.1/api',
+      'https://10.0.0.5/api',
+      'https://172.16.0.5/api',
+      'https://192.168.1.5/api',
+      'https://169.254.169.254/latest/meta-data',
+      'https://[::1]/api',
+      'https://user:pass@sms.example.com/api',
+      'not-a-url',
+    ]) {
+      expect(isPublicHttpsUrl(bad)).toBe(false);
+    }
+  });
+});
+
+describe('SmsGatewayService env overrides', () => {
+  const KEYS = [
+    'SMS_PROVIDER',
+    'SMS_API_KEY',
+    'SMS_USERNAME',
+    'SMS_SENDER_ID',
+    'SMS_ENDPOINT',
+  ];
+  const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+  afterEach(() => {
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+
+  it('empty-string env vars do not shadow the stored console setting', () => {
+    for (const k of KEYS) process.env[k] = '';
+    const settings = {
+      getSmsGateway: () => ({
+        provider: 'bulksmsbd',
+        apiKey: 'stored-key',
+        username: null,
+        senderId: 'EcoMate',
+        endpoint: null,
+      }),
+    } as never;
+    const service = new SmsGatewayService(settings, async () => {
+      throw new Error('must not fetch');
+    });
+    expect(service.getEffectiveConfig()).toMatchObject({
+      provider: 'bulksmsbd',
+      hasApiKey: true,
+      configured: true,
+      envOverrides: [],
+    });
+  });
+
+  it('reports overridden fields by name only', () => {
+    process.env['SMS_API_KEY'] = 'env-key';
+    process.env['SMS_ENDPOINT'] = 'https://sms.example.com/send';
+    const settings = {
+      getSmsGateway: () => ({
+        provider: 'automas',
+        apiKey: 'stored-key',
+        username: null,
+        senderId: 'EcoMate',
+        endpoint: null,
+      }),
+    } as never;
+    const service = new SmsGatewayService(settings, async () => {
+      throw new Error('must not fetch');
+    });
+    const effective = service.getEffectiveConfig();
+    expect(effective.envOverrides).toEqual(['apiKey', 'endpoint']);
+    expect(JSON.stringify(effective)).not.toContain('env-key');
+  });
+
+  it('does not configure Automas with an http/private endpoint', () => {
+    const settings = {
+      getSmsGateway: () => ({
+        provider: 'automas',
+        apiKey: 'k',
+        username: null,
+        senderId: 'EcoMate',
+        endpoint: 'http://127.0.0.1/send',
+      }),
+    } as never;
+    const service = new SmsGatewayService(settings, async () => {
+      throw new Error('must not fetch');
+    });
+    expect(service.getEffectiveConfig().configured).toBe(false);
   });
 });

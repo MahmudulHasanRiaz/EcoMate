@@ -8,8 +8,9 @@ phases). **Four sub-items were reported open at that point; the
 backend/platform round later the same day closed two** (expenses filters
 — the API already supported them, so the console was wired with no
 backend/API change; notifications-settings delete confirm + onError).
-**Two remain open pending a decision**: the shipments-dialog status
-options and the chats demo deletion (details under "Still open").
+**All sub-items are now closed** (2026-12-06): shipments-dialog
+status options, chats demo deletion, and the dead `app-title.tsx`
+(details under "Still open" — kept as history, struck through).
 Muse's live staging re-audit after redeploy may append new rows — the
 2026-12-05 live-audit rows are in §C.
 
@@ -51,7 +52,7 @@ Cross-cutting patterns fixed once and replicated:
 | Employees edit dialog | Department / Designation / Access Preset selects non-searchable | `SearchableSelect` | P2 | **Done** |
 | Convert lead | Native selects with 64 districts / 100+ thanas | `SearchableSelect` + real loading states; thana resets on district change (preserved) | P2 | **Done** |
 | Landing Pages editor | Native product `<select>`; Product Grid made operators paste raw UUIDs; UUID-fragment chips | `SearchableSelect` checkout-form picker; new debounced product-search picker for Product Grid; "Unknown product" instead of UUID fragments | P2 | **Done** |
-| Shipments | Fixed 10 rows ever visible, no pager; silent save failures; free-text courier input; raw status enums | Wired pager + `meta.total`; `onError` toast with classified message; fixed courier Select (shared `ALL_COURIERS` + dynamic legacy-value entry); `SHIPMENT_STATUS_LABELS`. **Still open (decision, "Still open" item 1):** the dialog offers `in_transit`/`returned`, which the backend `@IsIn` rejects (400), and omits `shipped`/`cancelled`; the form also resubmits the unchanged status, which the backend transition check rejects (same-status 400) — so editing an existing shipment fails today. Investigated, not changed: the fix alters submitted values | P2 | **Done** (data-flow note flagged) |
+| Shipments | Fixed 10 rows ever visible, no pager; silent save failures; free-text courier input; raw status enums | Wired pager + `meta.total`; `onError` toast with classified message; fixed courier Select (shared `ALL_COURIERS` + dynamic legacy-value entry); `SHIPMENT_STATUS_LABELS`. **Closed 2026-12-06:** API returns `allowedTransitions`, dialog renders `[current, ...allowedTransitions]`, unchanged status omitted from the update payload | P2 | **Done** (data-flow note flagged) |
 | Refunds ledger | Hardcoded 10 rows, no pager/total | `DataTablePagination` from API meta | P2 | **Done** |
 | HR Careers applications | Raw `NEW/SHORTLISTED/…` enums in filters/badges/stepper/buttons; 50 rows with no pager while the header showed `meta.total` | Shared `APPLICATION_STATUS_LABELS` map (api.ts — one map, no circular import); `DataTablePagination` + page reset on filter change | P2 | **Done** |
 | Destructive deletes: brands, attributes (+value removal), suppliers, coupons (+discounts), tags (incl. bulk) | Trash icon deleted permanently with no confirmation; several mutations had no `onError` | All routed through `ConfirmDialog` naming the item; missing `onError` toasts added | P2 | **Done** |
@@ -103,7 +104,7 @@ Cross-cutting patterns fixed once and replicated:
 | Careers application detail | CV download failed silently (try/finally, no catch) | Catch + error toast; finally reset kept | P3 | **Done** |
 | POS reports/staff rows | Plausible-but-wrong "Staff member" on money rows | Neutral "—" with the raw id in `title` (DOM sites; CSV/terminal text gets "—" too) | P3 | **Done** |
 | HR Help troubleshooting list | ❌ emoji as bullet icons (page intentionally whole-page Bengali — untouched) | Lucide `AlertCircle`, destructive tone | P3 | **Done** |
-| Chats page | Static demo conversations (randomuser.me avatars, fake messages) with dead buttons | Verified the demo component is unreferenced (no route renders it, no sidebar entry) — left in place per the no-drop rule; the route placeholder is now truthful: "Messaging inbox — Not available yet — the Unified Inbox Workplace is a planned add-on." Replace with the real Workplace in the Unified Inbox round (roadmap §7) | P3 | **Done** (truthful placeholder; demo deletion needs Boss approval) |
+| Chats page | Static demo conversations (randomuser.me avatars, fake messages) with dead buttons | Demo component deleted on staging (2026-12-06); the Unified Inbox Workplace replaces it (roadmap §7) — no fake conversations remain | P3 | **Done** (demo deleted) |
 
 ## Added during the round (was missed in the original audit)
 
@@ -151,11 +152,11 @@ row.
 - Sales-channel open-issue roll-ups are still capped at 500 rows per
   source (ordered consistently now). Move to a server-side count when an
   operator ever exceeds it.
-- `components/layout/app-title.tsx` exports a second sidebar-collapse
-  button (`ToggleSidebar`) that is never mounted — the live triggers are
-  the header `SidebarTrigger`, the `SidebarRail` and `Cmd/Ctrl+B`. Dead
-  code, so it must be removed rather than wired; removal needs the
-  no-drop approval (same rule as the chats demo).
+- ~~`components/layout/app-title.tsx` exports a second sidebar-collapse
+  button (`ToggleSidebar`) that is never mounted~~ — **CLOSED
+  2026-12-06:** dead file deleted on staging (`def45970`, zero
+  references); live triggers remain the header `SidebarTrigger`, the
+  `SidebarRail` and `Cmd/Ctrl+B`.
 
 ## Still open (reported, needs a decision — not silently done)
 
@@ -172,19 +173,19 @@ row.
   `ConfirmDialog` naming the type + channel, with an `onError` toast;
   the instant delete is gone.
 
-**Still open — needs a decision (reported, not silently done):**
+**Closed 2026-12-06 (was: still open — needs a decision):**
 
-1. **Shipments dialog status options** — the dialog offers
-   `in_transit`/`returned` (rejected by the backend
-   `@IsIn(SHIPMENT_STATUSES)`, HTTP 400) and omits `shipped`/`cancelled`.
-   Independently, the form always resubmits the unchanged status, which
-   the backend transition map rejects (same-status 400) — so editing an
-   existing shipment fails today. Fix options (backend returns
-   `allowedTransitions` vs. an admin-mirrored map + omit-unchanged)
-   change submitted values, so this needs a decision before code.
-2. **Chats demo component deletion** — unreferenced dead code
-   (`features/chats/`); removing files needs explicit Boss approval per
-   the no-drop rule.
+1. ~~**Shipments dialog status options**~~ — **CLOSED.** The contract
+   fix shipped (roadmap §0.2 item 1): the API returns
+   `allowedTransitions` per shipment from the same transition table
+   the service enforces, the dialog renders
+   `[current, ...allowedTransitions]` with friendly labels, and the
+   update payload omits `status` when unchanged — editing an existing
+   shipment no longer 400s.
+2. ~~**Chats demo component deletion**~~ — **CLOSED.** The unreferenced
+   demo (`features/chats/`) is deleted on staging; the truthful
+   Unified Inbox placeholder/Workplace surface replaces it (roadmap
+   §7). No fake conversations remain in the admin bundle.
 
 ## Audited clean (no real gaps found)
 

@@ -27,7 +27,7 @@ const PROVIDER_HINTS: Record<SmsProvider, string> = {
   ummahhostbd:
     'UmmahHostBD API details are pending — no public API docs exist yet, so these fields are placeholders. Do not guess an endpoint.',
   automas:
-    'Automas needs the API key and a sender ID. Add the endpoint only if the Automas panel gives one for this account.',
+    'Automas needs the API key, a sender ID, and the endpoint URL — copy the endpoint from the Automas panel (it is not in the public docs, and Automas cannot send without it).',
 };
 
 /** BD mobile: +8801XXXXXXXXX or 01XXXXXXXXX (operator prefixes 3–9). */
@@ -187,7 +187,17 @@ export function SmsGatewaySection({
         >
           {gateway.configured ? 'Configured' : 'Not configured'}
         </span>
+        {gateway.envOverrides && gateway.envOverrides.length > 0 ? (
+          <span className="badge badge--neutral">Env override active</span>
+        ) : null}
       </div>
+      {gateway.envOverrides && gateway.envOverrides.length > 0 ? (
+        <p className="muted-note">
+          Environment variables currently override these saved fields:{' '}
+          {gateway.envOverrides.join(', ')}. Editing them here has no
+          effect until the env vars are cleared.
+        </p>
+      ) : null}
       <div className="domain-config-grid">
         <label className="inline-field">
           <span>Provider</span>
@@ -260,12 +270,12 @@ export function SmsGatewaySection({
         ) : null}
         {needsEndpoint ? (
           <label className="inline-field">
-            <span>Endpoint override (optional)</span>
+            <span>Endpoint (required for Automas)</span>
             <input
               value={endpoint}
               onChange={(event) => setEndpoint(event.target.value)}
-              placeholder="Only if the Automas panel gives one"
-              aria-label="Automas endpoint override"
+              placeholder="https://… (copy from the Automas panel)"
+              aria-label="Automas endpoint"
               autoComplete="off"
               disabled={!isSuperadmin}
             />

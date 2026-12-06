@@ -3,6 +3,8 @@ import { normalizeBdMobile } from './normalize';
 import { smsSegments } from './sms-segments';
 import {
   SmsBalanceResult,
+  isPublicHttpsUrl,
+  smsEnvOverrides,
   type SmsFetch,
   SmsGatewayError,
   SmsGatewayPublic,
@@ -47,18 +49,30 @@ export class SmsGatewayService {
     private readonly fetchFn: SmsFetch = fetch,
   ) {}
 
+  /**
+   * Env override value, or undefined when unset/empty. Compose passes
+   * SMS_* as empty strings by default, and an empty string must mean
+   * "no override" — never shadow the stored console setting.
+   */
+  private envOverride(name: string): string | undefined {
+    const value = (process.env[name] ?? '').trim();
+    return value === '' ? undefined : value;
+  }
+
   /** Effective config: stored setting merged with env overrides. */
   getEffectiveConfig(): SmsGatewayPublic {
     const stored = this.settings.getSmsGateway();
     const provider =
-      (process.env['SMS_PROVIDER'] as SmsProviderId | undefined) ??
+      (this.envOverride('SMS_PROVIDER') as SmsProviderId | undefined) ??
       stored.provider ??
       null;
-    const apiKey = process.env['SMS_API_KEY'] ?? stored.apiKey ?? null;
-    const username = process.env['SMS_USERNAME'] ?? stored.username ?? null;
-    const senderId = process.env['SMS_SENDER_ID'] ?? stored.senderId ?? null;
+    const apiKey = this.envOverride('SMS_API_KEY') ?? stored.apiKey ?? null;
+    const username =
+      this.envOverride('SMS_USERNAME') ?? stored.username ?? null;
+    const senderId =
+      this.envOverride('SMS_SENDER_ID') ?? stored.senderId ?? null;
     const endpoint =
-      process.env['SMS_ENDPOINT'] ?? stored.endpoint ?? null;
+      this.envOverride('SMS_ENDPOINT') ?? stored.endpoint ?? null;
     return {
       provider,
       hasApiKey: Boolean(apiKey),
@@ -71,6 +85,7 @@ export class SmsGatewayService {
         senderId,
         endpoint,
       }),
+      envOverrides: smsEnvOverrides(),
     };
   }
 
@@ -90,7 +105,12 @@ export class SmsGatewayService {
       case 'bulksmsbd':
         return Boolean(creds.apiKey && creds.senderId);
       case 'automas':
-        return Boolean(creds.apiKey && creds.senderId && creds.endpoint);
+        return Boolean(
+          creds.apiKey &&
+            creds.senderId &&
+            creds.endpoint &&
+            isPublicHttpsUrl(creds.endpoint),
+        );
       case 'ummahhostbd':
         return false;
       default:
@@ -111,12 +131,22 @@ export class SmsGatewayService {
       );
     }
     const stored = this.settings.getSmsGateway();
-    const apiKey = process.env['SMS_API_KEY'] ?? stored.apiKey ?? '';
+    const apiKey = this.envOverride('SMS_API_KEY') ?? stored.apiKey ?? '';
     const username =
-      process.env['SMS_USERNAME'] ?? stored.username ?? undefined;
-    const senderId = process.env['SMS_SENDER_ID'] ?? stored.senderId ?? '';
+      this.envOverride('SMS_USERNAME') ?? stored.username ?? undefined;
+    const senderId =
+      this.envOverride('SMS_SENDER_ID') ?? stored.senderId ?? '';
     const endpoint =
-      process.env['SMS_ENDPOINT'] ?? stored.endpoint ?? undefined;
+      this.envOverride('SMS_ENDPOINT') ?? stored.endpoint ?? undefined;
+    if (endpoint !== undefined && !isPublicHttpsUrl(endpoint)) {
+      // Covers the SMS_ENDPOINT env path, which bypasses the console
+      // DTO/service validation: never POST the API key to an http or
+      // private-host endpoint.
+      throw new SmsGatewayError(
+        'not_configured',
+        'The SMS endpoint must be an https URL on a public host. Fix it in Settings → SMS gateway (or the SMS_ENDPOINT env var).',
+      );
+    }
     return {
       provider: this.adapterFor(effective.provider),
       config: { apiKey, username, senderId, endpoint },

@@ -124,7 +124,32 @@ export function OAuthSection({
         return next;
       });
       onSaved(
-        'OAuth settings saved. Restart the auth service for the change to take effect.',
+        'OAuth settings saved. The auth service picks the change up automatically — no restart needed.',
+      );
+    } catch (err) {
+      onError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearProvider(id: OAuthProviderId, label: string) {
+    if (!isSuperadmin || !oauth) return;
+    setBusy(true);
+    onError('');
+    try {
+      // Explicit empty strings clear the stored credentials (and the
+      // provider is disabled) — blank fields on Save keep them, so
+      // clearing needs this dedicated action, like Shopify below.
+      await api('/settings/oauth', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          [id]: { enabled: false, clientId: '', clientSecret: '' },
+        }),
+      }).then((r) => readJson(r));
+      updateProvider(id, { enabled: false, clientId: '', clientSecret: '' });
+      onSaved(
+        `${label} credentials cleared. ${label} sign-in is off until new credentials are saved.`,
       );
     } catch (err) {
       onError(errorMessage(err));
@@ -197,8 +222,19 @@ export function OAuthSection({
               >
                 {stored.configured ? 'Configured' : 'Not configured'}
               </span>
+              {stored.envOverride ? (
+                <span className="badge badge--neutral">
+                  Env override active
+                </span>
+              ) : null}
             </div>
             <p className="muted-note">{provider.hint}</p>
+            {stored.envOverride ? (
+              <p className="muted-note">
+                Environment variables on the auth service currently
+                override the credentials saved here for {provider.label}.
+              </p>
+            ) : null}
             <div className="domain-flags">
               <label>
                 <input
@@ -271,6 +307,20 @@ export function OAuthSection({
                 </p>
               )}
             </div>
+            {stored.hasClientId || stored.hasClientSecret ? (
+              <div className="progress-actions">
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() =>
+                    void clearProvider(provider.id, provider.label)
+                  }
+                  disabled={busy || !isSuperadmin}
+                >
+                  {`Clear ${provider.label} credentials`}
+                </button>
+              </div>
+            ) : null}
           </div>
         );
       })}
@@ -376,9 +426,9 @@ export function OAuthSection({
       <p className="muted-note">
         If the same provider is also configured by environment variables
         on the auth service, those values take precedence over the ones
-        saved here. After saving, restart the auth service — Better Auth
-        reads the provider configuration at boot and cannot pick up a
-        change while running.
+        saved here (badged “Env override active” above). Saved changes
+        apply automatically — the auth service refreshes its provider
+        configuration in the background, no restart needed.
       </p>
       {!isSuperadmin ? (
         <p className="muted-note">

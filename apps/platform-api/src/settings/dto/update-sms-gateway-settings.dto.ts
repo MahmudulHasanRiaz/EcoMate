@@ -28,8 +28,9 @@ export class UpdateSmsGatewaySettingsDto {
 
   /**
    * Automas only: the JSON API endpoint URL (not published in its public
-   * docs). Empty string clears it. The service validates the URL shape
-   * (http(s)) — the DTO must not, so '' can mean "clear".
+   * docs — copy it from the Automas panel; required for Automas).
+   * Empty string clears it. The service validates it as an https URL
+   * on a public host — the DTO must not, so '' can mean "clear".
    */
   @IsOptional()
   @IsString()

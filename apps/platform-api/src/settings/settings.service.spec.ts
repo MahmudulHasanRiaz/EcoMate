@@ -215,8 +215,12 @@ describe('SettingsService', () => {
     });
     await service.onModuleInit();
 
-    expect(JSON.stringify(service.getAll())).not.toContain('secret');
-    expect(JSON.stringify(service.getSmtpPublic())).not.toContain('secret');
+    // The password VALUE must never appear (the word "secret" alone
+    // legitimately occurs in inbox-channel missing-config copy).
+    expect(JSON.stringify(service.getAll())).not.toContain(':"secret"');
+    expect(JSON.stringify(service.getSmtpPublic())).not.toContain(
+      ':"secret"',
+    );
   });
 
   it('prefers env SMTP config over the stored setting', async () => {
@@ -778,6 +782,7 @@ describe('SettingsService', () => {
       hasClientId: false,
       hasClientSecret: false,
       configured: false,
+      envOverride: false,
     });
     // No DomainConfigService in this spec's buildService: no URIs.
     expect(pub.redirectUris.google).toBe('');
@@ -794,6 +799,7 @@ describe('SettingsService', () => {
       hasClientId: true,
       hasClientSecret: true,
       configured: true,
+      envOverride: false,
     });
     expect(pub.providers.github.configured).toBe(false);
     expect('clientSecret' in pub.providers.google).toBe(false);
@@ -835,6 +841,47 @@ describe('SettingsService', () => {
     await expect(
       service.updateOAuth({ google: { clientSecret: 'x'.repeat(513) } }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('badges a complete AUTH_<provider> env pair as envOverride (presence only)', async () => {
+    const { service } = buildService();
+    await service.onModuleInit();
+    process.env.AUTH_GOOGLE_ID = 'env-id';
+    process.env.AUTH_GOOGLE_SECRET = 'env-secret';
+    try {
+      const pub = service.getOAuthPublic();
+      expect(pub.providers.google.envOverride).toBe(true);
+      expect(pub.providers.github.envOverride).toBe(false);
+      expect(JSON.stringify(pub)).not.toContain('env-secret');
+      // Half a pair never overrides (loader keeps pairs together).
+      delete process.env.AUTH_GOOGLE_SECRET;
+      expect(service.getOAuthPublic().providers.google.envOverride).toBe(
+        false,
+      );
+    } finally {
+      delete process.env.AUTH_GOOGLE_ID;
+      delete process.env.AUTH_GOOGLE_SECRET;
+    }
+  });
+
+  it('rejects SMS endpoints that are not https on a public host', async () => {
+    const { service } = buildService();
+    await service.onModuleInit();
+    for (const endpoint of [
+      'http://sms.example.com/send',
+      'https://localhost/send',
+      'https://169.254.169.254/latest/meta-data',
+    ]) {
+      await expect(
+        service.updateSmsGateway({ provider: 'automas', endpoint }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    }
+    const pub = await service.updateSmsGateway({
+      provider: 'automas',
+      endpoint: 'https://sms.example.com/send',
+    });
+    expect(pub.endpoint).toBe('https://sms.example.com/send');
+    expect(pub.envOverrides).toEqual([]);
   });
 
   it('derives the central callback URIs from the domain config', async () => {

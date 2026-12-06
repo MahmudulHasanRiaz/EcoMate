@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_LANDING_SETTINGS,
   fetchLandingSettings,
+  validatedTenantDomain,
 } from '../landing-settings';
 
 describe('fetchLandingSettings', () => {
@@ -89,5 +90,32 @@ describe('fetchLandingSettings', () => {
     await expect(fetchLandingSettings()).resolves.toEqual(
       DEFAULT_LANDING_SETTINGS,
     );
+  });
+});
+
+describe('validatedTenantDomain (fallback host validation)', () => {
+  it('accepts a bare public hostname, lowercased', () => {
+    expect(validatedTenantDomain(' Tenants.Example.COM ')).toBe(
+      'tenants.example.com',
+    );
+  });
+
+  it('rejects schemes, paths, ports, credentials, and local hosts', () => {
+    for (const bad of [
+      'https://evil.example.com',
+      'evil.example.com/path',
+      'evil.example.com:8080',
+      'user@evil.example.com',
+      'localhost',
+      'foo.localhost',
+      'foo.local',
+      'foo.internal',
+      'not a domain',
+      '',
+      null,
+      undefined,
+    ]) {
+      expect(validatedTenantDomain(bad)).toBeNull();
+    }
   });
 });
