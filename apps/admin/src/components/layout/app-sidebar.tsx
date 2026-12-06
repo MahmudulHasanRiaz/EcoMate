@@ -3,7 +3,6 @@ import { usePanel } from '@/context/panel-provider'
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader } from '@/components/ui/sidebar'
 import { sidebarData } from './data/sidebar-data'
 import { NavGroup } from './nav-group'
-import { NavUser } from './nav-user'
 import { TeamSwitcher } from './team-switcher'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { useAuthStore } from '@/stores/auth-store'
@@ -45,12 +44,11 @@ export function AppSidebar() {
           ))}
         </nav>
       </SidebarContent>
-      <SidebarFooter>
-        {filteredFooter.length > 0 && (
+      {filteredFooter.length > 0 && (
+        <SidebarFooter>
           <NavGroup title='' items={filteredFooter} />
-        )}
-        <NavUser user={sidebarData.user} />
-      </SidebarFooter>
+        </SidebarFooter>
+      )}
       {/* No SidebarRail: it rendered a second "Toggle Sidebar" button
           alongside the header trigger (live audit duplicate-toggle). */}
     </Sidebar>

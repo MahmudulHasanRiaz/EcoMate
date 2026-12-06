@@ -136,7 +136,7 @@ function SidebarProvider({
             } as React.CSSProperties
           }
           className={cn(
-            'group/sidebar-wrapper flex min-h-svh w-full has-data-[variant=inset]:bg-sidebar',
+            'group/sidebar-wrapper flex min-h-dvh w-full has-data-[variant=inset]:bg-sidebar',
             className
           )}
           {...props}
@@ -171,7 +171,7 @@ function Sidebar({
           // can exceed h-svh; without a scroll container the account/footer
           // block was clipped and unreachable (SidebarContent can only shrink
           // to 0, it cannot make room for the footer).
-          'flex h-full w-(--sidebar-width) flex-col overflow-y-auto bg-sidebar text-sidebar-foreground',
+          'flex h-dvh max-h-dvh w-(--sidebar-width) flex-col bg-sidebar text-sidebar-foreground',
           className
         )}
         {...props}
@@ -188,7 +188,7 @@ function Sidebar({
           data-sidebar='sidebar'
           data-slot='sidebar'
           data-mobile='true'
-          className='w-(--sidebar-width) bg-sidebar p-0 text-sidebar-foreground [&>button]:hidden'
+          className='h-dvh max-h-dvh w-(--sidebar-width) gap-0 bg-sidebar p-0 text-sidebar-foreground [&>button]:hidden'
           style={
             {
               '--sidebar-width': SIDEBAR_WIDTH_MOBILE,
@@ -200,7 +200,7 @@ function Sidebar({
             <SheetTitle>Sidebar</SheetTitle>
             <SheetDescription>Displays the mobile sidebar.</SheetDescription>
           </SheetHeader>
-          <div className='flex h-full w-full flex-col overflow-y-auto'>{children}</div>
+          <div className='flex min-h-0 w-full flex-1 flex-col'>{children}</div>
         </SheetContent>
       </Sheet>
     )
@@ -230,7 +230,7 @@ function Sidebar({
       <div
         data-slot='sidebar-container'
         className={cn(
-          'fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[inset-inline,width] duration-200 ease-linear md:flex',
+          'fixed inset-y-0 z-10 hidden h-dvh w-(--sidebar-width) transition-[inset-inline,width] duration-200 ease-linear md:flex',
           side === 'left'
             ? 'inset-s-0 group-data-[collapsible=offcanvas]:-inset-s-[calc(var(--sidebar-width))]'
             : 'inset-e-0 group-data-[collapsible=offcanvas]:-inset-e-[calc(var(--sidebar-width))]',
@@ -245,7 +245,7 @@ function Sidebar({
         <div
           data-sidebar='sidebar'
           data-slot='sidebar-inner'
-          className='flex h-full w-full flex-col overflow-y-auto bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm'
+          className='flex h-full min-h-0 w-full flex-col bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm'
         >
           {children}
         </div>
@@ -343,7 +343,7 @@ function SidebarHeader({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot='sidebar-header'
       data-sidebar='header'
-      className={cn('flex shrink-0 flex-col gap-2 p-2', className)}
+      className={cn('flex shrink-0 flex-col gap-2 p-2 pt-[max(0.5rem,env(safe-area-inset-top))]', className)}
       {...props}
     />
   )
@@ -357,7 +357,7 @@ function SidebarFooter({ className, ...props }: React.ComponentProps<'div'>) {
       // shrink-0: the account footer must never be compressed/clipped by a
       // tall nav — SidebarContent (flex-1 + min-h-0) absorbs the overflow
       // and scrolls instead.
-      className={cn('flex shrink-0 flex-col gap-2 p-2', className)}
+      className={cn('flex shrink-0 flex-col gap-2 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]', className)}
       {...props}
     />
   )
@@ -383,7 +383,7 @@ function SidebarContent({ className, ...props }: React.ComponentProps<'div'>) {
       data-slot='sidebar-content'
       data-sidebar='content'
       className={cn(
-        'flex min-h-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain group-data-[collapsible=icon]:overflow-hidden',
+        'flex min-h-0 flex-1 touch-pan-y flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain scroll-pb-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] [-webkit-overflow-scrolling:touch] group-data-[collapsible=icon]:overflow-hidden',
         className
       )}
       {...props}

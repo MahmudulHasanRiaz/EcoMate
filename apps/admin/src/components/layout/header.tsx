@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { Separator } from '@/components/ui/separator'
 import { SidebarTrigger } from '@/components/ui/sidebar'
-import { ThemeSwitch } from '@/components/theme-switch'
 import { OrgSwitcher } from '@/components/layout/org-switcher'
+import { HeaderUserMenu } from '@/components/layout/header-user-menu'
 import { HeaderChromeContext } from '@/context/header-chrome-provider'
 
 type HeaderProps = React.HTMLAttributes<HTMLElement> & {
@@ -42,18 +42,23 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
       }}
       {...props}
     >
-      <div className='relative flex h-full flex-wrap items-center gap-2.5 px-3 sm:gap-3 sm:px-4'>
-        <SidebarTrigger className='size-8' />
-        <Separator orientation='vertical' className='h-5' />
+      {/* One non-wrapping row at every width: page content (search, titles,
+          actions) shrinks/truncates in the flexible middle, while the
+          attendance + user cluster on the right never wraps or conflicts. */}
+      <div className='relative flex h-full min-w-0 flex-nowrap items-center gap-2 px-2.5 sm:gap-3 sm:px-4'>
+        <SidebarTrigger className='size-8 shrink-0' />
+        <Separator orientation='vertical' className='hidden h-5 shrink-0 min-[420px]:block' />
         {/* Page-supplied header content is marked "chrome already provided" so
             a screen that still renders its own ThemeSwitch/ProfileDropdown
             collapses to nothing instead of duplicating them. The header's own
             cluster below sits OUTSIDE this provider, so it is unaffected. */}
-        <HeaderChromeContext value={true}>
-          {children}
-        </HeaderChromeContext>
-        {/* Org (store) switcher — only renders for multi-org users. */}
-        <OrgSwitcher />
+        <div className='flex min-w-0 flex-1 items-center gap-2 sm:gap-3 [&>*]:min-w-0'>
+          <HeaderChromeContext value={true}>
+            {children}
+          </HeaderChromeContext>
+          {/* Org (store) switcher — only renders for multi-org users. */}
+          <OrgSwitcher />
+        </div>
         {/* Shell-owned header actions (e.g. "Purge all cache") portal in here,
             just left of the right-hand cluster — the same never-float rule as
             the attendance clock below, so they can never sit on top of page
@@ -62,15 +67,13 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
           data-header-actions-slot
           className='flex shrink-0 items-center gap-0.5 empty:hidden'
         />
-        {/* Right-hand cluster: theme toggle first, then the attendance clock
-            immediately beside it, sharing one container so the pair reads as
-            a single control. The avatar/profile menu intentionally lives only
-            in the sidebar footer — duplicating it here left the bar crowded
-            and gave two competing account entry points. The clock portals into
-            this slot so it can never float over anything. */}
-        <div className='ms-auto flex shrink-0 items-center gap-0.5 rounded-lg border border-border/60 bg-surface-raised/60 p-0.5'>
-          <ThemeSwitch />
-          <div data-attendance-clock-slot className='flex shrink-0 items-center' />
+        {/* Right-hand cluster, outermost right: attendance (employees only,
+            portalled into the slot) immediately left of the single account
+            entry point. No standalone theme toggle — theme lives inside
+            the user menu. */}
+        <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-1.5'>
+          <div data-attendance-clock-slot className='flex shrink-0 items-center empty:hidden' />
+          <HeaderUserMenu />
         </div>
       </div>
     </header>

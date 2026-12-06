@@ -1,0 +1,126 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { render } from 'vitest-browser-react'
+import { userEvent } from 'vitest/browser'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ to, search, children, ...rest }: any) => (
+    <a
+      href={`${to}${search?.section ? `?section=${search.section}` : ''}`}
+      {...rest}
+    >
+      {children}
+    </a>
+  ),
+}))
+vi.mock('@/components/sign-out-dialog', () => ({
+  SignOutDialog: () => null,
+}))
+
+const mockProfile = vi.hoisted(() => vi.fn())
+vi.mock('@/features/hr-attendance/hooks', () => ({
+  useMyHrProfileQuery: () => ({ data: mockProfile() }),
+}))
+
+import { HeaderUserMenu } from './header-user-menu'
+import { ThemeProvider } from '@/context/theme-provider'
+import { useAuthStore } from '@/stores/auth-store'
+
+function wrap() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  return render(
+    <QueryClientProvider client={client}>
+      <ThemeProvider>
+        <HeaderUserMenu />
+      </ThemeProvider>
+    </QueryClientProvider>
+  )
+}
+
+describe('HeaderUserMenu', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useAuthStore.getState().auth.setUser({
+      id: 'u-1',
+      email: 'rahim@ecomate.com',
+      role: 'employee',
+      firstName: 'Rahim',
+      lastName: 'Ahmed',
+      permissions: [],
+    })
+    mockProfile.mockReturnValue({
+      id: 'emp-1',
+      employeeId: 'EMP-001',
+      designation: { name: 'Operations Executive' },
+      betterAuthUser: {
+        name: 'Rahim Ahmed',
+        email: 'rahim@ecomate.com',
+        image: null,
+      },
+    })
+  })
+
+  it('shows only user-profile options with employee identity and theme submenu', async () => {
+    const screen = await wrap()
+    const trigger = screen.getByRole('button', { name: 'Account menu' })
+    // Mobile: avatar-only (name/chevron hidden below md).
+    expect(trigger.element().querySelector('.md\\:block')).not.toBeNull()
+
+    await userEvent.click(trigger)
+
+    await expect.element(screen.getByText('rahim@ecomate.com')).toBeVisible()
+    await expect.element(screen.getByText('Operations Executive')).toBeVisible()
+    await expect.element(screen.getByText('EMP-001')).toBeVisible()
+    await expect
+      .element(screen.getByRole('menuitem', { name: /My Profile/ }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('menuitem', { name: /^Profile/ }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('menuitem', { name: /Account & Security/ }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('menuitem', { name: /Preferences/ }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('menuitem', { name: /Sign out/ }))
+      .toBeVisible()
+
+    const menuText = document.body.textContent || ''
+    expect(menuText).not.toContain('Plan & Usage')
+    expect(menuText).not.toContain('System Settings')
+    expect(menuText).not.toContain('Billing')
+
+    const profileLink = screen
+      .getByRole('menuitem', { name: /^Profile/ })
+      .element() as HTMLAnchorElement
+    expect(profileLink.getAttribute('href')).toBe(
+      '/op/settings/personal?section=profile'
+    )
+    const securityLink = screen
+      .getByRole('menuitem', { name: /Account & Security/ })
+      .element() as HTMLAnchorElement
+    expect(securityLink.getAttribute('href')).toBe(
+      '/op/settings/personal?section=security'
+    )
+
+    await userEvent.hover(screen.getByRole('menuitem', { name: /Theme/ }))
+    await expect
+      .element(screen.getByRole('menuitem', { name: /System/ }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('menuitem', { name: /Dark/ }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('menuitem', { name: /Light/ }))
+      .toBeVisible()
+
+    await userEvent.click(screen.getByRole('menuitem', { name: /Dark/ }))
+    await vi.waitFor(() => {
+      expect(document.documentElement.classList.contains('dark')).toBe(true)
+    })
+  })
+})

@@ -1,0 +1,42 @@
+import { describe, expect, it, vi } from 'vitest'
+import { render } from 'vitest-browser-react'
+
+vi.mock('@/components/ui/sidebar', () => ({
+  SidebarTrigger: () => <button type='button'>Toggle sidebar</button>,
+}))
+vi.mock('@/components/layout/org-switcher', () => ({
+  OrgSwitcher: () => <button type='button'>Switch store</button>,
+}))
+vi.mock('@/components/layout/header-user-menu', () => ({
+  HeaderUserMenu: () => <button type='button'>Account menu</button>,
+}))
+
+import { Header } from './header'
+
+describe('Header', () => {
+  it('keeps one non-wrapping row with attendance immediately left of the user menu', async () => {
+    const screen = await render(
+      <Header fixed>
+        <input aria-label='Search' className='min-w-0 flex-1' />
+      </Header>
+    )
+
+    const row = screen.container.querySelector('header > div')
+    expect(row?.className).toContain('flex-nowrap')
+    expect(row?.className).not.toContain('flex-wrap')
+
+    const attendanceSlot = screen.container.querySelector(
+      '[data-attendance-clock-slot]'
+    )
+    const account = screen.getByRole('button', { name: 'Account menu' })
+    expect(attendanceSlot).not.toBeNull()
+    expect(
+      attendanceSlot!.compareDocumentPosition(account.element()) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(attendanceSlot!.nextElementSibling).toBe(account.element())
+
+    // No standalone theme toggle in the header.
+    expect(screen.container.textContent).not.toContain('Toggle theme')
+  })
+})

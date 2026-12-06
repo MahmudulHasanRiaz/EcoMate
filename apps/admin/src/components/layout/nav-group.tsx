@@ -35,7 +35,7 @@ import {
 } from './types'
 
 export function NavGroup({ title, items }: NavGroupProps) {
-  const { state, isMobile } = useSidebar()
+  const { state, isMobile, openMobile } = useSidebar()
   const href = useLocation({ select: (location) => location.href })
 
   // Accordion that never hides the current page (tenant-admin-redesign
@@ -155,7 +155,7 @@ export function NavGroup({ title, items }: NavGroupProps) {
   // "already visible", so no scroll happens there.
   const navRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (state !== 'expanded' && !isMobile) return
+    if (isMobile ? !openMobile : state !== 'expanded') return
     const timer = setTimeout(() => {
       const root = navRef.current
       if (!root) return
@@ -178,7 +178,7 @@ export function NavGroup({ title, items }: NavGroupProps) {
       if (delta !== 0) scroller.scrollBy({ top: delta, behavior: 'smooth' })
     }, 200)
     return () => clearTimeout(timer)
-  }, [href, openKey, activeKey, activeClosed, state, isMobile])
+  }, [href, openKey, activeKey, activeClosed, state, isMobile, openMobile])
 
   return (
     <SidebarGroup className="py-1" ref={navRef}>

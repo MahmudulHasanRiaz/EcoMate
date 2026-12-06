@@ -79,7 +79,7 @@ export function OrgSwitcher() {
         <Button
           variant='outline'
           size='sm'
-          className='h-8 max-w-[min(320px,45vw)] gap-1.5 rounded-md px-2 text-xs font-medium'
+          className='h-8 min-w-0 max-w-[min(160px,30vw)] shrink gap-1.5 rounded-md px-2 text-xs font-medium sm:max-w-[min(220px,32vw)] lg:max-w-[min(320px,32vw)]'
           aria-label='Switch store'
         >
           <span title={active?.name} className='min-w-0 truncate'>
@@ -89,7 +89,7 @@ export function OrgSwitcher() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        className='w-80 max-w-[calc(100vw-2rem)] rounded-md border-border/60 p-1 shadow-md'
+        className='w-[min(320px,calc(100vw-16px))] rounded-md border-border/60 p-1 shadow-md'
         align='start'
         sideOffset={4}
       >

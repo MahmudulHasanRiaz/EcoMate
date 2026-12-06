@@ -1,6 +1,6 @@
 'use client'
 
-import { Check, Minus, Package, Plus, ShieldCheck, Users, Boxes, type LucideIcon } from 'lucide-react'
+import { Check, ChevronsUpDown, Package, ShieldCheck, Users, Boxes, type LucideIcon } from 'lucide-react'
 import { useNavigate } from '@tanstack/react-router'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
@@ -51,29 +51,31 @@ export function TeamSwitcher() {
           <DropdownMenuTrigger asChild>
             <SidebarMenuButton
               size="default"
-              className="group h-auto min-h-9 w-full gap-2 rounded-md border border-border/60 bg-background/80 hover:bg-surface-raised px-2 py-1 text-left transition-all duration-150 data-[state=open]:bg-surface-raised shadow-2xs"
+              aria-label="Switch workspace"
+              title="Switch workspace"
+              className="group h-auto min-h-9 w-full gap-2 rounded-md border border-border/60 bg-background/80 hover:bg-surface-raised px-2 py-1 text-left transition-all duration-150 data-[state=open]:bg-surface-raised shadow-2xs group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-1"
             >
               <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary-soft text-primary-ink">
                 <active.logo className="size-3.5" />
               </span>
               {/* No truncation on the top switcher (spec §4): long panel
                   names wrap instead of clipping behind an ellipsis. */}
-              <span className="grid min-w-0 flex-1 text-start leading-tight">
+              <span className="grid min-w-0 flex-1 text-start leading-tight group-data-[collapsible=icon]:hidden">
                 <span className="whitespace-normal break-words text-[12px] font-semibold text-ink">{active.name}</span>
                 <span className="whitespace-normal break-words text-[10px] font-medium text-ink-muted">{active.plan}</span>
               </span>
-              <Plus className="size-3.5 shrink-0 text-ink-muted/70 group-data-[state=open]:hidden" aria-hidden />
-              <Minus className="hidden size-3.5 shrink-0 text-ink-muted/70 group-data-[state=open]:block" aria-hidden />
+              <ChevronsUpDown className="size-3.5 shrink-0 text-ink-muted/70 group-data-[collapsible=icon]:hidden" aria-hidden />
             </SidebarMenuButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent
-            className="w-(--radix-dropdown-menu-trigger-width) min-w-[220px] rounded-[6px] border-border/60 p-1 shadow-pop"
+            className="w-[min(260px,calc(100vw-16px))] rounded-[6px] border-border/60 p-1 shadow-pop"
             align="start"
             side={isMobile ? 'bottom' : 'right'}
             sideOffset={4}
+            collisionPadding={8}
           >
             <DropdownMenuLabel className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
-              Switch Panel
+              Switch workspace
             </DropdownMenuLabel>
             <div className="space-y-0.5">
               {teams.map((team) => {

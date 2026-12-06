@@ -365,13 +365,13 @@ describe('MyProfilePage — Full Employee Profile & Self-Service', () => {
   })
 })
 
-describe('NavUser — Bottom Left Profile Integration', () => {
+describe('HeaderUserMenu — top-right profile integration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockApiRoutes()
   })
 
-  it('renders employee with View Employee Profile title when linked', async () => {
+  it('renders the account menu trigger for a linked employee', async () => {
     const { useAuthStore } = await import('@/stores/auth-store')
     useAuthStore.getState().auth.setUser({
       id: 'u-1',
@@ -379,18 +379,21 @@ describe('NavUser — Bottom Left Profile Integration', () => {
       role: 'employee',
       firstName: 'Rahim',
       lastName: 'Ahmed',
+      permissions: [],
     })
 
-    const { NavUser } = await import('@/components/layout/nav-user')
-    const { SidebarProvider } = await import('@/components/ui/sidebar')
+    const { HeaderUserMenu } = await import('@/components/layout/header-user-menu')
+    const { ThemeProvider } = await import('@/context/theme-provider')
 
-    const { getByTitle } = await wrap(
-      <SidebarProvider>
-        <NavUser />
-      </SidebarProvider>
+    const { getByRole } = await wrap(
+      <ThemeProvider>
+        <HeaderUserMenu />
+      </ThemeProvider>
     )
 
-    await expect.element(getByTitle('View Employee Profile')).toBeInTheDocument()
+    await expect
+      .element(getByRole('button', { name: 'Account menu' }))
+      .toBeInTheDocument()
   })
 })
 

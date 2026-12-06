@@ -73,6 +73,13 @@ export function ThemeProvider({
       root.classList.add(currentResolvedTheme) // Add the new theme class
       // Keep the native form controls / scrollbars in the same theme.
       root.style.colorScheme = currentResolvedTheme
+      const metaThemeColor = document.querySelector("meta[name='theme-color']")
+      if (metaThemeColor) {
+        metaThemeColor.setAttribute(
+          'content',
+          currentResolvedTheme === 'dark' ? '#020817' : '#fff'
+        )
+      }
     }
 
     const handleChange = () => {
