@@ -71,6 +71,12 @@ COPY --from=builder /app/apps/platform-api/src/landing-content/landing-content-s
 COPY --from=builder /app/apps/platform-api/src/features/feature-content.ts ./src/features/feature-content.ts
 COPY --from=builder /app/apps/platform-api/prisma.config.ts ./
 COPY --from=builder /app/apps/platform-api/package.json ./
+# Runtime-presence gate: a green build must mean a runnable image. Import
+# every external package dist/ + prisma.config.ts + the seed need from the
+# runner layout (/app/node_modules only). Build #185 proved the gap: the
+# dead-dep cleanup dropped @prisma/client (the prisma-client-js generator
+# resolves it at `prisma generate` time) and no gate caught the class.
+RUN node --input-type=module -e "for (const m of ['@ecomate/shared-types', '@fastify/helmet', '@fastify/multipart', '@nestjs/common', '@nestjs/config', '@nestjs/core', '@nestjs/jwt', '@nestjs/platform-fastify', '@prisma/adapter-pg', '@prisma/client-runtime-utils', '@prisma/debug', '@sentry/node', 'bcryptjs', 'class-transformer', 'class-validator', 'dotenv/config', 'fastify', 'ioredis', 'nestjs-pino', 'nodemailer', 'pdfkit', 'pg', 'pino', 'prisma/config', 'prom-client', 'reflect-metadata', 'rxjs', 'tsx']) { await import(m); console.log('runtime dep ok:', m); }"
 COPY apps/platform-api/startup.sh ./startup.sh
 RUN mkdir -p /app/data/tenant-exports && \
     chown -R nestjs:nodejs /app/data && \

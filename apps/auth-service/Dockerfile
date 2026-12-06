@@ -36,7 +36,9 @@ COPY --from=builder /app/apps/auth-service/package.json ./
 # under a workspace instead of hoisting to the root — the build FAILS here,
 # before the image is pushed. This is the check that would have caught the
 # better-auth crash-loop (run #48 image) at build time instead of on staging.
-RUN node --input-type=module -e "for (const m of ['better-auth', 'better-auth/crypto', 'better-auth/adapters/prisma', 'better-auth/cookies', 'better-auth/plugins/organization', 'better-auth/plugins/two-factor', 'better-auth/plugins/email-otp', '@better-auth/prisma-adapter', '@better-auth/core', '@better-auth/utils', '@prisma/adapter-pg', '@prisma/client-runtime-utils', '@prisma/debug', 'bcryptjs', 'nodemailer', 'pg']) { await import(m); console.log('runtime dep ok:', m); }"
+# No nodemailer: this service has no SMTP of its own (src/mailer.ts posts to
+# the platform auth-mail endpoint); Build #185 failed on that stale entry.
+RUN node --input-type=module -e "for (const m of ['better-auth', 'better-auth/crypto', 'better-auth/adapters/prisma', 'better-auth/cookies', 'better-auth/plugins/organization', 'better-auth/plugins/two-factor', 'better-auth/plugins/email-otp', 'better-auth/plugins/admin', 'better-auth/plugins/generic-oauth', 'better-auth/plugins/phone-number', '@better-auth/prisma-adapter', '@better-auth/core', '@better-auth/utils', '@prisma/adapter-pg', '@prisma/client-runtime-utils', '@prisma/debug', 'bcryptjs', 'dotenv/config', 'prisma/config', 'pg']) { await import(m); console.log('runtime dep ok:', m); }"
 COPY apps/auth-service/startup.sh ./startup.sh
 RUN chmod +x startup.sh
 USER root
