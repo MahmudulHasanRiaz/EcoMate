@@ -49,6 +49,7 @@ import {
   BACKUP_FORMAT_VERSION,
   BACKUP_MANIFEST_FILENAME,
   BACKUP_SQL_FILENAME,
+  AUTH_BACKUP_SQL_FILENAME,
   PLATFORM_BACKUP_SQL_FILENAME,
   type ArchiveValidation,
   type BackupManifest,
@@ -1022,6 +1023,13 @@ export class BackupService implements OnModuleInit {
         record.scope === 'db_files'
           ? await this.createPlatformDbDump(workDir)
           : null;
+      // Batch2: db_files backups also carry the central auth database
+      // (ecomate_auth) as auth.sql — tenants without their logins /
+      // organizations / MFA rows are not a usable restore.
+      const authDump =
+        record.scope === 'db_files'
+          ? await this.createAuthDbDump(workDir)
+          : null;
       let finalPath: string;
       let finalName: string;
       let filesSize: bigint | null = null;
@@ -1043,7 +1051,8 @@ export class BackupService implements OnModuleInit {
           workDir,
           content.filesSize * 2n +
             dumpSize * 3n +
-            (platformDump?.dumpSize ?? 0n) * 3n,
+            (platformDump?.dumpSize ?? 0n) * 3n +
+            (authDump?.dumpSize ?? 0n) * 3n,
           'Full backup',
         );
 
@@ -1063,6 +1072,8 @@ export class BackupService implements OnModuleInit {
           platformDbDumpSize: platformDump
             ? Number(platformDump.dumpSize)
             : null,
+          authDumpIncluded: authDump !== null,
+          authDbDumpSize: authDump ? Number(authDump.dumpSize) : null,
         };
         await writeFile(
           join(workDir, BACKUP_MANIFEST_FILENAME),
@@ -1243,6 +1254,35 @@ export class BackupService implements OnModuleInit {
   }
 
   /**
+   * Batch2: dump the central auth database (ecomate_auth) into
+   * auth.sql via AUTH_DATABASE_URL. Returns null — with a warning,
+   * not a failure — when AUTH_DATABASE_URL is unset (legacy
+   * single-tenant deployment); the manifest records the absence.
+   */
+  private async createAuthDbDump(
+    workDir: string,
+  ): Promise<{ dumpPath: string; dumpSize: bigint } | null> {
+    const authUrl = process.env.AUTH_DATABASE_URL;
+    if (!authUrl) {
+      this.logger.warn(
+        'AUTH_DATABASE_URL is not configured; this backup will not contain the central auth database (ecomate_auth)',
+      );
+      return null;
+    }
+    await this.assertWorkingSpace(
+      workDir,
+      positiveBigInt(process.env.BACKUP_MIN_DUMP_FREE_BYTES, 256n * 1024n * 1024n),
+      'Auth database dump',
+    );
+    return this.dumpDatabase(
+      authUrl,
+      workDir,
+      AUTH_BACKUP_SQL_FILENAME,
+      'auth',
+    );
+  }
+
+  /**
    * Shared pg_dump driver for both databases: plain format, --clean
    * --if-exists, public schema only, no owners/ACLs (same flags the tenant
    * dump has always used). The platform DB has no ecomate_control schema,
@@ -1382,6 +1422,13 @@ export class BackupService implements OnModuleInit {
     try {
       await stat(join(workDir, PLATFORM_BACKUP_SQL_FILENAME));
       args.push(PLATFORM_BACKUP_SQL_FILENAME);
+    } catch (error: any) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    // Batch2: auth.sql rides in the same archive when produced.
+    try {
+      await stat(join(workDir, AUTH_BACKUP_SQL_FILENAME));
+      args.push(AUTH_BACKUP_SQL_FILENAME);
     } catch (error: any) {
       if (error?.code !== 'ENOENT') throw error;
     }
@@ -2523,29 +2570,50 @@ export class BackupService implements OnModuleInit {
         // operator restoring an uploaded archive replays platform.sql
         // manually — see the DB-restore runbook.
         if (extractRoot && sourceSnapshot.type !== 'uploaded') {
-          const platformSqlPath = join(
-            extractRoot,
-            PLATFORM_BACKUP_SQL_FILENAME,
-          );
-          try {
-            const platformStat = await stat(platformSqlPath);
-            if (platformStat.size === 0) {
-              throw new Error('Platform SQL dump is empty');
+          // Secondary databases first (platform, then central auth):
+          // a failure aborts before the tenant database is touched.
+          // A dump present with its URL unset is a configuration error
+          // and fails loudly rather than restoring half a system.
+          for (const secondary of [
+            {
+              filename: PLATFORM_BACKUP_SQL_FILENAME,
+              label: 'Platform',
+              restore: (path: string) =>
+                this.restorePlatformDatabase(path, backupId),
+            },
+            {
+              filename: AUTH_BACKUP_SQL_FILENAME,
+              label: 'Auth',
+              restore: (path: string) =>
+                this.restoreAuthDatabase(path, backupId),
+            },
+          ]) {
+            const sqlPath = join(extractRoot, secondary.filename);
+            try {
+              const sqlStat = await stat(sqlPath);
+              if (sqlStat.size === 0) {
+                throw new Error(`${secondary.label} SQL dump is empty`);
+              }
+              await secondary.restore(sqlPath);
+            } catch (error: any) {
+              if (error?.code !== 'ENOENT') throw error;
+              // No such dump in this archive (older or db_only
+              // lineage): restore without it, as before.
             }
-            await this.restorePlatformDatabase(platformSqlPath, backupId);
-          } catch (error: any) {
-            if (error?.code !== 'ENOENT') throw error;
-            // No platform.sql in this archive (pre-Phase-8 or db_only
-            // lineage): tenant-only restore, as before.
           }
         } else if (extractRoot && sourceSnapshot.type === 'uploaded') {
-          try {
-            await stat(join(extractRoot, PLATFORM_BACKUP_SQL_FILENAME));
-            this.logger.warn(
-              'Uploaded archive contains platform.sql, but platform restores from uploaded archives are skipped (untrusted SQL). Replay platform.sql manually if the platform database also needs restoring.',
-            );
-          } catch (error: any) {
-            if (error?.code !== 'ENOENT') throw error;
+          for (const filename of [
+            PLATFORM_BACKUP_SQL_FILENAME,
+            AUTH_BACKUP_SQL_FILENAME,
+          ]) {
+            try {
+              await stat(join(extractRoot, filename));
+              this.logger.warn(
+                `Uploaded archive contains ${filename}, but secondary-database restores from uploaded archives are skipped (untrusted SQL). Replay ${filename} manually if that database also needs restoring.`,
+              );
+            } catch (error: any) {
+              if (error?.code !== 'ENOENT') throw error;
+            }
           }
         }
         await this.restoreDatabase(
@@ -2926,10 +2994,37 @@ export class BackupService implements OnModuleInit {
     platformSqlPath: string,
     operationId: string,
   ): Promise<void> {
-    const platformUrl = process.env.PLATFORM_DATABASE_URL;
+    return this.restoreSecondaryDatabase(
+      platformSqlPath,
+      operationId,
+      'platform',
+      'PLATFORM_DATABASE_URL',
+    );
+  }
+
+  /** Batch2: replay auth.sql into AUTH_DATABASE_URL (ecomate_auth). */
+  private async restoreAuthDatabase(
+    authSqlPath: string,
+    operationId: string,
+  ): Promise<void> {
+    return this.restoreSecondaryDatabase(
+      authSqlPath,
+      operationId,
+      'auth',
+      'AUTH_DATABASE_URL',
+    );
+  }
+
+  private async restoreSecondaryDatabase(
+    platformSqlPath: string,
+    operationId: string,
+    label: string,
+    urlEnvName: string,
+  ): Promise<void> {
+    const platformUrl = process.env[urlEnvName];
     if (!platformUrl) {
       throw new Error(
-        'PLATFORM_DATABASE_URL is not configured; cannot restore the platform database from this backup',
+        `${urlEnvName} is not configured; cannot restore the ${label} database from this backup`,
       );
     }
     const parsed = parseDbUrl(platformUrl);
@@ -2965,7 +3060,7 @@ export class BackupService implements OnModuleInit {
       }
     } catch (error) {
       throw new Error(
-        `Could not establish an exclusive platform restore window: ${safeErrorMessage(error)}`,
+        `Could not establish an exclusive ${label} restore window: ${safeErrorMessage(error)}`,
       );
     }
 
@@ -3000,11 +3095,11 @@ export class BackupService implements OnModuleInit {
     );
     if (stderr && !stderr.includes('deprecated')) {
       this.logger.warn(
-        `psql platform restore warning: ${stderr.slice(0, 4000)}`,
+        `psql ${label} restore warning: ${stderr.slice(0, 4000)}`,
       );
     }
     this.logger.log(
-      `Platform database restored from backup ${operationId}`,
+      `${label} database restored from backup ${operationId}`,
     );
   }
 

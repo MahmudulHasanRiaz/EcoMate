@@ -1,0 +1,85 @@
+# EcoMate Prometheus alert rules (batch2).
+#
+# Metric names are the real ones exported by backend + platform-api
+# GET /metrics (root, internal only — never proxied to tenants):
+#   http_requests_total, http_request_duration_seconds,
+#   bullmq_queue_jobs, billing_job_last_success,
+#   tls_cert_expiry_days, tls_probe_success, primary_domain_healthy,
+#   ops_alerts_total.
+#
+# There is deliberately NO monitoring profile in docker-compose.yml:
+# the stack deploys via Docker Swarm (Compose v3 schema), which does
+# not honour compose profiles — a profiled Prometheus would deploy
+# unconditionally on every stack. Run Prometheus/Alertmanager as a
+# separate stack/host scraping backend:4000/metrics and
+# platform-api:4100/metrics over the overlay network, with this file
+# as rule_files. See docs/dr-runbook.md (Monitoring).
+groups:
+  - name: ecomate-availability
+    rules:
+      - alert: EcoMateServiceDown
+        expr: up{job=~"ecomate-.*"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} is down"
+          description: "Prometheus cannot scrape {{ $labels.instance }} for 2m."
+
+      - alert: EcoMateHigh5xxRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(http_requests_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "5xx rate above 5% for 5m"
+          description: "Check backend/platform-api logs and /api/health."
+
+      - alert: EcoMatePrimaryDomainUnhealthy
+        expr: primary_domain_healthy == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Primary domain probe unhealthy"
+          description: "Platform health is degraded (503) unless a fallback domain is configured."
+
+      - alert: EcoMateTlsCertExpiring
+        expr: tls_cert_expiry_days < 14
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "TLS certificate expires in {{ $value }} days"
+          description: "Check Caddy ACME renewal for the primary domain."
+
+  - name: ecomate-jobs-queues
+    rules:
+      - alert: EcoMateQueueBacklog
+        expr: bullmq_queue_jobs{state="waiting"} > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Queue {{ $labels.queue }} backlog above 1000"
+          description: "Worker may be down or a downstream provider is failing."
+
+      - alert: EcoMateQueueFailedJobs
+        expr: increase(bullmq_queue_jobs{state="failed"}[15m]) > 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Queue {{ $labels.queue }} accumulating failed jobs"
+
+      - alert: EcoMateBillingJobStale
+        # billing_job_last_success is a unix timestamp gauge.
+        expr: time() - billing_job_last_success > 90000
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Billing jobs have not succeeded in over 25h"
+          description: "Invoices/subscription lifecycle may be stalled."

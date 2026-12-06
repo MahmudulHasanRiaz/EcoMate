@@ -36,6 +36,7 @@ import { tenantStorage } from './tenancy/tenant-context';
 import { setBaPrismaResolver } from './better-auth/prisma';
 import { getTenantAuthMode } from './common/tenant-auth-mode';
 import { parseWorkerMode } from './common/worker-mode';
+import { assertProdEnv } from './common/prod-env';
 
 async function bootstrap() {
   // Load .env — try project root, backend root, then cwd (same as main.ts).
@@ -43,6 +44,9 @@ async function bootstrap() {
   config({ path: join(__dirname, '..', '..', '..', '..', '.env') }); // monorepo root
   config({ path: join(__dirname, '..', '..', '.env') }); // apps/backend/
   config(); // cwd fallback
+
+  // Fail closed on missing/default secrets (see common/prod-env.ts).
+  assertProdEnv();
 
   if (!process.env['JWT_SECRET'] || !process.env['JWT_REFRESH_SECRET']) {
     if (process.env.NODE_ENV === 'production') {

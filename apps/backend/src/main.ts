@@ -35,6 +35,7 @@ import { setBaPrismaResolver } from './better-auth/prisma';
 import { getTenantAuthMode } from './common/tenant-auth-mode';
 import { randomUUID } from 'crypto';
 import { parseWorkerMode } from './common/worker-mode';
+import { assertProdEnv } from './common/prod-env';
 
 async function bootstrap() {
   // Load .env — try project root, backend root, then cwd
@@ -55,6 +56,11 @@ async function bootstrap() {
         '(node dist/src/worker.main) — main.ts always serves HTTP.',
     );
   }
+
+  // Fail closed on missing/default secrets and (strict production)
+  // localhost/staging public hosts; loud warnings when ops alerting
+  // or Sentry is unset. See common/prod-env.ts.
+  assertProdEnv();
 
   if (!process.env['JWT_SECRET'] || !process.env['JWT_REFRESH_SECRET']) {
     if (process.env.NODE_ENV === 'production') {

@@ -211,6 +211,101 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AuthServiceCon
     );
   }
 
+  // Production env validation — fail closed (batch2). Staging runs
+  // NODE_ENV=production with staging hosts, so strict checks key on
+  // DEPLOYMENT_ENV (compose default: staging; production stack MUST
+  // set DEPLOYMENT_ENV=production). Unset + NODE_ENV=production is
+  // strict (fail closed outside compose). Host allowlists
+  // (AUTH_ALLOWED_HOSTS/AUTH_TRUSTED_HOSTS) are NOT checked: listing a
+  // staging host there does not point production at staging.
+  if (isProd) {
+    const deployment = (env.DEPLOYMENT_ENV ?? '').trim().toLowerCase();
+    const strict =
+      deployment === '' || deployment === 'production' || deployment === 'prod';
+    const warnings: string[] = [];
+    if (!strict) {
+      warnings.push(
+        `DEPLOYMENT_ENV=${env.DEPLOYMENT_ENV} with NODE_ENV=production — strict production env checks are OFF. Set DEPLOYMENT_ENV=production on the production stack.`,
+      );
+    }
+    if (!env.OPS_ALERT_EMAIL?.trim()) {
+      warnings.push(
+        'OPS_ALERT_EMAIL is not set in production — ops alerts will be dropped.',
+      );
+    }
+    const sentry = (env.SENTRY_DSN ?? '').trim();
+    if (!sentry || sentry.includes('placeholder')) {
+      warnings.push(
+        'SENTRY_DSN is not set in production — errors are only in container logs.',
+      );
+    }
+    for (const warning of warnings) {
+      // eslint-disable-next-line no-console
+      console.error(`[PROD-ENV WARNING] ${warning}`);
+    }
+
+    const errors: string[] = [];
+    if (
+      secret &&
+      /change-in-production|change-me|changeme|placeholder|dev-only|example-secret/i.test(
+        secret,
+      )
+    ) {
+      errors.push(
+        'BETTER_AUTH_SECRET is set to a known default/placeholder value',
+      );
+    }
+    if (strict) {
+      if (!env.INTERNAL_SERVICE_SECRET?.trim()) {
+        errors.push('INTERNAL_SERVICE_SECRET is required in production');
+      }
+      const publicUrl = env.AUTH_PUBLIC_URL?.trim();
+      if (!publicUrl) {
+        errors.push('AUTH_PUBLIC_URL is required in production');
+      } else {
+        let host: string | null = null;
+        try {
+          host = new URL(publicUrl).hostname.toLowerCase();
+        } catch {
+          errors.push('AUTH_PUBLIC_URL is not a valid URL');
+        }
+        if (
+          host &&
+          (host === 'localhost' ||
+            host === '127.0.0.1' ||
+            host.split('.').includes('staging'))
+        ) {
+          errors.push(
+            `AUTH_PUBLIC_URL points at a localhost/staging host (${host}) in production`,
+          );
+        }
+      }
+      const primaryDomain = env.AUTH_TENANT_PRIMARY_DOMAIN?.trim().toLowerCase();
+      if (
+        primaryDomain &&
+        (primaryDomain === 'localhost' ||
+          primaryDomain.split('.').includes('staging'))
+      ) {
+        errors.push(
+          'AUTH_TENANT_PRIMARY_DOMAIN is a localhost/staging domain in production',
+        );
+      }
+      try {
+        const password = decodeURIComponent(new URL(authDbUrl).password);
+        if (password === 'postgres' || password === 'password') {
+          errors.push('AUTH_DB_URL uses the default database password');
+        }
+      } catch {
+        errors.push('AUTH_DB_URL is not a valid URL');
+      }
+    }
+    if (errors.length > 0) {
+      throw new Error(
+        `Production environment validation failed:\n- ${errors.join('\n- ')}`,
+      );
+    }
+  }
+
   const secretValue = secret || `dev-only-${randomUUID()}`;
   const baseProtocol =
     env.AUTH_BASE_PROTOCOL === 'http' ? 'http' : 'https';

@@ -16,6 +16,7 @@ import {
   BACKUP_FORMAT_VERSION,
   BACKUP_MANIFEST_FILENAME,
   BACKUP_SQL_FILENAME,
+  AUTH_BACKUP_SQL_FILENAME,
   PLATFORM_BACKUP_SQL_FILENAME,
   finalizeInterruptedContentRestore,
   isTolerableTarExit,
@@ -219,6 +220,7 @@ describe('backup archive helpers', () => {
         contentBytes: BigInt(original.length),
         hasManifest: true,
         hasPlatformDump: false,
+        hasAuthDump: false,
         layout: 'uploads',
       });
     });
@@ -263,7 +265,39 @@ describe('backup archive helpers', () => {
         contentBytes: BigInt(original.length),
         hasManifest: true,
         hasPlatformDump: true,
+        hasAuthDump: false,
         layout: 'uploads',
+      });
+    });
+
+    it('accepts an archive with auth.sql and reports it (batch2)', async () => {
+      const sourceRoot = await makeTempRoot();
+      const dump = 'SELECT 1;\n';
+      const authDump = 'SELECT 3;\n';
+      const serializedManifest = JSON.stringify({
+        ...manifest,
+        authDumpIncluded: true,
+        authDbDumpSize: Buffer.byteLength(authDump),
+      });
+      await writeFixture(sourceRoot, BACKUP_SQL_FILENAME, dump);
+      await writeFixture(sourceRoot, AUTH_BACKUP_SQL_FILENAME, authDump);
+      await writeFixture(
+        sourceRoot,
+        BACKUP_MANIFEST_FILENAME,
+        serializedManifest,
+      );
+      const archivePath = await createArchive(sourceRoot, [
+        BACKUP_SQL_FILENAME,
+        AUTH_BACKUP_SQL_FILENAME,
+        BACKUP_MANIFEST_FILENAME,
+      ]);
+
+      await expect(
+        validateTarBackup(archivePath, validationLimits),
+      ).resolves.toMatchObject({
+        hasPlatformDump: false,
+        hasAuthDump: true,
+        layout: 'none',
       });
     });
 

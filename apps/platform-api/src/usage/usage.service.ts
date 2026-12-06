@@ -4,6 +4,8 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
 } from '@nestjs/common';
 import {
   LIMIT_KEYS,
@@ -158,14 +160,82 @@ function errorText(error: unknown): string {
  * per metric and Dhaka calendar day, so the dashboard never invents numbers.
  */
 @Injectable()
-export class UsageService {
+export class UsageService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(UsageService.name);
+  private refreshTimer: NodeJS.Timeout | null = null;
+  private refreshInitialTimer: NodeJS.Timeout | null = null;
+  private scheduledRefreshRunning = false;
 
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly emailBalance: EmailBalanceService,
   ) {}
+
+  /**
+   * Scheduled daily usage refresh: without it UsageDaily only moves when
+   * an operator clicks refresh, so SWU/meter history (and margin) goes
+   * stale. Same setInterval pattern as the billing/TLS jobs — no external
+   * scheduler. USAGE_REFRESH_ENABLED=false disables; the interval is
+   * tunable via USAGE_REFRESH_INTERVAL_MS (default 24h, floor 60s) and
+   * the first run is delayed (USAGE_REFRESH_INITIAL_DELAY_MS, default
+   * 5 min) so a deploy does not stampede the tenant backend at boot.
+   */
+  onModuleInit(): void {
+    if (process.env.NODE_ENV === 'test') return;
+    if (process.env.USAGE_REFRESH_ENABLED === 'false') {
+      this.logger.log('Scheduled usage refresh disabled (USAGE_REFRESH_ENABLED=false)');
+      return;
+    }
+    const intervalMs = Math.max(
+      60_000,
+      Number(process.env.USAGE_REFRESH_INTERVAL_MS) || 24 * 60 * 60 * 1000,
+    );
+    const initialDelayMs = Math.max(
+      0,
+      Number(process.env.USAGE_REFRESH_INITIAL_DELAY_MS) || 5 * 60 * 1000,
+    );
+    const run = () => {
+      void this.runScheduledRefresh().catch((error) => {
+        this.logger.error(
+          `Scheduled usage refresh failed: ${errorText(error)}`,
+        );
+      });
+    };
+    this.refreshInitialTimer = setTimeout(run, initialDelayMs);
+    this.refreshInitialTimer.unref();
+    this.refreshTimer = setInterval(run, intervalMs);
+    this.refreshTimer.unref();
+    this.logger.log(
+      `Scheduled usage refresh every ${intervalMs}ms (first in ${initialDelayMs}ms)`,
+    );
+  }
+
+  onModuleDestroy(): void {
+    if (this.refreshTimer) clearInterval(this.refreshTimer);
+    if (this.refreshInitialTimer) clearTimeout(this.refreshInitialTimer);
+    this.refreshTimer = null;
+    this.refreshInitialTimer = null;
+  }
+
+  /** One scheduled sweep; overlapping runs are skipped, never queued. */
+  async runScheduledRefresh(): Promise<void> {
+    if (this.scheduledRefreshRunning) return;
+    this.scheduledRefreshRunning = true;
+    try {
+      const result = await this.refreshAll();
+      this.logger.log(
+        `Scheduled usage refresh: ${result.refreshed}/${result.total} tenants refreshed` +
+          (result.failed.length > 0
+            ? `, ${result.failed.length} failed (${result.failed
+                .map((f) => f.tenantId)
+                .join(', ')})`
+            : ''),
+      );
+    } finally {
+      this.scheduledRefreshRunning = false;
+    }
+  }
 
   async refreshTenant(id: string): Promise<TenantUsageResponse> {
     const tenant = await this.loadTenant(id);

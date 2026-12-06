@@ -11,8 +11,13 @@ import multipart from '@fastify/multipart';
 import { Logger as PinoLoggerService, PinoLogger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import { initSentry } from './observability/sentry';
+import { assertProdEnv } from './common/prod-env';
 
 async function bootstrap() {
+  // Fail closed on missing/default secrets and (strict production)
+  // localhost/staging public hosts; loud warnings when ops alerting
+  // or Sentry is unset. See common/prod-env.ts.
+  assertProdEnv();
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
     // disableRequestLogging: Fastify's own per-request lines are untagged

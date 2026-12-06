@@ -1,4 +1,5 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Res } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import { DomainConfigService } from '../config/domain-config.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 
@@ -10,13 +11,16 @@ export class HealthController {
   ) {}
 
   @Get()
-  async check() {
+  async check(@Res() reply?: FastifyReply) {
     await this.prisma.$queryRaw`SELECT 1`;
     const domains = this.domainConfig.getConfig();
     // The API stays usable during a primary-domain outage as long as a
     // fallback is configured; without one the domain layer is degraded.
+    // Degraded answers 503 (same body) so load balancers / uptime
+    // monitors that only look at the status code actually notice —
+    // a 200 with status:"degraded" in the body is invisible to them.
     const degraded = !this.domainConfig.isPrimaryHealthy() && !domains.fallbackDomain;
-    return {
+    const body = {
       status: degraded ? 'degraded' : 'ok',
       service: 'platform-api',
       timestamp: new Date().toISOString(),
@@ -32,5 +36,9 @@ export class HealthController {
         platformHosts: domains.platformHosts,
       },
     };
+    if (reply) {
+      return reply.code(degraded ? 503 : 200).send(body);
+    }
+    return body;
   }
 }

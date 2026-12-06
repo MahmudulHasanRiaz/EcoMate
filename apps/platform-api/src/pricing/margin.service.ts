@@ -472,13 +472,34 @@ export class MarginService {
           });
 
     // Latest snapshot per (tenant, meter) — month-to-date semantics.
+    // `emails_sent_saas` is the legacy UsageDaily metric written by the
+    // email-balance path; the rate card prices it as `emails_sent`, so
+    // alias it here or those sends cost ৳0 in margin. Rows arrive in
+    // date order, so the newest snapshot wins; an explicit
+    // `emails_sent` row on the same day is not overwritten by the alias.
     const latest = new Map<string, Map<string, number>>();
+    const latestDate = new Map<string, Map<string, number>>();
     for (const row of usageRows as any[]) {
       const value = toNumber(row.value);
       if (!Number.isFinite(value)) continue;
+      const metric =
+        row.metric === 'emails_sent_saas' ? 'emails_sent' : row.metric;
+      const rowDate = new Date(row.date).getTime();
       const perTenant = latest.get(row.tenantId) ?? new Map<string, number>();
-      perTenant.set(row.metric, value);
+      const perTenantDate =
+        latestDate.get(row.tenantId) ?? new Map<string, number>();
+      const seenDate = perTenantDate.get(metric);
+      const isAlias = row.metric !== metric;
+      if (
+        seenDate === undefined ||
+        rowDate > seenDate ||
+        (rowDate === seenDate && !isAlias)
+      ) {
+        perTenant.set(metric, value);
+        perTenantDate.set(metric, rowDate);
+      }
       latest.set(row.tenantId, perTenant);
+      latestDate.set(row.tenantId, perTenantDate);
     }
 
     const cardEntries = new Map<string, any>();

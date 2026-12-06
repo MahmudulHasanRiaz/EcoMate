@@ -24,6 +24,12 @@ export const BACKUP_SQL_FILENAME = 'dump.sql';
  * db_only backups stay tenant-only — see runBackupPipelineOwned.
  */
 export const PLATFORM_BACKUP_SQL_FILENAME = 'platform.sql';
+/**
+ * Batch2: the central auth database (ecomate_auth — users, sessions,
+ * organizations, MFA) rides in the same db_files artifact as auth.sql.
+ * Without it a restore brings back tenants whose logins no longer exist.
+ */
+export const AUTH_BACKUP_SQL_FILENAME = 'auth.sql';
 export const BACKUP_FORMAT = 'ecomate-backup';
 export const BACKUP_FORMAT_VERSION = 2;
 
@@ -48,6 +54,14 @@ export interface BackupManifest {
   platformDumpIncluded?: boolean;
   /** Uncompressed size of platform.sql in bytes (null when absent). */
   platformDbDumpSize?: number | null;
+  /**
+   * Batch2: whether auth.sql (the ecomate_auth dump) is in this
+   * archive. Optional — older archives omit it and restore treats a
+   * missing key as "no auth dump".
+   */
+  authDumpIncluded?: boolean;
+  /** Uncompressed size of auth.sql in bytes (null when absent). */
+  authDbDumpSize?: number | null;
 }
 
 export interface ArchiveValidation {
@@ -57,6 +71,8 @@ export interface ArchiveValidation {
   hasManifest: boolean;
   /** Phase 8 item 22: the archive carries a platform.sql dump. */
   hasPlatformDump: boolean;
+  /** Batch2: the archive carries an auth.sql dump. */
+  hasAuthDump: boolean;
   layout: 'uploads' | 'legacy' | 'none';
 }
 
@@ -265,6 +281,7 @@ export async function validateTarBackup(
   let hasDump = false;
   let hasManifest = false;
   let hasPlatformDump = false;
+  let hasAuthDump = false;
   let hasUploadsLayout = false;
   let hasLegacyContent = false;
   const seen = new Set<string>();
@@ -329,6 +346,16 @@ export async function validateTarBackup(
           return;
         }
 
+        // Batch2: auth.sql is a first-class archive member, same as
+        // platform.sql (otherwise it trips the mixed-layout check).
+        if (path === AUTH_BACKUP_SQL_FILENAME) {
+          if (entry.type === 'Directory') {
+            throw new Error(`${AUTH_BACKUP_SQL_FILENAME} must be a file`);
+          }
+          hasAuthDump = true;
+          return;
+        }
+
         if (path === BACKUP_MANIFEST_FILENAME) {
           if (entry.type === 'Directory' || entrySize > MANIFEST_MAX_BYTES) {
             throw new Error('Invalid backup manifest');
@@ -378,6 +405,7 @@ export async function validateTarBackup(
     contentBytes,
     hasManifest,
     hasPlatformDump,
+    hasAuthDump,
     layout: hasUploadsLayout ? 'uploads' : hasLegacyContent ? 'legacy' : 'none',
   };
 }
@@ -486,6 +514,7 @@ async function promoteTree(
         legacyRoot &&
         (relativePath === BACKUP_SQL_FILENAME ||
           relativePath === PLATFORM_BACKUP_SQL_FILENAME ||
+          relativePath === AUTH_BACKUP_SQL_FILENAME ||
           relativePath === BACKUP_MANIFEST_FILENAME)
       ) {
         return;
@@ -914,6 +943,7 @@ export async function prepareBackupContentRestore(
         legacyRoot &&
         (relativePath === BACKUP_SQL_FILENAME ||
           relativePath === PLATFORM_BACKUP_SQL_FILENAME ||
+          relativePath === AUTH_BACKUP_SQL_FILENAME ||
           relativePath === BACKUP_MANIFEST_FILENAME)
       ) {
         return;

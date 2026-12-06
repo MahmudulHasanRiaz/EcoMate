@@ -14,6 +14,17 @@
 # Swarm ignores depends_on ordering entirely, so every service must
 # tolerate briefly-unavailable dependencies (retries + restarts).
 # (All proven live against the KVM4 Swarm endpoint, 2026-11-20.)
+# Rollback (batch2): every app service image is tagged
+# ${IMAGE_TAG:-latest}. To roll back, set IMAGE_TAG to the previous
+# known-good tag (e.g. the commit SHA tag from CI) in the stack env
+# and redeploy — no compose edit needed. NOTE: one tag for all app
+# services (per-service tags would need nested ${} defaults, which
+# Portainer mangles — see above), so rollback is whole-stack.
+# DEPLOYMENT_ENV (batch2): defaults to staging; the PRODUCTION stack
+# MUST set DEPLOYMENT_ENV=production or strict prod env validation
+# (required secrets, no localhost/staging hosts) stays off with a
+# loud boot warning. Staging runs NODE_ENV=production too, hence the
+# separate marker.
 networks:
   ecomate-network:
     # Overlay (not bridge): Swarm stacks need overlay networking, and
@@ -123,7 +134,7 @@ services:
           memory: 64M
 
   backend:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:latest
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -139,6 +150,7 @@ services:
     # a kill switch the API considers off (or vice versa).
     environment: &backend-env
       NODE_ENV: production
+      DEPLOYMENT_ENV: ${DEPLOYMENT_ENV:-staging}
       # Worker split (WORKER_MODE): this service is the HTTP API — it runs
       # schedulers but NO queue processors (see the `worker` service below).
       WORKER_MODE: api
@@ -354,6 +366,10 @@ services:
       # Platform database URL (Phase 8): db_files backups dump it into
       # platform.sql. Same value as the platform-api service.
       PLATFORM_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_platform
+      # Central auth database URL (batch2): db_files backups dump it
+      # into auth.sql alongside platform.sql. Same DSN the auth-service
+      # gets as AUTH_DB_URL.
+      AUTH_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_auth
     depends_on:
       - postgres
       - redis
@@ -397,7 +413,7 @@ services:
     # Never runs startup.sh: migrations/seeds/role provisioning belong to
     # `backend` alone — two processes running `prisma migrate deploy`
     # concurrently would fight over the migration lock.
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:latest
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${IMAGE_TAG:-latest}
     restart: unless-stopped
     # Self-provision the app-data dir (a fresh license-data volume is
     # root-owned; the encryption-key provisioner needs a 1001-writable dir),
@@ -449,7 +465,7 @@ services:
   # backend-migrate is removed — migrations run automatically in backend service startup.sh
 
   storefront:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-storefront:latest
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-storefront:${IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -501,7 +517,7 @@ services:
           memory: 256M
 
   admin:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-admin:latest
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-admin:${IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -533,7 +549,7 @@ services:
           memory: 64M
 
   pos:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-pos:latest
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-pos:${IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -564,7 +580,7 @@ services:
   # network. For staging debugging, a temporary
   # "${PLATFORM_PORT:-4100}:4100" mapping can be enabled.
   platform-api:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-api:latest
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-api:${IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -573,6 +589,7 @@ services:
       - platform-media-data:/app/data/media
     environment:
       NODE_ENV: production
+      DEPLOYMENT_ENV: ${DEPLOYMENT_ENV:-staging}
       PLATFORM_PORT: ${PLATFORM_PORT:-4100}
       PLATFORM_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_platform
       PLATFORM_JWT_SECRET: ${PLATFORM_JWT_SECRET}
@@ -706,6 +723,10 @@ services:
       # Ops alert recipients, comma-separated (Phase 8). Empty = alerts skipped.
       OPS_ALERT_EMAIL: ${OPS_ALERT_EMAIL:-}
       OPS_ALERT_MIN_INTERVAL_MS: ${OPS_ALERT_MIN_INTERVAL_MS:-900000}
+      # Scheduled daily usage refresh (batch2): UsageDaily SWU/meter
+      # snapshots without an operator click. 'false' disables.
+      USAGE_REFRESH_ENABLED: ${USAGE_REFRESH_ENABLED:-true}
+      USAGE_REFRESH_INTERVAL_MS: ${USAGE_REFRESH_INTERVAL_MS:-86400000}
       # Billing-job failure watcher (Phase 8): polls job status, alerts on failure.
       JOB_WATCHER_ENABLED: ${JOB_WATCHER_ENABLED:-true}
       JOB_WATCHER_INTERVAL_MS: ${JOB_WATCHER_INTERVAL_MS:-300000}
@@ -720,7 +741,11 @@ services:
       - postgres
       - redis
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:4100/api/health"]
+      # Degraded domain health answers 503 (batch2) for external
+      # monitors; the container itself is alive then, so the
+      # healthcheck accepts 200 or 503 and only fails when the
+      # process/DB is actually unreachable.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/api/health').then(r=>process.exit(r.status===200||r.status===503?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -746,12 +771,13 @@ services:
   # wrong (platform-api listens on 4100 with the /api global prefix;
   # see PLATFORM_API_URL at the backend/worker env, same value).
   auth-service:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-auth-service:latest
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-auth-service:${IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
     environment:
       NODE_ENV: production
+      DEPLOYMENT_ENV: ${DEPLOYMENT_ENV:-staging}
       AUTH_PORT: ${AUTH_PORT:-4200}
       # Secrets come from the Portainer stack env — NEVER hardcode a value
       # here: a literal overrides the stack env and the service silently
@@ -793,6 +819,10 @@ services:
       # never a wrong hardcoded host.
       AUTH_TENANT_PRIMARY_DOMAIN: ${AUTH_TENANT_PRIMARY_DOMAIN:-}
       AUTH_SOCIAL_TOTP_STRICT: ${AUTH_SOCIAL_TOTP_STRICT:-false}
+      # Ops alerting / error tracking passthrough (batch2): boot warns
+      # loudly in production when unset.
+      OPS_ALERT_EMAIL: ${OPS_ALERT_EMAIL:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
       AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}
       AUTH_GOOGLE_SECRET: ${AUTH_GOOGLE_SECRET:-}
       AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:-}
@@ -820,7 +850,7 @@ services:
   # (console.em.commercians.com) by Caddy; no published port, no runtime env (the
   # VITE_* vars are build-time, baked in by CI).
   platform-admin:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-admin:latest
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-admin:${IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -843,7 +873,7 @@ services:
   # Public SaaS front door (Next.js): landing + signup + email verify.
   # Browser /api/* calls are rewritten server-side to the platform API.
   landing:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-landing:latest
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-landing:${IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -877,7 +907,7 @@ services:
   # per-client stack already binds those ports on the VPS, this service
   # fails to start (confirm before staging deploy).
   caddy:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-caddy:latest
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-caddy:${IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network

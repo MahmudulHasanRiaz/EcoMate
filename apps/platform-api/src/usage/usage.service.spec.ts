@@ -668,3 +668,46 @@ describe('UsageService.refreshAll', () => {
     });
   });
 });
+
+describe('UsageService scheduled refresh (batch2)', () => {
+  it('runScheduledRefresh sweeps all tenants and skips overlap', async () => {
+    const { service } = makeService();
+    let release: (() => void) | undefined;
+    const refreshAll = jest
+      .spyOn(service, 'refreshAll')
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({ total: 1, refreshed: 1, failed: [] });
+          }) as any,
+      );
+    const first = service.runScheduledRefresh();
+    await service.runScheduledRefresh(); // overlap: skipped
+    expect(refreshAll).toHaveBeenCalledTimes(1);
+    release!();
+    await first;
+  });
+
+  it('onModuleInit schedules daily refresh unless disabled/test', () => {
+    const { service } = makeService();
+    jest.useFakeTimers();
+    process.env.NODE_ENV = 'production';
+    delete process.env.USAGE_REFRESH_ENABLED;
+    const run = jest
+      .spyOn(service, 'runScheduledRefresh')
+      .mockResolvedValue(undefined);
+    service.onModuleInit();
+    jest.advanceTimersByTime(5 * 60 * 1000);
+    expect(run).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(24 * 60 * 60 * 1000);
+    expect(run).toHaveBeenCalledTimes(2);
+    service.onModuleDestroy();
+
+    process.env.USAGE_REFRESH_ENABLED = 'false';
+    service.onModuleInit();
+    jest.advanceTimersByTime(24 * 60 * 60 * 1000);
+    expect(run).toHaveBeenCalledTimes(2);
+    service.onModuleDestroy();
+  });
+});
