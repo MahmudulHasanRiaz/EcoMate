@@ -69,7 +69,7 @@ describe('ImpersonationBanner (Phase 3)', () => {
     expect(signOut).not.toHaveBeenCalled()
     expect(useAuthStore.getState().auth.isSignedIn).toBe(false)
     expect(useAuthStore.getState().auth.impersonatedBy).toBeNull()
-    expect(assignSpy).toHaveBeenCalledWith('https://saas.ecomate.bd')
+    expect(assignSpy).toHaveBeenCalledWith('https://console.em.commercians.com')
   })
 
   it('falls back to sign-out when restoring the operator session fails', async () => {
@@ -83,6 +83,6 @@ describe('ImpersonationBanner (Phase 3)', () => {
     expect(toastError).toHaveBeenCalledWith(
       'Could not restore your console session — signed out instead.',
     )
-    expect(assignSpy).toHaveBeenCalledWith('https://saas.ecomate.bd')
+    expect(assignSpy).toHaveBeenCalledWith('https://console.em.commercians.com')
   })
 })

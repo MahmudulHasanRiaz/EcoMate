@@ -12,7 +12,7 @@ function makeController(primaryHealthy = true, fallbackDomain?: string) {
       primaryHealthy,
       platformHosts: {
         landing: 'www.ecomate.bd',
-        platformAdmin: 'saas.ecomate.bd',
+        platformAdmin: 'console.em.commercians.com',
         platformApi: 'api.ecomate.bd',
         webhooks: 'api.ecomate.bd',
       },

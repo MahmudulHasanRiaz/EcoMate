@@ -60,8 +60,13 @@
     },
     {
       "default": "",
-      "label": "Platform console host (Caddy; empty = saas.ecomate.bd — set explicitly for staging)",
+      "label": "Platform console host (Caddy; empty = console.em.commercians.com — set explicitly for staging)",
       "name": "PLATFORM_ADMIN_HOST"
+    },
+    {
+      "default": "",
+      "label": "Legacy production console alias (Caddy redirect; empty = saas.em.commercians.com)",
+      "name": "PLATFORM_ADMIN_LEGACY_HOST"
     },
     {
       "default": "",
@@ -150,7 +155,7 @@
     },
     {
       "default": "",
-      "label": "Platform console origin for invite emails (empty = https://saas.ecomate.bd — set explicitly for staging)",
+      "label": "Platform console origin for invite emails (empty = https://console.em.commercians.com — set explicitly for staging)",
       "name": "PLATFORM_ADMIN_URL"
     },
     {

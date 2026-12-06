@@ -146,7 +146,7 @@ describe('storefront proxy unknown/custom hosts (production)', () => {
   it('never serves platform/base hosts from the storefront', async () => {
     fetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
 
-    for (const host of ['www.ecomate.bd', 'saas.ecomate.bd', 'ecomate.bd']) {
+    for (const host of ['www.ecomate.bd', 'console.ecomate.bd', 'saas.ecomate.bd', 'ecomate.bd']) {
       const res = await proxy(request(host, '/'));
       expect(res.status).toBe(404);
     }

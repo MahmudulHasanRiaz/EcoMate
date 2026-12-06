@@ -6,6 +6,7 @@ export const RESERVED_SLUGS = new Set([
   'www',
   'api',
   'saas',
+  'console',
   'admin',
   'app',
   'status',

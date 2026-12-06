@@ -61,7 +61,12 @@ Services in `docker-compose.yml` (13): `postgres`, `redis`, `backend`,
   only (`WORKER_MODE=worker`). Migrations run in `backend` startup only —
   never run two migrators at once.
 - `platform-api` + `platform-admin` = SaaS control plane (console:
-  staging `saas.staging.em.commercians.com`, production `saas.ecomate.bd`).
+  staging `saas.staging.em.commercians.com`, production canonical
+  `console.em.commercians.com`). `saas.em.commercians.com` is only a legacy production
+  alias: at production DNS/Caddy setup, point it at the edge and let
+  Caddy permanently redirect it to `console.em.commercians.com`; never use it
+  as the canonical console URL/host in config, links, or OAuth returns.
+  The public landing domain `ecomate.bd` must not host the SaaS console.
 - `auth-service` = central Better Auth (own database `ecomate_auth`, org
   plugin, 7-day sessions, TOTP, email-OTP). Central redirect hosts:
   staging `auth.staging.em.commercians.com`, production
@@ -135,7 +140,8 @@ Names only — values live in Portainer, never in git. Grouped by purpose:
   `SAAS_CUSTOM_DOMAIN_EDGE_IPV4`, `SAAS_CUSTOM_DOMAIN_EDGE_IPV6`
   (bootstrap only — console Domains config is the source of truth),
   `SAAS_APP_DOMAIN`,
-  `PLATFORM_LANDING_HOST`, `PLATFORM_ADMIN_HOST`, `PLATFORM_API_HOST`,
+  `PLATFORM_LANDING_HOST`, `PLATFORM_ADMIN_HOST`,
+  `PLATFORM_ADMIN_LEGACY_HOST`, `PLATFORM_API_HOST`,
   `PLATFORM_LANDING_URL`, `PLATFORM_ADMIN_URL`, `PUBLIC_API_BASE_URL`,
   `AUTH_HOST`, `AUTH_PUBLIC_URL`, `AUTH_TENANT_PRIMARY_DOMAIN`,
   `AUTH_PLATFORM_API_URL`, `AUTH_TRUSTED_PROXIES`, `ACME_EMAIL`,

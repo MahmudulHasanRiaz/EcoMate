@@ -28,6 +28,9 @@ export const DEFAULT_TRUSTED_HOSTS = [
   // only). The rule itself is unchanged — allowlist, never echo.
   'auth.em.commercians.com',
   'auth.staging.em.commercians.com',
+  'console.em.commercians.com',
+  'saas.em.commercians.com',
+  'saas.staging.em.commercians.com',
   'ecomate.bd',
 ];
 
@@ -151,8 +154,8 @@ export interface AuthServiceConfig {
    * (validateReturnTo console branch). The console is not a tenant,
    * so the tenant registry can never resolve it — these hosts are an
    * explicit allowlist (bare hostnames, no scheme). Defaults:
-   * production saas.ecomate.bd + staging
-   * saas.staging.em.commercians.com. Override with
+   * production console.em.commercians.com (legacy alias
+   * saas.em.commercians.com) + staging saas.staging.em.commercians.com. Override with
    * AUTH_CONSOLE_HOSTS (comma-separated).
    */
   consoleHosts: string[];
@@ -299,7 +302,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AuthServiceCon
     tenantPrimaryDomain:
       env.AUTH_TENANT_PRIMARY_DOMAIN?.trim().toLowerCase() || '',
     consoleHosts: splitList(env.AUTH_CONSOLE_HOSTS, [
-      'saas.ecomate.bd',
+      'console.em.commercians.com',
+      'saas.em.commercians.com',
       'saas.staging.em.commercians.com',
     ]),
     socialTotpStrict: env.AUTH_SOCIAL_TOTP_STRICT === 'true',

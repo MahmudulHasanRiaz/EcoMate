@@ -18,7 +18,7 @@ describe('tenant host resolution', () => {
     expect(defaults.primaryDomain).toBe('ecomate.bd');
     expect(defaults.baseDomains).toEqual(['ecomate.bd']);
     expect(defaults.customDomainCname).toBe('cname.ecomate.bd');
-    expect(defaults.platformHosts.platformAdmin).toBe('saas.ecomate.bd');
+    expect(defaults.platformHosts.platformAdmin).toBe('console.em.commercians.com');
   });
 
   it('resolves the primary and alias tenant subdomains', () => {
@@ -70,7 +70,11 @@ describe('tenant host resolution', () => {
   });
 
   it('resolves platform hosts and rejects reserved tenant slugs', () => {
-    expect(resolveTenantHost('saas.ecomate.bd', config)).toMatchObject({
+    expect(resolveTenantHost('saas.em.commercians.com', config)).toMatchObject({
+      kind: 'platform',
+      role: 'platformAdmin',
+    });
+    expect(resolveTenantHost('console.em.commercians.com', config)).toMatchObject({
       kind: 'platform',
       role: 'platformAdmin',
     });
@@ -130,14 +134,14 @@ describe('parseTenantDomainConfig (platform registry payload)', () => {
     baseDomains: ['tenants.example', 'alias.example'],
     appDomain: 'app.example.net',
     landingUrl: 'https://www.tenants.example',
-    adminUrl: 'https://saas.app.example.net',
+    adminUrl: 'https://console.app.example.net',
     fallbackDomain: null,
     customDomainCname: 'cname.tenants.example',
     allowExternalFallback: false,
     primaryHealthy: true,
     platformHosts: {
       landing: 'www.tenants.example',
-      platformAdmin: 'saas.app.example.net',
+      platformAdmin: 'console.app.example.net',
       platformApi: 'api.app.example.net',
       webhooks: 'api.app.example.net',
     },
@@ -151,7 +155,7 @@ describe('parseTenantDomainConfig (platform registry payload)', () => {
       customDomainCname: 'cname.tenants.example',
       platformHosts: {
         landing: 'www.tenants.example',
-        platformAdmin: 'saas.app.example.net',
+        platformAdmin: 'console.app.example.net',
         platformApi: 'api.app.example.net',
         webhooks: 'api.app.example.net',
       },
@@ -161,7 +165,7 @@ describe('parseTenantDomainConfig (platform registry payload)', () => {
       slug: 'acme',
     });
     expect(
-      parsed && resolveTenantHost('saas.app.example.net', parsed),
+      parsed && resolveTenantHost('console.app.example.net', parsed),
     ).toMatchObject({ kind: 'platform', role: 'platformAdmin' });
   });
 
@@ -175,7 +179,7 @@ describe('parseTenantDomainConfig (platform registry payload)', () => {
       customDomainCname: 'cname.tenants.example',
       platformHosts: {
         landing: 'www.tenants.example',
-        platformAdmin: 'saas.app.example.net',
+        platformAdmin: 'console.app.example.net',
         platformApi: 'api.app.example.net',
       },
     });

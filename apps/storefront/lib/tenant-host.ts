@@ -17,6 +17,7 @@ export const RESERVED_TENANT_SLUGS = new Set([
   'www',
   'api',
   'saas',
+  'console',
   'admin',
   'app',
   'status',

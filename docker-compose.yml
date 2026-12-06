@@ -621,7 +621,7 @@ services:
       # No nested defaults here (git deploys): each origin is set explicitly
       # per environment; the literal ecomate.bd default is production only.
       PLATFORM_LANDING_URL: ${PLATFORM_LANDING_URL:-https://www.ecomate.bd}
-      PLATFORM_ADMIN_URL: ${PLATFORM_ADMIN_URL:-https://saas.ecomate.bd}
+      PLATFORM_ADMIN_URL: ${PLATFORM_ADMIN_URL:-https://console.em.commercians.com}
       TENANT_BACKEND_URL: ${TENANT_BACKEND_URL:-http://backend:4000/api}
       # Landing cache purge (Batch 1): the internal landing URL the
       # platform API calls to revalidate the landing cache. The shared
@@ -767,7 +767,7 @@ services:
       # central hosts are listed for trustedOrigins (exact match only).
       AUTH_ALLOWED_HOSTS: ${AUTH_ALLOWED_HOSTS:-faah.net,*.faah.net,em.commercians.com,*.em.commercians.com,ecomate.bd,*.ecomate.bd}
       AUTH_BASE_PROTOCOL: https
-      AUTH_TRUSTED_HOSTS: ${AUTH_TRUSTED_HOSTS:-faah.net,em.commercians.com,auth.em.commercians.com,auth.staging.em.commercians.com,ecomate.bd}
+      AUTH_TRUSTED_HOSTS: ${AUTH_TRUSTED_HOSTS:-faah.net,em.commercians.com,auth.em.commercians.com,auth.staging.em.commercians.com,console.em.commercians.com,saas.em.commercians.com,saas.staging.em.commercians.com,ecomate.bd}
       # Trusted reverse-proxy IPs/CIDR ranges for advanced.ipAddress
       # (BA walks the X-Forwarded-For chain right-to-left past these).
       # Empty = trust single-value X-Forwarded-For only (Caddy as direct
@@ -817,7 +817,7 @@ services:
           memory: 128M
 
   # SaaS platform console (Vite SPA). Served at the root of its own host
-  # (saas.ecomate.bd) by Caddy; no published port, no runtime env (the
+  # (console.em.commercians.com) by Caddy; no published port, no runtime env (the
   # VITE_* vars are build-time, baked in by CI).
   platform-admin:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-admin:latest
@@ -901,7 +901,8 @@ services:
       # No nested defaults here (git deploys): each host is set explicitly
       # per environment; the literal ecomate.bd defaults are production only.
       PLATFORM_LANDING_HOST: ${PLATFORM_LANDING_HOST:-www.ecomate.bd}
-      PLATFORM_ADMIN_HOST: ${PLATFORM_ADMIN_HOST:-saas.ecomate.bd}
+      PLATFORM_ADMIN_HOST: ${PLATFORM_ADMIN_HOST:-console.em.commercians.com}
+      PLATFORM_ADMIN_LEGACY_HOST: ${PLATFORM_ADMIN_LEGACY_HOST:-saas.em.commercians.com}
       PLATFORM_API_HOST: ${PLATFORM_API_HOST:-api.ecomate.bd}
       # Central auth service host (Phase 3; Caddyfile {$AUTH_HOST} block).
       # Staging: auth.staging.em.commercians.com.

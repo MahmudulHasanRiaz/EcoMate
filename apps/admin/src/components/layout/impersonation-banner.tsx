@@ -17,7 +17,7 @@ import { Button } from '@/components/ui/button'
  * the fallback is the production console host.
  */
 function consoleUrl(): string {
-  return import.meta.env.VITE_CONSOLE_URL || 'https://saas.ecomate.bd'
+  return import.meta.env.VITE_CONSOLE_URL || 'https://console.em.commercians.com'
 }
 
 export function ImpersonationBanner() {

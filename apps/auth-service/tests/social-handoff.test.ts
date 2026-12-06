@@ -336,7 +336,7 @@ test('validateReturnTo: allowlist only', async () => {
 });
 
 test('validateReturnTo: console return-to (allowlisted host, no tenant)', async () => {
-  const consoleHosts = ['saas.ecomate.bd', CONSOLE_HOST];
+  const consoleHosts = ['console.em.commercians.com', 'saas.em.commercians.com', CONSOLE_HOST];
   const ok = await validateReturnTo(
     `https://${CONSOLE_HOST}/login`,
     srv.registry,
@@ -347,7 +347,7 @@ test('validateReturnTo: console return-to (allowlisted host, no tenant)', async 
   assert.equal(ok?.returnTo, `https://${CONSOLE_HOST}/login`);
   // Prod console host too.
   const prod = await validateReturnTo(
-    'https://saas.ecomate.bd/login',
+    'https://console.em.commercians.com/login',
     srv.registry,
     consoleHosts,
   );
@@ -391,7 +391,7 @@ test('validateReturnTo: console return-to (allowlisted host, no tenant)', async 
 });
 
 test('validateReturnTo: mobile-app marker return-to (central host, exact path)', async () => {
-  const consoleHosts = ['saas.ecomate.bd', CONSOLE_HOST];
+  const consoleHosts = ['console.em.commercians.com', 'saas.em.commercians.com', CONSOLE_HOST];
   const staging = await validateReturnTo(
     'https://auth.staging.em.commercians.com/auth/social/app-return',
     srv.registry,

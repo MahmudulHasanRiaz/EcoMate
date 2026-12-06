@@ -13,7 +13,7 @@ WORKDIR /app/apps/platform-admin
 RUN npm run build
 
 FROM nginx:stable-alpine AS runner
-# Served at the ROOT of its own host (saas.ecomate.bd) — NOT under a
+# Served at the ROOT of its own host (console.em.commercians.com) — NOT under a
 # subpath like /admin/.
 COPY --from=builder /app/apps/platform-admin/dist /usr/share/nginx/html
 COPY apps/platform-admin/nginx.conf /etc/nginx/conf.d/default.conf

@@ -28,13 +28,13 @@ function makeController() {
       primaryDomain: 'ecomate.bd',
       baseDomains: ['ecomate.bd'],
       landingUrl: 'https://www.ecomate.bd',
-      adminUrl: 'https://saas.ecomate.bd',
+      adminUrl: 'https://console.em.commercians.com',
       customDomainCname: 'cname.ecomate.bd',
       allowExternalFallback: false,
       primaryHealthy: true,
       platformHosts: {
         landing: 'www.ecomate.bd',
-        platformAdmin: 'saas.ecomate.bd',
+        platformAdmin: 'console.em.commercians.com',
         platformApi: 'api.ecomate.bd',
         webhooks: 'api.ecomate.bd',
       },
@@ -131,7 +131,7 @@ describe('InternalController — registry domain config', () => {
       customDomainCname: 'cname.ecomate.bd',
       platformHosts: {
         landing: 'www.ecomate.bd',
-        platformAdmin: 'saas.ecomate.bd',
+        platformAdmin: 'console.em.commercians.com',
       },
     });
   });

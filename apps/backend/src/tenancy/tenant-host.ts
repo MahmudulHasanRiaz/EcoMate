@@ -23,6 +23,7 @@ export const RESERVED_TENANT_SLUGS = new Set([
   'www',
   'api',
   'saas',
+  'console',
   'admin',
   'app',
   'status',
@@ -141,7 +142,12 @@ export function parseTenantDomainConfig(
     primaryHealthy: raw.primaryHealthy !== false,
     platformHosts: {
       landing: host('landing', `www.${primaryDomain}`),
-      platformAdmin: host('platformAdmin', `saas.${appBase}`),
+      platformAdmin: host(
+        'platformAdmin',
+        appBase === 'ecomate.bd'
+          ? 'console.em.commercians.com'
+          : `console.${appBase}`,
+      ),
       platformApi: host('platformApi', `api.${appBase}`),
       webhooks: host('webhooks', `api.${appBase}`),
     },
@@ -182,7 +188,10 @@ export function readTenantDomainConfig(
     primaryHealthy: env.SAAS_PRIMARY_UNHEALTHY !== 'true',
     platformHosts: {
       landing: `www.${primaryDomain}`,
-      platformAdmin: `saas.${primaryDomain}`,
+      platformAdmin:
+        primaryDomain === 'ecomate.bd'
+          ? 'console.em.commercians.com'
+          : `console.${primaryDomain}`,
       platformApi: `api.${primaryDomain}`,
       webhooks: `api.${primaryDomain}`,
     },
@@ -213,6 +222,15 @@ export function resolveTenantHost(
   >;
   for (const [role, platformHost] of platformRoles) {
     if (host === platformHost) return { kind: 'platform', role, host };
+  }
+
+  // Legacy production console alias: canonical is console.em.commercians.com;
+  // saas.em.commercians.com only redirects/trusts as the old name, never canonical.
+  if (
+    host === 'saas.em.commercians.com' &&
+    config.platformHosts.platformAdmin === 'console.em.commercians.com'
+  ) {
+    return { kind: 'platform', role: 'platformAdmin', host };
   }
 
   // A host that matched a base suffix but yielded no valid tenant slug is

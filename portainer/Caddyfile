@@ -3,7 +3,8 @@
 #
 # ROUTING SHAPE — hosts, not paths, separate the platform from tenants:
 #   www.ecomate.bd   -> landing (public signup front door)
-#   saas.ecomate.bd  -> platform-admin console; /api/* -> platform-api
+#   console.em.commercians.com -> platform-admin console; /api/* -> platform-api
+#   saas.em.commercians.com  -> legacy alias, permanent redirect to console host
 #   api.ecomate.bd   -> platform-api (control plane + webhooks)
 #   auth.em.commercians.com -> auth-service (central Better Auth, Phase 1)
 #   ecomate.bd       -> 301 to www.ecomate.bd (canonical marketing host)
@@ -30,7 +31,7 @@
 # of falling back to one shared per-path rate-limit bucket.
 #
 # The host split is load-bearing: platform-admin's default same-origin /api
-# would hit the TENANT backend under path-only routing. On the saas. host,
+# would hit the TENANT backend under path-only routing. On the console host,
 # /api goes to platform-api; on tenant hosts, /api goes to the backend.
 #
 # TLS is ON-DEMAND for tenant hosts only: Caddy asks the platform before
@@ -40,7 +41,7 @@
 # on a private network.
 #
 # Platform hosts use PLAIN automatic TLS (no on_demand): the ask endpoint
-# only knows TenantDomain rows, so it would 404 www/saas/api.ecomate.bd
+# only knows TenantDomain rows, so it would 404 www/console/api.ecomate.bd
 # and no platform certificate would ever issue. Known hosts don't need
 # the ask gate; unknown tenant hosts do.
 #
@@ -101,7 +102,7 @@
 	}
 }
 
-{$PLATFORM_ADMIN_HOST:saas.ecomate.bd} {
+{$PLATFORM_ADMIN_HOST:console.em.commercians.com} {
 	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
 	# auth service, BEFORE the catch-all /api/* below (first-match-wins).
 	# Host is forwarded unchanged; X-Forwarded-For is Caddy's default
@@ -116,6 +117,14 @@
 	}
 	handle {
 		reverse_proxy platform-admin:80
+	}
+}
+
+# Legacy production console alias. DNS for this host is created only at
+# production setup; it never serves the console itself.
+{$PLATFORM_ADMIN_LEGACY_HOST:saas.em.commercians.com} {
+	handle {
+		redir https://{$PLATFORM_ADMIN_HOST:console.em.commercians.com}{uri} permanent
 	}
 }
 

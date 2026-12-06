@@ -79,6 +79,7 @@ export const RESERVED_SLUGS = new Set([
   'www',
   'api',
   'saas',
+  'console',
   'admin',
   'app',
   'status',
@@ -184,7 +185,12 @@ function derivePlatformHosts(
   const appBase = appDomain || primaryDomain;
   return {
     landing: `www.${primaryDomain}`,
-    platformAdmin: `saas.${appBase}`,
+    // Production SaaS hosts live under em.commercians.com; the public
+    // landing domain (ecomate.bd) never hosts the console.
+    platformAdmin:
+      appBase === 'ecomate.bd'
+        ? 'console.em.commercians.com'
+        : `console.${appBase}`,
     platformApi: `api.${appBase}`,
     webhooks: `api.${appBase}`,
   };
@@ -768,6 +774,15 @@ export class DomainConfigService implements OnModuleInit {
     >;
     for (const [role, platformHost] of platformRoles) {
       if (host === platformHost) return { kind: 'platform', role, host };
+    }
+
+    // Legacy production console alias: canonical is console.em.commercians.com;
+    // saas.em.commercians.com only redirects/trusts as the old name, never canonical.
+    if (
+      host === 'saas.em.commercians.com' &&
+      this.config.platformHosts.platformAdmin === 'console.em.commercians.com'
+    ) {
+      return { kind: 'platform', role: 'platformAdmin', host };
     }
 
     for (const baseDomain of this.config.baseDomains) {

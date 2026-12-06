@@ -48,15 +48,15 @@ describe('DomainConfigService', () => {
       appDomain: undefined,
       customDomainCname: 'cname.ecomate.bd',
       landingUrl: 'https://www.ecomate.bd',
-      adminUrl: 'https://saas.ecomate.bd',
+      adminUrl: 'https://console.em.commercians.com',
       platformHosts: {
         landing: 'www.ecomate.bd',
-        platformAdmin: 'saas.ecomate.bd',
+        platformAdmin: 'console.em.commercians.com',
         platformApi: 'api.ecomate.bd',
       },
     });
     expect(service.landingUrl()).toBe('https://www.ecomate.bd');
-    expect(service.adminUrl()).toBe('https://saas.ecomate.bd');
+    expect(service.adminUrl()).toBe('https://console.em.commercians.com');
   });
 
   it('console edge IPs persist; private edge IPs are rejected', async () => {
@@ -135,7 +135,7 @@ describe('DomainConfigService', () => {
     expect(next.primaryHealthy).toBe(false);
     expect(next.platformHosts).toMatchObject({
       landing: 'www.new.example',
-      platformAdmin: 'saas.new.example',
+      platformAdmin: 'console.new.example',
     });
     expect(prisma.platformSetting.upsert).toHaveBeenCalledWith({
       where: { key: 'domains' },
@@ -176,7 +176,7 @@ describe('DomainConfigService', () => {
       allowExternalFallback: false,
       platformHosts: {
         landing: 'www.ecomate.bd',
-        platformAdmin: 'saas.ecomate.bd',
+        platformAdmin: 'console.em.commercians.com',
         platformApi: 'api.ecomate.bd',
         webhooks: 'api.ecomate.bd',
       },
@@ -207,7 +207,12 @@ describe('DomainConfigService', () => {
       canonicalHost: 'acme.ecomate.bd',
       isAlias: true,
     });
-    expect(service.resolveHost('saas.ecomate.bd')).toMatchObject({
+    expect(service.resolveHost('console.em.commercians.com')).toMatchObject({
+      kind: 'platform',
+      role: 'platformAdmin',
+    });
+    // Legacy alias resolves as platform, never as a tenant/canonical host.
+    expect(service.resolveHost('saas.em.commercians.com')).toMatchObject({
       kind: 'platform',
       role: 'platformAdmin',
     });
@@ -301,10 +306,10 @@ describe('DomainConfigService', () => {
         appDomain: 'em.staging.commercians.com',
         customDomainCname: 'cname.staging.ecomate.bd',
         landingUrl: 'https://www.staging.ecomate.bd',
-        adminUrl: 'https://saas.em.staging.commercians.com',
+        adminUrl: 'https://console.em.staging.commercians.com',
         platformHosts: {
           landing: 'www.staging.ecomate.bd',
-          platformAdmin: 'saas.em.staging.commercians.com',
+          platformAdmin: 'console.em.staging.commercians.com',
           platformApi: 'api.em.staging.commercians.com',
           webhooks: 'api.em.staging.commercians.com',
         },
@@ -312,7 +317,7 @@ describe('DomainConfigService', () => {
       // Resolution honours the split: app hosts are platform, tenant
       // subdomains still resolve under the tenant domain.
       expect(
-        service.resolveHost('saas.em.staging.commercians.com'),
+        service.resolveHost('console.em.staging.commercians.com'),
       ).toMatchObject({ kind: 'platform', role: 'platformAdmin' });
       expect(service.resolveHost('acme.staging.ecomate.bd')).toMatchObject({
         kind: 'tenant',
@@ -395,11 +400,11 @@ describe('DomainConfigService', () => {
 
       expect(next.platformHosts).toEqual({
         landing: 'www.ecomate.bd',
-        platformAdmin: 'saas.em.staging.commercians.com',
+        platformAdmin: 'console.em.staging.commercians.com',
         platformApi: 'api.em.staging.commercians.com',
         webhooks: 'api.em.staging.commercians.com',
       });
-      expect(next.adminUrl).toBe('https://saas.em.staging.commercians.com');
+      expect(next.adminUrl).toBe('https://console.em.staging.commercians.com');
       expect(next.landingUrl).toBe('https://www.ecomate.bd');
     });
 
@@ -418,7 +423,7 @@ describe('DomainConfigService', () => {
       expect(next.appDomain).toBeUndefined();
       expect(next.platformHosts).toEqual({
         landing: 'www.ecomate.bd',
-        platformAdmin: 'saas.ecomate.bd',
+        platformAdmin: 'console.em.commercians.com',
         platformApi: 'api.ecomate.bd',
         webhooks: 'api.ecomate.bd',
       });
@@ -438,7 +443,7 @@ describe('DomainConfigService', () => {
 
       expect(next.platformHosts).toEqual({
         landing: 'www.ecomate.bd',
-        platformAdmin: 'saas.em.staging.commercians.com',
+        platformAdmin: 'console.em.staging.commercians.com',
         platformApi: 'api.em.staging.commercians.com',
         webhooks: 'api.em.staging.commercians.com',
       });
@@ -485,7 +490,7 @@ describe('DomainConfigService', () => {
 
       expect(service.getConfig().appDomain).toBeUndefined();
       expect(service.getConfig().platformHosts.platformAdmin).toBe(
-        'saas.ecomate.bd',
+        'console.em.commercians.com',
       );
     });
   });
@@ -571,7 +576,7 @@ describe('DomainConfigService', () => {
         allowExternalFallback: false,
         platformHosts: {
           landing: 'www.ecomate.bd',
-          platformAdmin: 'saas.ecomate.bd',
+          platformAdmin: 'console.em.commercians.com',
           platformApi: 'api.ecomate.bd',
           webhooks: 'api.ecomate.bd',
         },
@@ -581,7 +586,7 @@ describe('DomainConfigService', () => {
       // NOT https://www.env.example (the env-derived value): the stored
       // hosts win, and the URLs derive from them.
       expect(service.landingUrl()).toBe('https://www.ecomate.bd');
-      expect(service.adminUrl()).toBe('https://saas.ecomate.bd');
+      expect(service.adminUrl()).toBe('https://console.em.commercians.com');
     });
 
     it('a form echo (derived value re-sent) does not block re-derivation', async () => {
@@ -598,24 +603,24 @@ describe('DomainConfigService', () => {
         baseDomains: ['new.example'],
         platformHosts: {
           landing: 'www.ecomate.bd',
-          platformAdmin: 'saas.ecomate.bd',
+          platformAdmin: 'console.em.commercians.com',
           platformApi: 'api.ecomate.bd',
           webhooks: 'api.ecomate.bd',
         },
         customDomainCname: 'cname.ecomate.bd',
         landingUrl: 'https://www.ecomate.bd',
-        adminUrl: 'https://saas.ecomate.bd',
+        adminUrl: 'https://console.em.commercians.com',
       });
 
       expect(next.platformHosts).toEqual({
         landing: 'www.new.example',
-        platformAdmin: 'saas.new.example',
+        platformAdmin: 'console.new.example',
         platformApi: 'api.new.example',
         webhooks: 'api.new.example',
       });
       expect(next.customDomainCname).toBe('cname.new.example');
       expect(next.landingUrl).toBe('https://www.new.example');
-      expect(next.adminUrl).toBe('https://saas.new.example');
+      expect(next.adminUrl).toBe('https://console.new.example');
     });
   });
 
