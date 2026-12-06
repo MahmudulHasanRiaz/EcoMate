@@ -665,3 +665,29 @@ describe('retryFailedImport + reasonCounts + imageStatus (§10.4–10.5)', () =>
     });
   });
 });
+
+describe('resolveAttributeValueId — AttributeValue unique race', () => {
+  it('P2002 on create re-reads and returns the winner id', async () => {
+    const findFirst = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'winner-1' });
+    const { service } = makeService({
+      prisma: {
+        attributeValue: {
+          findFirst,
+          create: jest.fn(async () => {
+            throw { code: 'P2002' };
+          }),
+        },
+      },
+    });
+    const ctx = {
+      cache: { attributeValues: new Map<string, string>() },
+    } as any;
+    const id = await (service as any).resolveAttributeValueId(ctx, 'attr-1', 'Red');
+    expect(id).toBe('winner-1');
+    expect(ctx.cache.attributeValues.get('attr-1:Red')).toBe('winner-1');
+    expect(findFirst).toHaveBeenCalledTimes(2);
+  });
+});

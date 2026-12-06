@@ -2037,18 +2037,27 @@ export class StoreProductImportService {
     const key = `${attributeId}:${value}`;
     const cached = ctx.cache.attributeValues.get(key);
     if (cached) return cached;
-    // AttributeValue has NO unique (migration item 5 deferred) — find-first
-    // + in-memory cache; a cross-import race can leave display-identical
-    // duplicates, which are harmless.
+    // AttributeValue is unique on (tenantId, attributeId, value):
+    // find-first + in-memory cache, and a cross-import create race
+    // surfaces as P2002 — re-read the winner instead of failing.
     let row = await this.prisma.attributeValue.findFirst({
       where: { attributeId, value },
       select: { id: true },
     });
     if (!row) {
-      row = await this.prisma.attributeValue.create({
-        data: { attributeId, value },
-        select: { id: true },
-      });
+      try {
+        row = await this.prisma.attributeValue.create({
+          data: { attributeId, value },
+          select: { id: true },
+        });
+      } catch (err) {
+        if (!this.isUniqueViolation(err)) throw err;
+        row = await this.prisma.attributeValue.findFirst({
+          where: { attributeId, value },
+          select: { id: true },
+        });
+        if (!row) throw err;
+      }
     }
     ctx.cache.attributeValues.set(key, row.id);
     return row.id;

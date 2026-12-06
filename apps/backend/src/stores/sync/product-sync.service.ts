@@ -224,14 +224,21 @@ export class ProductSyncService {
 
     // One batched external read per product per sync (§8.3).
     let external: Record<string, FieldSnapshot> = {};
+    // Remote-deleted recovery: the mapping row survives (it is UPDATED
+    // to the re-created remote id below — creating a second row would
+    // hit the (storeId, productId) unique), the payload is the FULL
+    // field set (the new remote product starts empty; baselines from
+    // the dead remote must not shrink it to changed-fields-only), and
+    // variant mappings are reset (they point at dead remote variants).
+    let staleMapping: any = null;
     if (mapping) {
       try {
         external = await provider.readProductFields(storeWithSecrets, { providerId: mapping.externalId }, fieldKeys);
       } catch (err) {
-        // Remote-deleted recovery: re-create once, then re-map.
         const decision = classifyProviderError(err);
         if ((err as any)?.category === 'REMOTE_NOT_FOUND' || decision.reason === 'http-404') {
           this.logger.warn(`Remote product gone for ${productId} on ${storeId} — re-creating`);
+          staleMapping = mapping;
           mapping = null;
         } else {
           throw err;
@@ -267,6 +274,13 @@ export class ProductSyncService {
       const ecoHash = hashFieldValue((ecoFields as any)[row.key]);
       const extSnap = external[row.key];
       const st = stateByField.get(row.key) as any;
+      if (staleMapping) {
+        // Re-create: every field goes to the new remote product,
+        // whatever the dead remote's baselines say.
+        pushPayload[row.key] = (ecoFields as any)[row.key];
+        pushFields.push(row.key);
+        continue;
+      }
       // No baseline yet (fresh product): create path pushes everything below.
       if (!st || !st.baselineHash) {
         if (mapping) {
@@ -385,9 +399,43 @@ export class ProductSyncService {
     }
     if (!mapping) {
       const ref = await provider.upsertProduct(storeWithSecrets, pushPayload as any, pushFields);
-      mapping = await this.prisma.storeProductMapping.create({
-        data: { storeId, productId, externalId: ref.providerId, externalUrl: ref.url },
-      });
+      if (staleMapping) {
+        try {
+          mapping = await this.prisma.storeProductMapping.update({
+            where: { id: staleMapping.id },
+            data: { externalId: ref.providerId, externalUrl: ref.url ?? null },
+          });
+          // Variant mappings point at variants of the DEAD remote
+          // product — reset them so syncVariants creates fresh ones
+          // under the new remote product instead of PUTting dead ids.
+          await this.prisma.storeVariantMapping.deleteMany({
+            where: { storeId, productId },
+          });
+        } catch (err) {
+          if ((err as any)?.code !== 'P2002') throw err;
+          // A concurrent sync already re-mapped this product (its
+          // externalId won the unique) — adopt that mapping; it owns
+          // the variant-mapping reset for its own re-create.
+          mapping = await this.prisma.storeProductMapping.findUnique({
+            where: { storeId_productId: { storeId, productId } },
+          });
+          if (!mapping) throw err;
+        }
+      } else {
+        try {
+          mapping = await this.prisma.storeProductMapping.create({
+            data: { storeId, productId, externalId: ref.providerId, externalUrl: ref.url },
+          });
+        } catch (err) {
+          if ((err as any)?.code !== 'P2002') throw err;
+          // Concurrent first sync created the mapping first — adopt it
+          // instead of failing the push that already landed remotely.
+          mapping = await this.prisma.storeProductMapping.findUnique({
+            where: { storeId_productId: { storeId, productId } },
+          });
+          if (!mapping) throw err;
+        }
+      }
       // Fresh mapping — the stock kick lands after syncVariants below (variant
       // mappings must exist first, else variant evaluations exit NOT_MAPPED).
       mappingFresh = true;
@@ -403,7 +451,11 @@ export class ProductSyncService {
       pushed.push(...pushFields);
       await this.runs.recordItem(runId, {
         storeId, productId, objectType: 'PRODUCT', externalObjectId: ref.providerId,
-        status: 'SUCCESS', reason: `created ${pushFields.length} fields`, auditLevel: 'G',
+        status: 'SUCCESS',
+        reason: staleMapping
+          ? `remote-deleted recovery: re-created ${pushFields.length} fields, mapping updated`
+          : `created ${pushFields.length} fields`,
+        auditLevel: 'G',
         durationMs: Date.now() - started,
       });
     } else if (pushFields.length > 0) {
@@ -892,6 +944,18 @@ export class ProductSyncService {
     const externalByVariantId = new Map(
       (existing as any[]).map((m: any) => [m.variantId, m.externalId]),
     );
+    // Stored variant-image identity (Shopify): the remote image id +
+    // source-src hash from the last attach. Providers whose CDN
+    // rewrites srcs reuse the id while the hash matches instead of
+    // uploading a duplicate image on every push.
+    const imageIdentityByVariantId = new Map(
+      (existing as any[])
+        .filter((m: any) => m.externalImageId && m.imageSrcHash)
+        .map((m: any) => [
+          m.variantId,
+          { externalImageId: m.externalImageId, imageSrcHash: m.imageSrcHash },
+        ]),
+    );
     const payload = await this.withVariantAttributeNames(
       product,
       variants.map((v: any) => ({
@@ -909,16 +973,32 @@ export class ProductSyncService {
         ...(externalByVariantId.get(v.id)
           ? { __externalVariantId: externalByVariantId.get(v.id) }
           : {}),
+        ...(imageIdentityByVariantId.has(v.id)
+          ? {
+              __externalImageId: imageIdentityByVariantId.get(v.id)!.externalImageId,
+              __imageSrcHash: imageIdentityByVariantId.get(v.id)!.imageSrcHash,
+            }
+          : {}),
       })),
     );
     const refs = await provider.upsertVariants(storeWithSecrets, { providerId: mapping.externalId }, payload);
     for (const v of variants) {
       const ref = refs.get(v.sku);
       if (!ref) continue;
+      // Persist the variant-image identity the provider attached (if
+      // any) so the next push can reuse it; absent = keep the stored
+      // identity (a dropped image this run must not erase it).
+      const imageIdentity =
+        ref.externalImageId && ref.imageSrcHash
+          ? { externalImageId: ref.externalImageId, imageSrcHash: ref.imageSrcHash }
+          : {};
       await this.prisma.storeVariantMapping.upsert({
         where: { storeId_variantId: { storeId, variantId: v.id } },
-        create: { storeId, productId: product.id, variantId: v.id, externalId: ref.providerId },
-        update: { externalId: ref.providerId },
+        create: {
+          storeId, productId: product.id, variantId: v.id,
+          externalId: ref.providerId, ...imageIdentity,
+        },
+        update: { externalId: ref.providerId, ...imageIdentity },
       });
     }
     await this.runs.recordItem(runId, {

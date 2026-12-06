@@ -102,23 +102,41 @@ export class AttributesService {
     });
     if (existing) throw new ConflictException('Attribute already exists');
 
-    return this.prisma.attribute.create({
-      data: {
-        name: dto.name,
-        values: dto.values?.length
-          ? {
-              createMany: {
-                data: dto.values.map((v) => ({
-                  value: v.value,
-                  hexCode: v.hexCode || nameToHex(v.value),
-                  sortOrder: v.sortOrder ?? 0,
-                })),
-              },
-            }
-          : undefined,
-      },
-      include: { values: true },
+    // Dedupe DTO values (first wins): AttributeValue is unique on
+    // (tenantId, attributeId, value), so a repeated value in one
+    // createMany would fail the whole create with P2002.
+    const seen = new Set<string>();
+    const values = (dto.values ?? []).filter((v) => {
+      if (seen.has(v.value)) return false;
+      seen.add(v.value);
+      return true;
     });
+
+    try {
+      return await this.prisma.attribute.create({
+        data: {
+          name: dto.name,
+          values: values.length
+            ? {
+                createMany: {
+                  data: values.map((v) => ({
+                    value: v.value,
+                    hexCode: v.hexCode || nameToHex(v.value),
+                    sortOrder: v.sortOrder ?? 0,
+                  })),
+                },
+              }
+            : undefined,
+        },
+        include: { values: true },
+      });
+    } catch (err) {
+      // Lost a create race on the (tenantId, name) / value unique.
+      if ((err as { code?: string })?.code === 'P2002') {
+        throw new ConflictException('Attribute already exists');
+      }
+      throw err;
+    }
   }
 
   async update(id: string, dto: UpdateAttributeDto) {
@@ -148,15 +166,24 @@ export class AttributesService {
     if (existing)
       throw new ConflictException('Value already exists for this attribute');
 
-    return this.prisma.attributeValue.create({
-      data: {
-        value: dto.value,
-        hexCode: dto.hexCode || nameToHex(dto.value),
-        image: dto.image || null,
-        sortOrder: dto.sortOrder ?? 0,
-        attributeId,
-      },
-    });
+    try {
+      return await this.prisma.attributeValue.create({
+        data: {
+          value: dto.value,
+          hexCode: dto.hexCode || nameToHex(dto.value),
+          image: dto.image || null,
+          sortOrder: dto.sortOrder ?? 0,
+          attributeId,
+        },
+      });
+    } catch (err) {
+      // Concurrent addValue won the (tenantId, attributeId, value)
+      // unique — same conflict the pre-check reports, never a raw P2002.
+      if ((err as { code?: string })?.code === 'P2002') {
+        throw new ConflictException('Value already exists for this attribute');
+      }
+      throw err;
+    }
   }
 
   async updateValue(valueId: string, dto: UpdateAttributeValueDto) {

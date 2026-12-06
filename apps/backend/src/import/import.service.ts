@@ -1726,11 +1726,22 @@ export class ImportService {
       let cachedAttr = attributeCache.get(normalizedKey);
 
       if (!cachedAttr) {
-        const attribute = await this.prisma.attribute.create({
-          data: { name: normalizedName },
-          include: { values: true },
-        });
-        summary.attributesImported++;
+        let attribute;
+        try {
+          attribute = await this.prisma.attribute.create({
+            data: { name: normalizedName },
+            include: { values: true },
+          });
+          summary.attributesImported++;
+        } catch (err) {
+          // Concurrent import created it first ((tenantId, name) unique).
+          if ((err as { code?: string })?.code !== 'P2002') throw err;
+          attribute = await this.prisma.attribute.findFirst({
+            where: { name: normalizedName },
+            include: { values: true },
+          });
+          if (!attribute) throw err;
+        }
 
         cachedAttr = {
           id: attribute.id,
@@ -1751,18 +1762,34 @@ export class ImportService {
         let valId = cachedAttr.values.get(valueKey);
 
         if (!valId) {
-          const av = await this.prisma.attributeValue.create({
-            data: {
-              value: v,
-              sortOrder: cachedAttr.values.size,
-              attributeId: cachedAttr.id,
-            },
-          });
-          valId = av.id;
+          try {
+            const av = await this.prisma.attributeValue.create({
+              data: {
+                value: v,
+                sortOrder: cachedAttr.values.size,
+                attributeId: cachedAttr.id,
+              },
+            });
+            valId = av.id;
+          } catch (err) {
+            // Concurrent import won the (tenantId, attributeId, value)
+            // unique — adopt the winner's row, never fail the import.
+            if ((err as { code?: string })?.code !== 'P2002') throw err;
+            const winner = await this.prisma.attributeValue.findFirst({
+              where: { attributeId: cachedAttr.id, value: v },
+              select: { id: true },
+            });
+            if (!winner) throw err;
+            valId = winner.id;
+          }
           cachedAttr.values.set(valueKey, valId);
         }
 
-        resolvedValues.push({ id: valId, value: v });
+        // A repeated value in the CSV resolves to the same row — push
+        // it once, else the variant join create hits its own unique.
+        if (!resolvedValues.some((r) => r.id === valId)) {
+          resolvedValues.push({ id: valId, value: v });
+        }
       }
 
       if (resolvedValues.length > 0) {

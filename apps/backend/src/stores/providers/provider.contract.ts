@@ -136,6 +136,16 @@ export interface CategoryInput {
 export interface RemoteRef {
   providerId: string;
   url?: string;
+  /**
+   * Variant-image identity (upsertVariants only): the remote product
+   * image id attached to this variant + sha256 of the EcoMate source
+   * src it was attached for. Persisted on StoreVariantMapping and
+   * handed back as __externalImageId/__imageSrcHash on the next push
+   * so providers whose CDN rewrites srcs (Shopify) reuse the image
+   * instead of uploading a duplicate.
+   */
+  externalImageId?: string;
+  imageSrcHash?: string;
 }
 /** Normalized shapes are fully specified in P3/P4; kept opaque in P1. */
 export type NormalizedProduct = Record<string, unknown>;

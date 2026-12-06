@@ -85,9 +85,33 @@ function mockPrisma() {
         return (k ? productMappings.get(`${k.storeId}:${k.productId}`) : null) ?? null;
       }),
       create: jest.fn(async ({ data }: any) => {
+        // Real uniques: (storeId, productId) + (storeId, externalId).
+        for (const v of productMappings.values()) {
+          if (
+            (v.storeId === data.storeId && v.productId === data.productId) ||
+            (v.storeId === data.storeId && v.externalId === data.externalId)
+          ) {
+            throw { code: 'P2002' };
+          }
+        }
         const row = { id: `map-${productMappings.size + 1}`, ...data };
         productMappings.set(`${data.storeId}:${data.productId}`, row);
         return row;
+      }),
+      update: jest.fn(async ({ where, data }: any) => {
+        for (const [k, v] of productMappings) {
+          if (v.id === where.id) {
+            for (const other of productMappings.values()) {
+              if (other.id !== v.id && other.storeId === v.storeId && other.externalId === data.externalId) {
+                throw { code: 'P2002' };
+              }
+            }
+            const row = { ...v, ...data };
+            productMappings.set(k, row);
+            return row;
+          }
+        }
+        throw { code: 'P2025' };
       }),
       delete: jest.fn(async ({ where }: any) => {
         for (const [k, v] of productMappings) {
@@ -130,9 +154,28 @@ function mockPrisma() {
         );
       }),
       upsert: jest.fn(async ({ create, update }: any) => {
-        const row = { id: `var-${variantMappings.size + 1}`, ...create, ...update };
-        variantMappings.set(`${create.storeId}:${create.variantId}`, row);
+        const key = `${create.storeId}:${create.variantId}`;
+        const row = {
+          ...(variantMappings.get(key) ?? {}),
+          id: variantMappings.get(key)?.id ?? `var-${variantMappings.size + 1}`,
+          ...create,
+          ...update,
+        };
+        variantMappings.set(key, row);
         return row;
+      }),
+      deleteMany: jest.fn(async ({ where }: any) => {
+        let count = 0;
+        for (const [k, v] of variantMappings) {
+          if (
+            (!where?.storeId || v.storeId === where.storeId) &&
+            (!where?.productId || v.productId === where.productId)
+          ) {
+            variantMappings.delete(k);
+            count += 1;
+          }
+        }
+        return { count };
       }),
     },
     storeSkuMapping: {
@@ -155,7 +198,7 @@ function mockPrisma() {
       findMany: jest.fn(async () => issues),
     },
   };
-  return { prisma, fieldStates, productMappings, issues, items, attempts };
+  return { prisma, fieldStates, productMappings, variantMappings, issues, items, attempts };
 }
 
 function ecoProduct(overrides: Record<string, unknown> = {}) {
@@ -185,7 +228,7 @@ function ecoProduct(overrides: Record<string, unknown> = {}) {
 }
 
 function setup(ecoOverrides: Record<string, unknown> = {}, seedRemote: Record<string, unknown> | null = { name: 'Eco Tee' }, stockStatus?: any) {
-  const { prisma, fieldStates, productMappings, issues, items, attempts } = mockPrisma();
+  const { prisma, fieldStates, productMappings, variantMappings, issues, items, attempts } = mockPrisma();
   const fake = new FakeProvider();
   (prisma.product.findUnique as jest.Mock).mockResolvedValue(ecoProduct(ecoOverrides));
   const registry: any = { providerFor: () => fake };
@@ -206,7 +249,7 @@ function setup(ecoOverrides: Record<string, unknown> = {}, seedRemote: Record<st
     productMappings.set(`${STORE_ID}:${PRODUCT_ID}`, { id: 'map-1', storeId: STORE_ID, productId: PRODUCT_ID, externalId: 'remote-1' });
   }
   const upsertsBefore = () => fake.calls.filter((c) => c.method === 'upsertProduct').length;
-  return { prisma, fake, svc, runId, fieldStates, productMappings, issues, items, upsertsBefore };
+  return { prisma, fake, svc, runId, fieldStates, productMappings, variantMappings, issues, items, upsertsBefore };
 }
 
 /** setup() + PushMediaService wired (9th ctor arg), store carrying its
@@ -722,6 +765,28 @@ describe('variant image staleness repair (2026-11-25)', () => {
       if (/\/products\/\d+$/.test(url) && method === 'PUT') {
         return jsonResponse(200, { id: 200 });
       }
+      if (/\/products\/\d+$/.test(url) && method === 'GET') {
+        // The remote product EXISTS on re-push (readProductFields) —
+        // without this the 404 routed sync into remote-deleted
+        // recovery, which now correctly resets variant mappings and
+        // re-creates variations instead of PUTting them.
+        return jsonResponse(200, {
+          id: 200,
+          name: 'Variable Push Test',
+          slug: 'variable-push-test',
+          sku: 'VAR-TEST-001',
+          type: 'variable',
+          status: 'publish',
+          description: 'Full',
+          short_description: 'Short',
+          regular_price: '100',
+          sale_price: '',
+          images: [],
+          categories: [],
+          tags: [],
+          attributes: [],
+        });
+      }
       return jsonResponse(404, { message: 'no mock' });
     });
     return mock;
@@ -1061,5 +1126,120 @@ describe('category id resolution (Woo 400 fix, 2026-11-25)', () => {
     const out = await svc.forceEcoMateValue(STORE_ID, PRODUCT_ID, ['category'], 'actor-1');
     expect(out.results).toEqual([{ field: 'category', ok: true }]);
     expect(fake.getProduct('remote-1')!.fields.category).toBe('fake-cat-2');
+  });
+});
+
+describe('remote-deleted product recovery', () => {
+  const variableProduct = {
+    type: 'variable',
+    sku: 'VAR-P',
+    variants: [
+      { id: 'v1', sku: 'V-1', price: '10', salePrice: null, isActive: true, attributeValues: [] },
+    ],
+  };
+
+  it('re-creates with the FULL payload, UPDATES the existing mapping, resets variant mappings', async () => {
+    const { svc, runId, fake, prisma, productMappings, variantMappings, fieldStates } =
+      setup(variableProduct, null);
+    // Mapping + variant mapping point at a remote product that is gone;
+    // baselines say "nothing changed" — the re-create must still push
+    // every field, not just changed ones.
+    productMappings.set(`${STORE_ID}:${PRODUCT_ID}`, {
+      id: 'map-1', storeId: STORE_ID, productId: PRODUCT_ID, externalId: 'remote-dead',
+    });
+    variantMappings.set(`${STORE_ID}:v1`, {
+      id: 'var-1', storeId: STORE_ID, productId: PRODUCT_ID, variantId: 'v1',
+      externalId: 'dead-var', externalImageId: 'dead-img', imageSrcHash: 'dead-hash',
+    });
+    fieldStates.set(`${STORE_ID}:${PRODUCT_ID}:name`, {
+      storeId: STORE_ID, productId: PRODUCT_ID, field: 'name',
+      ownership: 'ECOMATE', baselineHash: hashFieldValue('Eco Tee'),
+    });
+
+    const res = await svc.syncProduct(STORE_ID, PRODUCT_ID, runId);
+
+    expect(prisma.storeProductMapping.create).not.toHaveBeenCalled();
+    expect(prisma.storeProductMapping.update).toHaveBeenCalledWith({
+      where: { id: 'map-1' },
+      data: { externalId: expect.any(String), externalUrl: null },
+    });
+    const mapping = productMappings.get(`${STORE_ID}:${PRODUCT_ID}`) as any;
+    expect(mapping.id).toBe('map-1');
+    expect(mapping.externalId).not.toBe('remote-dead');
+    // Full payload landed on the new remote product.
+    expect(res.pushed).toContain('name');
+    expect(res.pushed).toContain('sku');
+    expect(res.pushed.length).toBeGreaterThan(10);
+    expect(fake.getProduct(mapping.externalId)?.fields.name).toBe('Eco Tee');
+    // Variant mappings were reset, then recreated fresh (no dead ids).
+    expect(prisma.storeVariantMapping.deleteMany).toHaveBeenCalledWith({
+      where: { storeId: STORE_ID, productId: PRODUCT_ID },
+    });
+    const varMapping = variantMappings.get(`${STORE_ID}:v1`) as any;
+    expect(varMapping.externalId).not.toBe('dead-var');
+    expect(varMapping.externalImageId).toBeUndefined();
+    const variantSlot = fake.getProduct(mapping.externalId)?.variants.get('V-1');
+    expect(variantSlot?.data).not.toHaveProperty('__externalVariantId');
+  });
+
+  it('P2002 race on mapping update adopts the winner mapping instead of failing', async () => {
+    const { svc, runId, fake, prisma, productMappings } = setup({}, null);
+    productMappings.set(`${STORE_ID}:${PRODUCT_ID}`, {
+      id: 'map-1', storeId: STORE_ID, productId: PRODUCT_ID, externalId: 'remote-dead',
+    });
+    // A concurrent sync re-created + re-mapped first; our update loses
+    // the (storeId, externalId) unique.
+    (prisma.storeProductMapping.update as jest.Mock).mockImplementation(async () => {
+      fake.directSeed('winner-1', { sku: 'ECO-TEE-1', name: 'Eco Tee' }, 'IN_STOCK', 'draft');
+      productMappings.set(`${STORE_ID}:${PRODUCT_ID}`, {
+        id: 'map-1', storeId: STORE_ID, productId: PRODUCT_ID, externalId: 'winner-1',
+      });
+      throw { code: 'P2002' };
+    });
+
+    const res = await svc.syncProduct(STORE_ID, PRODUCT_ID, runId);
+
+    expect(res.pushed).toContain('name');
+    expect((productMappings.get(`${STORE_ID}:${PRODUCT_ID}`) as any).externalId).toBe('winner-1');
+    expect(prisma.storeProductMapping.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('variant image identity persistence (Shopify duplicate-image fix)', () => {
+  it('hands stored identity to the provider and persists the returned identity', async () => {
+    const { svc, runId, fake, variantMappings } = setup(
+      {
+        type: 'variable',
+        sku: 'VAR-P',
+        variants: [
+          { id: 'v1', sku: 'V-1', price: '10', salePrice: null, isActive: true, attributeValues: [] },
+        ],
+      },
+      { name: 'Eco Tee' },
+    );
+    variantMappings.set(`${STORE_ID}:v1`, {
+      id: 'var-1', storeId: STORE_ID, productId: PRODUCT_ID, variantId: 'v1',
+      externalId: 'remote-var-1', externalImageId: 'img-55', imageSrcHash: 'hash-abc',
+    });
+    let seenPayload: any[] = [];
+    (fake as any).upsertVariants = jest.fn(async (_store: any, _ref: any, variants: any[]) => {
+      seenPayload = variants;
+      return new Map([
+        ['V-1', { providerId: 'remote-var-1', externalImageId: 'img-55', imageSrcHash: 'hash-abc' }],
+      ]);
+    });
+
+    await svc.syncProduct(STORE_ID, PRODUCT_ID, runId);
+
+    expect(seenPayload[0]).toMatchObject({
+      __externalVariantId: 'remote-var-1',
+      __externalImageId: 'img-55',
+      __imageSrcHash: 'hash-abc',
+    });
+    expect(variantMappings.get(`${STORE_ID}:v1`)).toMatchObject({
+      externalId: 'remote-var-1',
+      externalImageId: 'img-55',
+      imageSrcHash: 'hash-abc',
+    });
   });
 });

@@ -643,3 +643,57 @@ describe('ImportService.resolveImportWarehouse (IC-only)', () => {
     ).rejects.toThrow(/no active warehouse/i);
   });
 });
+
+describe('ImportService.resolveAttributesCached — AttributeValue unique races', () => {
+  it('P2002 on value create adopts the winner row; repeated CSV values resolve once', async () => {
+    const { svc, prisma } = makeService();
+    (prisma as any).attribute = {
+      create: jest.fn(async () => ({ id: 'attr-1', values: [] })),
+      findFirst: jest.fn(async () => null),
+    };
+    (prisma as any).attributeValue = {
+      create: jest.fn(async () => {
+        throw { code: 'P2002' };
+      }),
+      findFirst: jest.fn(async () => ({ id: 'winner-1' })),
+    };
+    const summary = makeSummary();
+    const out = await svc.resolveAttributesCached(
+      [{ name: 'pa_color', values: ['Red', 'Red', 'red'], visible: true, global: true }],
+      summary,
+      new Map(),
+    );
+    expect(out).toEqual([
+      { name: 'Color', values: [{ id: 'winner-1', value: 'Red' }] },
+    ]);
+    expect((prisma as any).attributeValue.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('P2002 on attribute create adopts the winner attribute and its values', async () => {
+    const { svc, prisma } = makeService();
+    (prisma as any).attribute = {
+      create: jest.fn(async () => {
+        throw { code: 'P2002' };
+      }),
+      findFirst: jest.fn(async () => ({
+        id: 'attr-winner',
+        values: [{ value: 'Red', id: 'val-red' }],
+      })),
+    };
+    (prisma as any).attributeValue = {
+      create: jest.fn(async () => ({ id: 'should-not-create' })),
+      findFirst: jest.fn(async () => null),
+    };
+    const summary = makeSummary();
+    const out = await svc.resolveAttributesCached(
+      [{ name: 'Color', values: ['Red'], visible: true, global: true }],
+      summary,
+      new Map(),
+    );
+    expect(out).toEqual([
+      { name: 'Color', values: [{ id: 'val-red', value: 'Red' }] },
+    ]);
+    expect(summary.attributesImported).toBe(0);
+    expect((prisma as any).attributeValue.create).not.toHaveBeenCalled();
+  });
+});

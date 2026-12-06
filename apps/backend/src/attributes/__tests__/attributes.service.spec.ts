@@ -5,7 +5,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 describe('AttributesService (swatch image)', () => {
   let svc: AttributesService;
   let prisma: {
-    attribute: { findFirst: jest.Mock; update: jest.Mock };
+    attribute: { findFirst: jest.Mock; update: jest.Mock; create: jest.Mock };
     attributeValue: {
       findFirst: jest.Mock;
       findFirst: jest.Mock;
@@ -16,7 +16,7 @@ describe('AttributesService (swatch image)', () => {
 
   beforeEach(async () => {
     prisma = {
-      attribute: { findFirst: jest.fn(), update: jest.fn() },
+      attribute: { findFirst: jest.fn(), update: jest.fn(), create: jest.fn() },
       attributeValue: {
         findFirst: jest.fn(),
         findUnique: jest.fn(),
@@ -43,6 +43,37 @@ describe('AttributesService (swatch image)', () => {
     expect(prisma.attributeValue.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ value: 'Black', image: '/sw/black.jpg' }),
     });
+  });
+
+  it('addValue P2002 race surfaces as the same conflict, never raw Prisma', async () => {
+    prisma.attribute.findFirst.mockResolvedValue({ id: 'a1' });
+    prisma.attributeValue.findFirst.mockResolvedValue(null);
+    prisma.attributeValue.create.mockRejectedValue({ code: 'P2002' });
+
+    await expect(svc.addValue('a1', { value: 'Black' })).rejects.toThrow(
+      'Value already exists for this attribute',
+    );
+  });
+
+  it('create dedupes repeated DTO values (first wins) before createMany', async () => {
+    prisma.attribute.findFirst.mockResolvedValue(null);
+    prisma.attribute.create.mockResolvedValue({ id: 'a1', values: [] });
+
+    await svc.create({
+      name: 'Color',
+      values: [
+        { value: 'Red', hexCode: '#FF0000' },
+        { value: 'Blue' },
+        { value: 'Red', hexCode: '#00FF00' },
+      ],
+    } as any);
+
+    const data = prisma.attribute.create.mock.calls[0][0].data;
+    expect(data.values.createMany.data.map((v: any) => v.value)).toEqual([
+      'Red',
+      'Blue',
+    ]);
+    expect(data.values.createMany.data[0].hexCode).toBe('#FF0000');
   });
 
   it('updates hex + image on updateValue, 404 on unknown id', async () => {

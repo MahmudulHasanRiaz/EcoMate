@@ -651,6 +651,7 @@ model AttributeValue {
 
   attribute Attribute                      @relation(fields: [attributeId], references: [id], onDelete: Cascade)
   variants  ProductVariantAttributeValue[]
+  @@unique([tenantId, attributeId, value])
   @@index([tenantId])
 }
 
@@ -6447,6 +6448,13 @@ model StoreVariantMapping {
   /// P5 stock-status monotonic guard: max stock-row updatedAt + ledger
   /// timestamp last evaluated for this variant (lexicographic version).
   lastEvaluatedVersion String?
+  /// Shopify variant-image identity: the remote product-image id last
+  /// attached to this variant + sha256 of the EcoMate source src it was
+  /// attached for. Shopify rewrites image srcs to its CDN, so src
+  /// equality can never recognise the already-uploaded image on a
+  /// re-push — the stored id is reused while the hash still matches.
+  externalImageId      String?
+  imageSrcHash         String?
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 

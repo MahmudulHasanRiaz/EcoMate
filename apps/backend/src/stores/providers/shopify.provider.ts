@@ -73,6 +73,7 @@
  * any HTTP call (never an unauthed call).
  */
 import { Injectable, Logger } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { ProviderError, ProviderErrorCategory } from '../../marketing/ad-provider.adapter';
 import { BaseCommerceProvider } from './base-provider';
 import type {
@@ -233,6 +234,17 @@ function toProviderError(slug: string, status: number, body: unknown, path: stri
     decision.category,
     slug,
   );
+}
+
+/**
+ * Identity hash for a variant image source src. Persisted with the
+ * remote image id on StoreVariantMapping: Shopify rewrites uploaded
+ * srcs to cdn.shopify.com, so the source src can never be matched
+ * against the listed product images — hash equality is what proves
+ * the stored image id still represents this exact source.
+ */
+export function shopifyImageSrcHash(src: string): string {
+  return createHash('sha256').update(src.trim()).digest('hex');
 }
 
 export function shopifySlugify(name: string): string {
@@ -1564,11 +1576,15 @@ export class ShopifyProvider extends BaseCommerceProvider {
     // carries no image — a variant links to an image through `image_id`,
     // and the image must already exist as a product image. Two-phase, per
     // variant with a verified image URL (the sync engine absolutizes +
-    // HEAD-verifies them): reuse the product image with the same `src`
-    // (re-pushes never duplicate), else POST it, then PUT the variant with
-    // `image_id`. A failure drops ONLY that variant's image — never the
+    // HEAD-verifies them): reuse the stored image id while its source-src
+    // hash still matches (Shopify rewrites srcs to its CDN, so listed
+    // srcs never equal the EcoMate src — src matching alone re-uploaded
+    // a duplicate on every push), else reuse the product image with the
+    // same `src`, else POST it, then PUT the variant with `image_id`.
+    // The attached identity rides back on the variant ref for
+    // persistence. A failure drops ONLY that variant's image — never the
     // push (mirror of the Woo GAP-3 rule).
-    await this.attachVariantImages(
+    const imageIdentity = await this.attachVariantImages(
       store,
       ref.providerId,
       (variants as Record<string, unknown>[])
@@ -1576,46 +1592,114 @@ export class ShopifyProvider extends BaseCommerceProvider {
           const sku = String(v.sku ?? '');
           const src = typeof v.image === 'string' ? v.image.trim() : '';
           const variantRef = out.get(sku);
-          return variantRef && src ? { sku, src, variantId: variantRef.providerId } : null;
+          return variantRef && src
+            ? {
+                sku,
+                src,
+                variantId: variantRef.providerId,
+                storedImageId:
+                  typeof v.__externalImageId === 'string' ? v.__externalImageId : undefined,
+                storedHash:
+                  typeof v.__imageSrcHash === 'string' ? v.__imageSrcHash : undefined,
+              }
+            : null;
         })
-        .filter((p): p is { sku: string; src: string; variantId: string } => p !== null),
+        .filter(
+          (
+            p,
+          ): p is {
+            sku: string;
+            src: string;
+            variantId: string;
+            storedImageId: string | undefined;
+            storedHash: string | undefined;
+          } => p !== null,
+        ),
     );
+    for (const [sku, identity] of imageIdentity) {
+      const variantRef = out.get(sku);
+      if (variantRef) out.set(sku, { ...variantRef, ...identity });
+    }
     return out;
   }
 
   /**
-   * Two-phase variant-image attach (see upsertVariants). One bounded image
-   * list for the whole call, keyed by `src`; missing images are POSTed
-   * once per distinct `src` and the id cached, so a re-push reuses instead
-   * of duplicating. Each variant's failure is swallowed with a warning —
-   * the image is dropped, the push stands.
+   * Two-phase variant-image attach (see upsertVariants). Reuse order:
+   * (1) the stored image id, when its persisted source-src hash still
+   * matches this src — the only reuse that works once Shopify has
+   * rewritten the src to its CDN; (2) a listed product image with the
+   * exact same `src`; (3) POST the image once per distinct src.
+   * The image list is fetched lazily, only when some pair actually
+   * needs it. Returns the attached identity per SKU for persistence;
+   * each variant's failure is swallowed with a warning — the image is
+   * dropped, the push stands.
    */
   private async attachVariantImages(
     store: StoreWithSecrets,
     productId: string,
-    pairs: { sku: string; src: string; variantId: string }[],
-  ): Promise<void> {
-    if (pairs.length === 0) return;
+    pairs: {
+      sku: string;
+      src: string;
+      variantId: string;
+      storedImageId?: string;
+      storedHash?: string;
+    }[],
+  ): Promise<Map<string, { externalImageId: string; imageSrcHash: string }>> {
+    const attached = new Map<string, { externalImageId: string; imageSrcHash: string }>();
+    if (pairs.length === 0) return attached;
     const bySrc = new Map<string, string>();
-    try {
-      const listed = await this.rest<{ images?: { id?: unknown; src?: unknown }[] }>(
-        store,
-        'GET',
-        `/products/${encodeURIComponent(productId)}/images.json?limit=250&fields=id,src`,
-      );
-      for (const img of listed.images ?? []) {
-        if (img?.src !== undefined && img?.id !== undefined) {
-          bySrc.set(String(img.src), String(img.id));
+    let listed: Promise<void> | null = null;
+    const ensureListed = (): Promise<void> => {
+      listed ??= (async () => {
+        try {
+          const res = await this.rest<{ images?: { id?: unknown; src?: unknown }[] }>(
+            store,
+            'GET',
+            `/products/${encodeURIComponent(productId)}/images.json?limit=250&fields=id,src`,
+          );
+          for (const img of res.images ?? []) {
+            if (img?.src !== undefined && img?.id !== undefined && !bySrc.has(String(img.src))) {
+              bySrc.set(String(img.src), String(img.id));
+            }
+          }
+        } catch (err) {
+          this.logger.warn(
+            `[shopify] variant image list failed for product ${productId} (attach continues via upload): ${err instanceof Error ? err.message : String(err)}`,
+          );
         }
-      }
-    } catch (err) {
-      this.logger.warn(
-        `[shopify] variant image list failed for product ${productId} (attach continues via upload): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+      })();
+      return listed;
+    };
+    const putImageId = async (variantId: string, imageId: string): Promise<void> => {
+      const numericId = Number(imageId);
+      await this.rest(store, 'PUT', `/variants/${encodeURIComponent(variantId)}.json`, {
+        variant: {
+          id: variantId,
+          image_id: Number.isFinite(numericId) ? numericId : imageId,
+        },
+      });
+    };
     for (const pair of pairs) {
+      const imageSrcHash = shopifyImageSrcHash(pair.src);
       try {
+        // (1) Stored identity: same source src as last attach.
+        if (pair.storedImageId && pair.storedHash === imageSrcHash) {
+          try {
+            await putImageId(pair.variantId, pair.storedImageId);
+            bySrc.set(pair.src, pair.storedImageId);
+            attached.set(pair.sku, { externalImageId: pair.storedImageId, imageSrcHash });
+            continue;
+          } catch {
+            // Stored image deleted remotely — fall through to
+            // list/upload so the variant still gets its image.
+          }
+        }
+        // (2) Exact-src product image, else (3) upload once per src.
         let imageId = bySrc.get(pair.src);
+        if (!imageId) {
+          await ensureListed();
+          imageId = bySrc.get(pair.src);
+        }
         if (!imageId) {
           const created = await this.rest<{ image?: { id?: unknown } }>(
             store,
@@ -1627,19 +1711,15 @@ export class ShopifyProvider extends BaseCommerceProvider {
           if (!imageId) continue;
           bySrc.set(pair.src, imageId);
         }
-        const numericId = Number(imageId);
-        await this.rest(store, 'PUT', `/variants/${encodeURIComponent(pair.variantId)}.json`, {
-          variant: {
-            id: pair.variantId,
-            image_id: Number.isFinite(numericId) ? numericId : imageId,
-          },
-        });
+        await putImageId(pair.variantId, imageId);
+        attached.set(pair.sku, { externalImageId: imageId, imageSrcHash });
       } catch (err) {
         this.logger.warn(
           `[shopify] variant image attach failed for SKU ${pair.sku} (image dropped, push continues): ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }
+    return attached;
   }
 
   override async ensureMedia(store: StoreWithSecrets, items: NormalizedMedia[]): Promise<Map<string, RemoteRef>> {

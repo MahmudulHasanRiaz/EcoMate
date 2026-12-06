@@ -32,6 +32,7 @@ import {
   ShopifyProvider,
   shopifyExcerpt,
   shopifyFieldToPayload,
+  shopifyImageSrcHash,
   shopifyProductToSnapshots,
   shopifySlugify,
   shopifyVariantToPayload,
@@ -727,8 +728,18 @@ describe('ShopifyProvider live HTTP (P9)', () => {
           { sku: 'SKU-VAR-B', price: '350', image: 'https://cdn.example.test/b.jpg' },
         ] as any,
       );
-      expect(out.get('SKU-VAR-A')).toEqual({ providerId: '7001' });
-      expect(out.get('SKU-VAR-B')).toEqual({ providerId: '7002' });
+      // Attached image identity rides back on the refs for persistence
+      // on StoreVariantMapping.
+      expect(out.get('SKU-VAR-A')).toEqual({
+        providerId: '7001',
+        externalImageId: '55',
+        imageSrcHash: shopifyImageSrcHash('https://cdn.example.test/a.jpg'),
+      });
+      expect(out.get('SKU-VAR-B')).toEqual({
+        providerId: '7002',
+        externalImageId: '56',
+        imageSrcHash: shopifyImageSrcHash('https://cdn.example.test/b.jpg'),
+      });
       // A's image already exists as a product image → reused, never
       // re-uploaded: exactly one POST /images.json, for B's src only.
       const imagePosts = mock.calls.filter(
@@ -794,6 +805,192 @@ describe('ShopifyProvider live HTTP (P9)', () => {
         }
       });
       expect(imagePuts).toHaveLength(0);
+    });
+
+    // Realistic CDN shape: Shopify rewrites the uploaded src to
+    // cdn.shopify.com with a ?v= version, so the listed src NEVER
+    // equals the EcoMate source src. Reuse must come from the stored
+    // image id + source-src hash, not src matching.
+    it('re-push reuses the stored image id on hash match — no duplicate upload despite CDN src', async () => {
+      const sourceSrc = 'https://tenant.example.test/uploads/var-red.jpg';
+      const mock = new MockFetch();
+      mockShopifyTokenEndpoint(mock);
+      mock.setFallback((url, init) => {
+        const method = init?.method ?? 'GET';
+        if (method === 'GET' && url.includes('/variants.json')) {
+          return jsonResponse(200, {
+            variants: [{ id: 7001, sku: 'SKU-VAR-A', price: '400.00', inventory_item_id: 8001 }],
+          });
+        }
+        if (method === 'GET' && url.includes('/products/9001/images.json')) {
+          return jsonResponse(200, {
+            images: [
+              {
+                id: 55,
+                src: 'https://cdn.shopify.com/s/files/1/0001/0002/files/var-red.jpg?v=1735689600',
+              },
+            ],
+          });
+        }
+        if (method === 'POST' && url.includes('/products/9001/images.json')) {
+          return jsonResponse(201, { image: { id: 99 } });
+        }
+        return jsonResponse(200, { variant: { id: 7001, inventory_item_id: 8001 } });
+      });
+      const out = await new ShopifyProvider(mock.fetch).upsertVariants(
+        STORE(),
+        { providerId: '9001' },
+        [
+          {
+            sku: 'SKU-VAR-A',
+            price: '400',
+            image: sourceSrc,
+            __externalVariantId: '7001',
+            __externalImageId: '55',
+            __imageSrcHash: shopifyImageSrcHash(sourceSrc),
+          },
+        ] as any,
+      );
+      expect(out.get('SKU-VAR-A')).toEqual({
+        providerId: '7001',
+        externalImageId: '55',
+        imageSrcHash: shopifyImageSrcHash(sourceSrc),
+      });
+      // Zero image uploads and no image-list call: stored identity won.
+      expect(
+        mock.calls.filter((c) => c.url.includes('/products/9001/images.json')),
+      ).toHaveLength(0);
+      const imagePuts = mock.calls.filter((c) => {
+        if (c.init?.method !== 'PUT' || !c.url.includes('/variants/')) return false;
+        try {
+          return JSON.parse(String(c.init?.body ?? '{}')).variant?.image_id !== undefined;
+        } catch {
+          return false;
+        }
+      });
+      expect(imagePuts).toHaveLength(1);
+      expect(JSON.parse(String(imagePuts[0]?.init?.body ?? '{}')).variant).toEqual({
+        id: '7001',
+        image_id: 55,
+      });
+    });
+
+    it('changed source src (hash mismatch) uploads the new image and returns its identity', async () => {
+      const oldSrc = 'https://tenant.example.test/uploads/var-red.jpg';
+      const newSrc = 'https://tenant.example.test/uploads/var-blue.jpg';
+      const mock = new MockFetch();
+      mockShopifyTokenEndpoint(mock);
+      mock.setFallback((url, init) => {
+        const method = init?.method ?? 'GET';
+        if (method === 'GET' && url.includes('/variants.json')) {
+          return jsonResponse(200, {
+            variants: [{ id: 7001, sku: 'SKU-VAR-A', price: '400.00', inventory_item_id: 8001 }],
+          });
+        }
+        if (method === 'GET' && url.includes('/products/9001/images.json')) {
+          return jsonResponse(200, {
+            images: [
+              {
+                id: 55,
+                src: 'https://cdn.shopify.com/s/files/1/0001/0002/files/var-red.jpg?v=1735689600',
+              },
+            ],
+          });
+        }
+        if (method === 'POST' && url.includes('/products/9001/images.json')) {
+          return jsonResponse(201, {
+            image: {
+              id: 56,
+              src: 'https://cdn.shopify.com/s/files/1/0001/0002/files/var-blue.jpg?v=1735689700',
+            },
+          });
+        }
+        return jsonResponse(200, { variant: { id: 7001, inventory_item_id: 8001 } });
+      });
+      const out = await new ShopifyProvider(mock.fetch).upsertVariants(
+        STORE(),
+        { providerId: '9001' },
+        [
+          {
+            sku: 'SKU-VAR-A',
+            price: '400',
+            image: newSrc,
+            __externalVariantId: '7001',
+            __externalImageId: '55',
+            __imageSrcHash: shopifyImageSrcHash(oldSrc),
+          },
+        ] as any,
+      );
+      expect(out.get('SKU-VAR-A')).toEqual({
+        providerId: '7001',
+        externalImageId: '56',
+        imageSrcHash: shopifyImageSrcHash(newSrc),
+      });
+      const imagePosts = mock.calls.filter(
+        (c) => c.init?.method === 'POST' && c.url.includes('/products/9001/images.json'),
+      );
+      expect(imagePosts).toHaveLength(1);
+      expect(JSON.parse(String(imagePosts[0]?.init?.body ?? '{}'))).toEqual({
+        image: { src: newSrc },
+      });
+    });
+
+    it('stored image deleted remotely falls through to upload instead of dropping', async () => {
+      const sourceSrc = 'https://tenant.example.test/uploads/var-red.jpg';
+      const mock = new MockFetch();
+      mockShopifyTokenEndpoint(mock);
+      let imagePutAttempts = 0;
+      mock.setFallback((url, init) => {
+        const method = init?.method ?? 'GET';
+        if (method === 'GET' && url.includes('/variants.json')) {
+          return jsonResponse(200, {
+            variants: [{ id: 7001, sku: 'SKU-VAR-A', price: '400.00', inventory_item_id: 8001 }],
+          });
+        }
+        if (method === 'GET' && url.includes('/products/9001/images.json')) {
+          return jsonResponse(200, { images: [] });
+        }
+        if (method === 'POST' && url.includes('/products/9001/images.json')) {
+          return jsonResponse(201, {
+            image: {
+              id: 57,
+              src: 'https://cdn.shopify.com/s/files/1/0001/0002/files/var-red.jpg?v=1735689800',
+            },
+          });
+        }
+        if (method === 'PUT' && url.includes('/variants/7001.json')) {
+          const body = JSON.parse(String(init?.body ?? '{}'));
+          if (body.variant?.image_id !== undefined) {
+            imagePutAttempts += 1;
+            // First attach (stored id 55, deleted remotely) 422s.
+            if (body.variant.image_id === 55) {
+              return jsonResponse(422, { errors: { image_id: ['is invalid'] } });
+            }
+          }
+          return jsonResponse(200, { variant: { id: 7001, inventory_item_id: 8001 } });
+        }
+        return jsonResponse(200, {});
+      });
+      const out = await new ShopifyProvider(mock.fetch).upsertVariants(
+        STORE(),
+        { providerId: '9001' },
+        [
+          {
+            sku: 'SKU-VAR-A',
+            price: '400',
+            image: sourceSrc,
+            __externalVariantId: '7001',
+            __externalImageId: '55',
+            __imageSrcHash: shopifyImageSrcHash(sourceSrc),
+          },
+        ] as any,
+      );
+      expect(out.get('SKU-VAR-A')).toEqual({
+        providerId: '7001',
+        externalImageId: '57',
+        imageSrcHash: shopifyImageSrcHash(sourceSrc),
+      });
+      expect(imagePutAttempts).toBe(2);
     });
 
     it('variants without an image issue no image calls at all', async () => {
