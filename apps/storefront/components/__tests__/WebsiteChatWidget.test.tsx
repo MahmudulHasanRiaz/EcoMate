@@ -51,6 +51,12 @@ function byLabel(label: string) {
   return container.querySelector(`[aria-label="${label}"]`);
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+function setValue(el: any, value: string) {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
 function jsonResponse(data: any, ok = true, status = 200) {
   return { ok, status, json: async () => data };
 }
@@ -87,59 +93,63 @@ describe('WebsiteChatWidget', () => {
     expect(byLabel('Open live chat')).toBeNull();
   });
 
-  it('opens, sends a first message with optional name/phone, and stores the visitor token', async () => {
+  it('starts conversationally: phone bubble, optional name, then chat', async () => {
     const calls: { url: string; init?: any }[] = [];
     const fetchMock = vi.fn(async (url: string, init?: any) => {
       calls.push({ url, init });
       if (url.endsWith('/status')) return jsonResponse({ enabled: true });
-      if (url.endsWith('/conversations')) {
-        return jsonResponse({ conversationId: 'conv-1', visitorToken: 'tok-1' });
-      }
-      if (url.endsWith('/conv-1/messages')) {
-        return jsonResponse({
-          id: 'm1',
-          body: 'Hello there',
-          direction: 'INBOUND',
-          createdAt: '2026-12-06T00:00:00Z',
-        });
-      }
+      if (url.endsWith('/conversations')) return jsonResponse({ conversationId: 'conv-1', visitorToken: 'tok-1' });
+      if (url.endsWith('/conv-1/profile')) return jsonResponse({ ok: true, customerName: 'Ayesha' });
+      if (url.endsWith('/conv-1/messages')) return jsonResponse({ id: 'm1', body: 'Hello there', direction: 'INBOUND', createdAt: '2026-12-06T00:00:00Z' });
       return jsonResponse({}, false, 404);
     });
     vi.stubGlobal('fetch', fetchMock);
     await renderWidget();
-    const openButton = byLabel('Open live chat') as HTMLButtonElement;
-    expect(openButton).not.toBeNull();
-    expect(openButton.className).toContain('bg-brand-blue');
-    await act(async () => openButton.click());
-
-    const nameInput = byLabel('Name (optional)') as HTMLInputElement;
+    await act(async () => (byLabel('Open live chat') as HTMLButtonElement).click());
+    expect(container.textContent).toContain('Please share your mobile number');
+    expect(byLabel('Phone (optional)')).toBeNull();
+    const phoneInput = byLabel('Mobile number') as HTMLTextAreaElement;
+    await act(async () => setValue(phoneInput, '123'));
+    await act(async () => (byLabel('Send message') as HTMLButtonElement).click());
+    expect(container.textContent).toContain('valid mobile number');
+    expect(calls.some((c) => c.url.endsWith('/conversations'))).toBe(false);
+    await act(async () => setValue(phoneInput, '01712345678'));
+    await act(async () => { (byLabel('Send message') as HTMLButtonElement).click(); await sleep(500); });
+    expect(container.textContent).toContain('+8801712345678');
+    expect(container.textContent).toContain('What should we call you?');
+    const nameInput = byLabel('Name (optional)') as HTMLTextAreaElement;
+    await act(async () => setValue(nameInput, 'Ayesha'));
+    await act(async () => { (byLabel('Send message') as HTMLButtonElement).click(); await sleep(450); });
+    expect(container.textContent).toContain('Nice to meet you, Ayesha');
     const messageInput = byLabel('Message') as HTMLTextAreaElement;
-    await act(async () => {
-      const setValue = (el: any, value: string) => {
-        const proto = el instanceof HTMLTextAreaElement
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-        Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, value);
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-      };
-      setValue(nameInput, 'Ayesha');
-      setValue(messageInput, 'Hello there');
-    });
-    await act(async () => {
-      (byLabel('Send message') as HTMLButtonElement).click();
-    });
-
+    await act(async () => setValue(messageInput, 'Hello there'));
+    await act(async () => (byLabel('Send message') as HTMLButtonElement).click());
     expect(container.textContent).toContain('Hello there');
     expect(window.localStorage.getItem('ecomate.websiteChat.conversationId')).toBe('conv-1');
-    expect(window.localStorage.getItem('ecomate.websiteChat.visitorToken')).toBe('tok-1');
     const create = calls.find((c) => c.url.endsWith('/conversations'));
-    expect(JSON.parse(create!.init.body)).toEqual({ name: 'Ayesha' });
+    expect(JSON.parse(create!.init.body)).toEqual({ phone: '+8801712345678' });
+    const profile = calls.find((c) => c.url.endsWith('/conv-1/profile'));
+    expect(JSON.parse(profile!.init.body)).toEqual({ visitorToken: 'tok-1', name: 'Ayesha' });
     const send = calls.find((c) => c.url.endsWith('/conv-1/messages'));
-    const sendBody = JSON.parse(send!.init.body);
-    expect(sendBody.visitorToken).toBe('tok-1');
-    expect(sendBody.body).toBe('Hello there');
-    expect(typeof sendBody.clientMessageId).toBe('string');
-    expect(sendBody.clientMessageId.length).toBeGreaterThan(8);
+    expect(JSON.parse(send!.init.body).clientMessageId.length).toBeGreaterThan(8);
+  });
+
+  it('lets the visitor skip the optional name and chat', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/status')) return jsonResponse({ enabled: true });
+      if (url.endsWith('/conversations')) return jsonResponse({ conversationId: 'conv-2', visitorToken: 'tok-2' });
+      return jsonResponse({}, false, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderWidget();
+    await act(async () => (byLabel('Open live chat') as HTMLButtonElement).click());
+    await act(async () => setValue(byLabel('Mobile number'), '8801812345678'));
+    await act(async () => { (byLabel('Send message') as HTMLButtonElement).click(); await sleep(500); });
+    const skip = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Skip') as HTMLButtonElement;
+    expect(skip).toBeTruthy();
+    await act(async () => { skip.click(); await sleep(450); });
+    expect(container.textContent).toContain('No problem. How can we help?');
+    expect(byLabel('Message')).not.toBeNull();
   });
 
   it('loads an existing thread for a returning visitor, hiding internal notes', async () => {
@@ -164,6 +174,7 @@ describe('WebsiteChatWidget', () => {
     await act(async () => {
       (byLabel('Open live chat') as HTMLButtonElement).click();
     });
+    expect(byLabel('Mobile number')).toBeNull();
     expect(container.textContent).toContain('Visitor question');
     expect(container.textContent).toContain('Store reply');
     expect(container.textContent).not.toContain('secret note');

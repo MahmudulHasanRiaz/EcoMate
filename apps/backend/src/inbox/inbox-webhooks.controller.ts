@@ -321,6 +321,16 @@ export class InboxPublicController {
     return this.channels.startVisitorConversation(body ?? {});
   }
 
+  @Post('conversations/:id/profile')
+  profile(
+    @Param('id') id: string,
+    @Body() body: { visitorToken?: string; name?: string },
+  ) {
+    return this.channels.updateVisitorProfile(id, body?.visitorToken ?? '', {
+      name: body?.name,
+    });
+  }
+
   @Post('conversations/:id/messages')
   send(
     @Param('id') id: string,

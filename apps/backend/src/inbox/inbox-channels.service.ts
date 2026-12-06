@@ -28,6 +28,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { requireTenantId, runWithTenant } from '../tenancy/tenant-context';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
+import { normalizePhone } from '../common/utils/phone-utils';
 import {
   ChannelAppsClient,
   InboxChannelApps,
@@ -959,6 +960,15 @@ export class InboxChannelsService {
 
   async startVisitorConversation(input: { name?: string; phone?: string }) {
     const tenantId = requireTenantId();
+    // Conversational start: phone is the only mandatory identity step.
+    // Normalize to the same +880 form orders/customers use so identity
+    // and order-history matching stay exact; name remains optional.
+    const customerPhone = normalizePhone(input.phone ?? '');
+    if (!customerPhone || !/^\+8801[3-9]\d{8}$/.test(customerPhone)) {
+      throw new BadRequestException(
+        'A valid Bangladeshi mobile number is required',
+      );
+    }
     const connection = await this.ensureWebsiteConnection(tenantId);
     const visitorId = randomUUID();
     const conversation = await this.prisma.inboxConversation.create({
@@ -968,7 +978,7 @@ export class InboxChannelsService {
         channel: 'WEBSITE',
         externalThreadId: visitorId,
         customerName: input.name?.trim().slice(0, 120) || null,
-        customerPhone: input.phone?.trim().slice(0, 32) || null,
+        customerPhone,
         status: 'OPEN',
       },
     });
@@ -976,6 +986,22 @@ export class InboxChannelsService {
       conversationId: conversation.id,
       visitorToken: signVisitorToken(tenantId, conversation.id, visitorId),
     };
+  }
+
+  /** Optional conversational name step; never blocks chatting. */
+  async updateVisitorProfile(
+    conversationId: string,
+    token: string,
+    input: { name?: string },
+  ) {
+    const conversation = await this.visitorConversation(conversationId, token);
+    const customerName = input.name?.trim().slice(0, 120) || null;
+    if (!customerName) return { ok: true, customerName: conversation.customerName ?? null };
+    const updated = await this.prisma.inboxConversation.update({
+      where: { id: conversation.id },
+      data: { customerName },
+    });
+    return { ok: true, customerName: updated.customerName ?? customerName };
   }
 
   private async visitorConversation(conversationId: string, token: string) {

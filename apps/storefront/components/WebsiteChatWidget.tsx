@@ -11,7 +11,10 @@ import { isWebsiteLiveChatSettingOn } from "@/lib/api/storefront-config";
  * feature + website channel on) AND the tenant's contact-widget
  * setting is not off (default ON). Calls are same-origin `/api/...`,
  * matching the storefront API pattern. The visitor token + conversation
- * id persist in localStorage so a returning visitor keeps their thread.
+ * id persist in localStorage so a returning visitor keeps their thread
+ * and skips the conversational start. New visitors are greeted in
+ * chat bubbles and asked only for a phone number in the composer;
+ * name is an optional next message step with Skip — never a form.
  * Sits bottom-right (Boss preference). While it renders it publishes
  * --ecomate-live-chat-offset so the FloatingWidgets contact button
  * stacks above it instead of overlapping; when chat is disabled the
@@ -34,6 +37,22 @@ interface ChatMessage {
 }
 
 type Raw = Record<string, unknown>;
+type StartStep = "phone" | "name" | "chat";
+interface IntroMessage { id: string; body: string; mine: boolean }
+
+/** Same BD-mobile rule the backend enforces; returns +880 form. */
+function normalizeBdPhone(input: string): string | null {
+  const cleaned = input.replace(/[^\d+]/g, "");
+  let digits = "";
+  if (cleaned.startsWith("+8801") && cleaned.length === 14) digits = cleaned.slice(1);
+  else if (cleaned.startsWith("8801") && cleaned.length === 13) digits = cleaned;
+  else if (cleaned.startsWith("01") && cleaned.length === 11) digits = "880" + cleaned.slice(1);
+  else if (/^1[3-9]\d{8}$/.test(cleaned)) digits = "880" + cleaned;
+  const normalized = digits ? `+${digits}` : "";
+  return /^\+8801[3-9]\d{8}$/.test(normalized) ? normalized : null;
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function asRecord(value: unknown): Raw {
   return value && typeof value === "object" ? (value as Raw) : {};
@@ -101,8 +120,9 @@ export default function WebsiteChatWidget() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
+  const [step, setStep] = useState<StartStep>("phone");
+  const [introMessages, setIntroMessages] = useState<IntroMessage[]>([]);
+  const [introTyping, setIntroTyping] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [hasConversation, setHasConversation] = useState(false);
@@ -111,6 +131,7 @@ export default function WebsiteChatWidget() {
   const [storeOnline, setStoreOnline] = useState(false);
   const [seen, setSeen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const socketRef = useRef<any>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
   const lastTypingEmit = useRef(0);
@@ -134,6 +155,8 @@ export default function WebsiteChatWidget() {
       window.localStorage.removeItem(TOKEN_KEY);
     } catch {}
     setHasConversation(false);
+    setStep("phone");
+    setIntroMessages([]);
   }, []);
 
   // Availability gate: no dead widget when disabled / not configured.
@@ -198,7 +221,9 @@ export default function WebsiteChatWidget() {
   useEffect(() => {
     if (!open || !enabled) return;
     const { conversationId, visitorToken } = stored();
-    setHasConversation(Boolean(conversationId && visitorToken));
+    const returning = Boolean(conversationId && visitorToken);
+    setHasConversation(returning);
+    if (returning) setStep("chat");
     loadMessages().catch(() => {});
   }, [open, enabled, stored, loadMessages]);
 
@@ -297,7 +322,11 @@ export default function WebsiteChatWidget() {
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length, open, storeTyping]);
+  }, [messages.length, introMessages.length, open, storeTyping, introTyping, step]);
+
+  useEffect(() => {
+    if (open) composerRef.current?.focus();
+  }, [open, step]);
 
   if (!settingOn || !enabled) return null;
 
@@ -323,26 +352,8 @@ export default function WebsiteChatWidget() {
       },
     ]);
     try {
-      let { conversationId, visitorToken } = stored();
-      if (!conversationId || !visitorToken) {
-        const created = await fetchJson("/api/inbox/public/website/conversations", {
-          method: "POST",
-          body: JSON.stringify({
-            ...(name.trim() ? { name: name.trim() } : {}),
-            ...(phone.trim() ? { phone: phone.trim() } : {}),
-          }),
-        });
-        conversationId = String(created.data.conversationId ?? created.data.id ?? "");
-        visitorToken = String(created.data.visitorToken ?? "");
-        if (!created.ok || !conversationId || !visitorToken) {
-          throw new Error("create failed");
-        }
-        try {
-          window.localStorage.setItem(CONVERSATION_KEY, conversationId);
-          window.localStorage.setItem(TOKEN_KEY, visitorToken);
-        } catch {}
-        setHasConversation(true);
-      }
+      const { conversationId, visitorToken } = stored();
+      if (!conversationId || !visitorToken) throw new Error("no conversation");
 
       let message: ChatMessage | null = null;
       const socket = socketRef.current;
@@ -389,6 +400,89 @@ export default function WebsiteChatWidget() {
     }
   };
 
+
+  const pushIntro = (body: string, mine: boolean) =>
+    setIntroMessages((current) => [
+      ...current,
+      { id: `intro-${current.length}-${body}`, body, mine },
+    ]);
+
+  const submitPhone = async () => {
+    const phone = normalizeBdPhone(draft);
+    if (!phone || sending) {
+      if (!phone) setError("Please enter a valid mobile number, like 01712345678.");
+      return;
+    }
+    setSending(true);
+    setError("");
+    setDraft("");
+    pushIntro(phone, true);
+    setIntroTyping(true);
+    try {
+      const created = await fetchJson("/api/inbox/public/website/conversations", {
+        method: "POST",
+        body: JSON.stringify({ phone }),
+      });
+      const conversationId = String(created.data.conversationId ?? created.data.id ?? "");
+      const visitorToken = String(created.data.visitorToken ?? "");
+      if (!created.ok || !conversationId || !visitorToken) throw new Error("create failed");
+      try {
+        window.localStorage.setItem(CONVERSATION_KEY, conversationId);
+        window.localStorage.setItem(TOKEN_KEY, visitorToken);
+      } catch {}
+      setHasConversation(true);
+      await wait(450);
+      setIntroTyping(false);
+      pushIntro("Thanks! What should we call you? You can skip this.", false);
+      setStep("name");
+    } catch {
+      setIntroTyping(false);
+      pushIntro("Sorry, that did not go through. Please check the number and try again.", false);
+      setDraft(phone);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const finishNameStep = async (name?: string) => {
+    if (sending) return;
+    const cleanName = name?.trim().slice(0, 120);
+    setSending(true);
+    setError("");
+    setDraft("");
+    if (cleanName) pushIntro(cleanName, true);
+    setIntroTyping(true);
+    try {
+      if (cleanName) {
+        const { conversationId, visitorToken } = stored();
+        if (conversationId && visitorToken) {
+          // Optional info must never block chatting if this save fails.
+          await fetchJson(
+            `/api/inbox/public/website/conversations/${encodeURIComponent(conversationId)}/profile`,
+            { method: "POST", body: JSON.stringify({ visitorToken, name: cleanName }) },
+          ).catch(() => null);
+        }
+      }
+      await wait(400);
+      pushIntro(
+        cleanName
+          ? `Nice to meet you, ${cleanName}. How can we help?`
+          : "No problem. How can we help?",
+        false,
+      );
+      setStep("chat");
+    } finally {
+      setIntroTyping(false);
+      setSending(false);
+    }
+  };
+
+  const submitComposer = () => {
+    if (step === "phone") void submitPhone();
+    else if (step === "name") void finishNameStep(draft);
+    else void send();
+  };
+
   const storeName = config.store?.name || "Chat with us";
 
   return (
@@ -398,6 +492,7 @@ export default function WebsiteChatWidget() {
           aria-label="Live chat"
           className="flex max-h-[min(480px,calc(100dvh-8rem))] w-[min(340px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-brand-border bg-white shadow-2xl"
         >
+          <style>{`@keyframes ecomate-chat-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}@keyframes ecomate-chat-dot{0%,60%,100%{transform:translateY(0);opacity:.35}30%{transform:translateY(-3px);opacity:1}}.ecomate-chat-in{animation:ecomate-chat-in .22s ease-out both}.ecomate-chat-dot{animation:ecomate-chat-dot 1s infinite}.ecomate-chat-dot:nth-child(2){animation-delay:.15s}.ecomate-chat-dot:nth-child(3){animation-delay:.3s}@media (prefers-reduced-motion:reduce){.ecomate-chat-in,.ecomate-chat-dot{animation:none}}`}</style>
           <header className="flex items-center gap-2 bg-brand-blue px-3 py-2 text-white">
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm leading-tight font-semibold">{storeName}</p>
@@ -435,12 +530,21 @@ export default function WebsiteChatWidget() {
                 </button>
               </div>
             )}
-            {messages.length === 0 ? (
-              <p className="py-4 text-center text-sm text-gray-500">
-                Send us a message and we will reply here.
-              </p>
+            {messages.length === 0 && introMessages.length === 0 && step === "chat" ? (
+              <p className="py-4 text-center text-sm text-gray-500">Send us a message and we will reply here.</p>
             ) : (
-              <ul className="flex flex-col gap-1">
+              <ul className="flex flex-col gap-1" aria-live="polite">
+                {(step !== "chat" || introMessages.length > 0) && (<>
+                  <li className="ecomate-chat-in flex justify-start"><span className="max-w-[85%] rounded-xl bg-gray-100 px-2.5 py-1.5 text-sm text-gray-900">Hi! How can we help?</span></li>
+                  <li className="ecomate-chat-in flex justify-start"><span className="max-w-[85%] rounded-xl bg-gray-100 px-2.5 py-1.5 text-sm text-gray-900">Please share your mobile number so we can follow up if needed.</span></li>
+                </>)}
+                {introMessages.map((message) => (
+                  <li key={message.id} className={`ecomate-chat-in flex ${message.mine ? "justify-end" : "justify-start"}`}>
+                    <span className={`max-w-[85%] whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-sm ${message.mine ? "bg-brand-blue text-white" : "bg-gray-100 text-gray-900"}`}>
+                      {message.body}
+                    </span>
+                  </li>
+                ))}
                 {messages.map((message) => (
                   <li key={message.id} className={`flex ${message.mine ? "justify-end" : "justify-start"}`}>
                     <span
@@ -457,29 +561,18 @@ export default function WebsiteChatWidget() {
                     </span>
                   </li>
                 ))}
+                {introTyping && (
+                  <li className="flex justify-start" aria-label="Store is typing">
+                    <span className="flex gap-1 rounded-xl bg-gray-100 px-2.5 py-2">
+                      <span className="ecomate-chat-dot h-1.5 w-1.5 rounded-full bg-gray-500" />
+                      <span className="ecomate-chat-dot h-1.5 w-1.5 rounded-full bg-gray-500" />
+                      <span className="ecomate-chat-dot h-1.5 w-1.5 rounded-full bg-gray-500" />
+                    </span>
+                  </li>
+                )}
               </ul>
             )}
           </div>
-
-          {!hasConversation && (
-            <div className="flex gap-2 border-t border-brand-border px-3 pt-2">
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Name (optional)"
-                aria-label="Name (optional)"
-                className="h-8 min-w-0 flex-1 rounded-md border border-brand-border px-2 text-sm outline-none focus:border-brand-blue"
-              />
-              <input
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="Phone (optional)"
-                aria-label="Phone (optional)"
-                inputMode="tel"
-                className="h-8 min-w-0 flex-1 rounded-md border border-brand-border px-2 text-sm outline-none focus:border-brand-blue"
-              />
-            </div>
-          )}
 
           {storeTyping && (
             <p className="px-3 pt-1 text-[11px] text-gray-500" role="status">Store is typing…</p>
@@ -489,15 +582,25 @@ export default function WebsiteChatWidget() {
           )}
           {error && <p className="px-3 pt-2 text-xs text-brand-danger">{error}</p>}
 
+          {step === "name" && (
+            <div className="flex justify-end px-2.5 pt-1">
+              <button type="button" onClick={() => void finishNameStep()} disabled={sending} className="rounded-full border border-brand-border px-3 py-1 text-xs font-medium text-gray-600 hover:border-brand-blue hover:text-brand-blue disabled:opacity-40">
+                Skip
+              </button>
+            </div>
+          )}
           <div className="flex items-end gap-2 px-2.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
             <textarea
+              ref={composerRef}
               value={draft}
+              inputMode={step === "phone" ? "tel" : "text"}
+              autoComplete={step === "phone" ? "tel" : step === "name" ? "name" : "off"}
               onChange={(e) => {
                 setDraft(e.target.value);
                 const now = Date.now();
                 if (now - lastTypingEmit.current > 1500) {
                   lastTypingEmit.current = now;
-                  socketRef.current?.emit("typing", {
+                  if (step === "chat") socketRef.current?.emit("typing", {
                     typing: Boolean(e.target.value.trim()),
                   });
                 }
@@ -505,19 +608,19 @@ export default function WebsiteChatWidget() {
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  send();
+                  submitComposer();
                 }
               }}
-              placeholder="Write a message…"
-              aria-label="Message"
+              placeholder={step === "phone" ? "Type your mobile number…" : step === "name" ? "Type your name (optional)…" : "Write a message…"}
+              aria-label={step === "phone" ? "Mobile number" : step === "name" ? "Name (optional)" : "Message"}
               rows={1}
               className="max-h-24 min-h-9 flex-1 resize-y rounded-md border border-brand-border px-2 py-1.5 text-sm outline-none focus:border-brand-blue"
             />
             <button
               type="button"
               aria-label="Send message"
-              disabled={!draft.trim() || sending}
-              onClick={send}
+              disabled={(!draft.trim() && step !== "name") || sending}
+              onClick={submitComposer}
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-blue text-white transition-opacity disabled:opacity-40"
             >
               <Send size={16} aria-hidden />

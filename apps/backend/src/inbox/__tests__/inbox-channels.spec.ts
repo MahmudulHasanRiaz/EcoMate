@@ -151,6 +151,24 @@ describe('website live chat dependency (Boss 2026-12-06)', () => {
       expect(await svc.websiteChatEnabled(TENANT)).toBe(false);
     });
   });
+
+  it('conversational start requires and normalizes phone; name is optional profile', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront']);
+    await inTenant(async () => {
+      await expect(svc.startVisitorConversation({})).rejects.toThrow(/mobile number/);
+      await expect(svc.startVisitorConversation({ phone: '01212345678' })).rejects.toThrow(/mobile number/);
+      const started = await svc.startVisitorConversation({ phone: '01712345678' });
+      expect(started.conversationId).toBe('conv-1');
+      expect(prisma.inboxConversation.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ customerPhone: '+8801712345678', customerName: null }),
+      });
+      const profile = await svc.updateVisitorProfile('conv-1', started.visitorToken, { name: ' Ayesha ' });
+      expect(profile.customerName).toBe('Ayesha');
+      expect(prisma.inboxConversation.update).toHaveBeenCalledWith({
+        where: { id: 'conv-1' }, data: { customerName: 'Ayesha' },
+      });
+    });
+  });
   it('connect intent is honest when platform app unconfigured', async () => {
     const { svc } = makeService(['admin_unified_inbox']);
     await inTenant(async () => {
