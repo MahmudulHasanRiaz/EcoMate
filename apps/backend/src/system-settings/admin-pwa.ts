@@ -67,7 +67,7 @@ export function adminPwaVersion(branding: AdminPwaBranding): string {
   return createHash('sha256')
     .update(
       [
-        'pwa-icon-v2',
+        'pwa-icon-v3-ecomate-fallback',
         branding.storeName,
         branding.adminTitle,
         branding.adminFavicon,
@@ -127,66 +127,33 @@ export function adminPwaIconSize(kind: AdminPwaIconKind): number {
   return kind === '192' ? 192 : kind === 'apple-180' ? 180 : 512;
 }
 
-function fallbackSvg(
-  branding: AdminPwaBranding,
-  size: number,
-  variant: PwaIconVariant,
-): Buffer {
-  const primary = color(branding.primary, '#1446CB');
-  // Font-free vector glyphs: the production container has no dependable
-  // Arial/sans font, so SVG <text> initials rendered as tofu boxes.
-  const glyph =
-    variant === 'admin'
-      ? `<rect x="104" y="104" width="304" height="304" rx="42" fill="#ffffff"/>` +
-        `<g stroke="${primary}" stroke-width="30" stroke-linecap="round">` +
-        `<path d="M164 196h184M164 256h184M164 316h184"/></g>` +
-        `<g fill="${primary}" stroke="#ffffff" stroke-width="12">` +
-        `<circle cx="216" cy="196" r="30"/><circle cx="306" cy="256" r="30"/>` +
-        `<circle cx="196" cy="316" r="30"/></g>`
-      : `<g fill="#ffffff">` +
-        `<path d="M116 196l28-72h224l28 72c0 34-27 58-58 58-24 0-44-13-54-34-10 21-30 34-54 34s-44-13-54-34c-10 21-30 34-54 34-31 0-58-24-58-58z"/>` +
-        `<path d="M144 282h224v118H144z" opacity="0.92"/>` +
-        `<rect x="226" y="318" width="60" height="82" rx="6" fill="${primary}"/></g>`;
-  return Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 512 512">` +
-      `<rect width="512" height="512" fill="${primary}"/>${glyph}</svg>`,
-  );
-}
+// EcoMate V2 three-leaf mark (brand/04_App-Tile-and-Favicon): white leaves
+// on brand blue. Boss rule: when a tenant has no favicon/logo set, every
+// surface uses EcoMate's own icon — never a generic sliders/awning glyph.
+const ECOMATE_LEAF_PATHS =
+  '<path d="M 98.33 26.71 C 75.42 43.69 34.42 82.87 66.20 107.43 C 59.44 98.66 60.88 81.85 86.90 61.92 C 102.94 49.73 105.11 36.19 98.33 26.71 Z"/>' +
+  '<path d="M 115.08 56.21 C 92.17 73.19 51.17 112.37 82.95 136.93 C 76.19 128.16 77.63 111.35 103.65 91.42 C 119.69 79.23 121.86 65.69 115.08 56.21 Z"/>' +
+  '<path d="M 131.83 85.71 C 108.92 102.69 67.92 141.87 99.70 166.43 C 92.94 157.66 94.38 140.85 120.40 120.92 C 136.44 108.73 138.61 95.19 131.83 85.71 Z"/>';
 
-function adminBadgeSvg(
-  branding: AdminPwaBranding,
-  size: number,
-  maskable: boolean,
-): Buffer {
-  const primary = color(branding.primary, '#1446CB');
-  const center = maskable ? 368 : 400;
-  const radius = maskable ? 56 : 68;
-  const line = Math.round(radius * 0.72);
-  const knob = Math.round(radius * 0.24);
-  const rows = [-0.34, 0, 0.34]
-    .map((offset, index) => {
-      const y = center + Math.round(radius * offset);
-      const knobX = center + Math.round(radius * [-0.28, 0.3, -0.42][index]);
-      return (
-        `<path d="M${center - line} ${y}h${line * 2}" stroke="#ffffff" ` +
-        `stroke-width="${Math.max(6, Math.round(radius * 0.16))}" stroke-linecap="round"/>` +
-        `<circle cx="${knobX}" cy="${y}" r="${knob}" fill="#ffffff"/>`
-      );
-    })
-    .join('');
+function fallbackSvg(size: number, maskable: boolean): Buffer {
+  // Brand tile geometry is authored on a 192 grid; scale to 512 and, for
+  // maskable icons, inset the mark into the safe zone.
+  const inset = maskable
+    ? 'translate(51.2 51.2) scale(0.8) '
+    : '';
   return Buffer.from(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 512 512">` +
-      `<circle cx="${center}" cy="${center}" r="${radius}" fill="${primary}" ` +
-      `stroke="#ffffff" stroke-width="${Math.max(8, Math.round(radius * 0.18))}"/>${rows}</svg>`,
+      `<rect width="512" height="512" fill="#1446CB"/>` +
+      `<g transform="${inset}scale(2.6667)"><g transform="translate(-8.45 -10.16) scale(1.0993)" fill="#FFFFFF">${ECOMATE_LEAF_PATHS}</g></g></svg>`,
   );
 }
 
 /**
  * Render a square PNG. Tenant source bytes are supplied by the caller only
  * after storage-ownership checks; arbitrary external URLs are never fetched
- * here. Invalid/oversized sources fall back to a font-free branded glyph.
- * Admin icons carry a sliders badge so they differ from storefront icons
- * even when both use the same tenant logo.
+ * here. Invalid/oversized sources fall back to the EcoMate V2 mark.
+ * Tenant logo is used clean, with no badge; admin vs storefront is
+ * distinguished by manifest name/short_name/scope, not the icon.
  */
 export async function renderAdminPwaIcon(
   branding: AdminPwaBranding,
@@ -194,6 +161,7 @@ export async function renderAdminPwaIcon(
   source?: Buffer | null,
   variant: PwaIconVariant = 'admin',
 ): Promise<Buffer> {
+  void variant;
   const size = adminPwaIconSize(kind);
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const sharp = require('sharp');
@@ -221,12 +189,7 @@ export async function renderAdminPwaIcon(
           background,
         },
       })
-        .composite([
-          { input: logo, gravity: 'center' },
-          ...(variant === 'admin'
-            ? [{ input: adminBadgeSvg(branding, size, kind === 'maskable-512') }]
-            : []),
-        ])
+        .composite([{ input: logo, gravity: 'center' }])
         .png()
         .toBuffer();
     } catch {
@@ -234,7 +197,7 @@ export async function renderAdminPwaIcon(
     }
   }
 
-  return sharp(fallbackSvg(branding, size, variant), { density: 300 })
+  return sharp(fallbackSvg(size, kind === 'maskable-512'), { density: 300 })
     .resize(size, size)
     .png()
     .toBuffer();

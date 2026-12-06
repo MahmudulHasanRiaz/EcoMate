@@ -75,19 +75,28 @@ describe('tenant-admin PWA manifest', () => {
     }
   });
 
-  it('renders visually distinct admin and storefront icons', async () => {
+  it('falls back to the EcoMate mark, identical for admin and storefront', async () => {
     const branding = { storeName: 'Features Test Store', primary: '#1446CB' };
     const [admin, storefront] = await Promise.all([
       renderAdminPwaIcon(branding, '512', null, 'admin'),
       renderAdminPwaIcon(branding, '512', null, 'storefront'),
     ]);
-    expect(admin.equals(storefront)).toBe(false);
+    // No tenant logo: EcoMate V2 tile both places, no generic glyph.
+    expect(admin.equals(storefront)).toBe(true);
+    // Corner pixel is EcoMate brand blue #1446CB.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const sharp = require('sharp');
+    const { data } = await sharp(admin)
+      .extract({ left: 2, top: 2, width: 1, height: 1 })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    expect([data[0], data[1], data[2]]).toEqual([0x14, 0x46, 0xcb]);
 
-    // Same tenant logo source: the admin sliders badge still distinguishes it.
+    // Tenant logo wins and is used clean: no badge on the admin icon.
     const [adminLogo, storefrontLogo] = await Promise.all([
       renderAdminPwaIcon(branding, '512', storefront, 'admin'),
       renderAdminPwaIcon(branding, '512', storefront, 'storefront'),
     ]);
-    expect(adminLogo.equals(storefrontLogo)).toBe(false);
+    expect(adminLogo.equals(storefrontLogo)).toBe(true);
   });
 });
