@@ -173,4 +173,22 @@ describe('WebsiteChatWidget', () => {
       ),
     ).toBe(true);
   });
+
+  it('sits bottom-right and reserves its corner from the contact widget', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ enabled: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    await renderWidget();
+    const button = byLabel('Open live chat') as HTMLButtonElement;
+    const wrapper = button.parentElement as HTMLDivElement;
+    expect(wrapper.className).toContain('items-end');
+    expect(wrapper.className).toContain('safe-area-inset-right');
+    expect(wrapper.className).not.toContain('left-');
+    expect(
+      document.documentElement.style.getPropertyValue('--ecomate-live-chat-offset'),
+    ).toBe('3.75rem');
+    act(() => root.unmount());
+    expect(
+      document.documentElement.style.getPropertyValue('--ecomate-live-chat-offset'),
+    ).toBe('');
+  });
 });

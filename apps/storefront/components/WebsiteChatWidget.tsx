@@ -12,8 +12,10 @@ import { isWebsiteLiveChatSettingOn } from "@/lib/api/storefront-config";
  * setting is not off (default ON). Calls are same-origin `/api/...`,
  * matching the storefront API pattern. The visitor token + conversation
  * id persist in localStorage so a returning visitor keeps their thread.
- * Sits bottom-left so the existing FloatingWidgets contact channels
- * (bottom-right) are untouched.
+ * Sits bottom-right (Boss preference). While it renders it publishes
+ * --ecomate-live-chat-offset so the FloatingWidgets contact button
+ * stacks above it instead of overlapping; when chat is disabled the
+ * contact button keeps its original bottom-right spot.
  */
 
 const CONVERSATION_KEY = "ecomate.websiteChat.conversationId";
@@ -152,6 +154,16 @@ export default function WebsiteChatWidget() {
       cancelled = true;
     };
   }, [settingOn]);
+
+  // Reserve the bottom-right corner: contact widget stacks above us.
+  useEffect(() => {
+    if (!settingOn || !enabled) return;
+    const root = document.documentElement;
+    root.style.setProperty("--ecomate-live-chat-offset", "3.75rem");
+    return () => {
+      root.style.removeProperty("--ecomate-live-chat-offset");
+    };
+  }, [settingOn, enabled]);
 
   const loadMessages = useCallback(
     async (cursor?: string) => {
@@ -380,7 +392,7 @@ export default function WebsiteChatWidget() {
   const storeName = config.store?.name || "Chat with us";
 
   return (
-    <div className="fixed bottom-20 left-4 z-[60] flex flex-col items-start gap-2 md:bottom-6 md:left-6">
+    <div className="fixed right-[max(1rem,env(safe-area-inset-right))] bottom-[max(5rem,env(safe-area-inset-bottom))] z-[70] flex flex-col items-end gap-2 md:right-[max(1.5rem,env(safe-area-inset-right))] md:bottom-[max(1.5rem,env(safe-area-inset-bottom))]">
       {open && (
         <section
           aria-label="Live chat"

@@ -111,4 +111,10 @@ describe('FloatingWidgets contact branding', () => {
     expect(byLabel('Direct Call')?.getAttribute('href')).toBe('tel:+8801711000000');
     expect(byLabel('Messenger')).toBeNull();
   });
+
+  it('stacks above the live-chat corner via the offset variable', () => {
+    const html = renderWidget().innerHTML;
+    expect(html).toContain('var(--ecomate-live-chat-offset,0px)');
+    expect(html).toContain('safe-area-inset-right');
+  });
 });
