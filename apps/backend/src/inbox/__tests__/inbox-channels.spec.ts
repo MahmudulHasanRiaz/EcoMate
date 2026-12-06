@@ -25,7 +25,12 @@ function makeService(features: string[], connection: unknown = null) {
         ...create,
         ...update,
       })),
-      update: jest.fn().mockResolvedValue({}),
+      update: jest.fn().mockImplementation(async ({ where, data }: any) => ({
+        id: where.id, channel: 'MESSENGER', status: 'CONNECTED', ...data,
+        salesChannelEntity: data.salesChannelEntityId
+          ? { id: data.salesChannelEntityId, name: 'Page One', platform: 'facebook' }
+          : null,
+      })),
     },
     inboxConversation: {
       upsert: jest.fn().mockResolvedValue({ id: 'conv-1' }),
@@ -49,6 +54,13 @@ function makeService(features: string[], connection: unknown = null) {
       create: jest.fn().mockResolvedValue({}),
     },
     inboxAuditLog: { create: jest.fn().mockResolvedValue({}) },
+    salesChannelEntity: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn().mockImplementation(async ({ data }: any) => ({
+        id: `ent-${data.name}`, ...data,
+      })),
+    },
   };
   const apps: any = {
     getApps: jest.fn().mockResolvedValue(parseInboxChannelApps(null)),
@@ -107,7 +119,7 @@ describe('channel app config parsing', () => {
   it('whatsapp needs meta app + embedded signup config', () => {
     const apps = parseInboxChannelApps({
       stored: true,
-      meta: { enabled: true, appId: '1', appSecret: 's' },
+      meta: { enabled: true, appId: '1', appSecret: 'secret-value', configId: '2', verifyToken: 'verify-value', graphVersion: 'v21.0' },
       whatsapp: { enabled: true, configId: null },
     });
     expect(metaConfigured(apps)).toBe(true);
@@ -177,5 +189,114 @@ describe('webhook ingestion idempotency', () => {
       await svc.ingestStatus('wamid.1', 'DELIVERED');
       expect(prisma.inboxMessage.update).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('sales channel entity link (Boss correction)', () => {
+  it('oauth state carries the selected entity', () => {
+    const token = signInboxState(TENANT, 'MESSENGER', 'ent-9');
+    expect(verifyInboxState(token)?.salesChannelEntityId).toBe('ent-9');
+  });
+
+  it('connect intent validates entity platform + tenant, never blocks on connected accounts', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox']);
+    prisma.salesChannelEntity.findFirst.mockResolvedValue({
+      id: 'ent-9', tenantId: TENANT, channel: 'MESSAGING', platform: 'instagram', name: 'IG',
+    });
+    await expect(inTenant(() => svc.connectIntent('MESSENGER', 'ent-9')))
+      .rejects.toThrow(/not a facebook/);
+    expect(prisma.salesChannelEntity.findFirst).toHaveBeenCalledWith({
+      where: { tenantId: TENANT, id: 'ent-9' },
+    });
+    prisma.salesChannelEntity.findFirst.mockResolvedValue({
+      id: 'ent-1', tenantId: TENANT, channel: 'MESSAGING', platform: 'facebook', name: 'Page One',
+    });
+    prisma.inboxChannelConnection.findMany.mockResolvedValue([
+      { id: 'conn-1', channel: 'MESSENGER', status: 'CONNECTED', displayName: 'Page One', salesChannelEntityId: 'ent-1' },
+      { id: 'conn-2', channel: 'MESSENGER', status: 'CONNECTED', displayName: 'Page Two', salesChannelEntityId: 'ent-2' },
+    ]);
+    const intent: any = await inTenant(() => svc.connectIntent('MESSENGER', 'ent-1'));
+    expect(intent.connectedCount).toBe(2);
+    expect(intent.accounts).toHaveLength(2);
+    expect(intent.salesChannelEntityId).toBe('ent-1');
+  });
+
+  it('lists entities with per-account link state and creates listed entities', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox']);
+    prisma.salesChannelEntity.findMany.mockResolvedValue([
+      { id: 'ent-1', channel: 'MESSAGING', platform: 'facebook', name: 'Page One' },
+      { id: 'ent-2', channel: 'MESSAGING', platform: 'facebook', name: 'Page Two' },
+    ]);
+    prisma.inboxChannelConnection.findMany.mockResolvedValue([
+      { id: 'conn-1', channel: 'MESSENGER', status: 'CONNECTED', displayName: 'Page One', externalAccountId: '111', salesChannelEntityId: 'ent-1' },
+    ]);
+    const entities: any[] = await inTenant(() => svc.listEntities('MESSENGER'));
+    expect(entities[0].linkedConnectionId).toBe('conn-1');
+    expect(entities[0].inboxChannel).toBe('MESSENGER');
+    expect(entities[1].linkedConnectionId).toBeNull();
+    const created: any = await inTenant(() => svc.createEntity({
+      channel: 'WHATSAPP', name: 'Shop WA', phone: '+8801700000000',
+    } as never));
+    expect(created.platform).toBe('whatsapp');
+    expect(prisma.salesChannelEntity.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ tenantId: TENANT, channel: 'MESSAGING', platform: 'whatsapp' }),
+      }),
+    );
+    await expect(inTenant(() => svc.createEntity({
+      channel: 'WHATSAPP', name: 'No number',
+    } as never))).rejects.toThrow(/WhatsApp number/);
+  });
+
+  it('links one account to an entity; connected clash is specific, disconnect is per account', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox'], {
+      id: 'conn-2', channel: 'MESSENGER', status: 'CONNECTED', displayName: 'Page Two',
+    });
+    prisma.salesChannelEntity.findFirst.mockResolvedValue({
+      id: 'ent-1', channel: 'MESSAGING', platform: 'facebook', name: 'Page One',
+    });
+    // findFirst is used for connection first, then clash check.
+    prisma.inboxChannelConnection.findFirst
+      .mockResolvedValueOnce({ id: 'conn-2', channel: 'MESSENGER', status: 'CONNECTED', displayName: 'Page Two' })
+      .mockResolvedValueOnce({ id: 'conn-1', displayName: 'Page One' });
+    await expect(inTenant(() => svc.linkConnectionEntity('conn-2', 'ent-1')))
+      .rejects.toThrow(/already linked to connected account Page One/);
+    prisma.inboxChannelConnection.findFirst
+      .mockResolvedValueOnce({ id: 'conn-2', channel: 'MESSENGER', status: 'CONNECTED', displayName: 'Page Two' })
+      .mockResolvedValueOnce(null);
+    const linked: any = await inTenant(() => svc.linkConnectionEntity('conn-2', 'ent-1'));
+    expect(linked.salesChannelEntityId).toBe('ent-1');
+    expect(linked.salesChannelEntity.name).toBe('Page One');
+  });
+});
+
+describe('resolveEntityForAccount', () => {
+  const account = {
+    externalAccountId: '222', displayName: 'Page Two',
+    accessToken: 'x', scopes: [], metadata: {},
+  };
+  it('selected entity links the single granted account; multi-account mismatch creates its own', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox']);
+    prisma.salesChannelEntity.findFirst.mockResolvedValue({
+      id: 'ent-1', channel: 'MESSAGING', platform: 'facebook', name: 'Page One',
+    });
+    const single = await inTenant(() =>
+      (svc as never as { resolveEntityForAccount: (...a: unknown[]) => Promise<string> })
+        .resolveEntityForAccount(TENANT, 'MESSENGER', account, 'ent-1', 1),
+    );
+    expect(single).toBe('ent-1');
+    prisma.salesChannelEntity.findMany.mockResolvedValue([]);
+    const multi = await inTenant(() =>
+      (svc as never as { resolveEntityForAccount: (...a: unknown[]) => Promise<string> })
+        .resolveEntityForAccount(TENANT, 'MESSENGER', account, 'ent-1', 2),
+    );
+    expect(multi).toBe('ent-Page Two');
+    expect(prisma.salesChannelEntity.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          tenantId: TENANT, channel: 'MESSAGING', platform: 'facebook', name: 'Page Two',
+        }),
+      }),
+    );
   });
 });

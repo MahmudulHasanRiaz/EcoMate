@@ -7,7 +7,7 @@ import {
   Target, Plug, Wallet, BarChart3, CreditCard, CalendarDays,
   CalendarCheck, LifeBuoy, ScanLine, KeyRound, Clock, TrendingUp, Briefcase,
   MapPin, MailOpen, Globe, MonitorSmartphone, MessageCircle, Phone,
-  MessagesSquare, Bookmark, Zap,
+  MessagesSquare,
 } from 'lucide-react'
 import { type SidebarData, type NavItem } from '../types'
 import { getPosUrl } from '@/lib/utils'
@@ -219,17 +219,15 @@ export const sidebarData: SidebarData = {
       ],
     },
     // ===== UNIFIED INBOX PANEL =====
-    // Add-on workspace: every item carries the licence feature and the
-    // view_inbox permission; the switcher entry applies the same gate.
+    // Add-on workspace: the sidebar stays minimal (Inbox only).
+    // Channels / saved replies / auto replies / analytics live under
+    // the bottom-corner settings gear in AppSidebar; their routes and
+    // deep links are unchanged.
     {
       title: '',
       panel: 'inbox',
       items: [
         { title: 'Inbox', url: '/inbox', icon: MessagesSquare, feature: 'admin_unified_inbox', permissions: ['view_inbox'] },
-        inSection({ title: 'Channels', url: '/inbox/channels', icon: Plug, feature: 'admin_unified_inbox', permissions: ['view_inbox'] }, 'Setup'),
-        inSection({ title: 'Saved Replies', url: '/inbox/saved-replies', icon: Bookmark, feature: 'admin_unified_inbox', permissions: ['view_inbox'] }, 'Setup'),
-        inSection({ title: 'Auto Replies', url: '/inbox/auto-replies', icon: Zap, feature: 'admin_unified_inbox', permissions: ['view_inbox'] }, 'Setup'),
-        inSection({ title: 'Performance', url: '/inbox/performance', icon: TrendingUp, feature: 'admin_unified_inbox', permissions: ['view_inbox'] }, 'Insights'),
       ],
     },
     // ===== MONITORING / ADMIN PANEL =====

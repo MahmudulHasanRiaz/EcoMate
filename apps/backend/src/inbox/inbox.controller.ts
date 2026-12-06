@@ -15,6 +15,10 @@ import { InboxEventsService } from './inbox-events.service';
 import { requireTenantId } from '../tenancy/tenant-context';
 import {
   AddConversationTagDto,
+  BulkConversationsDto,
+  ConnectIntentDto,
+  CreateInboxEntityDto,
+  LinkConnectionEntityDto,
   CreateAutoReplyRuleDto,
   CreateSavedReplyDto,
   PostMessageDto,
@@ -47,8 +51,8 @@ export class InboxController {
 
   @Permissions('view_inbox')
   @Get('overview')
-  overview() {
-    return this.svc.overview();
+  overview(@CurrentUser() user: { userId: string }) {
+    return this.svc.overview(user?.userId);
   }
 
   // ── Channels ────────────────────────────────────────────────────────
@@ -71,6 +75,32 @@ export class InboxController {
     return this.svc.disableWebsite();
   }
 
+  @Permissions('view_inbox')
+  @Get('channels/entities')
+  listChannelEntities(@Query('channel') channel?: string) {
+    return this.svc.listChannelEntities(channel);
+  }
+
+  @Permissions('manage_channels_inbox')
+  @Post('channels/entities')
+  createChannelEntity(@Body() dto: CreateInboxEntityDto) {
+    return this.svc.createChannelEntity(dto);
+  }
+
+  @Permissions('manage_channels_inbox')
+  @Patch('channels/connections/:id/entity')
+  linkConnectionEntity(
+    @Param('id') id: string,
+    @Body() dto: LinkConnectionEntityDto,
+    @CurrentUser() user: { userId: string },
+  ) {
+    return this.svc.linkConnectionEntity(
+      id,
+      dto.salesChannelEntityId,
+      user?.userId,
+    );
+  }
+
   @Permissions('manage_channels_inbox')
   @Delete('channels/connections/:id')
   disconnectConnection(
@@ -88,8 +118,11 @@ export class InboxController {
 
   @Permissions('manage_channels_inbox')
   @Post('channels/:channel/connect-intent')
-  connectIntent(@Param('channel') channel: string) {
-    return this.svc.connectIntent(channel);
+  connectIntent(
+    @Param('channel') channel: string,
+    @Body() dto: ConnectIntentDto,
+  ) {
+    return this.svc.connectIntent(channel, dto?.salesChannelEntityId);
   }
 
   // ── Staff ───────────────────────────────────────────────────────────
@@ -180,21 +213,38 @@ export class InboxController {
   @Permissions('view_inbox')
   @Get('conversations')
   listConversations(
-    @Query('search') search?: string,
-    @Query('channel') channel?: string,
-    @Query('status') status?: string,
-    @Query('assigned') assigned?: string,
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string,
+    @Query() query: Record<string, string | undefined>,
+    @CurrentUser() user: { userId: string },
   ) {
     return this.svc.listConversations({
-      search,
-      channel,
-      status,
-      assigned,
-      cursor,
-      limit: limit ? parseInt(limit, 10) : undefined,
+      search: query.search,
+      channel: query.channel,
+      connectionId: query.connectionId,
+      salesChannelEntityId: query.salesChannelEntityId,
+      entityId: query.entityId,
+      status: query.status,
+      assigned: query.assigned,
+      queue: query.queue,
+      unread: query.unread,
+      tag: query.tag,
+      tagId: query.tagId,
+      activityFrom: query.activityFrom,
+      activityTo: query.activityTo,
+      dateFrom: query.dateFrom,
+      dateTo: query.dateTo,
+      customerState: query.customerState,
+      orderState: query.orderState,
+      sort: query.sort,
+      cursor: query.cursor,
+      limit: query.limit ? parseInt(query.limit, 10) : undefined,
+      currentUserId: user?.userId,
     });
+  }
+
+  @PermissionsAny('edit_inbox', 'assign_inbox')
+  @Post('conversations/bulk')
+  bulkConversations(@Body() dto: BulkConversationsDto) {
+    return this.svc.bulkConversations(dto);
   }
 
   @Permissions('view_inbox')

@@ -591,6 +591,9 @@ services:
       NODE_ENV: production
       DEPLOYMENT_ENV: ${DEPLOYMENT_ENV:-staging}
       PLATFORM_PORT: ${PLATFORM_PORT:-4100}
+      # Same public API base the backend uses, so the console can show
+      # exact Unified Inbox OAuth callback / webhook URLs.
+      PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-}
       PLATFORM_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_platform
       PLATFORM_JWT_SECRET: ${PLATFORM_JWT_SECRET}
       PLATFORM_JWT_REFRESH_SECRET: ${PLATFORM_JWT_REFRESH_SECRET}

@@ -482,7 +482,7 @@ describe('sidebar restructure (sections, nothing lost)', () => {
     expect(sectionOf('operational', 'Purchase Orders')).toBe('Stock & Purchasing')
   })
 
-  it('every leaf route survives exactly once (103 internal + POS Terminal external)', () => {
+  it('every leaf route survives exactly once (99 internal + POS Terminal external)', () => {
     const urls: string[] = []
     for (const g of sidebarData.navGroups) {
       for (const item of g.items) {
@@ -493,17 +493,19 @@ describe('sidebar restructure (sections, nothing lost)', () => {
       }
     }
     const internal = urls.filter(u => u.startsWith('/'))
-    // 98 pre-Inbox leaves + the 5 Unified Inbox workspace routes.
-    expect(internal).toHaveLength(103)
-    expect(new Set(internal).size).toBe(103)
+    // 98 pre-Inbox leaves + the single Unified Inbox sidebar route.
+    // Channels/saved/auto/analytics moved under the settings gear;
+    // their routes stay deep-linkable but are not sidebar leaves.
+    expect(internal).toHaveLength(99)
+    expect(new Set(internal).size).toBe(99)
+    expect(internal.filter(u => u === '/inbox')).toHaveLength(1)
     for (const url of [
-      '/inbox',
       '/inbox/channels',
       '/inbox/saved-replies',
       '/inbox/auto-replies',
       '/inbox/performance',
     ]) {
-      expect(internal.filter(u => u === url)).toHaveLength(1)
+      expect(internal).not.toContain(url)
     }
     expect(urls.filter(u => !u.startsWith('/'))).toHaveLength(1)
   })

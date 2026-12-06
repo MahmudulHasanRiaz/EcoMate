@@ -2,8 +2,10 @@ import { EncryptionService } from '../common/encryption.service';
 import {
   isInboxMetaConfigured,
   isInboxTikTokConfigured,
+  inboxChannelAppsUrls,
   isInboxWhatsAppConfigured,
   toInboxChannelAppsPublic,
+  validateInboxChannelApps,
   type InboxChannelAppsSettings,
 } from './inbox-channel-apps';
 import { SettingsService } from './settings.service';
@@ -70,7 +72,13 @@ describe('inbox channel apps helpers', () => {
 
   it('public view masks ids and secrets behind has* flags', () => {
     const pub = toInboxChannelAppsPublic(FULL);
-    expect(pub).toEqual({
+    expect(pub.channels.messenger).toEqual({ configured: true, missing: [] });
+    expect(pub.channels.whatsapp.configured).toBe(true);
+    expect(pub.urls.oauthCallbacks.messenger).toContain(
+      '/api/inbox/oauth/messenger/callback',
+    );
+    expect(pub.urls.webhooks.meta).toContain('/api/webhooks/inbox/meta');
+    expect(pub).toMatchObject({
       meta: {
         enabled: true,
         hasAppId: true,
@@ -102,6 +110,45 @@ describe('inbox channel apps helpers', () => {
       expect(serialized).not.toContain(secret);
     }
   });
+
+  it('builds exact URLs only from an https public API base', () => {
+    const urls = inboxChannelAppsUrls('https://api.example.test/');
+    expect(urls.publicApiBaseUrlConfigured).toBe(true);
+    expect(urls.oauthCallbacks.tiktok).toBe(
+      'https://api.example.test/api/inbox/oauth/tiktok/callback',
+    );
+    expect(urls.webhooks.whatsapp).toBe(
+      'https://api.example.test/api/webhooks/inbox/whatsapp',
+    );
+    const unset = inboxChannelAppsUrls('');
+    expect(unset.publicApiBaseUrlConfigured).toBe(false);
+    expect(unset.oauthCallbacks.messenger).toBe(
+      '/api/inbox/oauth/messenger/callback',
+    );
+  });
+
+  it('validates enabled completeness and formats, allows disabled drafts', () => {
+    expect(validateInboxChannelApps(FULL)).toBeNull();
+    expect(
+      validateInboxChannelApps({
+        ...FULL,
+        meta: { ...FULL.meta, graphVersion: '21' },
+      }),
+    ).toContain('graphVersion');
+    expect(
+      validateInboxChannelApps({
+        meta: { ...FULL.meta, enabled: false, appId: null },
+        whatsapp: { enabled: false, configId: null },
+        tiktok: { ...FULL.tiktok, enabled: false, clientSecret: null },
+      }),
+    ).toBeNull();
+    expect(
+      validateInboxChannelApps({
+        ...FULL,
+        meta: { ...FULL.meta, enabled: false },
+      }),
+    ).toContain('WhatsApp is enabled but incomplete');
+  });
 });
 
 describe('SettingsService inbox channel apps', () => {
@@ -119,7 +166,10 @@ describe('SettingsService inbox channel apps', () => {
     const { service } = buildService();
     await service.onModuleInit();
     expect(service.getInboxChannelApps().stored).toBe(false);
-    expect(service.getInboxChannelAppsPublic()).toEqual({
+    const defaults = service.getInboxChannelAppsPublic();
+    expect(defaults.channels.whatsapp.configured).toBe(false);
+    expect(defaults.channels.whatsapp.missing).toContain('Meta app ID');
+    expect(defaults).toMatchObject({
       meta: {
         enabled: false,
         hasAppId: false,
@@ -178,16 +228,23 @@ describe('SettingsService inbox channel apps', () => {
     await service.onModuleInit();
     await service.updateInboxChannelApps(FULL);
 
+    await expect(
+      service.updateInboxChannelApps({ meta: { enabled: false } }),
+    ).rejects.toThrow('WhatsApp is enabled but incomplete');
     const kept = await service.updateInboxChannelApps({
       meta: { enabled: false },
+      whatsapp: { enabled: false },
     });
     expect(kept.meta.enabled).toBe(false);
     expect(kept.meta.hasAppSecret).toBe(true);
     expect(kept.meta.configured).toBe(false);
-    expect(kept.whatsapp.configured).toBe(true);
+    expect(kept.whatsapp.configured).toBe(false);
 
+    await expect(
+      service.updateInboxChannelApps({ tiktok: { clientSecret: '' } }),
+    ).rejects.toThrow('TikTok is enabled but incomplete');
     const cleared = await service.updateInboxChannelApps({
-      tiktok: { clientSecret: '' },
+      tiktok: { enabled: false, clientSecret: '' },
     });
     expect(cleared.tiktok.hasClientSecret).toBe(false);
     expect(cleared.tiktok.configured).toBe(false);
@@ -199,6 +256,6 @@ describe('SettingsService inbox channel apps', () => {
     await service.onModuleInit();
     await expect(
       service.updateInboxChannelApps({ tiktok: { authUrl: 'not a url' } }),
-    ).rejects.toThrow('tiktok authUrl must be an http(s) URL');
+    ).rejects.toThrow('tiktok authUrl must be an https URL');
   });
 });

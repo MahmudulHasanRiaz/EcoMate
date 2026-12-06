@@ -71,15 +71,22 @@ export interface InboxOAuthState {
   kind: 'inbox-oauth';
   tenantId: string;
   channel: string;
+  /** Sales Channels entity chosen before OAuth (optional). */
+  salesChannelEntityId?: string;
   nonce: string;
   exp: number;
 }
 
-export function signInboxState(tenantId: string, channel: string): string {
+export function signInboxState(
+  tenantId: string,
+  channel: string,
+  salesChannelEntityId?: string,
+): string {
   return sign({
     kind: 'inbox-oauth',
     tenantId,
     channel,
+    ...(salesChannelEntityId ? { salesChannelEntityId } : {}),
     nonce: randomUUID(),
     exp: Date.now() + INBOX_STATE_TTL_MS,
   });

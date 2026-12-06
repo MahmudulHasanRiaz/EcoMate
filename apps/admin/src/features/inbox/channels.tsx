@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Globe, Plug } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import {
@@ -12,14 +14,15 @@ import {
   type ChannelState,
   type ConnectIntentResult,
   type InboxChannel,
+  type SalesChannelEntityOption,
 } from './api'
 import { InboxErrorState, InboxGate, InboxShell } from './shared'
 
 const CHANNEL_HINTS: Record<InboxChannel, string> = {
-  MESSENGER: 'Facebook Page messages',
-  INSTAGRAM: 'Instagram direct messages',
-  WHATSAPP: 'WhatsApp Business messages',
-  TIKTOK: 'TikTok messages',
+  MESSENGER: 'Each Facebook Page connects separately',
+  INSTAGRAM: 'Each Instagram account connects separately',
+  WHATSAPP: 'Each WhatsApp number connects separately',
+  TIKTOK: 'Each TikTok account connects separately',
   WEBSITE: 'Chat on your storefront',
 }
 
@@ -56,10 +59,76 @@ function StatusBadge({ state }: { state: ChannelState }) {
   )
 }
 
-function ConnectionRow({ state }: { state: ChannelState }) {
+function EntityPicker({
+  channel,
+  entities,
+  value,
+  onChange,
+  label,
+}: {
+  channel: InboxChannel
+  entities: SalesChannelEntityOption[]
+  value: string
+  onChange: (value: string) => void
+  label: string
+}) {
+  const options = entities
+    .filter((e) => e.inboxChannel === channel)
+    .map((e) => ({
+      id: e.id,
+      label: e.name,
+      subLabel: [
+        e.username ?? e.phone,
+        e.linkedConnectionId ? 'already connected' : 'not connected',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    }))
+  if (options.length > 5) {
+    return (
+      <SearchableSelect
+        options={options}
+        value={value}
+        onChange={onChange}
+        placeholder={label}
+        searchPlaceholder='Search entities…'
+        emptyMessage='No listed entity for this channel'
+      />
+    )
+  }
+  return (
+    <select
+      aria-label={label}
+      className='h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    >
+      <option value=''>{label}</option>
+      {options.map((o) => (
+        <option key={o.id} value={o.id}>
+          {o.label}{o.subLabel ? ` — ${o.subLabel}` : ''}
+        </option>
+      ))}
+    </select>
+  )
+}
+
+function ConnectionRow({
+  state,
+  entities,
+}: {
+  state: ChannelState
+  entities: SalesChannelEntityOption[]
+}) {
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
+  const [linkEntityId, setLinkEntityId] = useState('')
 
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ['inbox-channels'] })
+    queryClient.invalidateQueries({ queryKey: ['inbox-channel-entities'] })
+    queryClient.invalidateQueries({ queryKey: ['inbox-conversations'] })
+  }
   const disconnectMutation = useMutation({
     mutationFn: () => inboxApi.disconnect(state.connectionId as string),
     onSuccess: () => {
@@ -67,9 +136,19 @@ function ConnectionRow({ state }: { state: ChannelState }) {
         `${state.displayName ?? CHANNEL_LABELS[state.channel]} disconnected.`,
       )
       setConfirming(false)
-      queryClient.invalidateQueries({ queryKey: ['inbox-channels'] })
+      invalidate()
     },
     onError: () => toast.error('Could not disconnect this account.'),
+  })
+  const linkMutation = useMutation({
+    mutationFn: (entityId: string | null) =>
+      inboxApi.linkConnectionEntity(state.connectionId as string, entityId),
+    onSuccess: () => {
+      toast.success('Account entity link updated.')
+      invalidate()
+    },
+    onError: () =>
+      toast.error('Could not link this account. It may already be linked to another connected account.'),
   })
 
   const name =
@@ -89,25 +168,51 @@ function ConnectionRow({ state }: { state: ChannelState }) {
           <p className='truncate text-xs font-medium'>
             {name ?? CHANNEL_LABELS[state.channel]}
           </p>
-          {(state.externalAccountId || connectedDate) && (
-            <p className='truncate text-[11px] text-muted-foreground'>
-              {[
-                state.externalAccountId &&
-                state.externalAccountId !== name
-                  ? state.externalAccountId
-                  : null,
-                connectedDate ? `Connected ${connectedDate}` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
-          )}
+          <p className='truncate text-[11px] text-muted-foreground'>
+            {state.salesChannelEntity
+              ? `Sales Channels entity: ${state.salesChannelEntity.name}`
+              : 'Not linked to a Sales Channels entity'}
+            {connectedDate ? ` · Connected ${connectedDate}` : ''}
+          </p>
         </div>
         <StatusBadge state={state} />
       </div>
       {state.lastError && (
         <p className='text-[11px] text-destructive'>{state.lastError}</p>
       )}
+
+      {state.connectionId && state.channel !== 'WEBSITE' && (
+        <div className='flex flex-wrap items-center gap-1.5 pt-0.5'>
+          <EntityPicker
+            channel={state.channel}
+            entities={entities}
+            value={linkEntityId}
+            onChange={setLinkEntityId}
+            label={state.salesChannelEntity ? 'Change entity…' : 'Select entity…'}
+          />
+          <Button
+            size='sm'
+            variant='outline'
+            className='h-7 px-2 text-xs'
+            disabled={!linkEntityId || linkMutation.isPending}
+            onClick={() => linkMutation.mutate(linkEntityId)}
+          >
+            Link
+          </Button>
+          {state.salesChannelEntity && (
+            <Button
+              size='sm'
+              variant='ghost'
+              className='h-7 px-2 text-xs'
+              disabled={linkMutation.isPending}
+              onClick={() => linkMutation.mutate(null)}
+            >
+              Unlink
+            </Button>
+          )}
+        </div>
+      )}
+
       {state.connected && state.connectionId && (
         <div className='flex items-center gap-1.5 pt-0.5'>
           {confirming ? (
@@ -153,43 +258,70 @@ function ConnectionRow({ state }: { state: ChannelState }) {
 function ChannelCard({
   channel,
   connections,
+  entities,
 }: {
   channel: InboxChannel
   connections: ChannelState[]
+  entities: SalesChannelEntityOption[]
 }) {
   const queryClient = useQueryClient()
   const [intent, setIntent] = useState<ConnectIntentResult | null>(null)
+  const [selectedEntityId, setSelectedEntityId] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [newName, setNewName] = useState('')
+  const [newHandle, setNewHandle] = useState('')
   const isWebsite = channel === 'WEBSITE'
-  // Website is single-row; other channels may hold several accounts.
-  const primary = connections.find((c) => c.connected) ?? connections[0]
-  const connectedCount = connections.filter((c) => c.connected).length
-  const oauthConfigured = connections.some(
-    (c) => c.oauthConfigured === true,
-  )
+  const connected = connections.filter((c) => c.connected)
+  const accounts = connections.filter((c) => c.connectionId)
+  const oauthConfigured = connections.some((c) => c.oauthConfigured === true)
     ? true
     : connections.some((c) => c.oauthConfigured === false)
       ? false
       : undefined
   const storefrontBlocked =
     isWebsite && connections.some((c) => c.storefrontEnabled === false)
+  const websiteState = connections[0]
 
-  const invalidate = () =>
+  const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['inbox-channels'] })
+    queryClient.invalidateQueries({ queryKey: ['inbox-channel-entities'] })
+  }
 
   const websiteMutation = useMutation({
     mutationFn: (enable: boolean) =>
       enable ? inboxApi.enableWebsite() : inboxApi.disableWebsite(),
     onSuccess: (_data, enable) => {
-      toast.success(
-        enable ? 'Website chat enabled.' : 'Website chat disabled.',
-      )
+      toast.success(enable ? 'Website chat enabled.' : 'Website chat disabled.')
       invalidate()
     },
     onError: () => toast.error('Could not update website chat.'),
   })
 
+  const createEntityMutation = useMutation({
+    mutationFn: () =>
+      inboxApi.createChannelEntity({
+        channel,
+        name: newName.trim(),
+        ...(channel === 'WHATSAPP'
+          ? { phone: newHandle.trim() }
+          : newHandle.trim()
+            ? { username: newHandle.trim() }
+            : {}),
+      }),
+    onSuccess: (entity) => {
+      toast.success(`Entity “${entity.name}” created in Sales Channels.`)
+      setSelectedEntityId(entity.id)
+      setCreating(false)
+      setNewName('')
+      setNewHandle('')
+      invalidate()
+    },
+    onError: () => toast.error('Could not create the entity.'),
+  })
+
   const connectMutation = useMutation({
-    mutationFn: () => inboxApi.connectIntent(channel),
+    mutationFn: () =>
+      inboxApi.connectIntent(channel, selectedEntityId || undefined),
     onSuccess: (result) => {
       setIntent(result)
       const url = result.connectUrl ?? result.url
@@ -203,9 +335,7 @@ function ChannelCard({
       invalidate()
     },
     onError: () =>
-      toast.error(
-        `Could not start the ${CHANNEL_LABELS[channel]} connection.`,
-      ),
+      toast.error(`Could not start the ${CHANNEL_LABELS[channel]} connection.`),
   })
 
   const notConfigured =
@@ -233,19 +363,23 @@ function ChannelCard({
             {CHANNEL_HINTS[channel]}
           </p>
         </div>
-        {primary && <StatusBadge state={primary} />}
+        {!isWebsite && (
+          <span className='shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground'>
+            {connected.length} connected
+          </span>
+        )}
+        {isWebsite && websiteState && <StatusBadge state={websiteState} />}
       </div>
 
-      {!isWebsite && connectedCount > 0 && (
+      {!isWebsite && accounts.length > 0 && (
         <ul className='flex flex-col gap-1.5'>
-          {connections
-            .filter((c) => c.connected || c.connectionId)
-            .map((state, index) => (
-              <ConnectionRow
-                key={state.connectionId ?? `${channel}-${index}`}
-                state={state}
-              />
-            ))}
+          {accounts.map((state, index) => (
+            <ConnectionRow
+              key={state.connectionId ?? `${channel}-${index}`}
+              state={state}
+              entities={entities}
+            />
+          ))}
         </ul>
       )}
 
@@ -260,9 +394,6 @@ function ChannelCard({
           This channel is not configured on the platform yet. Connecting
           will explain what is needed.
         </p>
-      )}
-      {primary?.message && (
-        <p className='text-xs text-muted-foreground'>{primary.message}</p>
       )}
       {intent?.message && (
         <p className='rounded-md bg-muted px-2 py-1.5 text-xs'>
@@ -281,18 +412,81 @@ function ChannelCard({
         </a>
       )}
 
+      {!isWebsite && (
+        <div className='flex flex-col gap-1.5 border-t pt-2'>
+          <p className='text-[11px] font-medium'>
+            Link the next account to a Sales Channels entity
+          </p>
+          <div className='flex flex-wrap items-center gap-1.5'>
+            <EntityPicker
+              channel={channel}
+              entities={entities}
+              value={selectedEntityId}
+              onChange={setSelectedEntityId}
+              label='Select entity (or auto-create)'
+            />
+            <Button
+              size='sm'
+              variant='ghost'
+              className='h-7 px-2 text-xs'
+              onClick={() => setCreating((v) => !v)}
+            >
+              Create entity
+            </Button>
+          </div>
+          {creating && (
+            <div className='flex flex-col gap-1.5'>
+              <Input
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder='Entity name, e.g. Page name'
+                aria-label='New entity name'
+                className='h-8 text-sm'
+              />
+              <Input
+                value={newHandle}
+                onChange={(e) => setNewHandle(e.target.value)}
+                placeholder={
+                  channel === 'WHATSAPP'
+                    ? 'WhatsApp number'
+                    : 'Username (optional)'
+                }
+                aria-label={channel === 'WHATSAPP' ? 'WhatsApp number' : 'Entity username'}
+                className='h-8 text-sm'
+              />
+              <Button
+                size='sm'
+                variant='outline'
+                className='h-7 self-start px-2 text-xs'
+                disabled={
+                  !newName.trim() ||
+                  (channel === 'WHATSAPP' && !newHandle.trim()) ||
+                  createEntityMutation.isPending
+                }
+                onClick={() => createEntityMutation.mutate()}
+              >
+                Create and select
+              </Button>
+            </div>
+          )}
+          {!selectedEntityId && !creating && (
+            <p className='text-[11px] text-muted-foreground'>
+              No entity selected: one is created from the connected
+              account name.
+            </p>
+          )}
+        </div>
+      )}
+
       <div className='mt-auto flex items-center justify-between gap-2 pt-1'>
         {isWebsite ? (
           <>
-            <label
-              htmlFor='inbox-website-toggle'
-              className='text-xs font-medium'
-            >
+            <label htmlFor='inbox-website-toggle' className='text-xs font-medium'>
               Website chat
             </label>
             <Switch
               id='inbox-website-toggle'
-              checked={Boolean(primary?.enabled) && !storefrontBlocked}
+              checked={Boolean(websiteState?.enabled) && !storefrontBlocked}
               disabled={websiteMutation.isPending || storefrontBlocked}
               onCheckedChange={(checked) => websiteMutation.mutate(checked)}
               aria-label='Enable website chat'
@@ -301,12 +495,14 @@ function ChannelCard({
         ) : (
           <Button
             size='sm'
-            variant={connectedCount > 0 ? 'outline' : 'default'}
+            variant={connected.length > 0 ? 'outline' : 'default'}
             className='h-8'
             disabled={connectMutation.isPending}
             onClick={() => connectMutation.mutate()}
           >
-            {connectedCount > 0 ? 'Connect another' : 'Connect'}
+            {connected.length > 0
+              ? 'Connect another account'
+              : 'Connect account'}
           </Button>
         )}
       </div>
@@ -318,6 +514,11 @@ function ChannelsBody() {
   const query = useQuery({
     queryKey: ['inbox-channels'],
     queryFn: inboxApi.channels,
+    staleTime: 30_000,
+  })
+  const entitiesQuery = useQuery({
+    queryKey: ['inbox-channel-entities'],
+    queryFn: () => inboxApi.channelEntities(),
     staleTime: 30_000,
   })
 
@@ -337,8 +538,8 @@ function ChannelsBody() {
   return (
     <div className='min-h-0 flex-1 overflow-y-auto'>
       <p className='mb-3 max-w-xl text-sm text-muted-foreground'>
-        Connect the channels your customers already use. Messages from
-        every connected channel arrive in one inbox.
+        Every Page, account and number connects separately and links to
+        its Sales Channels entity. Connecting one never blocks another.
       </p>
       <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3'>
         {groupChannels(query.data).map(({ channel, connections }) => (
@@ -346,6 +547,7 @@ function ChannelsBody() {
             key={channel}
             channel={channel}
             connections={connections}
+            entities={entitiesQuery.data ?? []}
           />
         ))}
       </div>

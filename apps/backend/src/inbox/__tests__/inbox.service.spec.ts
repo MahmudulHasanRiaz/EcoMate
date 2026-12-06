@@ -39,6 +39,7 @@ function mockPrisma() {
           tags: [],
           ...data,
         })),
+      updateMany: jest.fn().mockResolvedValue({ count: 2 }),
     },
     inboxMessage: {
       findMany: jest.fn().mockResolvedValue([]),
@@ -93,13 +94,21 @@ function mockPrisma() {
         })),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    salesChannelEntity: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'ent-1', ...data })),
+    },
     customerProfile: { findFirst: jest.fn().mockResolvedValue(null) },
     order: {
       groupBy: jest.fn().mockResolvedValue([]),
       findMany: jest.fn().mockResolvedValue([]),
     },
     orderStatus: { findMany: jest.fn().mockResolvedValue([]) },
-    userProfile: { findMany: jest.fn().mockResolvedValue([]) },
+    userProfile: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue({ id: 'user-1' }),
+    },
   };
 }
 
@@ -126,9 +135,9 @@ describe('InboxService channels', () => {
       expect(c.isConnected).toBe(false);
       expect(c).not.toHaveProperty('credentialRef');
     }
-    expect(prisma.inboxChannelConnection.findMany).toHaveBeenCalledWith({
-      where: { tenantId: TENANT },
-    });
+    expect(prisma.inboxChannelConnection.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { tenantId: TENANT } }),
+    );
   });
 
   it('reflects a real connection row and never exposes credentialRef', async () => {
@@ -490,14 +499,19 @@ describe('InboxService customer summary + overview + performance', () => {
         { status: 'OPEN', _count: { _all: 4 } },
         { status: 'RESOLVED', _count: { _all: 2 } },
       ])
-      .mockResolvedValueOnce([{ channel: 'WEBSITE', _count: { _all: 6 } }]);
+      .mockResolvedValueOnce([{ channel: 'WEBSITE', _count: { _all: 6 } }])
+      .mockResolvedValueOnce([
+        { connectionId: 'conn-1', _count: { _all: 6 }, _sum: { unreadCount: 9 } },
+      ]);
     prisma.inboxConversation.aggregate.mockResolvedValue({
       _sum: { unreadCount: 9 },
     });
     prisma.inboxConversation.count
       .mockResolvedValueOnce(3)
-      .mockResolvedValueOnce(1);
-    const overview = await inTenant(() => svc.overview());
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(2)
+      .mockResolvedValueOnce(5);
+    const overview = await inTenant(() => svc.overview('user-1'));
     expect(overview).toEqual({
       total: 6,
       byStatus: { OPEN: 4, PENDING: 0, RESOLVED: 2 },
@@ -508,9 +522,14 @@ describe('InboxService customer summary + overview + performance', () => {
         TIKTOK: 0,
         WEBSITE: 6,
       },
+      byConnection: [{ connectionId: 'conn-1', total: 6, unreadTotal: 9 }],
       unreadTotal: 9,
       awaitingReply: 3,
       unassigned: 1,
+      queues: {
+        all: 6, unread: 2, unassigned: 1, mine: 5, waiting: 3,
+        open: 4, pending: 0, resolved: 2,
+      },
     });
   });
 
@@ -574,5 +593,108 @@ describe('InboxService customer summary + overview + performance', () => {
     expect(prisma.inboxConversationTag.deleteMany).toHaveBeenCalledWith({
       where: { tenantId: TENANT, conversationId: 'conv-1', tagId: 'tag-x' },
     });
+  });
+});
+
+describe('InboxService entity/account filters + queues + bulk', () => {
+  it('entity filter from All channels derives channel and scopes by entity', async () => {
+    const { prisma, svc } = makeService();
+    prisma.salesChannelEntity.findFirst.mockResolvedValue({
+      id: 'ent-9', tenantId: TENANT, channel: 'MESSAGING', platform: 'facebook', name: 'Page One',
+    });
+    prisma.inboxConversation.count.mockResolvedValue(1);
+    prisma.inboxConversation.findMany.mockResolvedValue([{
+      id: 'conv-1', channel: 'MESSENGER', status: 'OPEN', unreadCount: 2,
+      assignedToUserId: null, lastMessageAt: new Date(Date.now() - 90 * 60000),
+      updatedAt: new Date(), createdAt: new Date(), tags: [],
+      connection: {
+        id: 'conn-1', displayName: 'Page One', salesChannelEntityId: 'ent-9',
+        salesChannelEntity: { id: 'ent-9', name: 'Page One' },
+      },
+    }]);
+    const result = await inTenant(() =>
+      svc.listConversations({ salesChannelEntityId: 'ent-9' }),
+    );
+    const arg = prisma.inboxConversation.findMany.mock.calls[0][0];
+    expect(arg.where.tenantId).toBe(TENANT);
+    expect(arg.where.channel).toBe('MESSENGER');
+    expect(arg.where.connection).toEqual({ salesChannelEntityId: 'ent-9' });
+    expect(result.total).toBe(1);
+    expect(result.data[0].salesChannelEntityName).toBe('Page One');
+    expect(result.data[0].accountName).toBe('Page One');
+    expect(result.data[0].waitingMinutes).toBeGreaterThanOrEqual(89);
+    expect(result.data[0].priority).toBe('urgent');
+    expect(prisma.salesChannelEntity.findFirst).toHaveBeenCalledWith({
+      where: { tenantId: TENANT, id: 'ent-9' },
+    });
+  });
+
+  it('rejects channel/entity mismatch and unknown entity (tenant isolation)', async () => {
+    const { prisma, svc } = makeService();
+    prisma.salesChannelEntity.findFirst.mockResolvedValue({
+      id: 'ent-9', channel: 'MESSAGING', platform: 'instagram', name: 'IG One',
+    });
+    await expect(inTenant(() =>
+      svc.listConversations({ channel: 'MESSENGER', entityId: 'ent-9' }),
+    )).rejects.toThrow(BadRequestException);
+    prisma.salesChannelEntity.findFirst.mockResolvedValue(null);
+    await expect(inTenant(() =>
+      svc.listConversations({ entityId: 'other-tenant-ent' }),
+    )).rejects.toThrow(NotFoundException);
+  });
+
+  it('queue/tag/date/order-state/sort compose into indexed where + orderBy', async () => {
+    const { prisma, svc } = makeService();
+    prisma.inboxConversation.count.mockResolvedValue(0);
+    await inTenant(() => svc.listConversations({
+      queue: 'waiting', tag: 'VIP', activityFrom: '2026-12-01',
+      activityTo: '2026-12-06', orderState: 'no_orders',
+      customerState: 'unmatched', sort: 'waiting',
+    }));
+    const arg = prisma.inboxConversation.findMany.mock.calls[0][0];
+    expect(arg.where.status).toEqual({ in: ['OPEN', 'PENDING'] });
+    expect(arg.where.unreadCount).toEqual({ gt: 0 });
+    expect(arg.where.tags).toEqual({
+      some: { tag: { name: { equals: 'VIP', mode: 'insensitive' } } },
+    });
+    expect(arg.where.lastMessageAt.gte).toEqual(new Date('2026-12-01T00:00:00.000Z'));
+    expect(arg.where.lastMessageAt.lt).toEqual(new Date('2026-12-07T00:00:00.000Z'));
+    expect(arg.where.customerId).toBeNull();
+    expect(arg.where.AND[0].OR).toHaveLength(2);
+    expect(arg.orderBy).toEqual([{ updatedAt: 'asc' }, { id: 'asc' }]);
+
+    await inTenant(() => svc.listConversations({
+      assigned: 'me', currentUserId: 'user-7', sort: 'unread', unread: 'true',
+    }));
+    const arg2 = prisma.inboxConversation.findMany.mock.calls[1][0];
+    expect(arg2.where.assignedToUserId).toBe('user-7');
+    expect(arg2.orderBy[0]).toEqual({ unreadCount: 'desc' });
+    await expect(inTenant(() =>
+      svc.listConversations({ queue: 'mine' }),
+    )).rejects.toThrow(BadRequestException);
+    await expect(inTenant(() =>
+      svc.listConversations({ sort: 'random' }),
+    )).rejects.toThrow(BadRequestException);
+  });
+
+  it('bulk assign/status/markRead are tenant-scoped and capped', async () => {
+    const { prisma, svc } = makeService();
+    const assigned = await inTenant(() => svc.bulkConversations({
+      ids: ['c1', 'c2', 'c1'], action: 'assign', assignedToUserId: 'user-1',
+    }));
+    expect(assigned).toEqual({ updated: 2, requested: 2 });
+    expect(prisma.inboxConversation.updateMany).toHaveBeenCalledWith({
+      where: { tenantId: TENANT, id: { in: ['c1', 'c2'] } },
+      data: { assignedToUserId: 'user-1' },
+    });
+    await inTenant(() => svc.bulkConversations({
+      ids: ['c1'], action: 'status', status: 'RESOLVED',
+    }));
+    expect(prisma.inboxConversation.updateMany.mock.calls[1][0].data.status).toBe('RESOLVED');
+    await inTenant(() => svc.bulkConversations({ ids: ['c1'], action: 'markRead' }));
+    expect(prisma.inboxConversation.updateMany.mock.calls[2][0].data).toEqual({ unreadCount: 0 });
+    await expect(inTenant(() => svc.bulkConversations({
+      ids: Array.from({ length: 101 }, (_, i) => `c${i}`), action: 'markRead',
+    }))).rejects.toThrow(BadRequestException);
   });
 });

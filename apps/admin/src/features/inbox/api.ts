@@ -47,7 +47,30 @@ export interface InboxOverview {
   totalConversations?: number
   openCount?: number
   unreadCount?: number
+  queues?: {
+    all: number; unread: number; unassigned: number; mine: number
+    waiting: number; open: number; pending: number; resolved: number
+  }
+  byChannel?: Record<string, number>
+  byConnection?: { connectionId: string; total: number; unreadTotal: number }[]
   [key: string]: unknown
+}
+
+export interface SalesChannelEntityOption {
+  id: string
+  channel: string
+  platform?: string | null
+  inboxChannel?: InboxChannel | null
+  name: string
+  username?: string | null
+  phone?: string | null
+  link?: string | null
+  isActive: boolean
+  linkedConnectionId?: string | null
+  connections?: {
+    id: string; channel: string; status: string
+    displayName?: string | null; externalAccountId?: string | null
+  }[]
 }
 
 export interface ChannelState {
@@ -69,6 +92,11 @@ export interface ChannelState {
   /** Website live chat needs the Storefront feature (Boss 2026-12-06). */
   requiresStorefront?: boolean
   storefrontEnabled?: boolean
+  salesChannelEntityId?: string
+  salesChannelEntity?: {
+    id: string; name: string; platform?: string | null
+    username?: string | null; phone?: string | null
+  } | null
 }
 
 export interface ConnectIntentResult {
@@ -78,6 +106,8 @@ export interface ConnectIntentResult {
   connectUrl?: string
   configured?: boolean
   oauthConfigured?: boolean
+  connectedCount?: number
+  salesChannelEntityId?: string | null
 }
 
 export interface MessagePage {
@@ -103,6 +133,12 @@ export interface ConversationSummary {
   assigneeId?: string | null
   assigneeName?: string
   tags: string[]
+  connectionId?: string
+  accountName?: string
+  salesChannelEntityId?: string
+  salesChannelEntityName?: string
+  waitingMinutes?: number | null
+  priority?: 'urgent' | 'high' | 'normal' | string
 }
 
 export interface InboxMessage {
@@ -254,6 +290,19 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
       asString(pick(raw, ['assigneeName', 'assignedToName'])) ??
       asString(assignee.name),
     tags: normalizeTags(raw.tags),
+    connectionId: asString(pick(raw, ['connectionId'])),
+    accountName:
+      asString(raw.accountName) ??
+      asString(asRecord(raw.connection).displayName),
+    salesChannelEntityId:
+      asString(raw.salesChannelEntityId) ??
+      asString(asRecord(asRecord(raw.connection).salesChannelEntity).id),
+    salesChannelEntityName:
+      asString(raw.salesChannelEntityName) ??
+      asString(asRecord(asRecord(raw.connection).salesChannelEntity).name),
+    waitingMinutes:
+      typeof raw.waitingMinutes === 'number' ? raw.waitingMinutes : null,
+    priority: asString(raw.priority),
   }
 }
 
@@ -356,6 +405,21 @@ function normalizeChannel(rawInput: unknown): ChannelState | null {
       typeof raw.storefrontEnabled === 'boolean'
         ? raw.storefrontEnabled
         : undefined,
+    salesChannelEntityId: asString(raw.salesChannelEntityId),
+    salesChannelEntity: (() => {
+      const entity = asRecord(raw.salesChannelEntity)
+      const id = asString(entity.id)
+      const name = asString(entity.name)
+      return id && name
+        ? {
+            id,
+            name,
+            platform: asString(entity.platform) ?? null,
+            username: asString(entity.username) ?? null,
+            phone: asString(entity.phone) ?? null,
+          }
+        : null
+    })(),
   }
 }
 
@@ -424,7 +488,18 @@ export function subscribeInboxEvents(
 export interface ConversationFilters {
   search?: string
   channel?: string
+  connectionId?: string
+  salesChannelEntityId?: string
   status?: string
+  assigned?: string
+  queue?: string
+  unread?: boolean
+  tag?: string
+  activityFrom?: string
+  activityTo?: string
+  customerState?: string
+  orderState?: string
+  sort?: string
 }
 
 export const inboxApi = {
@@ -436,8 +511,11 @@ export const inboxApi = {
         totalConversations: asNumber(
           pick(raw, ['totalConversations', 'total', 'conversations']),
         ),
-        openCount: asNumber(pick(raw, ['openCount', 'open'])),
-        unreadCount: asNumber(pick(raw, ['unreadCount', 'unread'])),
+        openCount:
+          asNumber(pick(raw, ['openCount', 'open'])) ??
+          asNumber(asRecord(raw.byStatus).OPEN),
+        unreadCount:
+          asNumber(pick(raw, ['unreadCount', 'unread', 'unreadTotal'])),
       } as InboxOverview
     }),
 
@@ -479,9 +557,41 @@ export const inboxApi = {
   disableWebsite: () =>
     apiClient.post('/inbox/channels/website/disable').then((res) => res.data),
 
-  connectIntent: (channel: InboxChannel) =>
+  channelEntities: (channel?: InboxChannel) =>
     apiClient
-      .post(`/inbox/channels/${channel.toLowerCase()}/connect-intent`)
+      .get('/inbox/channels/entities', {
+        params: channel ? { channel } : {},
+      })
+      .then((res) => unwrapList(res.data, ['entities']) as unknown as SalesChannelEntityOption[]),
+
+  createChannelEntity: (input: {
+    channel: InboxChannel
+    name: string
+    username?: string
+    link?: string
+    phone?: string
+  }) =>
+    apiClient
+      .post('/inbox/channels/entities', input)
+      .then((res) => res.data as SalesChannelEntityOption),
+
+  linkConnectionEntity: (
+    connectionId: string,
+    salesChannelEntityId: string | null,
+  ) =>
+    apiClient
+      .patch(
+        `/inbox/channels/connections/${encodeURIComponent(connectionId)}/entity`,
+        { salesChannelEntityId },
+      )
+      .then((res) => res.data),
+
+  connectIntent: (channel: InboxChannel, salesChannelEntityId?: string) =>
+    apiClient
+      .post(
+        `/inbox/channels/${channel.toLowerCase()}/connect-intent`,
+        salesChannelEntityId ? { salesChannelEntityId } : undefined,
+      )
       .then((res) => {
         const raw = unwrapObject(res.data)
         const connectUrl = asString(
@@ -500,20 +610,73 @@ export const inboxApi = {
           connectUrl,
           configured: oauthConfigured,
           oauthConfigured,
+          connectedCount: asNumber(raw.connectedCount),
+          salesChannelEntityId:
+            asString(raw.salesChannelEntityId) ?? null,
         } as ConnectIntentResult
       }),
 
   conversations: (filters: ConversationFilters = {}) =>
+    inboxApi.conversationsPage(filters).then((page) => page.data),
+
+  conversationsPage: (filters: ConversationFilters = {}) =>
     apiClient
       .get('/inbox/conversations', {
         params: {
           ...(filters.search ? { search: filters.search } : {}),
           ...(filters.channel ? { channel: filters.channel } : {}),
+          ...(filters.connectionId
+            ? { connectionId: filters.connectionId }
+            : {}),
+          ...(filters.salesChannelEntityId
+            ? { salesChannelEntityId: filters.salesChannelEntityId }
+            : {}),
           ...(filters.status ? { status: filters.status } : {}),
+          ...(filters.assigned ? { assigned: filters.assigned } : {}),
+          ...(filters.queue && filters.queue !== 'all'
+            ? { queue: filters.queue }
+            : {}),
+          ...(filters.unread ? { unread: 'true' } : {}),
+          ...(filters.tag ? { tag: filters.tag } : {}),
+          ...(filters.activityFrom
+            ? { activityFrom: filters.activityFrom }
+            : {}),
+          ...(filters.activityTo ? { activityTo: filters.activityTo } : {}),
+          ...(filters.customerState
+            ? { customerState: filters.customerState }
+            : {}),
+          ...(filters.orderState ? { orderState: filters.orderState } : {}),
+          ...(filters.sort && filters.sort !== 'newest'
+            ? { sort: filters.sort }
+            : {}),
         },
       })
+      .then((res) => ({
+        data: unwrapList(res.data, ['conversations']).map(
+          normalizeConversation,
+        ),
+        total:
+          asNumber(asRecord(res.data).total) ??
+          unwrapList(res.data, ['conversations']).length,
+      })),
+
+  bulkConversations: (input: {
+    ids: string[]
+    action: 'assign' | 'status' | 'markRead'
+    assignedToUserId?: string | null
+    status?: string
+  }) =>
+    apiClient
+      .post('/inbox/conversations/bulk', input)
+      .then((res) => res.data as { updated: number; requested: number }),
+
+  tags: () =>
+    apiClient
+      .get('/inbox/tags')
       .then((res) =>
-        unwrapList(res.data, ['conversations']).map(normalizeConversation),
+        unwrapList(res.data, ['tags'])
+          .map((t) => asString(t.name))
+          .filter((t): t is string => Boolean(t)),
       ),
 
   conversation: (id: string) =>

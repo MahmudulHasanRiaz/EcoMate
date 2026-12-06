@@ -947,6 +947,20 @@ export interface InboxChannelAppsSettingsPublic {
     authUrl: string | null;
     configured: boolean;
   };
+  channels?: Record<
+    'messenger' | 'instagram' | 'whatsapp' | 'tiktok',
+    { configured: boolean; missing: string[] }
+  >;
+  urls?: {
+    publicApiBaseUrlConfigured: boolean;
+    oauthCallbacks: {
+      messenger: string;
+      instagram: string;
+      whatsapp: string;
+      tiktok: string;
+    };
+    webhooks: { meta: string; whatsapp: string; tiktok: string };
+  };
 }
 
 export interface SaasSmsSettings {

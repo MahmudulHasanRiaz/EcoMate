@@ -6590,7 +6590,11 @@ model SalesChannelEntity {
   sortOrder Int      @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  // Unified Inbox accounts linked to this listed entity (one row per
+  // connected Facebook Page / Instagram / WhatsApp / TikTok account).
+  inboxConnections InboxChannelConnection[]
   @@index([tenantId, channel, isActive, sortOrder])
+  @@index([tenantId, channel, platform, isActive])
 }
 
 model PosShowroomStaff {
@@ -6647,6 +6651,11 @@ model InboxChannelConnection {
   status            String    @default("NOT_CONFIGURED")
   externalAccountId String?
   displayName       String?
+  // Link to the Sales Channels listed messaging entity this account is.
+  // Nullable: website chat has no messaging entity, and pre-link rows
+  // stay null until backfilled/linked (never guessed when ambiguous).
+  salesChannelEntityId String?
+  salesChannelEntity   SalesChannelEntity? @relation(fields: [salesChannelEntityId], references: [id], onDelete: SetNull)
   credentialRef     String?
   // Provider access/refresh tokens, AES-256-GCM encrypted at rest
   // (EncryptionService). Never exposed through any API view.
@@ -6667,6 +6676,8 @@ model InboxChannelConnection {
   @@unique([tenantId, channel, externalAccountId])
   @@index([tenantId, channel, status])
   @@index([tenantId, status])
+  @@index([tenantId, salesChannelEntityId])
+  @@index([tenantId, channel, salesChannelEntityId], map: "InboxConn_tenant_channel_entity_idx")
 }
 
 model InboxConversation {
@@ -6701,6 +6712,11 @@ model InboxConversation {
   @@index([tenantId, assignedToUserId, status])
   @@index([tenantId, customerId])
   @@index([tenantId, customerPhone])
+  // Work-queue filters/sorts: per-account, unread/waiting, activity date.
+  @@index([tenantId, connectionId, status, lastMessageAt], map: "InboxConv_tenant_conn_status_last_idx")
+  @@index([tenantId, status, unreadCount, lastMessageAt], map: "InboxConv_tenant_status_unread_last_idx")
+  @@index([tenantId, lastMessageAt])
+  @@index([tenantId, unreadCount, updatedAt])
 }
 
 model InboxMessage {

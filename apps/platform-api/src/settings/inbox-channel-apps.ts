@@ -80,8 +80,25 @@ export interface InboxMetaChannelAppPublic {
 export interface InboxWhatsAppChannelAppPublic {
   enabled: boolean;
   hasConfigId: boolean;
-  /** Stored row alone is usable (enabled + configId). */
+  /** Usable only with a complete Meta app + WhatsApp config. */
   configured: boolean;
+}
+
+export interface InboxChannelReadiness {
+  configured: boolean;
+  /** Human-readable missing/invalid items; empty when configured. */
+  missing: string[];
+}
+
+export interface InboxChannelAppsUrls {
+  publicApiBaseUrlConfigured: boolean;
+  oauthCallbacks: {
+    messenger: string;
+    instagram: string;
+    whatsapp: string;
+    tiktok: string;
+  };
+  webhooks: { meta: string; whatsapp: string; tiktok: string };
 }
 
 /** Public TikTok view. */
@@ -99,6 +116,13 @@ export interface InboxChannelAppsSettingsPublic {
   meta: InboxMetaChannelAppPublic;
   whatsapp: InboxWhatsAppChannelAppPublic;
   tiktok: InboxTikTokChannelAppPublic;
+  channels: {
+    messenger: InboxChannelReadiness;
+    instagram: InboxChannelReadiness;
+    whatsapp: InboxChannelReadiness;
+    tiktok: InboxChannelReadiness;
+  };
+  urls: InboxChannelAppsUrls;
 }
 
 export const DEFAULT_INBOX_CHANNEL_APPS_SETTINGS: InboxChannelAppsSettings =
@@ -124,16 +148,117 @@ function present(value: string | null | undefined): boolean {
   return Boolean(value?.trim());
 }
 
+export function isValidGraphVersion(value: string | null | undefined): boolean {
+  return Boolean(value && /^v\d+\.\d+$/.test(value.trim()));
+}
+
+export function isHttpsUrl(value: string | null | undefined): boolean {
+  if (!value?.trim()) return false;
+  try {
+    return new URL(value.trim()).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function metaMissing(app: InboxMetaChannelApp): string[] {
+  const missing: string[] = [];
+  if (!app.enabled) missing.push('Meta enabled');
+  if (!present(app.appId)) missing.push('Meta app ID');
+  if (!present(app.appSecret)) missing.push('Meta app secret');
+  if (!present(app.configId)) missing.push('Facebook Login configuration ID');
+  if (!present(app.verifyToken)) missing.push('Webhook verify token');
+  if (!isValidGraphVersion(app.graphVersion))
+    missing.push('Graph API version (e.g. v21.0)');
+  return missing;
+}
+
+function tiktokMissing(app: InboxTikTokChannelApp): string[] {
+  const missing: string[] = [];
+  if (!app.enabled) missing.push('TikTok enabled');
+  if (!present(app.clientId)) missing.push('TikTok client ID');
+  if (!present(app.clientSecret)) missing.push('TikTok client secret');
+  if (!isHttpsUrl(app.authUrl)) missing.push('TikTok authorization URL (https)');
+  return missing;
+}
+
+export function inboxChannelReadiness(
+  settings: InboxChannelAppsSettings,
+): InboxChannelAppsSettingsPublic['channels'] {
+  const meta = metaMissing(settings.meta);
+  const whatsapp = [...meta];
+  if (!settings.whatsapp.enabled) whatsapp.push('WhatsApp enabled');
+  if (!present(settings.whatsapp.configId))
+    whatsapp.push('WhatsApp Embedded Signup configuration ID');
+  const tiktok = tiktokMissing(settings.tiktok);
+  const ready = (missing: string[]): InboxChannelReadiness => ({
+    configured: missing.length === 0,
+    missing,
+  });
+  return {
+    messenger: ready(meta),
+    instagram: ready([...meta]),
+    whatsapp: ready(whatsapp),
+    tiktok: ready(tiktok),
+  };
+}
+
+export function inboxChannelAppsUrls(
+  publicApiBaseUrl: string | undefined = process.env.PUBLIC_API_BASE_URL,
+): InboxChannelAppsUrls {
+  const raw = publicApiBaseUrl?.trim().replace(/\/+$/, '') ?? '';
+  const base = isHttpsUrl(raw) ? raw : '';
+  const join = (path: string) => (base ? `${base}${path}` : path);
+  return {
+    publicApiBaseUrlConfigured: Boolean(base),
+    oauthCallbacks: {
+      messenger: join('/api/inbox/oauth/messenger/callback'),
+      instagram: join('/api/inbox/oauth/instagram/callback'),
+      whatsapp: join('/api/inbox/oauth/whatsapp/callback'),
+      tiktok: join('/api/inbox/oauth/tiktok/callback'),
+    },
+    webhooks: {
+      meta: join('/api/webhooks/inbox/meta'),
+      whatsapp: join('/api/webhooks/inbox/whatsapp'),
+      tiktok: join('/api/webhooks/inbox/tiktok'),
+    },
+  };
+}
+
+/**
+ * Save validation for the merged config. Drafts may be incomplete while
+ * disabled; an enabled channel must be complete and well-formed.
+ * Returns an error message, or null when valid.
+ */
+export function validateInboxChannelApps(
+  settings: InboxChannelAppsSettings,
+): string | null {
+  const { meta, whatsapp, tiktok } = settings;
+  if (present(meta.graphVersion) && !isValidGraphVersion(meta.graphVersion))
+    return 'meta graphVersion must look like v21.0';
+  if (present(tiktok.authUrl) && !isHttpsUrl(tiktok.authUrl))
+    return 'tiktok authUrl must be an https URL';
+  for (const [label, value] of [
+    ['meta appSecret', meta.appSecret],
+    ['meta verifyToken', meta.verifyToken],
+    ['tiktok clientSecret', tiktok.clientSecret],
+  ] as const) {
+    if (present(value) && value!.trim().length < 8)
+      return `${label} must be at least 8 characters`;
+  }
+  const channels = inboxChannelReadiness(settings);
+  if (meta.enabled && !channels.messenger.configured)
+    return `Meta is enabled but incomplete: ${channels.messenger.missing.join(', ')}`;
+  if (whatsapp.enabled && !channels.whatsapp.configured)
+    return `WhatsApp is enabled but incomplete: ${channels.whatsapp.missing.join(', ')}`;
+  if (tiktok.enabled && !channels.tiktok.configured)
+    return `TikTok is enabled but incomplete: ${channels.tiktok.missing.join(', ')}`;
+  return null;
+}
+
 /** Whether the STORED Meta row alone is usable. */
 export function isInboxMetaConfigured(app: InboxMetaChannelApp): boolean {
-  return Boolean(
-    app.enabled &&
-      present(app.appId) &&
-      present(app.appSecret) &&
-      present(app.configId) &&
-      present(app.verifyToken) &&
-      present(app.graphVersion),
-  );
+  return metaMissing(app).length === 0;
 }
 
 /** Whether the STORED WhatsApp row alone is usable. */
@@ -147,12 +272,7 @@ export function isInboxWhatsAppConfigured(
 export function isInboxTikTokConfigured(
   app: InboxTikTokChannelApp,
 ): boolean {
-  return Boolean(
-    app.enabled &&
-      present(app.clientId) &&
-      present(app.clientSecret) &&
-      present(app.authUrl),
-  );
+  return tiktokMissing(app).length === 0;
 }
 
 /** Masked public view: ids/secrets become has* flags, never values. */
@@ -160,6 +280,7 @@ export function toInboxChannelAppsPublic(
   settings: InboxChannelAppsSettings,
 ): InboxChannelAppsSettingsPublic {
   const { meta, whatsapp, tiktok } = settings;
+  const channels = inboxChannelReadiness(settings);
   return {
     meta: {
       enabled: meta.enabled,
@@ -173,7 +294,7 @@ export function toInboxChannelAppsPublic(
     whatsapp: {
       enabled: whatsapp.enabled,
       hasConfigId: present(whatsapp.configId),
-      configured: isInboxWhatsAppConfigured(whatsapp),
+      configured: channels.whatsapp.configured,
     },
     tiktok: {
       enabled: tiktok.enabled,
@@ -182,5 +303,7 @@ export function toInboxChannelAppsPublic(
       authUrl: tiktok.authUrl,
       configured: isInboxTikTokConfigured(tiktok),
     },
+    channels,
+    urls: inboxChannelAppsUrls(),
   };
 }

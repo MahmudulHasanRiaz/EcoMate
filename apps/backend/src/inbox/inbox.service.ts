@@ -13,6 +13,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { requireTenantId } from '../tenancy/tenant-context';
 import {
   AddConversationTagDto,
+  BulkConversationsDto,
+  CreateInboxEntityDto,
   CreateAutoReplyRuleDto,
   CreateSavedReplyDto,
   INBOX_CHANNELS,
@@ -66,10 +68,12 @@ export class InboxService {
 
   // ── Overview ────────────────────────────────────────────────────────
 
-  async overview() {
+  async overview(currentUserId?: string) {
     const tenantId = requireTenantId();
-    const [byStatusRows, byChannelRows, unread, awaitingReply, unassigned] =
-      await Promise.all([
+    const [
+      byStatusRows, byChannelRows, byConnectionRows, unread,
+      awaitingReply, unassigned, unreadConversations, mine,
+    ] = await Promise.all([
         this.prisma.inboxConversation.groupBy({
           by: ['status'],
           where: { tenantId },
@@ -79,6 +83,12 @@ export class InboxService {
           by: ['channel'],
           where: { tenantId },
           _count: { _all: true },
+        }),
+        this.prisma.inboxConversation.groupBy({
+          by: ['connectionId'],
+          where: { tenantId },
+          _count: { _all: true },
+          _sum: { unreadCount: true },
         }),
         this.prisma.inboxConversation.aggregate({
           where: { tenantId },
@@ -98,6 +108,18 @@ export class InboxService {
             assignedToUserId: null,
           },
         }),
+        this.prisma.inboxConversation.count({
+          where: { tenantId, unreadCount: { gt: 0 } },
+        }),
+        currentUserId
+          ? this.prisma.inboxConversation.count({
+              where: {
+                tenantId,
+                assignedToUserId: currentUserId,
+                status: { in: ['OPEN', 'PENDING'] },
+              },
+            })
+          : Promise.resolve(0),
       ]);
 
     const byStatus: Record<string, number> = {
@@ -113,13 +135,31 @@ export class InboxService {
       if (row.channel in byChannel) byChannel[row.channel] = row._count._all;
     }
 
+    const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
     return {
-      total: Object.values(byStatus).reduce((a, b) => a + b, 0),
+      total,
       byStatus,
       byChannel,
+      byConnection: byConnectionRows.map((row) => ({
+        connectionId: row.connectionId,
+        total: row._count._all,
+        unreadTotal: row._sum.unreadCount ?? 0,
+      })),
       unreadTotal: unread._sum.unreadCount ?? 0,
       awaitingReply,
       unassigned,
+      // Work queues (real counts only; waiting = open/pending with
+      // unread customer messages, i.e. awaiting a staff reply).
+      queues: {
+        all: total,
+        unread: unreadConversations,
+        unassigned,
+        mine,
+        waiting: awaitingReply,
+        open: byStatus.OPEN ?? 0,
+        pending: byStatus.PENDING ?? 0,
+        resolved: byStatus.RESOLVED ?? 0,
+      },
     };
   }
 
@@ -134,6 +174,8 @@ export class InboxService {
       displayName: string | null;
       lastError: string | null;
       connectedAt: Date | null;
+      salesChannelEntityId?: string | null;
+      salesChannelEntity?: unknown;
     } | null,
   ) {
     return {
@@ -145,6 +187,8 @@ export class InboxService {
       displayName: connection?.displayName ?? null,
       lastError: connection?.lastError ?? null,
       connectedAt: connection?.connectedAt ?? null,
+      salesChannelEntityId: connection?.salesChannelEntityId ?? null,
+      salesChannelEntity: connection?.salesChannelEntity ?? null,
       // credentialRef is deliberately never exposed.
     };
   }
@@ -154,11 +198,23 @@ export class InboxService {
     const tenantId = requireTenantId();
     const connections = await this.prisma.inboxChannelConnection.findMany({
       where: { tenantId },
+      orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
+      include: {
+        salesChannelEntity: {
+          select: {
+            id: true, name: true, platform: true, username: true,
+            phone: true, link: true, isActive: true,
+          },
+        },
+      },
     });
-    const byChannel = new Map(connections.map((c) => [c.channel, c]));
-    return INBOX_CHANNELS.map((channel) =>
-      this.channelState(channel, byChannel.get(channel) ?? null),
-    );
+    // One row per account; a placeholder only when a channel has none.
+    return INBOX_CHANNELS.flatMap((channel) => {
+      const rows = connections.filter((c) => c.channel === channel);
+      return rows.length
+        ? rows.map((row) => this.channelState(channel, row))
+        : [this.channelState(channel, null)];
+    });
   }
 
   enableWebsite() {
@@ -199,8 +255,10 @@ export class InboxService {
     return this.channelState('WEBSITE', connection);
   }
 
-  async connectIntent(channelParam: string) {
-    if (this.channels) return this.channels.connectIntent(channelParam);
+  async connectIntent(channelParam: string, salesChannelEntityId?: string) {
+    if (this.channels) {
+      return this.channels.connectIntent(channelParam, salesChannelEntityId);
+    }
     const tenantId = requireTenantId();
     const channel = this.assertChannel(channelParam);
     if (channel === 'WEBSITE') {
@@ -208,11 +266,16 @@ export class InboxService {
         'Website chat does not use OAuth; use POST inbox/channels/website/enable',
       );
     }
-    const connection = await this.prisma.inboxChannelConnection.findFirst({
+    const rows = await this.prisma.inboxChannelConnection.findMany({
       where: { tenantId, channel },
+      orderBy: { createdAt: 'asc' },
     });
+    const accounts = rows.map((row) => this.channelState(channel, row));
     return {
-      ...this.channelState(channel, connection),
+      ...this.channelState(channel, rows[0] ?? null),
+      accounts,
+      connectedCount: accounts.filter((a) => a.isConnected).length,
+      salesChannelEntityId: salesChannelEntityId ?? null,
       oauthConfigured: false,
       connectUrl: null,
       message: `Platform OAuth for ${channel} is not configured yet; the channel cannot be connected from here until EcoMate enables it.`,
@@ -222,6 +285,27 @@ export class InboxService {
   async disconnectConnection(connectionId: string, actorUserId?: string) {
     if (!this.channels) throw new NotFoundException('Connection not found');
     return this.channels.disconnect(connectionId, actorUserId);
+  }
+
+  listChannelEntities(channel?: string) {
+    if (!this.channels) throw new NotFoundException('Channels unavailable');
+    return this.channels.listEntities(channel);
+  }
+
+  createChannelEntity(dto: CreateInboxEntityDto) {
+    if (!this.channels) throw new NotFoundException('Channels unavailable');
+    return this.channels.createEntity(dto);
+  }
+
+  linkConnectionEntity(
+    connectionId: string,
+    salesChannelEntityId: string | null | undefined,
+    actorUserId?: string,
+  ) {
+    if (!this.channels) throw new NotFoundException('Connection not found');
+    return this.channels.linkConnectionEntity(
+      connectionId, salesChannelEntityId, actorUserId,
+    );
   }
 
   /** Cursor page of thread messages (newest first) for load-older. */
@@ -248,19 +332,78 @@ export class InboxService {
   async listConversations(query: {
     search?: string;
     channel?: string;
+    connectionId?: string;
+    salesChannelEntityId?: string;
+    entityId?: string;
     status?: string;
     assigned?: string;
+    queue?: string;
+    unread?: string;
+    tag?: string;
+    tagId?: string;
+    activityFrom?: string;
+    activityTo?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    customerState?: string;
+    orderState?: string;
+    sort?: string;
     cursor?: string;
     limit?: number;
+    currentUserId?: string;
   }) {
     const tenantId = requireTenantId();
     const limit = Math.min(100, Math.max(1, query.limit || 30));
     const where: Record<string, unknown> = { tenantId };
+    const and: Record<string, unknown>[] = [];
 
-    if (query.channel !== undefined) {
-      where.channel = this.assertChannel(query.channel);
+    const channel =
+      query.channel !== undefined && query.channel !== ''
+        ? this.assertChannel(query.channel)
+        : undefined;
+    if (channel) where.channel = channel;
+
+    // Specific account/entity within (or across) channels. Selecting
+    // an entity from "All channels" derives its channel; a mismatched
+    // channel+entity pair is rejected instead of silently empty.
+    const entityId = query.salesChannelEntityId || query.entityId;
+    if (entityId) {
+      const entity = await this.prisma.salesChannelEntity.findFirst({
+        where: { tenantId, id: entityId },
+      });
+      if (!entity) throw new NotFoundException('Sales channel entity not found');
+      const entityChannel = (
+        Object.entries(
+          // platform -> inbox channel (reverse of the DTO map)
+          { facebook: 'MESSENGER', instagram: 'INSTAGRAM', whatsapp: 'WHATSAPP', tiktok: 'TIKTOK' },
+        ).find(([platform]) => platform === entity.platform)?.[1]
+      ) as InboxChannel | undefined;
+      if (entity.channel !== 'MESSAGING' || !entityChannel) {
+        throw new BadRequestException('Entity is not a messaging entity');
+      }
+      if (channel && channel !== entityChannel) {
+        throw new BadRequestException(
+          'Selected entity does not belong to the selected channel',
+        );
+      }
+      where.channel = entityChannel;
+      where.connection = { salesChannelEntityId: entityId };
     }
-    if (query.status !== undefined) {
+    if (query.connectionId) {
+      const connection = await this.prisma.inboxChannelConnection.findFirst({
+        where: { tenantId, id: query.connectionId },
+        select: { id: true, channel: true },
+      });
+      if (!connection) throw new NotFoundException('Connection not found');
+      if (channel && connection.channel !== channel) {
+        throw new BadRequestException(
+          'Selected account does not belong to the selected channel',
+        );
+      }
+      where.connectionId = query.connectionId;
+    }
+
+    if (query.status !== undefined && query.status !== '') {
       if (
         !(INBOX_CONVERSATION_STATUSES as readonly string[]).includes(
           query.status,
@@ -272,10 +415,88 @@ export class InboxService {
       }
       where.status = query.status;
     }
-    if (query.assigned !== undefined && query.assigned !== '') {
-      where.assignedToUserId =
-        query.assigned === 'unassigned' ? null : query.assigned;
+
+    const queue = query.queue?.toLowerCase();
+    if (queue && queue !== 'all') {
+      const queues = ['unread', 'unassigned', 'mine', 'waiting', 'open', 'pending', 'resolved'];
+      if (!queues.includes(queue)) {
+        throw new BadRequestException(`queue must be one of all, ${queues.join(', ')}`);
+      }
+      if (queue === 'unread') where.unreadCount = { gt: 0 };
+      if (queue === 'waiting') {
+        where.status = { in: ['OPEN', 'PENDING'] };
+        where.unreadCount = { gt: 0 };
+      }
+      if (queue === 'unassigned') {
+        where.assignedToUserId = null;
+        where.status = { in: ['OPEN', 'PENDING'] };
+      }
+      if (queue === 'mine') {
+        if (!query.currentUserId) throw new BadRequestException('queue=mine needs a signed-in user');
+        where.assignedToUserId = query.currentUserId;
+        where.status = { in: ['OPEN', 'PENDING'] };
+      }
+      if (['open', 'pending', 'resolved'].includes(queue)) {
+        where.status = queue.toUpperCase();
+      }
     }
+
+    if (query.assigned !== undefined && query.assigned !== '') {
+      if (query.assigned === 'me') {
+        if (!query.currentUserId) throw new BadRequestException('assigned=me needs a signed-in user');
+        where.assignedToUserId = query.currentUserId;
+      } else {
+        where.assignedToUserId =
+          query.assigned === 'unassigned' ? null : query.assigned;
+      }
+    }
+    if (query.unread !== undefined && query.unread !== '') {
+      if (!['true', 'false', '1', '0'].includes(query.unread)) {
+        throw new BadRequestException('unread must be true or false');
+      }
+      where.unreadCount =
+        query.unread === 'true' || query.unread === '1' ? { gt: 0 } : 0;
+    }
+    if (query.tagId) {
+      where.tags = { some: { tagId: query.tagId } };
+    } else if (query.tag?.trim()) {
+      where.tags = {
+        some: { tag: { name: { equals: query.tag.trim(), mode: 'insensitive' } } },
+      };
+    }
+
+    const fromRaw = query.activityFrom || query.dateFrom;
+    const toRaw = query.activityTo || query.dateTo;
+    if (fromRaw || toRaw) {
+      const lastMessageAt: Record<string, unknown> = {};
+      if (fromRaw) lastMessageAt.gte = this.parseActivityDate(fromRaw, false);
+      if (toRaw) lastMessageAt.lt = this.parseActivityDate(toRaw, true);
+      where.lastMessageAt = lastMessageAt;
+    }
+
+    if (query.customerState) {
+      if (!['matched', 'unmatched'].includes(query.customerState)) {
+        throw new BadRequestException('customerState must be matched or unmatched');
+      }
+      where.customerId =
+        query.customerState === 'matched' ? { not: null } : null;
+    }
+    if (query.orderState) {
+      if (!['has_orders', 'no_orders'].includes(query.orderState)) {
+        throw new BadRequestException('orderState must be has_orders or no_orders');
+      }
+      if (query.orderState === 'has_orders') {
+        where.customer = { orders: { some: { tenantId } } };
+      } else {
+        and.push({
+          OR: [
+            { customerId: null },
+            { customer: { orders: { none: { tenantId } } } },
+          ],
+        });
+      }
+    }
+
     const search = query.search?.trim();
     if (search) {
       where.OR = [
@@ -283,45 +504,180 @@ export class InboxService {
         { customerPhone: { contains: search } },
         { lastMessagePreview: { contains: search, mode: 'insensitive' } },
         { externalThreadId: { contains: search } },
-      ];
-    }
-    if (query.cursor) {
-      const { updatedAt, id } = this.decodeCursor(query.cursor);
-      // Keyset page over (updatedAt desc, id desc). ANDed with the
-      // filters above so search/filter + cursor compose.
-      where.AND = [
         {
-          OR: [
-            { updatedAt: { lt: updatedAt } },
-            { updatedAt, id: { lt: id } },
-          ],
+          connection: {
+            displayName: { contains: search, mode: 'insensitive' },
+          },
+        },
+        {
+          connection: {
+            salesChannelEntity: {
+              name: { contains: search, mode: 'insensitive' },
+            },
+          },
         },
       ];
     }
 
+    const sort = (query.sort || 'newest').toLowerCase();
+    if (!['newest', 'oldest', 'unread', 'waiting'].includes(sort)) {
+      throw new BadRequestException('sort must be newest, oldest, unread or waiting');
+    }
+    const orderBy =
+      sort === 'oldest'
+        ? [{ createdAt: 'asc' }, { id: 'asc' }]
+        : sort === 'unread'
+          ? [{ unreadCount: 'desc' }, { updatedAt: 'desc' }, { id: 'desc' }]
+          : sort === 'waiting'
+            ? [{ updatedAt: 'asc' }, { id: 'asc' }]
+            : [{ updatedAt: 'desc' }, { id: 'desc' }];
+
+    const total = await this.prisma.inboxConversation.count({
+      where: { ...where, ...(and.length ? { AND: and } : {}) } as never,
+    });
+
+    if (query.cursor) {
+      const cursor = this.decodeCursor(query.cursor);
+      if (cursor.sort && cursor.sort !== sort) {
+        throw new BadRequestException('Cursor does not match the selected sort');
+      }
+      // Keyset page, ANDed with filters so filter + cursor compose.
+      if (sort === 'oldest') {
+        and.push({ OR: [
+          { createdAt: { gt: cursor.at } },
+          { createdAt: cursor.at, id: { gt: cursor.id } },
+        ] });
+      } else if (sort === 'waiting') {
+        and.push({ OR: [
+          { updatedAt: { gt: cursor.at } },
+          { updatedAt: cursor.at, id: { gt: cursor.id } },
+        ] });
+      } else if (sort === 'unread') {
+        and.push({ OR: [
+          { unreadCount: { lt: cursor.unreadCount ?? 0 } },
+          { unreadCount: cursor.unreadCount ?? 0, updatedAt: { lt: cursor.at } },
+          { unreadCount: cursor.unreadCount ?? 0, updatedAt: cursor.at, id: { lt: cursor.id } },
+        ] });
+      } else {
+        and.push({ OR: [
+          { updatedAt: { lt: cursor.at } },
+          { updatedAt: cursor.at, id: { lt: cursor.id } },
+        ] });
+      }
+    }
+    if (and.length) where.AND = and;
+
     const rows = await this.prisma.inboxConversation.findMany({
       where: where as never,
-      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+      orderBy: orderBy as never,
       take: limit + 1,
-      include: { tags: { include: { tag: true } } },
+      include: {
+        tags: { include: { tag: true } },
+        connection: {
+          select: {
+            id: true, channel: true, displayName: true,
+            externalAccountId: true, status: true,
+            salesChannelEntityId: true,
+            salesChannelEntity: {
+              select: { id: true, name: true, platform: true, username: true, phone: true },
+            },
+          },
+        },
+      },
     });
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
     return {
       data: page.map((row) => this.conversationView(row)),
+      total,
       nextCursor:
         rows.length > limit && last
-          ? this.encodeCursor(last.updatedAt, last.id)
+          ? this.encodeCursor({
+              sort,
+              at:
+                sort === 'oldest'
+                  ? last.createdAt
+                  : last.updatedAt,
+              id: last.id,
+              unreadCount: last.unreadCount,
+            })
           : null,
       limit,
     };
+  }
+
+  private parseActivityDate(raw: string, endExclusive: boolean): Date {
+    const value = raw.trim();
+    // Date-only upper bound is inclusive of that whole day.
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(value)
+      ? new Date(`${value}T00:00:00.000Z`)
+      : new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      throw new BadRequestException('Invalid activity date');
+    }
+    if (endExclusive && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      return new Date(date.getTime() + 24 * 60 * 60 * 1000);
+    }
+    return date;
+  }
+
+  /**
+   * Safe bulk work-queue action: tenant-scoped, capped at 100 ids,
+   * assign/status/markRead only. Unknown/other-tenant ids simply do
+   * not count as updated.
+   */
+  async bulkConversations(dto: BulkConversationsDto) {
+    const tenantId = requireTenantId();
+    const ids = [...new Set(dto.ids ?? [])].filter(Boolean);
+    if (!ids.length) throw new BadRequestException('ids must not be empty');
+    if (ids.length > 100) throw new BadRequestException('At most 100 conversations per bulk action');
+    const data: Record<string, unknown> = {};
+    if (dto.action === 'assign') {
+      if (dto.assignedToUserId === undefined) {
+        throw new BadRequestException('assignedToUserId is required for assign');
+      }
+      if (dto.assignedToUserId) {
+        const user = await this.prisma.userProfile.findFirst({
+          where: { tenantId, id: dto.assignedToUserId, status: 'active' },
+          select: { id: true },
+        });
+        if (!user) throw new NotFoundException('Assignee not found');
+      }
+      data.assignedToUserId = dto.assignedToUserId;
+    } else if (dto.action === 'status') {
+      if (!dto.status) throw new BadRequestException('status is required');
+      data.status = dto.status;
+      data.resolvedAt = dto.status === 'RESOLVED' ? new Date() : null;
+    } else if (dto.action === 'markRead') {
+      data.unreadCount = 0;
+    } else {
+      throw new BadRequestException('Unknown bulk action');
+    }
+    const result = await this.prisma.inboxConversation.updateMany({
+      where: { tenantId, id: { in: ids } },
+      data: data as never,
+    });
+    this.events?.publish({ type: 'inbox.updated', tenantId });
+    return { updated: result.count, requested: ids.length };
   }
 
   async getConversation(id: string) {
     const tenantId = requireTenantId();
     const conversation = await this.prisma.inboxConversation.findFirst({
       where: { tenantId, id },
-      include: { tags: { include: { tag: true } } },
+      include: {
+        tags: { include: { tag: true } },
+        connection: {
+          select: {
+            id: true, channel: true, displayName: true,
+            externalAccountId: true, status: true,
+            salesChannelEntityId: true,
+            salesChannelEntity: {
+              select: { id: true, name: true, platform: true, username: true, phone: true },
+            },
+          },
+        },
+      },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
 
@@ -373,7 +729,19 @@ export class InboxService {
     const updated = await this.prisma.inboxConversation.update({
       where: { id },
       data: data as never,
-      include: { tags: { include: { tag: true } } },
+      include: {
+        tags: { include: { tag: true } },
+        connection: {
+          select: {
+            id: true, channel: true, displayName: true,
+            externalAccountId: true, status: true,
+            salesChannelEntityId: true,
+            salesChannelEntity: {
+              select: { id: true, name: true, platform: true, username: true, phone: true },
+            },
+          },
+        },
+      },
     });
     return this.conversationView(updated);
   }
@@ -912,31 +1280,92 @@ export class InboxService {
     return channel as InboxChannel;
   }
 
-  private conversationView<T extends { tags?: { tag: unknown }[] }>(
-    row: T,
-  ): Omit<T, 'tags'> & { tags: unknown[] } {
+  private conversationView<
+    T extends {
+      tags?: { tag: unknown }[];
+      connection?: {
+        id: string;
+        displayName?: string | null;
+        salesChannelEntityId?: string | null;
+        salesChannelEntity?: { id: string; name: string } | null;
+      } | null;
+      status?: string;
+      unreadCount?: number;
+      assignedToUserId?: string | null;
+      lastMessageAt?: Date | string | null;
+    },
+  >(row: T) {
     const { tags, ...rest } = row;
+    const lastMessageAt = row.lastMessageAt
+      ? new Date(row.lastMessageAt).getTime()
+      : null;
+    const waiting =
+      row.status !== 'RESOLVED' &&
+      (row.unreadCount ?? 0) > 0 &&
+      lastMessageAt !== null &&
+      !Number.isNaN(lastMessageAt);
+    const waitingMinutes = waiting
+      ? Math.max(0, Math.floor((Date.now() - (lastMessageAt as number)) / 60000))
+      : null;
+    // Operational priority from real queue facts only (unread age +
+    // ownership); it is a sort/badge aid, not a promised SLA.
+    const priority =
+      waitingMinutes !== null && waitingMinutes >= 60
+        ? 'urgent'
+        : waitingMinutes !== null &&
+            (waitingMinutes >= 15 || !row.assignedToUserId)
+          ? 'high'
+          : 'normal';
     return {
       ...rest,
       tags: (tags ?? []).map((t) => t.tag),
+      accountName: row.connection?.displayName ?? null,
+      salesChannelEntityId:
+        row.connection?.salesChannelEntityId ??
+        row.connection?.salesChannelEntity?.id ??
+        null,
+      salesChannelEntityName: row.connection?.salesChannelEntity?.name ?? null,
+      waitingMinutes,
+      priority,
     };
   }
 
-  private encodeCursor(updatedAt: Date, id: string): string {
+  private encodeCursor(input: {
+    sort: string;
+    at: Date;
+    id: string;
+    unreadCount?: number;
+  }): string {
     return Buffer.from(
-      JSON.stringify({ u: updatedAt.toISOString(), id }),
+      JSON.stringify({
+        sort: input.sort,
+        u: input.at.toISOString(),
+        id: input.id,
+        unreadCount: input.unreadCount ?? 0,
+      }),
       'utf8',
     ).toString('base64url');
   }
 
-  private decodeCursor(cursor: string): { updatedAt: Date; id: string } {
+  private decodeCursor(cursor: string): {
+    sort?: string;
+    at: Date;
+    id: string;
+    unreadCount?: number;
+  } {
     try {
       const parsed = JSON.parse(
         Buffer.from(cursor, 'base64url').toString('utf8'),
       );
-      const updatedAt = new Date(parsed.u);
-      if (!parsed.id || Number.isNaN(updatedAt.getTime())) throw new Error();
-      return { updatedAt, id: String(parsed.id) };
+      const at = new Date(parsed.u);
+      if (!parsed.id || Number.isNaN(at.getTime())) throw new Error();
+      return {
+        sort: parsed.sort ? String(parsed.sort) : undefined,
+        at,
+        id: String(parsed.id),
+        unreadCount:
+          typeof parsed.unreadCount === 'number' ? parsed.unreadCount : 0,
+      };
     } catch {
       throw new BadRequestException('Invalid cursor');
     }

@@ -34,6 +34,9 @@ describe('InboxController metadata', () => {
     ['enableWebsite', ['manage_channels_inbox']],
     ['disableWebsite', ['manage_channels_inbox']],
     ['connectIntent', ['manage_channels_inbox']],
+    ['listChannelEntities', ['view_inbox']],
+    ['createChannelEntity', ['manage_channels_inbox']],
+    ['linkConnectionEntity', ['manage_channels_inbox']],
     ['staffCandidates', ['view_inbox']],
     ['staffPerformance', ['view_inbox']],
     ['listConversations', ['view_inbox']],
@@ -52,6 +55,15 @@ describe('InboxController metadata', () => {
     expect(Reflect.getMetadata(PERMISSIONS_KEY, proto[method])).toEqual(
       permissions,
     );
+  });
+
+  it('bulk conversations accepts edit_inbox or assign_inbox', () => {
+    expect(
+      Reflect.getMetadata(
+        PERMISSIONS_ANY_KEY,
+        InboxController.prototype.bulkConversations,
+      ),
+    ).toEqual(['edit_inbox', 'assign_inbox']);
   });
 
   it('conversation PATCH accepts edit_inbox or assign_inbox', () => {

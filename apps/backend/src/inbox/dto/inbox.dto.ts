@@ -5,6 +5,8 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  ArrayMaxSize,
+  ArrayMinSize,
 } from 'class-validator';
 
 /** Unified Inbox V1 channels — exactly these five, no email (roadmap §7). */
@@ -156,4 +158,46 @@ export class UpdateAutoReplyRuleDto {
   @IsOptional()
   @IsBoolean()
   isEnabled?: boolean;
+}
+
+/** Inbox channel -> Sales Channels messaging-entity platform. */
+export const INBOX_CHANNEL_ENTITY_PLATFORM: Record<string, string | null> = {
+  MESSENGER: 'facebook',
+  INSTAGRAM: 'instagram',
+  WHATSAPP: 'whatsapp',
+  TIKTOK: 'tiktok',
+  WEBSITE: null,
+};
+
+export class ConnectIntentDto {
+  /** Existing Sales Channels messaging entity to link the account to. */
+  @IsOptional() @IsString() @MaxLength(100) salesChannelEntityId?: string;
+}
+
+export class CreateInboxEntityDto {
+  @IsIn([...INBOX_CHANNELS]) channel: InboxChannel;
+  @IsString() @MaxLength(160) name: string;
+  @IsOptional() @IsString() @MaxLength(160) username?: string;
+  @IsOptional() @IsString() @MaxLength(500) link?: string;
+  @IsOptional() @IsString() @MaxLength(40) phone?: string;
+}
+
+export class LinkConnectionEntityDto {
+  /** Null unlinks. Omit is invalid (service enforces presence). */
+  @IsOptional() @IsString() @MaxLength(100)
+  salesChannelEntityId?: string | null;
+}
+
+export class BulkConversationsDto {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(100)
+  @IsString({ each: true }) ids: string[];
+
+  @IsIn(['assign', 'status', 'markRead']) action: 'assign' | 'status' | 'markRead';
+
+  /** For action=assign; null unassigns. */
+  @IsOptional() @IsString() @MaxLength(100)
+  assignedToUserId?: string | null;
+
+  @IsOptional() @IsIn([...INBOX_CONVERSATION_STATUSES])
+  status?: InboxConversationStatus;
 }

@@ -88,7 +88,13 @@ export function parseInboxChannelApps(body: unknown): InboxChannelApps {
 /** Meta app usable for Messenger/Instagram connect + webhooks. */
 export function metaConfigured(apps: InboxChannelApps): boolean {
   return Boolean(
-    apps.meta.enabled && apps.meta.appId && apps.meta.appSecret,
+    apps.meta.enabled &&
+      apps.meta.appId &&
+      apps.meta.appSecret &&
+      apps.meta.configId &&
+      apps.meta.verifyToken &&
+      apps.meta.graphVersion &&
+      /^v\d+\.\d+$/.test(apps.meta.graphVersion),
   );
 }
 /** WhatsApp Embedded Signup also needs its Login-for-Business config. */
@@ -96,12 +102,18 @@ export function whatsappConfigured(apps: InboxChannelApps): boolean {
   return Boolean(metaConfigured(apps) && apps.whatsapp.enabled && apps.whatsapp.configId);
 }
 export function tiktokConfigured(apps: InboxChannelApps): boolean {
-  return Boolean(
-    apps.tiktok.enabled &&
-      apps.tiktok.clientId &&
-      apps.tiktok.clientSecret &&
-      apps.tiktok.authUrl,
-  );
+  if (
+    !apps.tiktok.enabled ||
+    !apps.tiktok.clientId ||
+    !apps.tiktok.clientSecret ||
+    !apps.tiktok.authUrl
+  )
+    return false;
+  try {
+    return new URL(apps.tiktok.authUrl).protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 export function graphVersion(apps: InboxChannelApps): string {
   const v = apps.meta.graphVersion ?? DEFAULT_GRAPH_VERSION;

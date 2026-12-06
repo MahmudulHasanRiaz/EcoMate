@@ -199,6 +199,7 @@ describe('inboxApi paths', () => {
     expect(mockApi.post).toHaveBeenCalledWith('/inbox/channels/website/disable')
     expect(mockApi.post).toHaveBeenCalledWith(
       '/inbox/channels/messenger/connect-intent',
+      undefined,
     )
   })
 
@@ -210,6 +211,60 @@ describe('inboxApi paths', () => {
     })
     expect(mockApi.get).toHaveBeenCalledWith('/inbox/conversations', {
       params: { search: 'rahim', channel: 'WHATSAPP', status: 'OPEN' },
+    })
+  })
+
+  it('links entities, connects a selected entity, filters and bulks', async () => {
+    mockApi.get.mockResolvedValue({ data: [{ id: 'e1', name: 'Page One' }] })
+    await inboxApi.channelEntities('MESSENGER')
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/channels/entities', {
+      params: { channel: 'MESSENGER' },
+    })
+    await inboxApi.createChannelEntity({
+      channel: 'WHATSAPP',
+      name: 'Shop WA',
+      phone: '+8801000000000',
+    })
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/channels/entities', {
+      channel: 'WHATSAPP',
+      name: 'Shop WA',
+      phone: '+8801000000000',
+    })
+    await inboxApi.linkConnectionEntity('conn-1', 'e1')
+    expect(mockApi.patch).toHaveBeenCalledWith(
+      '/inbox/channels/connections/conn-1/entity',
+      { salesChannelEntityId: 'e1' },
+    )
+    await inboxApi.connectIntent('MESSENGER', 'e1')
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/channels/messenger/connect-intent',
+      { salesChannelEntityId: 'e1' },
+    )
+    mockApi.get.mockResolvedValue({ data: { items: [], total: 7 } })
+    const page = await inboxApi.conversationsPage({
+      salesChannelEntityId: 'e1',
+      queue: 'waiting',
+      assigned: 'me',
+      tag: 'vip',
+      sort: 'waiting',
+    })
+    expect(page.total).toBe(7)
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/conversations', {
+      params: {
+        salesChannelEntityId: 'e1',
+        queue: 'waiting',
+        assigned: 'me',
+        tag: 'vip',
+        sort: 'waiting',
+      },
+    })
+    await inboxApi.bulkConversations({
+      ids: ['c1', 'c2'],
+      action: 'markRead',
+    })
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/conversations/bulk', {
+      ids: ['c1', 'c2'],
+      action: 'markRead',
     })
   })
 

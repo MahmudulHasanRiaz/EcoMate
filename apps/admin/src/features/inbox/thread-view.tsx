@@ -27,7 +27,9 @@ import {
   type ConversationDetail,
   type InboxMessage,
 } from './api'
+import { CreateOrderDialog } from './create-order-dialog'
 import { CustomerPanel } from './customer-panel'
+import { useAuthStore } from '@/stores/auth-store'
 import { ChannelBadge, relativeTime } from './shared'
 
 const selectClass =
@@ -165,6 +167,7 @@ export function ThreadView({
     onError: onError('Could not remove the tag.'),
   })
 
+  const currentUserId = useAuthStore((s) => s.auth.user?.id)
   const staff = staffQuery.data ?? []
   const savedReplies = savedRepliesQuery.data ?? []
   const statusOptions = CONVERSATION_STATUSES.includes(
@@ -196,8 +199,13 @@ export function ThreadView({
             <p className='truncate text-sm font-semibold'>
               {conversation.customerName}
             </p>
-            <div className='flex items-center gap-1.5'>
+            <div className='flex flex-wrap items-center gap-1.5'>
               <ChannelBadge channel={conversation.channel} />
+              {(conversation.salesChannelEntityName || conversation.accountName) && (
+                <span className='max-w-44 truncate text-[11px] font-medium'>
+                  {conversation.salesChannelEntityName ?? conversation.accountName}
+                </span>
+              )}
               {conversation.customerPhone && (
                 <span className='truncate text-[11px] text-muted-foreground'>
                   {conversation.customerPhone}
@@ -261,6 +269,18 @@ export function ThreadView({
             ))}
           </select>
 
+          {currentUserId && conversation.assigneeId !== currentUserId && (
+            <Button
+              size='sm'
+              variant='outline'
+              className='h-8 shrink-0'
+              disabled={patchMutation.isPending}
+              onClick={() => patchMutation.mutate({ assigneeId: currentUserId })}
+            >
+              Assign to me
+            </Button>
+          )}
+          <CreateOrderDialog conversation={conversation} />
           <Button
             size='sm'
             variant={showCustomer ? 'secondary' : 'outline'}

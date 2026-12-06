@@ -54,7 +54,12 @@ import {
 } from './providers';
 import { signInboxState, verifyInboxState, verifyVisitorToken, signVisitorToken } from './inbox-state';
 import { InboxEventsService } from './inbox-events.service';
-import { INBOX_CHANNELS, InboxChannel } from './dto/inbox.dto';
+import {
+  CreateInboxEntityDto,
+  INBOX_CHANNELS,
+  INBOX_CHANNEL_ENTITY_PLATFORM,
+  InboxChannel,
+} from './dto/inbox.dto';
 
 export function callbackUri(channel: string): string {
   const base = (process.env.PUBLIC_API_BASE_URL || '').replace(/\/+$/, '');
@@ -112,6 +117,11 @@ export class InboxChannelsService {
       displayName: (connection?.['displayName'] as string) ?? null,
       lastError: (connection?.['lastError'] as string) ?? null,
       connectedAt: (connection?.['connectedAt'] as Date) ?? null,
+      salesChannelEntityId:
+        (connection?.['salesChannelEntityId'] as string) ?? null,
+      salesChannelEntity:
+        (connection?.['salesChannelEntity'] as Record<string, unknown>) ??
+        null,
       oauthConfigured,
       ...extra,
       // Tokens/credentialRef are deliberately never exposed.
@@ -141,6 +151,14 @@ export class InboxChannelsService {
       this.prisma.inboxChannelConnection.findMany({
         where: { tenantId },
         orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
+        include: {
+          salesChannelEntity: {
+            select: {
+              id: true, name: true, platform: true, username: true,
+              phone: true, link: true, isActive: true,
+            },
+          },
+        },
       }),
       this.apps.getApps(),
     ]);
@@ -214,9 +232,15 @@ export class InboxChannelsService {
     });
   }
 
-  async connectIntent(channelParam: string) {
+  async connectIntent(
+    channelParam: string,
+    salesChannelEntityId?: string,
+  ) {
     const tenantId = requireTenantId();
     const channel = this.assertChannel(channelParam);
+    const selectedEntity = salesChannelEntityId
+      ? await this.assertEntityForChannel(tenantId, channel, salesChannelEntityId)
+      : null;
     if (channel === 'WEBSITE') {
       throw new BadRequestException(
         'Website chat does not use OAuth; use POST inbox/channels/website/enable',
@@ -224,17 +248,33 @@ export class InboxChannelsService {
     }
     const apps = await this.apps.getApps();
     const configured = this.oauthConfiguredFor(channel, apps);
-    const existing = await this.prisma.inboxChannelConnection.findFirst({
+    const existingRows = await this.prisma.inboxChannelConnection.findMany({
       where: { tenantId, channel },
+      orderBy: { createdAt: 'asc' },
+      include: {
+        salesChannelEntity: {
+          select: {
+            id: true, name: true, platform: true, username: true,
+            phone: true, link: true, isActive: true,
+          },
+        },
+      },
     });
+    const existing = existingRows[0] ?? null;
+    const accounts = existingRows.map((row) =>
+      this.channelView(channel, row as never, configured),
+    );
     if (!configured) {
       return {
         ...this.channelView(channel, existing as never, false),
+        accounts,
+        connectedCount: accounts.filter((a) => a.isConnected).length,
+        salesChannelEntityId: selectedEntity?.id ?? null,
         connectUrl: null,
         message: `Platform app for ${channel} is not configured yet; EcoMate must configure it in the console (Settings → Inbox Channels) and complete provider review before this channel can be connected.`,
       };
     }
-    const state = signInboxState(tenantId, channel);
+    const state = signInboxState(tenantId, channel, selectedEntity?.id);
     const redirectUri = callbackUri(channel);
     let connectUrl: string;
     if (channel === 'TIKTOK') {
@@ -251,9 +291,243 @@ export class InboxChannelsService {
     }
     return {
       ...this.channelView(channel, existing as never, true),
+      accounts,
+      connectedCount: accounts.filter((a) => a.isConnected).length,
+      salesChannelEntityId: selectedEntity?.id ?? null,
       connectUrl,
       message: null,
     };
+  }
+
+  // ── Sales Channels entity link ─────────────────────────────────────
+  // Every external account is its own connection row linked to one
+  // listed messaging entity; several accounts per channel coexist and
+  // a connected account never blocks connecting another.
+
+  async assertEntityForChannel(
+    tenantId: string,
+    channel: InboxChannel,
+    entityId: string,
+  ) {
+    const platform = INBOX_CHANNEL_ENTITY_PLATFORM[channel];
+    if (!platform) {
+      throw new BadRequestException(
+        'Website chat has no Sales Channels messaging entity',
+      );
+    }
+    const entity = await this.prisma.salesChannelEntity.findFirst({
+      where: { tenantId, id: entityId },
+    });
+    if (!entity) throw new NotFoundException('Sales channel entity not found');
+    if (entity.channel !== 'MESSAGING' || entity.platform !== platform) {
+      throw new BadRequestException(
+        `Selected entity is not a ${platform} messaging entity`,
+      );
+    }
+    return entity;
+  }
+
+  /** Listed messaging entities (optionally one channel) + link state. */
+  async listEntities(channelParam?: string) {
+    const tenantId = requireTenantId();
+    const channel = channelParam ? this.assertChannel(channelParam) : null;
+    const platform = channel ? INBOX_CHANNEL_ENTITY_PLATFORM[channel] : null;
+    if (channel && !platform) return [];
+    const [entities, connections] = await Promise.all([
+      this.prisma.salesChannelEntity.findMany({
+        where: {
+          tenantId,
+          channel: 'MESSAGING',
+          ...(platform ? { platform } : {}),
+        },
+        orderBy: [{ platform: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }],
+      }),
+      this.prisma.inboxChannelConnection.findMany({
+        where: { tenantId, salesChannelEntityId: { not: null } },
+        select: {
+          id: true, channel: true, status: true, displayName: true,
+          externalAccountId: true, salesChannelEntityId: true,
+        },
+      }),
+    ]);
+    const byEntity = new Map<string, typeof connections>();
+    for (const c of connections) {
+      const key = c.salesChannelEntityId as string;
+      byEntity.set(key, [...(byEntity.get(key) ?? []), c]);
+    }
+    return entities.map((e) => ({
+      ...e,
+      inboxChannel:
+        Object.entries(INBOX_CHANNEL_ENTITY_PLATFORM).find(
+          ([, p]) => p === e.platform,
+        )?.[0] ?? null,
+      connections: byEntity.get(e.id) ?? [],
+      linkedConnectionId: (byEntity.get(e.id) ?? []).find(
+        (c) => c.status === 'CONNECTED',
+      )?.id ?? null,
+    }));
+  }
+
+  async createEntity(dto: CreateInboxEntityDto) {
+    const tenantId = requireTenantId();
+    const channel = this.assertChannel(dto.channel);
+    const platform = INBOX_CHANNEL_ENTITY_PLATFORM[channel];
+    if (!platform) {
+      throw new BadRequestException(
+        'Website chat has no Sales Channels messaging entity',
+      );
+    }
+    const name = dto.name?.trim();
+    if (!name) throw new BadRequestException('Name is required');
+    if (channel === 'WHATSAPP' && !dto.phone?.trim()) {
+      throw new BadRequestException('WhatsApp number is required');
+    }
+    return this.prisma.salesChannelEntity.create({
+      data: {
+        tenantId,
+        channel: 'MESSAGING',
+        platform,
+        name,
+        username: dto.username?.trim() || null,
+        link: dto.link?.trim() || null,
+        phone: dto.phone?.trim() || null,
+        isActive: true,
+      },
+    });
+  }
+
+  /** Link/unlink one existing account (per-account, tenant-scoped). */
+  async linkConnectionEntity(
+    connectionId: string,
+    salesChannelEntityId: string | null | undefined,
+    actorUserId?: string,
+  ) {
+    const tenantId = requireTenantId();
+    if (salesChannelEntityId === undefined) {
+      throw new BadRequestException('salesChannelEntityId is required');
+    }
+    const connection = await this.prisma.inboxChannelConnection.findFirst({
+      where: { tenantId, id: connectionId },
+    });
+    if (!connection) throw new NotFoundException('Connection not found');
+    const channel = this.assertChannel(connection.channel);
+    if (salesChannelEntityId) {
+      await this.assertEntityForChannel(tenantId, channel, salesChannelEntityId);
+      const clash = await this.prisma.inboxChannelConnection.findFirst({
+        where: {
+          tenantId,
+          salesChannelEntityId,
+          status: 'CONNECTED',
+          id: { not: connection.id },
+        },
+        select: { id: true, displayName: true },
+      });
+      if (clash && connection.status === 'CONNECTED') {
+        throw new ConflictException(
+          `That entity is already linked to connected account ${clash.displayName ?? clash.id}. Pick or create another entity for this account.`,
+        );
+      }
+    }
+    const updated = await this.prisma.inboxChannelConnection.update({
+      where: { id: connection.id },
+      data: { salesChannelEntityId },
+      include: {
+        salesChannelEntity: {
+          select: {
+            id: true, name: true, platform: true, username: true,
+            phone: true, link: true, isActive: true,
+          },
+        },
+      },
+    });
+    await this.audit(
+      tenantId,
+      salesChannelEntityId ? 'channel.entity_link' : 'channel.entity_unlink',
+      connection.channel,
+      connection.id,
+      actorUserId,
+    );
+    return this.channelView(channel, updated as never, false);
+  }
+
+  private entityMatchesAccount(
+    entity: { name: string; username?: string | null; phone?: string | null },
+    account: ProviderAccount,
+  ): boolean {
+    const norm = (v?: string | null) => (v ?? '').trim().toLowerCase();
+    const digits = (v?: string | null) => (v ?? '').replace(/\D/g, '');
+    return (
+      norm(entity.name) === norm(account.displayName) ||
+      (!!entity.username && norm(entity.username) === norm(account.displayName)) ||
+      (!!entity.username && entity.username === account.externalAccountId) ||
+      (!!entity.phone &&
+        digits(entity.phone).length >= 7 &&
+        digits(entity.phone) === digits(account.displayName))
+    );
+  }
+
+  /**
+   * Resolve the entity for one freshly-connected account: the entity
+   * selected before OAuth when it is this account, else an unambiguous
+   * existing listed entity, else a newly created listed entity named
+   * for the account. Each account gets its own entity; nothing blocks
+   * connecting another account on the same channel.
+   */
+  private async resolveEntityForAccount(
+    tenantId: string,
+    channel: InboxChannel,
+    account: ProviderAccount,
+    selectedEntityId: string | undefined,
+    accountCount: number,
+  ): Promise<string | null> {
+    const platform = INBOX_CHANNEL_ENTITY_PLATFORM[channel];
+    if (!platform) return null;
+    if (selectedEntityId) {
+      const selected = await this.assertEntityForChannel(
+        tenantId, channel, selectedEntityId,
+      );
+      if (accountCount === 1 || this.entityMatchesAccount(selected, account)) {
+        return selected.id;
+      }
+    }
+    const candidates = await this.prisma.salesChannelEntity.findMany({
+      where: { tenantId, channel: 'MESSAGING', platform, isActive: true },
+    });
+    const matches = candidates.filter((e) =>
+      this.entityMatchesAccount(e, account),
+    );
+    if (matches.length === 1) {
+      const clash = await this.prisma.inboxChannelConnection.findFirst({
+        where: {
+          tenantId,
+          salesChannelEntityId: matches[0].id,
+          status: 'CONNECTED',
+          NOT: { channel, externalAccountId: account.externalAccountId },
+        },
+        select: { id: true },
+      });
+      if (!clash) return matches[0].id;
+    }
+    const igUsername = account.metadata?.['instagramUsername'];
+    const created = await this.prisma.salesChannelEntity.create({
+      data: {
+        tenantId,
+        channel: 'MESSAGING',
+        platform,
+        name: account.displayName || account.externalAccountId,
+        username:
+          channel === 'INSTAGRAM'
+            ? String(igUsername || account.displayName || '') || null
+            : null,
+        phone:
+          channel === 'WHATSAPP' &&
+          account.displayName.replace(/\D/g, '').length >= 7
+            ? account.displayName
+            : null,
+        isActive: true,
+      },
+    });
+    return created.id;
   }
 
   async disconnect(connectionId: string, actorUserId?: string) {
@@ -344,7 +618,16 @@ export class InboxChannelsService {
       async () => {
         let connected = 0;
         for (const account of accounts) {
-          await this.saveConnection(state.tenantId, channel, account, apps);
+          const entityId = await this.resolveEntityForAccount(
+            state.tenantId,
+            channel,
+            account,
+            state.salesChannelEntityId,
+            accounts.length,
+          );
+          await this.saveConnection(
+            state.tenantId, channel, account, apps, entityId,
+          );
           connected += 1;
         }
         await this.audit(state.tenantId, 'channel.connect', channel, null);
@@ -363,6 +646,7 @@ export class InboxChannelsService {
     channel: InboxChannel,
     account: ProviderAccount,
     apps: InboxChannelApps,
+    salesChannelEntityId?: string | null,
   ) {
     const connection = await this.prisma.inboxChannelConnection.upsert({
       where: {
@@ -385,6 +669,7 @@ export class InboxChannelsService {
         tokenExpiresAt: account.tokenExpiresAt ?? null,
         scopes: account.scopes,
         metadata: (account.metadata ?? {}) as never,
+        salesChannelEntityId: salesChannelEntityId ?? null,
         connectedAt: new Date(),
       },
       update: {
@@ -397,6 +682,9 @@ export class InboxChannelsService {
         tokenExpiresAt: account.tokenExpiresAt ?? null,
         scopes: account.scopes,
         metadata: (account.metadata ?? {}) as never,
+        ...(salesChannelEntityId !== undefined
+          ? { salesChannelEntityId }
+          : {}),
         lastError: null,
         connectedAt: new Date(),
       },

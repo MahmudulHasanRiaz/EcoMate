@@ -7,7 +7,75 @@ function cell(value?: number): string {
   return value === undefined ? '—' : value.toLocaleString()
 }
 
-function PerformanceBody() {
+const QUEUES = [
+  ['all', 'All'],
+  ['waiting', 'Waiting'],
+  ['unread', 'Unread'],
+  ['unassigned', 'Unassigned'],
+  ['mine', 'Mine'],
+  ['open', 'Open'],
+  ['pending', 'Pending'],
+  ['resolved', 'Resolved'],
+] as const
+
+const CHANNEL_LABELS: Record<string, string> = {
+  MESSENGER: 'Messenger',
+  INSTAGRAM: 'Instagram',
+  WHATSAPP: 'WhatsApp',
+  TIKTOK: 'TikTok',
+  WEBSITE: 'Website',
+}
+
+function OverviewCounts() {
+  const query = useQuery({
+    queryKey: ['inbox-overview'],
+    queryFn: inboxApi.overview,
+    staleTime: 30_000,
+  })
+  if (query.isPending) {
+    return (
+      <p className='text-sm text-muted-foreground' role='status'>
+        Loading queue counts…
+      </p>
+    )
+  }
+  if (query.isError) {
+    return (
+      <InboxErrorState error={query.error} onRetry={() => query.refetch()} />
+    )
+  }
+  const queues = query.data.queues
+  const byChannel = query.data.byChannel ?? {}
+  return (
+    <div className='flex flex-col gap-3'>
+      <div className='grid grid-cols-2 gap-2 sm:grid-cols-4'>
+        {QUEUES.map(([key, label]) => (
+          <div key={key} className='rounded-md border bg-card px-3 py-2'>
+            <p className='text-xs text-muted-foreground'>{label}</p>
+            <p className='text-lg font-semibold leading-tight'>
+              {cell(queues?.[key])}
+            </p>
+          </div>
+        ))}
+      </div>
+      <div
+        className='flex flex-wrap gap-2'
+        aria-label='Conversations by channel'
+      >
+        {Object.keys(CHANNEL_LABELS).map((channel) => (
+          <span
+            key={channel}
+            className='rounded-full border bg-card px-2.5 py-1 text-xs text-muted-foreground'
+          >
+            {CHANNEL_LABELS[channel]} · {cell(byChannel[channel] ?? 0)}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function StaffPerformance() {
   const query = useQuery({
     queryKey: ['inbox-staff-performance'],
     queryFn: inboxApi.staffPerformance,
@@ -40,7 +108,7 @@ function PerformanceBody() {
   }
 
   return (
-    <div className='min-h-0 flex-1 overflow-auto rounded-md border bg-card'>
+    <div className='min-h-0 overflow-auto rounded-md border bg-card'>
       <table className='w-full min-w-[560px] text-sm'>
         <thead>
           <tr className='border-b text-left text-xs text-muted-foreground'>
@@ -73,9 +141,18 @@ function PerformanceBody() {
   )
 }
 
+function PerformanceBody() {
+  return (
+    <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-auto'>
+      <OverviewCounts />
+      <StaffPerformance />
+    </div>
+  )
+}
+
 export function InboxPerformance() {
   return (
-    <InboxShell title='Performance'>
+    <InboxShell title='Analytics & Performance'>
       <InboxGate>
         <PerformanceBody />
       </InboxGate>

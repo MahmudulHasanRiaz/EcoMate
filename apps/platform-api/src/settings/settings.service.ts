@@ -49,6 +49,7 @@ import {
   DEFAULT_INBOX_CHANNEL_APPS_SETTINGS,
   INBOX_CHANNEL_APPS_SETTING_KEY,
   toInboxChannelAppsPublic,
+  validateInboxChannelApps,
   type InboxChannelAppsSettings,
   type InboxChannelAppsSettingsPublic,
 } from './inbox-channel-apps';
@@ -1394,9 +1395,6 @@ export class SettingsService implements OnModuleInit {
       'tiktok authUrl',
       2048,
     );
-    if (authUrl !== null && !/^https?:\/\/[^\s/$.?#].[^\s]*$/.test(authUrl)) {
-      throw new BadRequestException('tiktok authUrl must be an http(s) URL');
-    }
     const next: InboxChannelAppsSettings = {
       meta: {
         enabled:
@@ -1455,6 +1453,8 @@ export class SettingsService implements OnModuleInit {
         authUrl,
       },
     };
+    const validationError = validateInboxChannelApps(next);
+    if (validationError) throw new BadRequestException(validationError);
     await this.store(INBOX_CHANNEL_APPS_SETTING_KEY, next);
     await this.loadInboxChannelApps();
     this.logger.log('Inbox channel app settings updated');

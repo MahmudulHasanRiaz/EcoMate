@@ -24,6 +24,31 @@ interface TikTokForm {
   authUrl: string;
 }
 
+function CopyUrl({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="inline-field">
+      <span>{label}</span>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <code style={{ wordBreak: 'break-all', flex: 1 }}>{value}</code>
+        <button
+          type="button"
+          className="button"
+          aria-label={`Copy ${label}`}
+          onClick={() => {
+            void navigator.clipboard?.writeText(value).then(() => {
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            });
+          }}
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Unified Inbox channel apps — the shared Meta / WhatsApp / TikTok
  * apps tenants connect their accounts through. Ids and secrets are
@@ -113,6 +138,47 @@ export function InboxChannelsSection({
   }
 
   function save() {
+    const saved = inbox;
+    if (!saved) return;
+    const graph = meta.graphVersion.trim();
+    if (graph && !/^v\d+\.\d+$/.test(graph)) {
+      onError('Graph API version must look like v21.0.');
+      return;
+    }
+    const auth = tiktok.authUrl.trim();
+    if (auth) {
+      let ok = false;
+      try { ok = new URL(auth).protocol === 'https:'; } catch { ok = false; }
+      if (!ok) { onError('TikTok authorization URL must be an https URL.'); return; }
+    }
+    for (const [label, value] of [
+      ['Meta app secret', meta.appSecret],
+      ['Webhook verify token', meta.verifyToken],
+      ['TikTok client secret', tiktok.clientSecret],
+    ] as const) {
+      if (value.trim() && value.trim().length < 8) {
+        onError(`${label} must be at least 8 characters.`);
+        return;
+      }
+    }
+    const metaComplete =
+      (meta.appId.trim() || saved.meta.hasAppId) &&
+      (meta.appSecret.trim() || saved.meta.hasAppSecret) &&
+      (meta.configId.trim() || saved.meta.hasConfigId) &&
+      (meta.verifyToken.trim() || saved.meta.hasVerifyToken) &&
+      graph;
+    if (meta.enabled && !metaComplete) {
+      onError('Meta is enabled but incomplete: fill app ID, app secret, login configuration ID, verify token and Graph API version (blank keeps a saved value).');
+      return;
+    }
+    if (whatsapp.enabled && !(meta.enabled && metaComplete && (whatsapp.configId.trim() || saved.whatsapp.hasConfigId))) {
+      onError('WhatsApp needs a complete enabled Meta app plus its Embedded Signup configuration ID.');
+      return;
+    }
+    if (tiktok.enabled && !((tiktok.clientId.trim() || saved.tiktok.hasClientId) && (tiktok.clientSecret.trim() || saved.tiktok.hasClientSecret) && auth)) {
+      onError('TikTok is enabled but incomplete: fill client ID, client secret and authorization URL.');
+      return;
+    }
     const metaBody: Record<string, unknown> = {
       enabled: meta.enabled,
       graphVersion: meta.graphVersion.trim(),
@@ -159,7 +225,9 @@ export function InboxChannelsSection({
       },
     };
     void patch(
-      { [channel]: cleared[channel] },
+      channel === 'meta'
+        ? { meta: cleared.meta, whatsapp: { enabled: false } }
+        : { [channel]: cleared[channel] },
       'Channel credentials cleared. That channel connect is off.',
     );
   }
@@ -181,6 +249,60 @@ export function InboxChannelsSection({
           </p>
         </div>
       </div>
+
+      {inbox.channels ? (
+        <div className="domain-config-grid" aria-label="Channel readiness">
+          {(
+            [
+              ['Messenger', inbox.channels.messenger],
+              ['Instagram', inbox.channels.instagram],
+              ['WhatsApp', inbox.channels.whatsapp],
+              ['TikTok', inbox.channels.tiktok],
+            ] as const
+          ).map(([label, readiness]) => (
+            <div key={label} className="inline-field">
+              <span>
+                {label}: {readiness.configured ? 'Configured' : 'Not configured'}
+              </span>
+              <p className="muted-note">
+                {readiness.configured
+                  ? 'Ready for tenant connect testing. Provider app review/approval is still external.'
+                  : `Missing: ${readiness.missing.join(', ')}`}
+              </p>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {inbox.urls ? (
+        <div>
+          <h3 className="subsection-title">Provider callback &amp; webhook URLs</h3>
+          {!inbox.urls.publicApiBaseUrlConfigured ? (
+            <p className="muted-note">
+              PUBLIC_API_BASE_URL is not configured as an https URL on
+              platform-api, so only paths are shown. Set it (same value
+              as the backend) to get exact copyable URLs.
+            </p>
+          ) : null}
+          <div className="domain-config-grid">
+            <CopyUrl label="Messenger OAuth callback" value={inbox.urls.oauthCallbacks.messenger} />
+            <CopyUrl label="Instagram OAuth callback" value={inbox.urls.oauthCallbacks.instagram} />
+            <CopyUrl label="WhatsApp OAuth callback" value={inbox.urls.oauthCallbacks.whatsapp} />
+            <CopyUrl label="TikTok OAuth callback" value={inbox.urls.oauthCallbacks.tiktok} />
+            <CopyUrl label="Meta webhook (Messenger/Instagram)" value={inbox.urls.webhooks.meta} />
+            <CopyUrl label="WhatsApp webhook" value={inbox.urls.webhooks.whatsapp} />
+            <CopyUrl label="TikTok webhook" value={inbox.urls.webhooks.tiktok} />
+          </div>
+          <p className="muted-note">
+            Setup: create the provider app, register the exact callback
+            URL above, configure the webhook URL with the verify token
+            (Meta/WhatsApp), select the messaging products/permissions
+            and webhook fields, complete provider review/approval and
+            test accounts, then save and enable here and test a tenant
+            connect. This page reports configuration readiness only; it
+            does not fake a provider test or approval.
+          </p>
+        </div>
+      ) : null}
 
       <div className="card-head">
         <div>
