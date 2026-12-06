@@ -424,13 +424,22 @@ describe('OperationalKpiStrip', () => {
       // zero here would reproduce the empty row.
       const view = await wrap(makeClient(), RANGE_7D, 'last_7_days')
 
+      // Wait for the resolved core tiles themselves: the loading state
+      // also renders four .kpi-card skeletons, so a card count alone
+      // passes before the empty catalogue resolves and the dash
+      // assertion then races the query.
       await vi.waitFor(() => {
         // Only the core four render as — (unknown), never hidden zeroes
         // or a wall of placeholder statuses.
-        expect(view.container.querySelectorAll('.kpi-card').length).toBe(4)
+        expect(cardLabels(view)).toEqual([
+          'Created · Last 7 days',
+          'Currently Pending',
+          'Confirmed',
+          'Delivered',
+        ])
+        expect(view.getByText('—', { exact: true }).elements().length).toBeGreaterThan(0)
+        expect(view.getByText('0', { exact: true }).elements().length).toBe(0)
       })
-      expect(view.getByText('—', { exact: true }).elements().length).toBeGreaterThan(0)
-      expect(view.getByText('0', { exact: true }).elements().length).toBe(0)
     })
   })
 

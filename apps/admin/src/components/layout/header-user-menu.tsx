@@ -208,9 +208,11 @@ export function HeaderUserMenu() {
                 <DropdownMenuItem
                   aria-expanded={mobileThemeOpen}
                   onSelect={(event) => {
+                    // Keep the account menu open; the click handler below
+                    // owns the expand/collapse toggle.
                     event.preventDefault()
-                    setMobileThemeOpen((value) => !value)
                   }}
+                  onClick={() => setMobileThemeOpen((value) => !value)}
                   className='rounded px-2.5 py-2 text-[13px]'
                 >
                   <Sun className='size-4' />

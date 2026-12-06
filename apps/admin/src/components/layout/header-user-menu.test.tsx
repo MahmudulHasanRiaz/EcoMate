@@ -148,10 +148,11 @@ describe('HeaderUserMenu', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Account menu' }))
     await userEvent.click(screen.getByRole('menuitem', { name: /Theme/ }))
 
-    const options = screen.container.querySelector(
-      '[data-testid="mobile-theme-options"]'
-    )
-    expect(options).not.toBeNull()
+    await vi.waitFor(() => {
+      expect(
+        screen.container.querySelector('[data-testid="mobile-theme-options"]')
+      ).not.toBeNull()
+    })
     for (const label of ['System', 'Dark', 'Light']) {
       await expect
         .element(screen.getByRole('menuitem', { name: new RegExp(label) }))
