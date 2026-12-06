@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { EcoMateLogo } from './ecomate-logo'
+import indexHtml from '../../index.html?raw'
 
 /**
  * Login round 4: the auth brand header used to render the shadcn
@@ -23,5 +24,17 @@ describe('EcoMateLogo (real EcoMate leaf mark)', () => {
     // The Command icon's path (M15 6v12a3 3 0...) must not be here.
     expect(svg?.innerHTML).not.toContain('M15 6v12')
     expect(screen.container.querySelector('svg#admin-logo')).toBeNull()
+  })
+
+  it('uses the same theme-aware V2 mark in the boot skeleton', () => {
+    expect(indexHtml).toContain('viewBox="0 0 192 192"')
+    expect(indexHtml).toContain('M 98.33 26.71')
+    expect(indexHtml).toContain('M 115.08 56.21')
+    expect(indexHtml).toContain('M 131.83 85.71')
+    expect(indexHtml).not.toContain('M15 6v12')
+    expect(indexHtml).toContain('color: var(--brand-accent, #1446cb)')
+    expect(indexHtml).toContain(
+      '.dark .app-boot__logo { color: var(--brand-accent, #5b8cff); }'
+    )
   })
 })
