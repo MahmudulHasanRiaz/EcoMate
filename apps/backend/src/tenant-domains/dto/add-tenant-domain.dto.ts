@@ -1,4 +1,4 @@
-import { IsString, Matches } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, Matches } from 'class-validator';
 
 export class AddTenantDomainDto {
   @IsString()
@@ -6,4 +6,13 @@ export class AddTenantDomainDto {
     message: 'host must be a valid lower-case hostname',
   })
   host!: string;
+
+  @IsOptional()
+  @IsIn(['MAIN', 'REDIRECT', 'STANDARD'])
+  purpose?: 'MAIN' | 'REDIRECT' | 'STANDARD';
+}
+
+export class SetTenantDomainRedirectDto {
+  @IsBoolean()
+  enabled!: boolean;
 }

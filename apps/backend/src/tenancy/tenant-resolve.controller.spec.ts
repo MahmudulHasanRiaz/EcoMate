@@ -59,7 +59,12 @@ describe('TenantResolveController', () => {
       tenantId: 'tenant-acme',
       slug: 'acme',
       canonicalHost: 'shop.example.com',
+      effectiveCanonicalHost: 'shop.example.com',
       isAlias: false,
+      isRedirect: false,
+      redirectHost: null,
+      redirectStatus: null,
+      mainHost: null,
       storefrontEnabled: true,
     });
   });
@@ -162,6 +167,35 @@ describe('TenantResolveController', () => {
       // ...but the redirect target is the reachable fallback host.
       effectiveCanonicalHost: 'acme.alias.example',
       isAlias: true,
+    });
+  });
+});
+
+describe('TenantResolveController custom redirect aliases', () => {
+  beforeEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+    process.env.SAAS_PRIMARY_DOMAIN = 'ecomate.bd';
+    process.env.SAAS_BASE_DOMAINS = 'ecomate.bd';
+  });
+  afterAll(() => { process.env = ORIGINAL_ENV; });
+
+  it('returns 308 contract for a verified redirect alias and serves standard shop host', () => {
+    const registry = new TenantRegistryService();
+    registry.replace([{
+      id: 'tenant-acme', slug: 'acme', status: 'ACTIVE',
+      hosts: ['acme.ecomate.bd', 'example.com', 'www.example.com', 'shop.example.com'],
+      mainHost: 'www.example.com', redirectHosts: ['example.com'], features: ['storefront'],
+    }]);
+    const controller = new TenantResolveController(registry);
+    expect(controller.resolve('example.com')).toMatchObject({
+      kind: 'custom', canonicalHost: 'www.example.com',
+      effectiveCanonicalHost: 'www.example.com', isAlias: true,
+      isRedirect: true, redirectHost: 'www.example.com', redirectStatus: 308,
+      mainHost: 'www.example.com',
+    });
+    expect(controller.resolve('shop.example.com')).toMatchObject({
+      canonicalHost: 'shop.example.com', isAlias: false, isRedirect: false,
+      redirectStatus: null, mainHost: 'www.example.com',
     });
   });
 });

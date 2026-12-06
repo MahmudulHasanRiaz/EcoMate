@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useSearch } from '@tanstack/react-router'
 import { Card, CardContent } from '@/components/ui/card'
 import { CircleAlert } from 'lucide-react'
@@ -27,6 +28,9 @@ export function SignIn() {
   const { redirect, expired, customer, registered, error } = useSearch({
     from: '/(auth)/sign-in',
   })
+  // The form's no-access banner outranks the session-expired banner:
+  // never stack both warnings (Boss screenshot 2026-12-06).
+  const [blocked, setBlocked] = useState(false)
 
   return (
     <AuthLayout>
@@ -48,7 +52,7 @@ export function SignIn() {
               </span>
             </div>
           )}
-          {expired === '1' && (
+          {expired === '1' && !blocked && (
             <div
               role='status'
               className='mb-4 flex items-start gap-2 rounded-[3px] border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
@@ -82,7 +86,7 @@ export function SignIn() {
               </span>
             </div>
           )}
-          <UserAuthForm redirectTo={redirect} />
+          <UserAuthForm redirectTo={redirect} onBlockedChange={setBlocked} />
         </CardContent>
         <AuthCardFooter showSignUp />
       </Card>

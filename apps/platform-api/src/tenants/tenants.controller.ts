@@ -18,6 +18,7 @@ import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { DomainsService } from '../domains/domains.service';
+import { SetRedirectDto } from '../domains/internal-domains.controller';
 import { ExternalStoresService } from '../external-stores/external-stores.service';
 import { AddDomainDto } from './dto/add-domain.dto';
 import { CancelTenantDto } from './dto/cancel-tenant.dto';
@@ -240,6 +241,27 @@ export class TenantsController {
     @CurrentPlatformUser() user?: { id: string },
   ) {
     return this.domains.verify(id, domainId, user?.id);
+  }
+
+  @Post(':id/domains/:domainId/main')
+  @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
+  setMainDomain(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('domainId', ParseUUIDPipe) domainId: string,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    return this.domains.setMain(id, domainId, user?.id);
+  }
+
+  @Patch(':id/domains/:domainId/redirect')
+  @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
+  setRedirectDomain(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('domainId', ParseUUIDPipe) domainId: string,
+    @Body() dto: SetRedirectDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    return this.domains.setRedirect(id, domainId, dto.enabled, user?.id);
   }
 
   @Delete(':id/domains/:domainId')

@@ -1306,7 +1306,7 @@ export function TenantDetailPage() {
         <div className="card-head">
           <div>
             <h2>Domains</h2>
-            <p>Primary, subdomain aliases and verified custom hosts.</p>
+            <p>Main host, redirect aliases and verified custom hosts.</p>
           </div>
         </div>
         {tenant.domains && tenant.domains.length > 0 ? (
@@ -1318,7 +1318,7 @@ export function TenantDetailPage() {
                   <th>Type</th>
                   <th>Status</th>
                   <th>TLS</th>
-                  <th>Primary</th>
+                  <th>Role</th>
                 </tr>
               </thead>
               <tbody>
@@ -1332,7 +1332,7 @@ export function TenantDetailPage() {
                     <td>
                       {domain.tlsStatus ? formatStatus(domain.tlsStatus) : '—'}
                     </td>
-                    <td>{domain.isPrimary ? 'Yes' : '—'}</td>
+                    <td>{domain.isPrimary ? 'Main' : domain.role === 'REDIRECT' ? `Redirects to ${domain.redirectToHost ?? 'main'}` : '—'}</td>
                   </tr>
                 ))}
               </tbody>

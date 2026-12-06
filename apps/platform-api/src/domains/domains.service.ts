@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { isIP } from 'net';
@@ -17,15 +18,29 @@ import {
   unlockFeaturesOf,
 } from '../features/effective-features';
 import { DnsLookupService } from './dns-lookup.service';
+import { DomainProbeService } from './domain-probe.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { AddDomainDto } from '../tenants/dto/add-domain.dto';
 
 const HOSTNAME_RE =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
+export interface DnsRecordInstruction {
+  type: 'CNAME' | 'A' | 'AAAA' | 'TXT';
+  name: string;
+  value: string;
+}
+
 export interface DomainDnsInstructions {
-  cname: { name: string; value: string };
+  /** 'apex' = A/AAAA traffic records; 'cname' = subdomain/www CNAME. */
+  mode: 'apex' | 'cname';
+  records: DnsRecordInstruction[];
+  cname: { name: string; value: string } | null;
+  a: Array<{ name: string; value: string }>;
+  aaaa: Array<{ name: string; value: string }>;
   txt: { name: string; value: string };
+  /** False when apex edge IPs are not configured in the console yet. */
+  edgeConfigured: boolean;
 }
 
 /**
@@ -46,11 +61,24 @@ export interface DomainCheck {
   source: string;
 }
 
+export type TrafficProofVia = 'cname' | 'a' | 'aaaa' | 'http-probe' | null;
+
+export interface TrafficCheck {
+  ok: boolean;
+  via: TrafficProofVia;
+  expected: string[];
+  found: string[];
+  result: DomainCheckResultClass;
+  source: string;
+}
+
 export interface DomainVerificationResult {
   verified: boolean;
   domain: any;
   checks: {
     txt: DomainCheck;
+    traffic: TrafficCheck;
+    /** Legacy alias of the traffic check for older admin bundles. */
     cname: DomainCheck;
   };
   dns: DomainDnsInstructions | null;
@@ -79,23 +107,35 @@ function isInternalHost(host: string): boolean {
   );
 }
 
+const VERIFIED_STATUSES = ['VERIFIED', 'ACTIVE'];
+
 @Injectable()
 export class DomainsService {
   private readonly logger = new Logger(DomainsService.name);
+  /** Edge redirect lookups are per page request; cache briefly. */
+  private readonly redirectCache = new Map<
+    string,
+    { target: string | null; expiresAt: number }
+  >();
 
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly domainConfig: DomainConfigService,
     private readonly audit: AuditService,
     private readonly dnsLookup: DnsLookupService,
+    @Optional()
+    private readonly probe: DomainProbeService = {
+      probe: async () => false,
+    } as unknown as DomainProbeService,
   ) {}
 
   async list(tenantId: string) {
     await this.requireTenant(tenantId);
-    return this.prisma.tenantDomain.findMany({
+    const rows = await this.prisma.tenantDomain.findMany({
       where: { tenantId },
       orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
     });
+    return this.withRedirectTargets(rows);
   }
 
   async listAll(query: {
@@ -136,8 +176,21 @@ export class DomainsService {
       this.prisma.tenantDomain.count({ where }),
     ]);
 
+    const tenantIds = Array.from(new Set(data.map((row: any) => row.tenantId)));
+    const primaries = tenantIds.length
+      ? await this.prisma.tenantDomain.findMany({
+          where: { tenantId: { in: tenantIds }, isPrimary: true },
+          select: { tenantId: true, host: true },
+        })
+      : [];
+    const mainByTenant = new Map(primaries.map((row: any) => [row.tenantId, row.host]));
+
     return {
-      data,
+      data: data.map((row: any) => ({
+        ...row,
+        redirectToHost:
+          row.role === 'REDIRECT' ? (mainByTenant.get(row.tenantId) ?? null) : null,
+      })),
       meta: {
         page,
         limit,
@@ -167,32 +220,7 @@ export class DomainsService {
   }
 
   async addDomain(tenantId: string, dto: AddDomainDto, actorId?: string) {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: {
-        id: true,
-        slug: true,
-        planVersion: { select: { features: true } },
-        subscription: {
-          select: {
-            planVersion: { select: { features: true } },
-            // The gate reads the SAME effective union the registry
-            // enforces from (features/effective-features.ts): plan +
-            // active add-ons + applied feature-unlock purchases. Reading
-            // plan features alone made an "attached" custom-domain add-on
-            // 403 the very domain it grants (live bug 2026-12-04).
-            addOns: {
-              where: activeAddOnWhere(new Date()),
-              select: { addOn: { select: { features: true } } },
-            },
-          },
-        },
-        purchases: {
-          where: { status: 'APPLIED', type: 'FEATURE_UNLOCK' },
-          select: { type: true, effect: true },
-        },
-      },
-    });
+    const tenant = await this.tenantForFeatureGate(tenantId);
     if (!tenant) throw new NotFoundException('Tenant not found');
 
     const host = normaliseHost(dto.host);
@@ -226,8 +254,10 @@ export class DomainsService {
       );
     }
 
+    const purpose = type === 'CUSTOM' ? (dto.purpose ?? 'STANDARD') : 'STANDARD';
     const verificationToken =
       type === 'CUSTOM' ? randomBytes(24).toString('hex') : null;
+    const isApex = type === 'CUSTOM' ? await this.detectApex(host) : false;
 
     try {
       const domain = await this.prisma.tenantDomain.create({
@@ -238,6 +268,9 @@ export class DomainsService {
           status: 'PENDING',
           verificationToken,
           isPrimary: false,
+          role: purpose === 'REDIRECT' ? 'REDIRECT' : 'STANDARD',
+          isApex,
+          makePrimaryOnVerify: purpose === 'MAIN',
         },
       });
 
@@ -247,13 +280,13 @@ export class DomainsService {
         action: 'tenant.domain.add',
         entity: 'TenantDomain',
         entityId: domain.id,
-        after: { host, type },
+        after: { host, type, purpose, isApex },
       });
 
       return {
-        domain,
+        domain: await this.enrichOne(domain),
         dns: verificationToken
-          ? this.dnsInstructions(host, verificationToken)
+          ? this.dnsInstructions(host, verificationToken, isApex)
           : null,
       };
     } catch (err: any) {
@@ -275,23 +308,40 @@ export class DomainsService {
     if (!domain) throw new NotFoundException('Domain not found');
 
     if (domain.type !== 'CUSTOM') {
+      const na: DomainCheck = {
+        ok: true,
+        expected: '',
+        found: [],
+        result: 'found',
+        source: 'not-applicable',
+      };
       return {
         verified: true,
-        domain,
+        domain: await this.enrichOne(domain),
         checks: {
-          txt: { ok: true, expected: '', found: [], result: 'found', source: 'not-applicable' },
-          cname: { ok: true, expected: '', found: [], result: 'found', source: 'not-applicable' },
+          txt: na,
+          traffic: {
+            ok: true,
+            via: null,
+            expected: [],
+            found: [],
+            result: 'found',
+            source: 'not-applicable',
+          },
+          cname: na,
         },
         dns: null,
       };
     }
 
     const config = this.domainConfig.getConfig();
+    const isApex = await this.detectApex(domain.host, domain.isApex);
     const instructions = this.dnsInstructions(
       domain.host,
       domain.verificationToken,
+      isApex,
     );
-    if (!instructions || !domain.verificationToken) {
+    if (!domain.verificationToken) {
       throw new BadRequestException('This domain has no verification token');
     }
 
@@ -299,20 +349,74 @@ export class DomainsService {
     // Never log TXT values — they carry the verification token; the
     // result class + answering source are safe and are what operations
     // needs to tell "not published yet" from "our lookup failed".
-    const [txtLookup, cnameLookup] = await Promise.all([
+    const [txtLookup, cnameLookup, aLookup, aaaaLookup] = await Promise.all([
       this.dnsLookup.lookupTxt(instructions.txt.name),
       this.dnsLookup.lookupCname(domain.host),
+      this.dnsLookup.lookupA(domain.host),
+      this.dnsLookup.lookupAaaa(domain.host),
     ]);
-    this.logger.log(
-      `custom-domain DNS check host=${domain.host} txt=${txtLookup.result} via ${txtLookup.source} cname=${cnameLookup.result} via ${cnameLookup.source}`,
-    );
 
     const txtOk = txtLookup.values.some(
       (value) => value.trim() === domain.verificationToken,
     );
+    const edgeIpv4 = config.customDomainEdgeIpv4 ?? [];
+    const edgeIpv6 = config.customDomainEdgeIpv6 ?? [];
     const cnameOk = cnameLookup.values.some(
       (value) => normaliseHost(value) === config.customDomainCname,
     );
+    const aOk = aLookup.values.some((value) => edgeIpv4.includes(value));
+    const aaaaOk = aaaaLookup.values.some((value) =>
+      edgeIpv6.includes(value.toLowerCase()),
+    );
+    let via: TrafficProofVia = cnameOk
+      ? 'cname'
+      : aOk
+        ? 'a'
+        : aaaaOk
+          ? 'aaaa'
+          : null;
+
+    // Proxied (Cloudflare orange-cloud) hosts hide the origin record:
+    // public DNS returns proxy IPs. After TXT ownership passes, a
+    // signed HTTP probe through the proxy is the traffic proof. Never
+    // probe before TXT — ownership first, always.
+    if (txtOk && !via) {
+      if (await this.probe.probe(domain.host)) via = 'http-probe';
+    }
+    const trafficOk = via !== null;
+
+    this.logger.log(
+      `custom-domain DNS check host=${domain.host} txt=${txtLookup.result} via ${txtLookup.source} traffic=${via ?? 'none'} cname=${cnameLookup.result} a=${aLookup.result} aaaa=${aaaaLookup.result}`,
+    );
+
+    const trafficFound = [
+      ...cnameLookup.values,
+      ...aLookup.values,
+      ...aaaaLookup.values,
+    ];
+    const trafficExpected = isApex
+      ? [...edgeIpv4, ...edgeIpv6]
+      : [config.customDomainCname, ...edgeIpv4, ...edgeIpv6];
+    const trafficResult: DomainCheckResultClass = trafficOk
+      ? 'found'
+      : [cnameLookup, aLookup, aaaaLookup].some(
+            (lookup) => lookup.result === 'resolver-error',
+          )
+        ? 'resolver-error'
+        : trafficFound.length > 0
+          ? 'found'
+          : 'not-found';
+    const trafficSource =
+      via === 'http-probe'
+        ? 'http-probe'
+        : via === 'cname'
+          ? cnameLookup.source
+          : via === 'a'
+            ? aLookup.source
+            : via === 'aaaa'
+              ? aaaaLookup.source
+              : cnameLookup.source;
+
     const checks = {
       txt: {
         ok: txtOk,
@@ -321,30 +425,71 @@ export class DomainsService {
         result: txtLookup.result,
         source: txtLookup.source,
       },
+      traffic: {
+        ok: trafficOk,
+        via,
+        expected: trafficExpected,
+        found: trafficFound,
+        result: trafficResult,
+        source: trafficSource,
+      },
       cname: {
-        ok: cnameOk,
-        expected: config.customDomainCname,
-        found: cnameLookup.values,
-        result: cnameLookup.result,
-        source: cnameLookup.source,
+        ok: trafficOk,
+        expected: isApex
+          ? trafficExpected.join(', ')
+          : config.customDomainCname,
+        found: trafficFound,
+        result: trafficResult,
+        source: trafficSource,
       },
     };
-    const verified = txtOk && cnameOk;
+    const verified = txtOk && trafficOk;
 
     if (!verified) {
       const pending = await this.prisma.tenantDomain.update({
         where: { id: domain.id },
-        data: { lastCheckedAt: new Date() },
+        data: { lastCheckedAt: new Date(), isApex },
       });
-      return { verified: false, domain: pending, checks, dns: instructions };
+      return {
+        verified: false,
+        domain: await this.enrichOne(pending),
+        checks,
+        dns: instructions,
+      };
     }
 
+    const siblings = await this.prisma.tenantDomain.findMany({
+      where: { tenantId },
+      select: { id: true, type: true, status: true, isPrimary: true, role: true },
+    });
+    const hasVerifiedCustomMain = siblings.some(
+      (row: any) =>
+        row.id !== domain.id &&
+        row.isPrimary &&
+        row.type === 'CUSTOM' &&
+        VERIFIED_STATUSES.includes(row.status),
+    );
+    // Promotion rules: a REDIRECT alias never becomes main; an explicit
+    // MAIN choice promotes on verify; otherwise only the first verified
+    // custom host promotes (legacy behaviour) — adding shop.example.com
+    // beside a www main must not steal the main host.
+    const promote =
+      domain.role !== 'REDIRECT' &&
+      (domain.isPrimary ||
+        domain.makePrimaryOnVerify ||
+        !hasVerifiedCustomMain);
+
     const now = new Date();
-    const [, updated] = await this.prisma.$transaction([
-      this.prisma.tenantDomain.updateMany({
-        where: { tenantId, id: { not: domain.id } },
-        data: { isPrimary: false },
-      }),
+    const ops: any[] = [];
+    if (promote) {
+      ops.push(
+        this.prisma.tenantDomain.updateMany({
+          where: { tenantId, id: { not: domain.id } },
+          data: { isPrimary: false },
+        }),
+      );
+    }
+    ops.push(
       this.prisma.tenantDomain.update({
         where: { id: domain.id },
         data: {
@@ -352,10 +497,15 @@ export class DomainsService {
           verifiedAt: now,
           lastCheckedAt: now,
           tlsStatus: 'PENDING',
-          isPrimary: true,
+          isPrimary: promote,
+          isApex,
+          makePrimaryOnVerify: false,
         },
       }),
-    ]);
+    );
+    const results = await this.prisma.$transaction(ops);
+    const updated = results[results.length - 1];
+    this.redirectCache.clear();
 
     await this.audit.record({
       actorId,
@@ -364,10 +514,108 @@ export class DomainsService {
       entity: 'TenantDomain',
       entityId: domain.id,
       before: { status: domain.status },
-      after: { status: 'VERIFIED', host: domain.host },
+      after: {
+        status: 'VERIFIED',
+        host: domain.host,
+        role: domain.role,
+        isPrimary: promote,
+        via,
+      },
     });
 
-    return { verified: true, domain: updated, checks, dns: instructions };
+    return {
+      verified: true,
+      domain: await this.enrichOne(updated),
+      checks,
+      dns: instructions,
+    };
+  }
+
+  /** Make a verified custom host (or the platform subdomain) the main host. */
+  async setMain(tenantId: string, domainId: string, actorId?: string) {
+    const domain = await this.prisma.tenantDomain.findFirst({
+      where: { id: domainId, tenantId },
+    });
+    if (!domain) throw new NotFoundException('Domain not found');
+    if (domain.type === 'CUSTOM') {
+      if (!VERIFIED_STATUSES.includes(domain.status)) {
+        throw new BadRequestException(
+          'Only a verified domain can become the main domain',
+        );
+      }
+      const tenant = await this.tenantForFeatureGate(tenantId);
+      if (!tenant) throw new NotFoundException('Tenant not found');
+      this.assertCustomDomainFeature(tenant);
+    }
+    const [, updated] = await this.prisma.$transaction([
+      this.prisma.tenantDomain.updateMany({
+        where: { tenantId, id: { not: domain.id } },
+        data: { isPrimary: false },
+      }),
+      this.prisma.tenantDomain.update({
+        where: { id: domain.id },
+        data: { isPrimary: true, role: 'STANDARD', makePrimaryOnVerify: false },
+      }),
+    ]);
+    this.redirectCache.clear();
+    await this.audit.record({
+      actorId,
+      tenantId,
+      action: 'tenant.domain.set-main',
+      entity: 'TenantDomain',
+      entityId: domain.id,
+      after: { host: domain.host },
+    });
+    return this.enrichOne(updated);
+  }
+
+  /** Explicitly turn a verified custom host into / out of a redirect alias. */
+  async setRedirect(
+    tenantId: string,
+    domainId: string,
+    enabled: boolean,
+    actorId?: string,
+  ) {
+    const domain = await this.prisma.tenantDomain.findFirst({
+      where: { id: domainId, tenantId },
+    });
+    if (!domain) throw new NotFoundException('Domain not found');
+    if (domain.type !== 'CUSTOM') {
+      throw new BadRequestException(
+        'Only a custom domain can redirect to the main domain',
+      );
+    }
+    if (enabled) {
+      if (!VERIFIED_STATUSES.includes(domain.status)) {
+        throw new BadRequestException(
+          'Only a verified domain can redirect to the main domain',
+        );
+      }
+      if (domain.isPrimary) {
+        throw new BadRequestException(
+          'The main domain cannot redirect to itself — make another domain main first',
+        );
+      }
+      const tenant = await this.tenantForFeatureGate(tenantId);
+      if (!tenant) throw new NotFoundException('Tenant not found');
+      this.assertCustomDomainFeature(tenant);
+    }
+    const updated = await this.prisma.tenantDomain.update({
+      where: { id: domain.id },
+      data: { role: enabled ? 'REDIRECT' : 'STANDARD' },
+    });
+    this.redirectCache.clear();
+    await this.audit.record({
+      actorId,
+      tenantId,
+      action: enabled
+        ? 'tenant.domain.redirect.enable'
+        : 'tenant.domain.redirect.disable',
+      entity: 'TenantDomain',
+      entityId: domain.id,
+      after: { host: domain.host, enabled },
+    });
+    return this.enrichOne(updated);
   }
 
   async remove(tenantId: string, domainId: string, actorId?: string) {
@@ -378,8 +626,19 @@ export class DomainsService {
     if (domain.type !== 'CUSTOM') {
       throw new BadRequestException('The primary tenant subdomain cannot be removed');
     }
+    if (domain.isPrimary) {
+      const redirects = await this.prisma.tenantDomain.count({
+        where: { tenantId, role: 'REDIRECT', id: { not: domain.id } },
+      });
+      if (redirects > 0) {
+        throw new ConflictException(
+          'Redirect domains point to this main domain — make another domain main or remove the redirects first',
+        );
+      }
+    }
 
     await this.prisma.tenantDomain.delete({ where: { id: domain.id } });
+    this.redirectCache.clear();
 
     if (domain.isPrimary) {
       const subdomain = await this.prisma.tenantDomain.findFirst({
@@ -403,6 +662,57 @@ export class DomainsService {
     });
 
     return { deleted: true, domainId: domain.id };
+  }
+
+  /**
+   * Edge redirect resolution: the main host a verified REDIRECT alias
+   * points to, or null (serve normally). Target always comes from the
+   * tenant's stored main row — never from request input.
+   */
+  async resolveRedirectTarget(rawHost: string): Promise<string | null> {
+    const host = normaliseHost(rawHost);
+    if (!host) return null;
+    const cached = this.redirectCache.get(host);
+    if (cached && cached.expiresAt > Date.now()) return cached.target;
+
+    const domain = await this.prisma.tenantDomain.findUnique({
+      where: { host },
+      select: {
+        tenantId: true,
+        type: true,
+        role: true,
+        status: true,
+        isPrimary: true,
+        tenant: { select: { status: true } },
+      },
+    });
+    let target: string | null = null;
+    if (
+      domain &&
+      domain.type === 'CUSTOM' &&
+      domain.role === 'REDIRECT' &&
+      !domain.isPrimary &&
+      VERIFIED_STATUSES.includes(domain.status) &&
+      domain.tenant.status !== 'DELETED'
+    ) {
+      const main = await this.prisma.tenantDomain.findFirst({
+        where: { tenantId: domain.tenantId, isPrimary: true },
+        select: { host: true },
+      });
+      if (main && main.host !== host) target = main.host;
+    }
+    if (!this.redirectCache.has(host) && this.redirectCache.size >= 1000) {
+      const now = Date.now();
+      for (const [key, entry] of this.redirectCache) {
+        if (entry.expiresAt <= now) this.redirectCache.delete(key);
+      }
+      if (this.redirectCache.size >= 1000) {
+        const oldest = this.redirectCache.keys().next().value;
+        if (oldest) this.redirectCache.delete(oldest);
+      }
+    }
+    this.redirectCache.set(host, { target, expiresAt: Date.now() + 15_000 });
+    return target;
   }
 
   async isTlsHostAllowed(rawHost: string): Promise<boolean> {
@@ -435,6 +745,110 @@ export class DomainsService {
       select: { status: true },
     });
     return !!tenant && tenant.status !== 'DELETED';
+  }
+
+  /** DNS instructions for a host; shared by tenant + console views. */
+  dnsInstructions(
+    host: string,
+    token: string | null,
+    isApex = false,
+  ): DomainDnsInstructions {
+    const config = this.domainConfig.getConfig();
+    const txt = { name: `_ecomate-verify.${host}`, value: token ?? '' };
+    if (isApex) {
+      const a = (config.customDomainEdgeIpv4 ?? []).map((value) => ({
+        name: host,
+        value,
+      }));
+      const aaaa = (config.customDomainEdgeIpv6 ?? []).map((value) => ({
+        name: host,
+        value,
+      }));
+      return {
+        mode: 'apex',
+        records: [
+          ...a.map((record) => ({ type: 'A' as const, ...record })),
+          ...aaaa.map((record) => ({ type: 'AAAA' as const, ...record })),
+          { type: 'TXT' as const, ...txt },
+        ],
+        cname: null,
+        a,
+        aaaa,
+        txt,
+        edgeConfigured: a.length + aaaa.length > 0,
+      };
+    }
+    const cname = { name: host, value: config.customDomainCname };
+    return {
+      mode: 'cname',
+      records: [
+        { type: 'CNAME' as const, ...cname },
+        { type: 'TXT' as const, ...txt },
+      ],
+      cname,
+      a: [],
+      aaaa: [],
+      txt,
+      edgeConfigured: true,
+    };
+  }
+
+  private async detectApex(host: string, fallback = false): Promise<boolean> {
+    try {
+      const apex = await this.dnsLookup.isZoneApex(host);
+      if (apex !== null) return apex;
+    } catch {
+      // Fall through to the stored/heuristic value.
+    }
+    return fallback || host.split('.').length <= 2;
+  }
+
+  private withRedirectTargets(rows: any[]) {
+    const main = rows.find((row) => row.isPrimary);
+    return rows.map((row) => ({
+      ...row,
+      redirectToHost: row.role === 'REDIRECT' ? (main?.host ?? null) : null,
+    }));
+  }
+
+  private async enrichOne(domain: any) {
+    if (!domain || domain.role !== 'REDIRECT') {
+      return { ...domain, redirectToHost: null };
+    }
+    const main = await this.prisma.tenantDomain.findFirst({
+      where: { tenantId: domain.tenantId, isPrimary: true },
+      select: { host: true },
+    });
+    return { ...domain, redirectToHost: main?.host ?? null };
+  }
+
+  private async tenantForFeatureGate(tenantId: string) {
+    return this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: {
+        id: true,
+        slug: true,
+        planVersion: { select: { features: true } },
+        subscription: {
+          select: {
+            planVersion: { select: { features: true } },
+            // The gate reads the SAME effective union the registry
+            // enforces from (features/effective-features.ts): plan +
+            // active add-ons + applied feature-unlock purchases. Reading
+            // plan features alone made an "attached" custom-domain add-on
+            // 403 the very domain it grants (live bug 2026-12-04).
+            addOns: {
+              where: activeAddOnWhere(new Date()),
+              select: { addOn: { select: { features: true } } },
+            },
+          },
+        },
+        purchases: {
+          where: { status: 'APPLIED', type: 'FEATURE_UNLOCK' },
+          select: { type: true, effect: true },
+        },
+      },
+    });
   }
 
   private async requireTenant(tenantId: string) {
@@ -475,18 +889,5 @@ export class DomainsService {
         'The current plan does not include custom domains',
       );
     }
-  }
-
-  private dnsInstructions(
-    host: string,
-    token: string | null,
-  ): DomainDnsInstructions {
-    return {
-      cname: { name: host, value: this.domainConfig.getConfig().customDomainCname },
-      txt: {
-        name: `_ecomate-verify.${host}`,
-        value: token ?? '',
-      },
-    };
   }
 }

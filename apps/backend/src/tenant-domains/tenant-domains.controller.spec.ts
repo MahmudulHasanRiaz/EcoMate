@@ -9,6 +9,8 @@ function makeController() {
     add: jest.fn().mockResolvedValue({ domain: { id: 'd1' }, dns: null }),
     recheck: jest.fn().mockResolvedValue({ verified: true }),
     remove: jest.fn().mockResolvedValue({ deleted: true }),
+    setMain: jest.fn().mockResolvedValue({ id: 'd1', isPrimary: true }),
+    setRedirect: jest.fn().mockResolvedValue({ id: 'd1', role: 'REDIRECT' }),
   };
   return {
     service,
@@ -31,9 +33,9 @@ describe('TenantDomainsController', () => {
   it('adds with the tenant id from context and the dto host', async () => {
     const { controller, service } = makeController();
     await asTenant(() =>
-      controller.add({ host: 'shop.example.com' }),
+      controller.add({ host: 'example.com', purpose: 'REDIRECT' }),
     );
-    expect(service.add).toHaveBeenCalledWith(TENANT_ID, 'shop.example.com');
+    expect(service.add).toHaveBeenCalledWith(TENANT_ID, 'example.com', 'REDIRECT');
   });
 
   it('rechecks and removes with the tenant id from context', async () => {
@@ -42,6 +44,14 @@ describe('TenantDomainsController', () => {
     expect(service.recheck).toHaveBeenCalledWith(TENANT_ID, 'domain-9');
     await asTenant(() => controller.remove('domain-9'));
     expect(service.remove).toHaveBeenCalledWith(TENANT_ID, 'domain-9');
+  });
+
+  it('sets main and redirect with tenant context', async () => {
+    const { controller, service } = makeController();
+    await asTenant(() => controller.setMain('domain-9'));
+    expect(service.setMain).toHaveBeenCalledWith(TENANT_ID, 'domain-9');
+    await asTenant(() => controller.setRedirect('domain-9', { enabled: true }));
+    expect(service.setRedirect).toHaveBeenCalledWith(TENANT_ID, 'domain-9', true);
   });
 
   it('fails closed without a tenant context', () => {

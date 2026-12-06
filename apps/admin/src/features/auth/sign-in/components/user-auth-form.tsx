@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { z } from 'zod'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -92,6 +92,10 @@ const phoneCodeSchema = z.object({
 
 interface UserAuthFormProps extends React.HTMLAttributes<HTMLDivElement> {
   redirectTo?: string
+  /** Fires when the no-access/customer-blocked banner shows or clears,
+   *  so the page can suppress lower-priority banners (session-expired)
+   *  instead of stacking two warnings. */
+  onBlockedChange?: (blocked: boolean) => void
 }
 
 // Phone OTP UI (login round 3): the whole phone flow is BUILT —
@@ -157,10 +161,14 @@ interface UserAuthFormProps extends React.HTMLAttributes<HTMLDivElement> {
 export function UserAuthForm({
   className,
   redirectTo,
+  onBlockedChange,
   ...props
 }: UserAuthFormProps) {
   const [isLoading, setIsLoading] = useState(false)
   const [customerBlocked, setCustomerBlocked] = useState('')
+  useEffect(() => {
+    onBlockedChange?.(customerBlocked !== '')
+  }, [customerBlocked, onBlockedChange])
   const [stage, setStage] = useState<
     'email' | 'password' | 'otp-code' | 'phone' | 'phone-code' | 'challenge'
   >('email')

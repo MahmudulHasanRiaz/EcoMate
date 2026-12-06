@@ -10,4 +10,14 @@ export class AddDomainDto {
   @IsOptional()
   @IsIn(['SUBDOMAIN', 'CUSTOM'])
   type?: 'SUBDOMAIN' | 'CUSTOM';
+
+  /**
+   * What this host is for once verified: MAIN (become the main host),
+   * REDIRECT (explicit alias to the main host), or STANDARD (serve as
+   * an additional host). Omitted = STANDARD, except the first verified
+   * custom host still becomes main for backward compatibility.
+   */
+  @IsOptional()
+  @IsIn(['MAIN', 'REDIRECT', 'STANDARD'])
+  purpose?: 'MAIN' | 'REDIRECT' | 'STANDARD';
 }

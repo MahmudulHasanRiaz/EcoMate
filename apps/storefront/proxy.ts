@@ -38,6 +38,9 @@ interface TenantResolvePayload {
    */
   effectiveCanonicalHost?: string;
   isAlias?: boolean;
+  /** Verified explicit custom-domain redirect alias (308, not platform 301). */
+  isRedirect?: boolean;
+  redirectStatus?: number | null;
   /**
    * False when the tenant's plan/add-ons do not include the `storefront`
    * feature. Undefined = the backend predates the field (rollout window)
@@ -227,6 +230,9 @@ async function lookupTenantHost(
           ? body.effectiveCanonicalHost
           : undefined,
       isAlias: body.isAlias,
+      isRedirect: body.isRedirect === true,
+      redirectStatus:
+        body.redirectStatus === 308 ? 308 : undefined,
       storefrontEnabled:
         typeof body.storefrontEnabled === "boolean"
           ? body.storefrontEnabled
@@ -295,7 +301,7 @@ export async function proxy(request: NextRequest) {
 
   // Authoritative canonicalisation: the backend verdict (which follows the
   // PLATFORM domain config, synced from the console) outranks the local
-  // env config. A tenant-domain change via the console therefore 301s
+  // env config. A tenant-domain change via the console therefore redirects
   // old-domain hosts to the new canonical host even before this app is
   // redeployed with new env. The local alias redirect above stays as the
   // fast path for env-known aliases; this covers the rest (including a
@@ -310,7 +316,10 @@ export async function proxy(request: NextRequest) {
       { protocol: request.nextUrl.protocol, port: redirectPort(request) },
     );
     if (canonicalRedirect) {
-      const response = NextResponse.redirect(canonicalRedirect, 301);
+      const response = NextResponse.redirect(
+        canonicalRedirect,
+        resolved.isRedirect && resolved.redirectStatus === 308 ? 308 : 301,
+      );
       response.headers.set("X-Robots-Tag", "noindex");
       return response;
     }

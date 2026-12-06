@@ -10,6 +10,10 @@ export interface TenantRegistryRecord {
   slug: string;
   status: string;
   hosts: string[];
+  /** Tenant's main/canonical host (platform isPrimary row), if known. */
+  mainHost?: string | null;
+  /** Verified explicit redirect aliases to mainHost. */
+  redirectHosts?: string[];
   features?: string[];
   limits?: Record<string, unknown>;
   planName?: string;
@@ -141,6 +145,10 @@ export class TenantRegistryService {
       ...record,
       slug,
       hosts: record.hosts.map((host) => normaliseHost(host)).filter(Boolean),
+      mainHost: record.mainHost ? normaliseHost(record.mainHost) : null,
+      redirectHosts: (record.redirectHosts ?? [])
+        .map((host) => normaliseHost(host))
+        .filter(Boolean),
     };
     this.bySlug.set(slug, normalised);
     this.byId.set(normalised.id, normalised);

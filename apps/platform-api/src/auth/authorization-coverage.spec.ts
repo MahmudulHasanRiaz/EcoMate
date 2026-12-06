@@ -63,6 +63,10 @@ const PUBLIC_CONTROLLERS: Record<string, string> = {
   ExternalStoresInternalController:
     'service-token guard (InternalServiceGuard) — tenant-backend ExternalStoreResolver + connect flow (Phase 9 §3.4)',
   TlsAskController: 'Caddy-only ask endpoint, token query param',
+  DomainProbeController:
+    'edge-only domain verification probe; signs only pending/failed custom hosts',
+  EdgeRedirectController:
+    'Caddy forward_auth redirect lookup; X-Edge-Token required',
 };
 
 /**
@@ -235,7 +239,9 @@ describe('authorization coverage', () => {
       'CaseStudiesController',
       'ClientReviewsController',
       'CommercialConfigController',
+      'DomainProbeController',
       'DomainsAdminController',
+      'EdgeRedirectController',
       'EmailBalanceController',
       'EmailBalanceOverviewController',
       'ExternalStoresInternalController',

@@ -48,6 +48,15 @@ enum TenantDomainStatus {
   DISABLED
 }
 
+/// How a verified custom host behaves. STANDARD serves the tenant;
+/// REDIRECT is an explicitly added alias that 308-redirects page paths
+/// to the tenant's main host (isPrimary). No host becomes REDIRECT
+/// implicitly — root/www/subdomain-only setups stay untouched.
+enum TenantDomainRole {
+  STANDARD
+  REDIRECT
+}
+
 /// External-store provider for the platform binding (Phase 9 central
 /// commerce). NATIVE is not a provider: the per-tenant NATIVE store row
 /// lives only in the tenant DB and never gets a platform binding.
@@ -361,6 +370,13 @@ model TenantDomain {
   type              TenantDomainType   @default(SUBDOMAIN)
   baseDomain        String?
   isPrimary         Boolean            @default(false)
+  role              TenantDomainRole   @default(STANDARD)
+  /// True when host is a DNS zone apex (root), so traffic DNS must be
+  /// A/AAAA to the console-published edge IPs, not a standard CNAME.
+  isApex            Boolean            @default(false)
+  /// Tenant chose this pending host as the main host; promotion happens
+  /// only after verification, never on add.
+  makePrimaryOnVerify Boolean          @default(false)
   verificationToken String?
   status            TenantDomainStatus @default(PENDING)
   tlsStatus         String?
@@ -370,6 +386,7 @@ model TenantDomain {
   updatedAt         DateTime           @updatedAt
 
   @@index([tenantId, isPrimary])
+  @@index([tenantId, role, status])
   @@index([status])
 }
 

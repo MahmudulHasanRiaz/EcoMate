@@ -19,6 +19,7 @@ import { MediaResolverService } from '../media/media-resolver.service';
 import { CacheService } from '../cache/cache.service';
 import { CachePurgeService } from '../cache-purge/cache-purge.service';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
+import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 import { SmsAvailabilityService } from './sms-availability.service';
 import { PlatformOAuthProvidersService } from './platform-oauth-providers.service';
 import { Public } from '../common/decorators/public.decorator';
@@ -271,7 +272,17 @@ function validateCanonicalDomain(raw: string): string {
 // tenant's deployment domain (CLIENT_DOMAIN). Returns '' when neither
 // yields a valid public https origin — the caller then omits the key
 // and the storefront falls through to the request host.
-function resolveCanonicalDomain(map: Record<string, string>): string {
+function resolveCanonicalDomain(
+  map: Record<string, string>,
+  mainHost?: string | null,
+): string {
+  // The tenant's chosen main host is the canonical host. It wins over a
+  // stale saved canonical_domain (e.g. the old redirect alias or faah
+  // host), so sitemap/robots/metadata follow Make-main automatically.
+  if (mainHost) {
+    const main = parseCanonicalDomain(`https://${mainHost}`);
+    if (main.ok && main.origin) return main.origin;
+  }
   const saved = parseCanonicalDomain(map['canonical_domain'] || '');
   if (saved.ok && saved.origin) return saved.origin;
   const clientDomain = (process.env.CLIENT_DOMAIN || '').trim();
@@ -302,6 +313,8 @@ export class SystemSettingsController {
     // which fails closed to the env-only list below.
     @Optional()
     private readonly platformOAuthProviders?: PlatformOAuthProvidersService,
+    @Optional()
+    private readonly tenantRegistry?: TenantRegistryService,
   ) {}
 
   /**
@@ -774,7 +787,11 @@ export class SystemSettingsController {
         ];
       }
 
-      const canonicalDomain = resolveCanonicalDomain(map);
+      const tenantId = getTenantContext()?.tenantId;
+      const mainHost = tenantId
+        ? this.tenantRegistry?.resolveById(tenantId)?.mainHost
+        : undefined;
+      const canonicalDomain = resolveCanonicalDomain(map, mainHost);
 
       const result = {
         storefrontUrl:
@@ -1296,7 +1313,17 @@ export class SystemSettingsController {
           where: { key: 'canonical_domain' },
         });
         const parsed = parseCanonicalDomain(savedDomain?.value || '');
-        if (!parsed.ok || !parsed.origin) {
+        const tenantId = getTenantContext()?.tenantId;
+        const mainHost = tenantId
+          ? this.tenantRegistry?.resolveById(tenantId)?.mainHost
+          : undefined;
+        const mainParsed = mainHost
+          ? parseCanonicalDomain(`https://${mainHost}`)
+          : null;
+        if (
+          (!parsed.ok || !parsed.origin) &&
+          !(mainParsed?.ok && mainParsed.origin)
+        ) {
           throw new BadRequestException(
             'Search indexing can only be turned on after a canonical domain is saved in Settings → General → Canonical Domain.',
           );

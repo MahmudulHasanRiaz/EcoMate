@@ -23,7 +23,9 @@ describe('TenantRegistrySyncService', () => {
             id: 'tenant-1',
             slug: 'acme',
             status: 'ACTIVE',
-            hosts: ['acme.ecomate.bd', 'shop.example.com'],
+            hosts: ['acme.ecomate.bd', 'example.com', 'www.example.com', 'shop.example.com'],
+            mainHost: 'www.example.com',
+            redirectHosts: ['example.com'],
             subscription: {
               status: 'ACTIVE',
               currentPeriodEnd: '2027-01-01T00:00:00.000Z',
@@ -52,6 +54,10 @@ describe('TenantRegistrySyncService', () => {
     );
     expect(registry.resolveBySlug('acme')?.id).toBe('tenant-1');
     expect(registry.resolveByHost('shop.example.com')?.slug).toBe('acme');
+    expect(registry.resolveBySlug('acme')).toMatchObject({
+      mainHost: 'www.example.com',
+      redirectHosts: ['example.com'],
+    });
     expect(registry.resolveBySlug('acme')).toMatchObject({
       features: ['admin_products', 'admin_orders'],
       limits: { products: 100 },

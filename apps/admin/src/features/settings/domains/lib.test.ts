@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  defaultDomainPurpose,
   domainStatusMeta,
   errorMessage,
   isForbiddenError,
@@ -37,6 +38,38 @@ describe('isValidHostname', () => {
     expect(isValidHostname('shop.example.com-')).toBe(false)
     expect(isValidHostname('shop')).toBe(false)
     expect(isValidHostname('')).toBe(false)
+  })
+})
+
+describe('defaultDomainPurpose', () => {
+  const domain = (overrides: Record<string, unknown> = {}) => ({
+    id: 'd1',
+    host: 'www.example.com',
+    type: 'CUSTOM' as const,
+    isPrimary: true,
+    status: 'VERIFIED' as const,
+    tlsStatus: null,
+    verifiedAt: null,
+    lastCheckedAt: null,
+    createdAt: '2026-12-06T00:00:00.000Z',
+    dns: null,
+    ...overrides,
+  })
+
+  it('defaults the first custom domain to main', () => {
+    expect(defaultDomainPurpose([])).toBe('MAIN')
+    expect(
+      defaultDomainPurpose([
+        domain({ type: 'SUBDOMAIN', host: 'store.example.net' }),
+      ]),
+    ).toBe('MAIN')
+  })
+
+  it('does not let a later host steal an existing verified custom main', () => {
+    expect(defaultDomainPurpose([domain()])).toBe('STANDARD')
+    expect(defaultDomainPurpose([domain({ status: 'ACTIVE' })])).toBe(
+      'STANDARD',
+    )
   })
 })
 
@@ -98,8 +131,15 @@ describe('recheckSummary', () => {
     )
   })
 
+  it('verified redirect names its main host', () => {
+    const result = recheck({ verified: true });
+    result.domain.role = 'REDIRECT';
+    result.domain.redirectToHost = 'www.example.com';
+    expect(recheckSummary(result)).toContain('redirects to www.example.com');
+  });
+
   it('names the missing records', () => {
-    expect(recheckSummary(recheck())).toContain('TXT record and CNAME record')
+    expect(recheckSummary(recheck())).toContain('TXT record and traffic record')
     expect(
       recheckSummary(
         recheck({
@@ -109,7 +149,7 @@ describe('recheckSummary', () => {
           },
         }),
       ),
-    ).toContain('CNAME record')
+    ).toContain('traffic record')
     expect(
       recheckSummary(
         recheck({
@@ -141,7 +181,7 @@ describe('recheckSummary', () => {
     expect(summary).toContain('do not need a change right now')
   })
 
-  it('a wrong CNAME target is a hard mismatch, not "not found"', () => {
+  it('a wrong traffic target is a hard mismatch, not "not found"', () => {
     const summary = recheckSummary(
       recheck({
         checks: {
@@ -155,7 +195,7 @@ describe('recheckSummary', () => {
         },
       }),
     )
-    expect(summary).toContain('CNAME record points to the wrong target')
+    expect(summary).toContain('traffic record points to the wrong target')
   })
 
   it('a wrong TXT value is a hard mismatch, not "not found"', () => {

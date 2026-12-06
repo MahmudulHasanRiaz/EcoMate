@@ -1,13 +1,11 @@
 # EcoMate — Remaining Work Roadmap
 
-Snapshot: **2026-12-05**. Staging head `5c92c3ee` (tenant-admin rounds
-`4c2dee0e` + `30180203`, backend/platform round `345637e6`, CI #151
-type fix `c74bf9d7`, §0.2 round, Shopify/auth hardening `5c92c3ee`;
-Build Images #152 + Deploy SaaS #35 green, Impersonate + expenses
-filters live-pass). **Build Images #155 was red on `npm audit` — fixed
-in §0.3.** Merge staging → `main` **pending**; production deploy
-**OFF** (Boss order: full cleanup first, then merge, do not deploy
-main/production, continue remaining work on `staging`).
+Snapshot: **2026-12-06**. Staging head `a11c44fa` before the §0.5
+custom-domain round (Build Images #165 + Deploy SaaS #40 green;
+tenant-admin live re-audit pending). Merge staging → `main`
+**pending**; production deploy **OFF** (Boss order: full cleanup
+first, then merge, do not deploy main/production, continue remaining
+work on `staging`).
 
 Read with: `docs/architecture-governance.md` (whole-project organised
 structure — binding on every agent/developer),
@@ -219,7 +217,9 @@ implemented; Muse to review, redeploy staging, live-verify):**
    2s timeouts; poller pacing unchanged); lookups classified
    found/not-found/resolver-error with answering source, logged
    WITHOUT the TXT token; verify() comparison (exact CNAME target,
-   exact TXT token) unchanged — no faked passes. Recheck responses
+   exact TXT token) unchanged at that time — no faked passes.
+   (Superseded for apex/proxied hosts by §0.5: A/AAAA or signed HTTP
+   probe can prove traffic; TXT ownership remains exact.) Recheck responses
    add `result`/`source` per check (TXT stays value-less); tenant
    admin recheck panel + summary now distinguish "not seen yet —
    rechecking" (with last-checked time) from "lookup failed on our
@@ -362,6 +362,24 @@ covering OAuth/email-code/password/direct URLs; email-code send errors
 are visible; KPI row fills, date label unclipped, Low Stock deduped,
 duplicate sidebar toggle removed, Website/Sync spacing, dark contrast.
 Details: docs/tenant-admin-gap-log.md §D. Deploy + live re-verify pending.
+
+### 0.5 Custom-domain main host + redirect aliases (Boss, 2026-12-06)
+
+Tenant chooses one verified main host (root, www, or any subdomain;
+root/subdomain-only allowed, no forced root↔www pairing). Other hosts
+redirect only as explicitly added + verified aliases: Caddy 308,
+path+query preserved, incl. /admin; /api never redirected. Apex uses
+A/AAAA to console-published edge IPs; subdomain/www uses CNAME.
+Cloudflare-proxied hosts verify by TXT + signed HTTP probe
+(Flexible/Full during cert issuance → Full (Strict) after), never by
+visible origin records. Procedure: deployment-guide §3.4. Status:
+implemented on staging, NOT live-proven yet — tick only after staging
+proof of: root→www, www→root, subdomain-only (root untouched),
+root-only, alias `/`, a product path and `/admin/...` with query,
+proxied Flexible/Full → Full (Strict), DNS-only, unverified alias gets
+no redirect/cert, main host no loop. Test tenants after deploy:
+configure panjabiclub.com → www.panjabiclub.com and
+zammam.com → www.zammam.com (console edge IPs first, then DNS).
 
 ### 1. Re-audit staging until clear
 

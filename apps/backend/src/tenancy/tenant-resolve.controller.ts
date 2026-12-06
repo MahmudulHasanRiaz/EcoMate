@@ -74,12 +74,21 @@ export class TenantResolveController {
     if (resolution.kind === 'custom') {
       const tenant = this.registry.resolveByHost(host);
       if (!tenant) throw new NotFoundException('Unknown host');
+      const normalised = host.trim().toLowerCase().replace(/:\d+$/, '');
+      const isRedirect = (tenant.redirectHosts ?? []).includes(normalised);
+      const canonicalHost =
+        isRedirect && tenant.mainHost ? tenant.mainHost : normalised;
       return {
         kind: 'custom' as const,
         tenantId: tenant.id,
         slug: tenant.slug,
-        canonicalHost: host.trim().toLowerCase(),
-        isAlias: false,
+        canonicalHost,
+        effectiveCanonicalHost: canonicalHost,
+        isAlias: isRedirect,
+        isRedirect,
+        redirectHost: isRedirect ? canonicalHost : null,
+        redirectStatus: isRedirect ? 308 : null,
+        mainHost: tenant.mainHost ?? null,
         storefrontEnabled: this.storefrontEnabled(tenant),
       };
     }

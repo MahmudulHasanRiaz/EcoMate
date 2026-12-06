@@ -61,6 +61,18 @@ export class UpdateDomainConfigDto {
   @Matches(HOSTNAME_OR_EMPTY_PATTERN)
   customDomainCname?: string;
 
+  /** Public edge IPv4 list for apex A records; service rejects non-public. */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  customDomainEdgeIpv4?: string[];
+
+  /** Public edge IPv6 list for apex AAAA records; empty = publish none. */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  customDomainEdgeIpv6?: string[];
+
   @IsOptional()
   @IsBoolean()
   allowExternalFallback?: boolean;

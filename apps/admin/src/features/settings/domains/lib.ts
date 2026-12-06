@@ -3,10 +3,21 @@ export interface DnsRecord {
   value: string
 }
 
-export interface DnsInstructions {
-  cname: DnsRecord
-  txt: DnsRecord
+export interface DnsRecordInstruction extends DnsRecord {
+  type: 'CNAME' | 'A' | 'AAAA' | 'TXT'
 }
+
+export interface DnsInstructions {
+  mode?: 'apex' | 'cname'
+  records?: DnsRecordInstruction[]
+  cname: DnsRecord | null
+  a?: DnsRecord[]
+  aaaa?: DnsRecord[]
+  txt: DnsRecord
+  edgeConfigured?: boolean
+}
+
+export type DomainPurpose = 'MAIN' | 'REDIRECT' | 'STANDARD'
 
 export type TenantDomainType = 'SUBDOMAIN' | 'CUSTOM'
 
@@ -22,6 +33,9 @@ export interface TenantDomain {
   host: string
   type: TenantDomainType
   isPrimary: boolean
+  role?: 'STANDARD' | 'REDIRECT'
+  isApex?: boolean
+  redirectToHost?: string | null
   status: TenantDomainStatus
   tlsStatus: string | null
   verifiedAt: string | null
@@ -48,6 +62,14 @@ export interface RecheckResult {
       result?: DnsCheckResultClass
       source?: string
     }
+    traffic?: {
+      ok: boolean
+      via: 'cname' | 'a' | 'aaaa' | 'http-probe' | null
+      expected: string[]
+      found: string[]
+      result?: DnsCheckResultClass
+      source?: string
+    }
     cname: {
       ok: boolean
       expected: string
@@ -60,6 +82,25 @@ export interface RecheckResult {
 }
 
 export const CUSTOM_DOMAIN_FEATURE = 'custom_domain'
+
+/**
+ * Safe add-domain default: the first custom host becomes main after
+ * verification, but once a verified custom main exists a new host must
+ * not steal main merely because the tenant left the selector untouched.
+ * Redirect remains an explicit choice.
+ */
+export function defaultDomainPurpose(
+  domains: readonly TenantDomain[],
+): DomainPurpose {
+  return domains.some(
+    (domain) =>
+      domain.type === 'CUSTOM' &&
+      domain.isPrimary &&
+      (domain.status === 'VERIFIED' || domain.status === 'ACTIVE'),
+  )
+    ? 'STANDARD'
+    : 'MAIN'
+}
 
 export const LOCKED_MESSAGE =
   'Custom domains are not included in your current plan.'
@@ -115,11 +156,14 @@ export function domainStatusMeta(status: TenantDomainStatus): {
  */
 export function recheckSummary(result: RecheckResult): string {
   if (result.verified) {
-    return 'Domain verified — your store is now live on this domain.'
+    return result.domain.role === 'REDIRECT'
+      ? `Domain verified — it now redirects to ${result.domain.redirectToHost ?? 'your main domain'}.`
+      : 'Domain verified — your store is now live on this domain.'
   }
+  const traffic = result.checks.traffic ?? result.checks.cname
   const lookupProblem =
     result.checks.txt.result === 'resolver-error' ||
-    result.checks.cname.result === 'resolver-error'
+    traffic.result === 'resolver-error'
   if (lookupProblem) {
     return 'DNS lookup had a problem on our side — EcoMate keeps rechecking automatically. Your records do not need a change right now; try again in a few minutes.'
   }
@@ -129,15 +173,15 @@ export function recheckSummary(result: RecheckResult): string {
   if (!result.checks.txt.ok && result.checks.txt.result === 'found') {
     wrong.push('TXT record has the wrong value')
   }
-  if (!result.checks.cname.ok && result.checks.cname.found.length > 0) {
-    wrong.push('CNAME record points to the wrong target')
+  if (!traffic.ok && traffic.found.length > 0) {
+    wrong.push('traffic record points to the wrong target')
   }
   if (wrong.length > 0) {
     return `${wrong.join(' and ')} — compare it with the values below and fix the record at your DNS provider.`
   }
   const missing: string[] = []
   if (!result.checks.txt.ok) missing.push('TXT record')
-  if (!result.checks.cname.ok) missing.push('CNAME record')
+  if (!traffic.ok) missing.push('traffic record')
   if (missing.length === 0) {
     return 'Verification is still pending.'
   }

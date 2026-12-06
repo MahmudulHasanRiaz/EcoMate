@@ -39,6 +39,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import {
   CUSTOM_DOMAIN_FEATURE,
   LOCKED_MESSAGE,
+  defaultDomainPurpose,
   domainStatusMeta,
   errorMessage,
   isForbiddenError,
@@ -47,6 +48,7 @@ import {
   recheckSummary,
   type AddDomainResult,
   type DnsInstructions,
+  type DomainPurpose,
   type RecheckResult,
   type TenantDomain,
 } from './lib'
@@ -112,31 +114,44 @@ function DnsInstructionsCard({
   copiedKey: string | null
   onCopy: (key: string, value: string) => void
 }) {
+  const records =
+    dns.records ??
+    [
+      ...(dns.cname ? [{ type: 'CNAME' as const, ...dns.cname }] : []),
+      { type: 'TXT' as const, ...dns.txt },
+    ]
   return (
     <div className='space-y-3'>
       <p className='text-sm text-muted-foreground'>
-        Add these two records at your domain provider to connect{' '}
-        <span className='font-medium text-foreground'>{host}</span>. The
-        CNAME routes visitors to your store; the TXT record proves you own
-        the domain. EcoMate checks them automatically — no need to come
-        back unless verification stalls.
+        Add these records at your domain provider to connect{' '}
+        <span className='font-medium text-foreground'>{host}</span>. The{' '}
+        {dns.mode === 'apex' ? 'A/AAAA records route' : 'CNAME routes'}{' '}
+        visitors to your store; the TXT record proves you own the domain.
+        EcoMate checks them automatically.
       </p>
+      {dns.mode === 'apex' && dns.edgeConfigured === false ? (
+        <p className='text-sm text-destructive'>
+          EcoMate edge addresses are not configured yet — contact support
+          before adding A/AAAA records.
+        </p>
+      ) : null}
       <div className='grid gap-3 md:grid-cols-2'>
-        <DnsRecordRow
-          label='CNAME'
-          record={dns.cname}
-          copyKey={`${host}-cname`}
-          copiedKey={copiedKey}
-          onCopy={onCopy}
-        />
-        <DnsRecordRow
-          label='TXT'
-          record={dns.txt}
-          copyKey={`${host}-txt`}
-          copiedKey={copiedKey}
-          onCopy={onCopy}
-        />
+        {records.map((record) => (
+          <DnsRecordRow
+            key={`${record.type}-${record.name}-${record.value}`}
+            label={record.type}
+            record={record}
+            copyKey={`${host}-${record.type}-${record.value}`}
+            copiedKey={copiedKey}
+            onCopy={onCopy}
+          />
+        ))}
       </div>
+      <p className='text-xs text-muted-foreground'>
+        Using Cloudflare proxy (orange cloud)? Keep the proxy on — EcoMate
+        verifies through it. Start SSL/TLS at Flexible or Full while the
+        certificate is issued, then switch to Full (Strict).
+      </p>
     </div>
   )
 }
@@ -146,6 +161,8 @@ export function DomainsSettings() {
   const { hasFeature, loading: featuresLoading } = useFeatures()
   const [featureDenied, setFeatureDenied] = useState(false)
   const [hostInput, setHostInput] = useState('')
+  const [purpose, setPurpose] = useState<DomainPurpose | null>(null)
+  const [busyDomainId, setBusyDomainId] = useState<string | null>(null)
   const [isAdding, setIsAdding] = useState(false)
   const [addResult, setAddResult] = useState<AddDomainResult | null>(null)
   const [recheckingId, setRecheckingId] = useState<string | null>(null)
@@ -177,6 +194,8 @@ export function DomainsSettings() {
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: ['tenant-domains'] })
 
+  const selectedPurpose = purpose ?? defaultDomainPurpose(domains ?? [])
+
   const handleCopy = async (key: string, value: string) => {
     try {
       await navigator.clipboard.writeText(value)
@@ -201,10 +220,11 @@ export function DomainsSettings() {
     try {
       const { data } = await apiClient.post<AddDomainResult>(
         '/settings/domains',
-        { host },
+        { host, purpose: selectedPurpose },
       )
       setAddResult(data)
       setHostInput('')
+      setPurpose(null)
       await invalidate()
       toast.success('Domain added — add the DNS records below to verify it')
     } catch (err) {
@@ -238,6 +258,38 @@ export function DomainsSettings() {
       toast.error(errorMessage(err, 'Failed to check domain'))
     } finally {
       setRecheckingId(null)
+    }
+  }
+
+  const handleSetMain = async (domainId: string) => {
+    setBusyDomainId(domainId)
+    try {
+      await apiClient.post(`/settings/domains/${domainId}/main`, {})
+      await invalidate()
+      toast.success('Main domain updated')
+    } catch (err) {
+      if (isForbiddenError(err)) setFeatureDenied(true)
+      toast.error(errorMessage(err, 'Failed to set main domain'))
+    } finally {
+      setBusyDomainId(null)
+    }
+  }
+
+  const handleSetRedirect = async (domainId: string, enabled: boolean) => {
+    setBusyDomainId(domainId)
+    try {
+      await apiClient.patch(`/settings/domains/${domainId}/redirect`, {
+        enabled,
+      })
+      await invalidate()
+      toast.success(
+        enabled ? 'Redirect to main domain enabled' : 'Redirect disabled',
+      )
+    } catch (err) {
+      if (isForbiddenError(err)) setFeatureDenied(true)
+      toast.error(errorMessage(err, 'Failed to update redirect'))
+    } finally {
+      setBusyDomainId(null)
     }
   }
 
@@ -300,9 +352,9 @@ export function DomainsSettings() {
           <CardHeader>
             <CardTitle>Add a custom domain</CardTitle>
             <CardDescription>
-              Enter the domain you own. We will show you two DNS records to
-              add at your domain provider — verification is automatic once
-              they propagate.
+              Enter a root domain, www, or any subdomain (e.g. shop.example.com).
+              Choose whether it becomes your main domain, redirects to
+              your main domain, or serves as an additional domain.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -327,6 +379,19 @@ export function DomainsSettings() {
                     }
                   }}
                 />
+              </div>
+              <div className='space-y-1.5'>
+                <Label htmlFor='domain-purpose'>Use as</Label>
+                <select
+                  id='domain-purpose'
+                  className='flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                  value={selectedPurpose}
+                  onChange={(e) => setPurpose(e.target.value as DomainPurpose)}
+                >
+                  <option value='MAIN'>Main domain</option>
+                  <option value='REDIRECT'>Redirect to main domain</option>
+                  <option value='STANDARD'>Additional domain</option>
+                </select>
               </div>
               <Button
                 onClick={() => void handleAdd()}
@@ -355,8 +420,8 @@ export function DomainsSettings() {
             <CardTitle>Set up DNS for {addResult.domain.host}</CardTitle>
             <CardDescription>
               Your domain was added. Add these records, then wait — we check
-              them every minute and your store goes live on the domain as
-              soon as both are found.
+              them every minute — verification completes automatically once
+              ownership and routing are proven.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -374,8 +439,8 @@ export function DomainsSettings() {
         <CardHeader>
           <CardTitle>Your domains</CardTitle>
           <CardDescription>
-            Every address your store answers on. The primary domain is the
-            one customers see.
+            Your main domain is the address customers see. Redirect domains
+            send every page, including Admin, to the main domain.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -397,6 +462,12 @@ export function DomainsSettings() {
               {domains.map((domain) => {
                 const meta = domainStatusMeta(domain.status)
                 const recheck = recheckResults[domain.id]
+                const traffic = recheck
+                  ? (recheck.checks.traffic ?? recheck.checks.cname)
+                  : null
+                const trafficExpected = recheck?.checks.traffic
+                  ? recheck.checks.traffic.expected.join(' or ')
+                  : recheck?.checks.cname.expected
                 return (
                   <li key={domain.id} className='rounded-lg border p-4'>
                     <div className='flex flex-wrap items-center gap-2'>
@@ -409,7 +480,12 @@ export function DomainsSettings() {
                       </Badge>
                       <Badge variant={meta.variant}>{meta.label}</Badge>
                       {domain.isPrimary ? (
-                        <Badge variant='default'>Primary</Badge>
+                        <Badge variant='default'>Main</Badge>
+                      ) : null}
+                      {domain.role === 'REDIRECT' ? (
+                        <Badge variant='secondary'>
+                          Redirects to {domain.redirectToHost ?? 'main domain'}
+                        </Badge>
                       ) : null}
                     </div>
                     <p className='mt-1 text-sm text-muted-foreground'>
@@ -417,7 +493,9 @@ export function DomainsSettings() {
                         ? 'Your EcoMate address — always works, cannot be removed.'
                         : domain.status === 'VERIFIED' ||
                             domain.status === 'ACTIVE'
-                          ? `Verified${domain.verifiedAt ? ` on ${new Date(domain.verifiedAt).toLocaleDateString()}` : ''}. Your store is live on this domain.`
+                          ? domain.role === 'REDIRECT'
+                            ? `Verified. Every page redirects to ${domain.redirectToHost ?? 'your main domain'}.`
+                            : `Verified${domain.verifiedAt ? ` on ${new Date(domain.verifiedAt).toLocaleDateString()}` : ''}. Your store is live on this domain.`
                           : `Waiting for DNS verification.${domain.lastCheckedAt ? ` Last checked ${new Date(domain.lastCheckedAt).toLocaleTimeString()}; EcoMate rechecks automatically.` : ''}`}
                     </p>
 
@@ -456,26 +534,27 @@ export function DomainsSettings() {
                                   : 'not seen yet — we keep rechecking'}
                           </li>
                           <li className='flex items-center gap-2'>
-                            {recheck.checks.cname.ok ? (
+                            {traffic?.ok ? (
                               <Check className='h-4 w-4 text-green-600' />
                             ) : (
                               <span className='text-destructive'>✗</span>
                             )}
-                            CNAME record{' '}
-                            {recheck.checks.cname.ok
+                            Traffic record{' '}
+                            {traffic?.ok
                               ? 'points to EcoMate'
-                              : recheck.checks.cname.result === 'resolver-error'
+                              : traffic?.result === 'resolver-error'
                                 ? 'lookup failed on our side — we keep retrying, no change needed yet'
-                                : (recheck.checks.cname.found?.length ?? 0) > 0
-                                  ? `points to ${recheck.checks.cname.found[0]} — expected ${recheck.checks.cname.expected}`
-                                  : `not pointing to ${recheck.checks.cname.expected} yet`}
+                                : (traffic?.found?.length ?? 0) > 0
+                                  ? `points to ${traffic.found[0]} — expected ${trafficExpected}`
+                                  : `not pointing to ${trafficExpected} yet`}
                           </li>
                         </ul>
                       </div>
                     ) : null}
 
-                    {domain.type === 'CUSTOM' && !locked ? (
+                    {!locked && (domain.type === 'CUSTOM' || !domain.isPrimary) ? (
                       <div className='mt-3 flex flex-wrap gap-2'>
+                        {domain.type === 'CUSTOM' ? (
                         <Button
                           variant='outline'
                           size='sm'
@@ -494,6 +573,41 @@ export function DomainsSettings() {
                             </>
                           )}
                         </Button>
+                        ) : null}
+                        {!domain.isPrimary &&
+                        (domain.type === 'SUBDOMAIN' ||
+                          domain.status === 'VERIFIED' ||
+                          domain.status === 'ACTIVE') ? (
+                          <Button
+                            variant='outline'
+                            size='sm'
+                            onClick={() => void handleSetMain(domain.id)}
+                            disabled={busyDomainId === domain.id}
+                          >
+                            Make main
+                          </Button>
+                        ) : null}
+                        {domain.type === 'CUSTOM' &&
+                        !domain.isPrimary &&
+                        (domain.status === 'VERIFIED' ||
+                          domain.status === 'ACTIVE') ? (
+                          <Button
+                            variant='outline'
+                            size='sm'
+                            onClick={() =>
+                              void handleSetRedirect(
+                                domain.id,
+                                domain.role !== 'REDIRECT',
+                              )
+                            }
+                            disabled={busyDomainId === domain.id}
+                          >
+                            {domain.role === 'REDIRECT'
+                              ? 'Stop redirect'
+                              : 'Redirect to main'}
+                          </Button>
+                        ) : null}
+                        {domain.type === 'CUSTOM' ? (
                         <Button
                           variant='outline'
                           size='sm'
@@ -503,6 +617,7 @@ export function DomainsSettings() {
                           <Trash2 className='mr-2 h-4 w-4' />
                           Remove
                         </Button>
+                        ) : null}
                       </div>
                     ) : null}
                   </li>

@@ -60,6 +60,11 @@ export class TenantMiddleware implements NestMiddleware {
     if (resolution.kind === 'custom') {
       const tenant = this.registry.resolveByHost(host);
       if (tenant) {
+        const normalised = String(host).trim().toLowerCase().replace(/:\d+$/, '');
+        const isRedirect = (tenant.redirectHosts ?? []).includes(normalised);
+        if (isRedirect && typeof res?.header === 'function') {
+          res.header('X-Robots-Tag', 'noindex');
+        }
         // Stash for the structured access log (see above).
         (req as any).tenantId = tenant.id;
         runWithTenant(
@@ -67,7 +72,9 @@ export class TenantMiddleware implements NestMiddleware {
             tenantId: tenant.id,
             slug: tenant.slug,
             status: tenant.status,
-            canonicalHost: host,
+            canonicalHost:
+              isRedirect && tenant.mainHost ? tenant.mainHost : normalised,
+            isAlias: isRedirect,
           },
           next,
         );

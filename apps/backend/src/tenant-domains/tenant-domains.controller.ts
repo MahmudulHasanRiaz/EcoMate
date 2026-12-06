@@ -6,12 +6,16 @@ import {
   HttpCode,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
 } from '@nestjs/common';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { requireTenantId } from '../tenancy/tenant-context';
-import { AddTenantDomainDto } from './dto/add-tenant-domain.dto';
+import {
+  AddTenantDomainDto,
+  SetTenantDomainRedirectDto,
+} from './dto/add-tenant-domain.dto';
 import { TenantDomainsService } from './tenant-domains.service';
 
 /**
@@ -43,7 +47,25 @@ export class TenantDomainsController {
   @Permissions('edit_system_settings')
   @RequiresFeature('custom_domain')
   add(@Body() dto: AddTenantDomainDto) {
-    return this.domains.add(requireTenantId(), dto.host);
+    return this.domains.add(requireTenantId(), dto.host, dto.purpose);
+  }
+
+  @Post(':id/main')
+  @HttpCode(200)
+  @Permissions('edit_system_settings')
+  @RequiresFeature('custom_domain')
+  setMain(@Param('id', ParseUUIDPipe) id: string) {
+    return this.domains.setMain(requireTenantId(), id);
+  }
+
+  @Patch(':id/redirect')
+  @Permissions('edit_system_settings')
+  @RequiresFeature('custom_domain')
+  setRedirect(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SetTenantDomainRedirectDto,
+  ) {
+    return this.domains.setRedirect(requireTenantId(), id, dto.enabled);
   }
 
   @Post(':id/recheck')

@@ -146,4 +146,20 @@ describe('TenantMiddleware host resolution', () => {
     expect(oldContext?.tenantId).toBe('tenant-acme');
     expect(oldContext?.canonicalHost).toBe('acme.ecomate.bd');
   });
+
+  it('canonicalises a verified redirect alias to main and marks noindex', () => {
+    registry.replace([{
+      id: 'tenant-acme', slug: 'acme', status: 'ACTIVE',
+      hosts: ['acme.ecomate.bd', 'example.com', 'www.example.com'],
+      mainHost: 'www.example.com', redirectHosts: ['example.com'],
+    }]);
+    const res = { header: jest.fn() };
+    const context = resolve(request('example.com'), res);
+    expect(context?.canonicalHost).toBe('www.example.com');
+    expect(context?.isAlias).toBe(true);
+    expect(res.header).toHaveBeenCalledWith('X-Robots-Tag', 'noindex');
+    const mainRes = { header: jest.fn() };
+    expect(resolve(request('www.example.com'), mainRes)?.canonicalHost).toBe('www.example.com');
+    expect(mainRes.header).not.toHaveBeenCalled();
+  });
 });

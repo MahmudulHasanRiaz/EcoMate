@@ -25,30 +25,34 @@ function makeRow(overrides: Record<string, unknown> = {}) {
 }
 
 function makeController() {
+  const dns = {
+    mode: 'cname',
+    records: [
+      { type: 'CNAME', name: 'shop.example.com', value: 'cname.ecomate.bd' },
+      { type: 'TXT', name: '_ecomate-verify.shop.example.com', value: 'tok-secret-123' },
+    ],
+    cname: { name: 'shop.example.com', value: 'cname.ecomate.bd' },
+    a: [],
+    aaaa: [],
+    txt: { name: '_ecomate-verify.shop.example.com', value: 'tok-secret-123' },
+    edgeConfigured: true,
+  };
   const domains = {
     list: jest.fn(),
     addDomain: jest.fn(),
     recheck: jest.fn(),
     remove: jest.fn(),
-  };
-  const domainConfig = {
-    getConfig: jest.fn().mockReturnValue({
-      primaryDomain: 'ecomate.bd',
-      customDomainCname: 'cname.ecomate.bd',
-    }),
+    setMain: jest.fn(),
+    setRedirect: jest.fn(),
+    dnsInstructions: jest.fn().mockReturnValue(dns),
   };
   const prisma = {
     tenantDomain: { findFirst: jest.fn() },
   };
   return {
     domains,
-    domainConfig,
     prisma,
-    controller: new InternalDomainsController(
-      domains as any,
-      domainConfig as any,
-      prisma as any,
-    ),
+    controller: new InternalDomainsController(domains as any, prisma as any),
   };
 }
 
@@ -78,13 +82,11 @@ describe('InternalDomainsController', () => {
       expect(view).not.toHaveProperty('verificationToken');
     }
     // The pending custom domain carries its DNS instructions…
-    expect(result[0].dns).toEqual({
-      cname: { name: 'shop.example.com', value: 'cname.ecomate.bd' },
-      txt: {
-        name: '_ecomate-verify.shop.example.com',
-        value: 'tok-secret-123',
-      },
+    expect(result[0].dns?.cname).toEqual({
+      name: 'shop.example.com',
+      value: 'cname.ecomate.bd',
     });
+    expect(result[0].dns?.txt.value).toBe('tok-secret-123');
     // …the platform subdomain does not.
     expect(result[1].dns).toBeNull();
   });
@@ -164,6 +166,14 @@ describe('InternalDomainsController', () => {
           found: ['tok-secret-123', 'other-visitor-value'],
           result: 'found',
           source: 'public-resolver',
+        },
+        traffic: {
+          ok: true,
+          via: 'cname',
+          expected: ['cname.ecomate.bd'],
+          found: ['cname.ecomate.bd.'],
+          result: 'found',
+          source: 'authoritative:ns1.zone.example',
         },
         cname: {
           ok: true,

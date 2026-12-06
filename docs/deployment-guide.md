@@ -10,7 +10,7 @@
 > **Secrets policy.** This guide lists env var and secret **names only**.
 > Never write a secret value in this file, in chat, or in the repo.
 
-Last reviewed: 2026-12-04.
+Last reviewed: 2026-12-06.
 
 ---
 
@@ -23,7 +23,7 @@ Last reviewed: 2026-12-04.
 | Images | `ghcr.io/mahmudulhasanriaz/ecomate-saas-<service>:latest` (+ short-sha tags) | CI builds once; the server only pulls |
 | Orchestration | Docker Swarm via Portainer, stack **`ecomate-staging`**, endpoint **6** ("KVM 4") | One stack = the whole SaaS (13 services) |
 | Stack definition | **Git-managed**: Portainer reads `docker-compose.yml` from this repo, ref `refs/heads/staging` | Compose changes are reviewed in git, not typed into Portainer |
-| Edge | Caddy service (only service on host 80/443), on-demand TLS for tenant hosts | Tenant/custom domains get certs automatically |
+| Edge | Caddy service (only service on host 80/443), on-demand TLS for tenant hosts; 308 redirect aliases to main host | Tenant/custom domains get certs automatically; verified aliases redirect page paths incl. /admin |
 | App downloads | Public repo `MahmudulHasanRiaz/EcoMate-Downloads` (CI publish target) → `downloads-sync` mirror → served from our domain `/downloads/*` + landing `/download` | Private-repo assets cannot be linked publicly; people download from our server, never GitHub (§6) |
 
 **Hard rules**
@@ -131,7 +131,10 @@ it.
 Names only — values live in Portainer, never in git. Grouped by purpose:
 
 - **Domains/hosts:** `CLIENT_DOMAIN`, `SAAS_PRIMARY_DOMAIN`,
-  `SAAS_BASE_DOMAINS`, `SAAS_CUSTOM_DOMAIN_CNAME`, `SAAS_APP_DOMAIN`,
+  `SAAS_BASE_DOMAINS`, `SAAS_CUSTOM_DOMAIN_CNAME`,
+  `SAAS_CUSTOM_DOMAIN_EDGE_IPV4`, `SAAS_CUSTOM_DOMAIN_EDGE_IPV6`
+  (bootstrap only — console Domains config is the source of truth),
+  `SAAS_APP_DOMAIN`,
   `PLATFORM_LANDING_HOST`, `PLATFORM_ADMIN_HOST`, `PLATFORM_API_HOST`,
   `PLATFORM_LANDING_URL`, `PLATFORM_ADMIN_URL`, `PUBLIC_API_BASE_URL`,
   `AUTH_HOST`, `AUTH_PUBLIC_URL`, `AUTH_TENANT_PRIMARY_DOMAIN`,
@@ -180,6 +183,34 @@ never skip building it and never hardcode a provider value in env/compose.
 - [ ] Cloudflare: start on Free plan; Pro is a configurable upgrade later.
       faah.net tenants share our zone caching; custom-domain tenants use
       their own Cloudflare. Cache: home/listing 15 min, product pages 1 h.
+- [ ] **Tenant custom domains — main host + redirect aliases:** each
+      tenant picks ONE verified host as its main host (root/apex, `www`,
+      or any subdomain e.g. `shop.example.com`). Root-only, `www`-only
+      and subdomain-only are all valid; no tenant is forced to add root
+      or `www`, and EcoMate never assumes it owns the tenant's root/`www`.
+      Any other host redirects ONLY if the tenant explicitly adds it as
+      a redirect alias and it verifies (TXT ownership + routing proof).
+      An unadded or unverified host never redirects and never gets a cert.
+- [ ] **Custom-domain DNS records:** subdomain/`www` → CNAME to the target
+      shown in tenant admin. Apex/root cannot use a standard CNAME → A
+      record to the edge IPv4 published in the SaaS console (Domains
+      config), plus AAAA only if the console publishes an IPv6 edge
+      (otherwise no AAAA). Console is the source of truth for edge IPs
+      per environment; never hardcode them in docs or instructions.
+      Publish edge IPs in the console before tenants add root domains.
+- [ ] **Cloudflare-proxied tenants (orange cloud):** public DNS returns
+      Cloudflare IPs, so the origin A/CNAME is invisible and is not
+      required to verify. Verification = exact TXT token at
+      `_ecomate-verify.<host>` + signed HTTP probe
+      (`/.well-known/ecomate-domain-probe`) through the proxy proving the
+      request reaches the EcoMate edge. Start Cloudflare SSL/TLS at
+      Flexible or Full while the origin cert is issued; once Caddy
+      on-demand TLS has issued for the host, switch to Full (Strict).
+      Leaving Flexible on is not "done".
+- [ ] **Redirect aliases (Caddy):** a verified alias answers page paths
+      with `308` to `https://<main><original path>?<query>` — path and
+      query preserved, including `/admin` and `/admin/...`. `/api/*` is
+      never redirected. One hop only; the main host never redirects.
 - [ ] Turnstile widget created; secret in stack env (above).
 - [ ] OAuth apps (when enabling): Google clients exist for staging and
       production with **only the central redirect URIs** (§2). GitHub and
@@ -376,6 +407,9 @@ all of these must be done and live-proven the same way staging was:
 - [ ] Production stack env complete (§3.3), `ecomate_auth` created (§3.5),
       seed run once, canary-equivalent tenant verified.
 - [ ] Backup/restore proven on the production volumes.
+- [ ] Custom-domain main/alias flow proven on production edge IPs
+      (apex A/AAAA, Cloudflare proxied → Full (Strict), alias 308
+      incl. `/admin`, subdomain-only tenant untouched).
 
 ---
 
@@ -416,5 +450,8 @@ section before merging:
   `npm run build` (§5 step 1).
 - **Workflow files cannot be written by the GitHub integration** — use
   the web UI (§3.2); the Upload-files page can hang, editor paste works.
+- **Proxied Cloudflare hides origin DNS records** — custom-domain
+  verification must use TXT + HTTP probe (§3.4), and Flexible left on
+  after cert issuance is a silent insecure end state. (2026-12-06)
 - **Session is shared across admin/storefront/POS** on a tenant domain —
   sign-out signs out everywhere (by design; remember when testing).

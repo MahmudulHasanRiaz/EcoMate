@@ -78,6 +78,26 @@ describe('TenantDomainsService', () => {
     );
   });
 
+  it('adds redirect purpose and proxies main/redirect actions', async () => {
+    fetchMock.mockResolvedValue(okJson({ domain: { id: 'd1' }, dns: null }));
+    await service.add('tenant-1', 'example.com', 'REDIRECT');
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://127.0.0.1:4100/api/internal/tenants/tenant-1/domains',
+      expect.objectContaining({ body: JSON.stringify({ host: 'example.com', purpose: 'REDIRECT' }) }),
+    );
+    fetchMock.mockResolvedValue(okJson({ id: 'd1' }));
+    await service.setMain('tenant-1', 'domain-9');
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://127.0.0.1:4100/api/internal/tenants/tenant-1/domains/domain-9/main',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    await service.setRedirect('tenant-1', 'domain-9', true);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://127.0.0.1:4100/api/internal/tenants/tenant-1/domains/domain-9/redirect',
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ enabled: true }) }),
+    );
+  });
+
   it('rechecks and removes with the domain id in the path', async () => {
     fetchMock.mockResolvedValue(okJson({ verified: true }));
     await service.recheck('tenant-1', 'domain-9');

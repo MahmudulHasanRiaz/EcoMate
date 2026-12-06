@@ -22,6 +22,8 @@ describe('DomainConfigService', () => {
     delete process.env.SAAS_BASE_DOMAINS;
     delete process.env.SAAS_FALLBACK_DOMAIN;
     delete process.env.SAAS_CUSTOM_DOMAIN_CNAME;
+    delete process.env.SAAS_CUSTOM_DOMAIN_EDGE_IPV4;
+    delete process.env.SAAS_CUSTOM_DOMAIN_EDGE_IPV6;
     delete process.env.SAAS_ALLOW_EXTERNAL_FALLBACK;
     delete process.env.SAAS_PRIMARY_UNHEALTHY;
     delete process.env.SAAS_APP_DOMAIN;
@@ -55,6 +57,23 @@ describe('DomainConfigService', () => {
     });
     expect(service.landingUrl()).toBe('https://www.ecomate.bd');
     expect(service.adminUrl()).toBe('https://saas.ecomate.bd');
+  });
+
+  it('console edge IPs persist; private edge IPs are rejected', async () => {
+    const service = buildService();
+    await service.onModuleInit();
+    const next = await service.update({
+      customDomainEdgeIpv4: ['203.0.113.10'],
+      customDomainEdgeIpv6: ['2001:db8::10'],
+    });
+    expect(next.customDomainEdgeIpv4).toEqual(['203.0.113.10']);
+    expect(next.customDomainEdgeIpv6).toEqual(['2001:db8::10']);
+    await expect(
+      service.update({ customDomainEdgeIpv4: ['192.168.1.10'] }),
+    ).rejects.toThrow('non-public IPv4');
+    await expect(
+      service.update({ customDomainEdgeIpv6: ['::1'] }),
+    ).rejects.toThrow('non-public IPv6');
   });
 
   it('accepts additional base domains and a fallback in the list', async () => {

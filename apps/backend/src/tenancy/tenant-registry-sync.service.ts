@@ -19,6 +19,8 @@ export interface PlatformRegistryResponse {
     slug: string;
     status: string;
     hosts?: string[];
+    mainHost?: string | null;
+    redirectHosts?: string[];
     trialEndsAt?: string | null;
     graceEndsAt?: string | null;
     subscription?: {
@@ -142,6 +144,13 @@ export class TenantRegistrySyncService
             slug: tenant.slug,
             status: tenant.status,
             hosts: Array.isArray(tenant.hosts) ? tenant.hosts : [],
+            mainHost:
+              typeof tenant.mainHost === 'string' ? tenant.mainHost : null,
+            redirectHosts: Array.isArray(tenant.redirectHosts)
+              ? tenant.redirectHosts.filter(
+                  (host): host is string => typeof host === 'string',
+                )
+              : [],
             features,
             limits,
             blockedAreas,

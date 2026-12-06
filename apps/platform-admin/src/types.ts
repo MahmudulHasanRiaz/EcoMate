@@ -14,6 +14,9 @@ export interface TenantDomain {
   type: 'SUBDOMAIN' | 'CUSTOM';
   status: string;
   isPrimary: boolean;
+  role?: 'STANDARD' | 'REDIRECT';
+  isApex?: boolean;
+  redirectToHost?: string | null;
   tlsStatus?: string | null;
   tenantId?: string;
   verificationToken?: string | null;
@@ -53,6 +56,8 @@ export interface DomainConfig {
   adminUrl?: string;
   fallbackDomain?: string;
   customDomainCname: string;
+  customDomainEdgeIpv4?: string[];
+  customDomainEdgeIpv6?: string[];
   allowExternalFallback: boolean;
   primaryHealthy: boolean;
   platformHosts: {

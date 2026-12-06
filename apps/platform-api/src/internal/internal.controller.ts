@@ -112,6 +112,8 @@ export class InternalController {
             host: true,
             type: true,
             status: true,
+            isPrimary: true,
+            role: true,
           },
         },
         subscription: {
@@ -289,6 +291,17 @@ export class InternalController {
                 domain.type === 'SUBDOMAIN' ||
                 domain.status === 'VERIFIED' ||
                 domain.status === 'ACTIVE',
+            )
+            .map((domain) => domain.host),
+          // Canonical/main host + explicit redirect aliases, so backend
+          // resolve/storefront canonical sync agree with the edge.
+          mainHost:
+            tenant.domains.find((domain) => domain.isPrimary)?.host ?? null,
+          redirectHosts: tenant.domains
+            .filter(
+              (domain) =>
+                domain.role === 'REDIRECT' &&
+                (domain.status === 'VERIFIED' || domain.status === 'ACTIVE'),
             )
             .map((domain) => domain.host),
           subscription: tenant.subscription

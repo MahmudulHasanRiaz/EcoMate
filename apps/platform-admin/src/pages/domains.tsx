@@ -36,6 +36,8 @@ export function DomainsPage() {
   const [adminUrl, setAdminUrl] = useState('');
   const [fallbackDomain, setFallbackDomain] = useState('');
   const [customDomainCname, setCustomDomainCname] = useState('');
+  const [edgeIpv4, setEdgeIpv4] = useState('');
+  const [edgeIpv6, setEdgeIpv6] = useState('');
   const [allowExternalFallback, setAllowExternalFallback] = useState(false);
   const [primaryHealthy, setPrimaryHealthy] = useState(true);
   const [status, setStatus] = useState('');
@@ -43,6 +45,10 @@ export function DomainsPage() {
   const [draftSearch, setDraftSearch] = useState('');
   const [newTenantId, setNewTenantId] = useState('');
   const [newHost, setNewHost] = useState('');
+  const [newPurpose, setNewPurpose] = useState<string | null>(null);
+  const [newTenantDomains, setNewTenantDomains] = useState<
+    TenantDomain[] | null
+  >(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -81,6 +87,8 @@ export function DomainsPage() {
       );
       setFallbackDomain(nextConfig.fallbackDomain ?? '');
       setCustomDomainCname(nextConfig.customDomainCname);
+      setEdgeIpv4((nextConfig.customDomainEdgeIpv4 ?? []).join(', '));
+      setEdgeIpv6((nextConfig.customDomainEdgeIpv6 ?? []).join(', '));
       setAllowExternalFallback(nextConfig.allowExternalFallback);
       setPrimaryHealthy(nextConfig.primaryHealthy);
       if (!newTenantId && tenantPage.data[0]) {
@@ -96,6 +104,41 @@ export function DomainsPage() {
   useEffect(() => {
     void load();
   }, [load, refresh]);
+
+  useEffect(() => {
+    if (!newTenantId) {
+      setNewTenantDomains(null);
+      return;
+    }
+    let cancelled = false;
+    setNewTenantDomains(null);
+    api(`/tenants/${newTenantId}/domains`)
+      .then((r) => readJson<TenantDomain[]>(r))
+      .then((rows) => {
+        if (!cancelled) setNewTenantDomains(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setNewTenantDomains(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, newTenantId, refresh]);
+
+  // Safe default: first custom host becomes main; once a verified
+  // custom main exists (or its state is not loaded yet), a new host
+  // does not steal main unless the operator explicitly chooses Main.
+  const selectedNewPurpose =
+    newPurpose ??
+    (newTenantDomains &&
+    !newTenantDomains.some(
+      (domain) =>
+        domain.type === 'CUSTOM' &&
+        domain.isPrimary &&
+        (domain.status === 'VERIFIED' || domain.status === 'ACTIVE'),
+    )
+      ? 'MAIN'
+      : 'STANDARD');
 
   async function saveConfig() {
     setBusy('config');
@@ -121,6 +164,8 @@ export function DomainsPage() {
           adminUrl: adminUrl.trim(),
           fallbackDomain: fallbackDomain.trim(),
           customDomainCname: customDomainCname.trim(),
+          customDomainEdgeIpv4: edgeIpv4.split(',').map((v) => v.trim()).filter(Boolean),
+          customDomainEdgeIpv6: edgeIpv6.split(',').map((v) => v.trim()).filter(Boolean),
           allowExternalFallback,
           primaryHealthy,
         }),
@@ -147,15 +192,16 @@ export function DomainsPage() {
     try {
       const response = await api(`/tenants/${newTenantId}/domains`, {
         method: 'POST',
-        body: JSON.stringify({ host: newHost.trim() }),
+        body: JSON.stringify({ host: newHost.trim(), purpose: selectedNewPurpose }),
       });
       const data = await readJson<{ dns?: unknown }>(response);
       setNotice(
         data.dns
-          ? 'Domain added. Create the TXT record shown below, then re-check.'
+          ? 'Domain added. Create the DNS records shown to the tenant, then re-check.'
           : 'Domain added.',
       );
       setNewHost('');
+      setNewPurpose(null);
       setRefresh((value) => value + 1);
     } catch (err) {
       setError(errorMessage(err));
@@ -179,6 +225,48 @@ export function DomainsPage() {
         result.verified
           ? `${domain.host} verified.`
           : `${domain.host} is not ready yet. Check the DNS records and try again.`,
+      );
+      setRefresh((value) => value + 1);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function setMain(domain: TenantDomain) {
+    if (!domain.tenantId) return;
+    setBusy(`main:${domain.id}`);
+    setError(null);
+    try {
+      const response = await api(
+        `/tenants/${domain.tenantId}/domains/${domain.id}/main`,
+        { method: 'POST' },
+      );
+      await readJson<unknown>(response);
+      setNotice(`${domain.host} is now the main domain.`);
+      setRefresh((value) => value + 1);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function setRedirect(domain: TenantDomain, enabled: boolean) {
+    if (!domain.tenantId) return;
+    setBusy(`redirect:${domain.id}`);
+    setError(null);
+    try {
+      const response = await api(
+        `/tenants/${domain.tenantId}/domains/${domain.id}/redirect`,
+        { method: 'PATCH', body: JSON.stringify({ enabled }) },
+      );
+      await readJson<unknown>(response);
+      setNotice(
+        enabled
+          ? `${domain.host} now redirects to the main domain.`
+          : `${domain.host} redirect disabled.`,
       );
       setRefresh((value) => value + 1);
     } catch (err) {
@@ -272,6 +360,31 @@ export function DomainsPage() {
               <span className="sub">
                 Follows the tenant domain when the primary changes, unless
                 you set it explicitly.
+              </span>
+            </label>
+            <label className="inline-field">
+              <span>Custom-domain edge IPv4 (apex A, comma separated)</span>
+              <input
+                value={edgeIpv4}
+                onChange={(event) => setEdgeIpv4(event.target.value)}
+                placeholder="Public edge IPv4"
+                aria-label="Custom domain edge IPv4"
+              />
+              <span className="sub">
+                Published to tenants for root/apex domains. Per
+                environment — never hardcode in tenant instructions.
+              </span>
+            </label>
+            <label className="inline-field">
+              <span>Custom-domain edge IPv6 (apex AAAA, comma separated)</span>
+              <input
+                value={edgeIpv6}
+                onChange={(event) => setEdgeIpv6(event.target.value)}
+                placeholder="Blank = publish no AAAA"
+                aria-label="Custom domain edge IPv6"
+              />
+              <span className="sub">
+                Set only when the edge actually listens on IPv6.
               </span>
             </label>
           </div>
@@ -403,7 +516,7 @@ export function DomainsPage() {
           <div>
             <h2>Add tenant domain</h2>
             <p>
-              Custom hosts are verified by TXT + CNAME before routing and TLS.
+              Custom hosts verify by TXT ownership + routing proof (CNAME, apex A/AAAA, or proxied HTTP probe) before routing and TLS. Main/redirect is explicit per host; root, www, or any subdomain can be main.
             </p>
           </div>
         </div>
@@ -412,7 +525,10 @@ export function DomainsPage() {
             <span>Tenant</span>
             <select
               value={newTenantId}
-              onChange={(event) => setNewTenantId(event.target.value)}
+              onChange={(event) => {
+                setNewTenantId(event.target.value);
+                setNewPurpose(null);
+              }}
               aria-label="Domain tenant"
             >
               {tenants.map((tenant) => (
@@ -430,6 +546,18 @@ export function DomainsPage() {
               placeholder="shop.example.com"
               aria-label="New domain host"
             />
+          </label>
+          <label className="inline-field">
+            <span>Use as</span>
+            <select
+              value={selectedNewPurpose}
+              onChange={(event) => setNewPurpose(event.target.value)}
+              aria-label="New domain purpose"
+            >
+              <option value="MAIN">Main domain</option>
+              <option value="REDIRECT">Redirect to main domain</option>
+              <option value="STANDARD">Additional domain</option>
+            </select>
           </label>
           <button
             type="button"
@@ -549,7 +677,16 @@ export function DomainsPage() {
                       )}
                       <span className="sub">{domain.tenant?.slug}</span>
                     </td>
-                    <td>{domain.type}</td>
+                    <td>
+                      {domain.type}
+                      {domain.isPrimary ? (
+                        <span className="sub">Main</span>
+                      ) : domain.role === 'REDIRECT' ? (
+                        <span className="sub">
+                          Redirects to {domain.redirectToHost ?? 'main'}
+                        </span>
+                      ) : null}
+                    </td>
                     <td>
                       <StatusBadge status={domain.status} />
                     </td>
@@ -573,6 +710,36 @@ export function DomainsPage() {
                             ? 'Checking…'
                             : 'Re-check'}
                         </button>
+                        {!domain.isPrimary &&
+                        (domain.type === 'SUBDOMAIN' ||
+                          domain.status === 'VERIFIED' ||
+                          domain.status === 'ACTIVE') ? (
+                          <button
+                            type="button"
+                            className="button button--ghost"
+                            onClick={() => setMain(domain)}
+                            disabled={!!busy}
+                          >
+                            Make main
+                          </button>
+                        ) : null}
+                        {domain.type === 'CUSTOM' &&
+                        !domain.isPrimary &&
+                        (domain.status === 'VERIFIED' ||
+                          domain.status === 'ACTIVE') ? (
+                          <button
+                            type="button"
+                            className="button button--ghost"
+                            onClick={() =>
+                              setRedirect(domain, domain.role !== 'REDIRECT')
+                            }
+                            disabled={!!busy}
+                          >
+                            {domain.role === 'REDIRECT'
+                              ? 'Stop redirect'
+                              : 'Redirect to main'}
+                          </button>
+                        ) : null}
                         {domain.type === 'CUSTOM' ? (
                           <button
                             type="button"

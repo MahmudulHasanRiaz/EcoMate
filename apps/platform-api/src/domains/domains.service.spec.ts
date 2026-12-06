@@ -11,6 +11,8 @@ const config = {
   primaryDomain: 'ecomate.bd',
   baseDomains: ['ecomate.bd', 'alias.example'],
   customDomainCname: 'cname.ecomate.bd',
+  customDomainEdgeIpv4: ['203.0.113.10'],
+  customDomainEdgeIpv6: ['2001:db8::10'],
 };
 
 function dnsResult(
@@ -49,6 +51,7 @@ function makeService(overrides: {
       update: jest.fn(),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       delete: jest.fn().mockResolvedValue({}),
+      count: jest.fn().mockResolvedValue(0),
     },
     $transaction: jest.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
   };
@@ -60,13 +63,18 @@ function makeService(overrides: {
   const dnsLookup = {
     lookupTxt: jest.fn().mockResolvedValue(dnsResult()),
     lookupCname: jest.fn().mockResolvedValue(dnsResult()),
+    lookupA: jest.fn().mockResolvedValue(dnsResult()),
+    lookupAaaa: jest.fn().mockResolvedValue(dnsResult()),
+    isZoneApex: jest.fn().mockResolvedValue(false),
   };
+  const probe = { probe: jest.fn().mockResolvedValue(false) };
   return {
     prisma,
     domainConfig,
     audit,
     dnsLookup,
-    service: new DomainsService(prisma, domainConfig as any, audit as any, dnsLookup as any),
+    probe,
+    service: new DomainsService(prisma, domainConfig as any, audit as any, dnsLookup as any, probe as any),
   };
 }
 
@@ -90,12 +98,21 @@ describe('DomainsService — add', () => {
         verificationToken: expect.stringMatching(/^[0-9a-f]{48}$/),
       }),
     });
-    expect(result.dns).toEqual({
+    expect(result.dns).toMatchObject({
+      mode: 'cname',
       cname: { name: 'shop.example.com', value: 'cname.ecomate.bd' },
       txt: {
         name: '_ecomate-verify.shop.example.com',
         value: expect.stringMatching(/^[0-9a-f]{48}$/),
       },
+      records: [
+        { type: 'CNAME', name: 'shop.example.com', value: 'cname.ecomate.bd' },
+        {
+          type: 'TXT',
+          name: '_ecomate-verify.shop.example.com',
+          value: expect.stringMatching(/^[0-9a-f]{48}$/),
+        },
+      ],
     });
   });
 
@@ -197,6 +214,7 @@ describe('DomainsService — add', () => {
         tenant: { id: 'tenant-1', name: 'Acme', slug: 'acme' },
       },
     ]);
+    prisma.tenantDomain.count.mockResolvedValue(1);
 
     const result = await service.listAll({
       status: 'PENDING',
@@ -344,6 +362,9 @@ describe('DomainsService — verify', () => {
     status: 'PENDING',
     verificationToken: 'abc123',
     isPrimary: false,
+    role: 'STANDARD',
+    isApex: false,
+    makePrimaryOnVerify: false,
   };
 
   it('verifies ownership + routing and promotes the custom domain to primary', async () => {
@@ -421,7 +442,7 @@ describe('DomainsService — verify', () => {
     expect(result.checks.cname.ok).toBe(false);
     expect(prisma.tenantDomain.update).toHaveBeenCalledWith({
       where: { id: 'dom-1' },
-      data: { lastCheckedAt: expect.any(Date) },
+      data: { lastCheckedAt: expect.any(Date), isApex: false },
     });
     expect(prisma.tenantDomain.updateMany).not.toHaveBeenCalled();
   });
@@ -490,6 +511,114 @@ describe('DomainsService — verify', () => {
     await expect(service.verify('tenant-1', 'dom-1')).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+});
+
+
+describe('DomainsService — main/redirect/apex/proxied', () => {
+  const base = {
+    id: 'dom-1',
+    tenantId: 'tenant-1',
+    host: 'example.com',
+    type: 'CUSTOM',
+    status: 'PENDING',
+    verificationToken: 'abc123',
+    isPrimary: false,
+    role: 'REDIRECT',
+    isApex: true,
+    makePrimaryOnVerify: false,
+  };
+
+  it('verifies apex by A record and never promotes a redirect alias', async () => {
+    const { service, prisma, dnsLookup } = makeService();
+    prisma.tenantDomain.findFirst.mockResolvedValue(base);
+    prisma.tenantDomain.findMany.mockResolvedValue([
+      { id: 'www', type: 'CUSTOM', status: 'VERIFIED', isPrimary: true, role: 'STANDARD' },
+      base,
+    ]);
+    dnsLookup.isZoneApex.mockResolvedValue(true);
+    dnsLookup.lookupTxt.mockResolvedValue(dnsResult({ values: ['abc123'], result: 'found' }));
+    dnsLookup.lookupA.mockResolvedValue(dnsResult({ values: ['203.0.113.10'], result: 'found' }));
+    prisma.tenantDomain.update.mockResolvedValue({ ...base, status: 'VERIFIED' });
+
+    const result = await service.verify('tenant-1', 'dom-1');
+
+    expect(result.verified).toBe(true);
+    expect(result.checks.traffic.via).toBe('a');
+    expect(result.dns?.mode).toBe('apex');
+    expect(result.dns?.records).toContainEqual({ type: 'A', name: 'example.com', value: '203.0.113.10' });
+    expect(prisma.tenantDomain.updateMany).not.toHaveBeenCalled();
+    expect(prisma.tenantDomain.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ isPrimary: false }) }),
+    );
+  });
+
+  it('verifies proxied host by HTTP probe only after TXT passes', async () => {
+    const { service, prisma, dnsLookup, probe } = makeService();
+    const proxied = { ...base, host: 'www.example.com', role: 'STANDARD', isApex: false };
+    prisma.tenantDomain.findFirst.mockResolvedValue(proxied);
+    dnsLookup.lookupTxt.mockResolvedValue(dnsResult({ values: ['abc123'], result: 'found' }));
+    dnsLookup.lookupA.mockResolvedValue(dnsResult({ values: ['104.21.1.1'], result: 'found' }));
+    probe.probe.mockResolvedValue(true);
+    prisma.tenantDomain.update.mockResolvedValue({ ...proxied, status: 'VERIFIED', isPrimary: true });
+
+    const result = await service.verify('tenant-1', 'dom-1');
+    expect(result.verified).toBe(true);
+    expect(result.checks.traffic.via).toBe('http-probe');
+    expect(probe.probe).toHaveBeenCalledWith('www.example.com');
+  });
+
+  it('does not probe when TXT ownership fails', async () => {
+    const { service, prisma, dnsLookup, probe } = makeService();
+    prisma.tenantDomain.findFirst.mockResolvedValue(base);
+    dnsLookup.lookupTxt.mockResolvedValue(dnsResult({ values: ['wrong'], result: 'found' }));
+    prisma.tenantDomain.update.mockResolvedValue(base);
+    const result = await service.verify('tenant-1', 'dom-1');
+    expect(result.verified).toBe(false);
+    expect(probe.probe).not.toHaveBeenCalled();
+  });
+
+  it('standard domain beside an existing main does not steal main', async () => {
+    const { service, prisma, dnsLookup } = makeService();
+    const shop = { ...base, host: 'shop.example.com', role: 'STANDARD', isApex: false };
+    prisma.tenantDomain.findFirst.mockResolvedValue(shop);
+    prisma.tenantDomain.findMany.mockResolvedValue([
+      { id: 'www', type: 'CUSTOM', status: 'VERIFIED', isPrimary: true, role: 'STANDARD' },
+      shop,
+    ]);
+    dnsLookup.lookupTxt.mockResolvedValue(dnsResult({ values: ['abc123'], result: 'found' }));
+    dnsLookup.lookupCname.mockResolvedValue(dnsResult({ values: ['cname.ecomate.bd'], result: 'found' }));
+    prisma.tenantDomain.update.mockResolvedValue({ ...shop, status: 'VERIFIED' });
+    await service.verify('tenant-1', 'dom-1');
+    expect(prisma.tenantDomain.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('setMain and setRedirect enforce verified/non-main rules', async () => {
+    const { service, prisma } = makeService();
+    prisma.tenantDomain.findFirst.mockResolvedValue({ ...base, status: 'VERIFIED' });
+    prisma.tenantDomain.update.mockResolvedValue({ ...base, status: 'VERIFIED', isPrimary: true, role: 'STANDARD' });
+    await service.setMain('tenant-1', 'dom-1');
+    expect(prisma.tenantDomain.updateMany).toHaveBeenCalled();
+
+    prisma.tenantDomain.findFirst.mockResolvedValue({ ...base, status: 'VERIFIED', isPrimary: true, role: 'STANDARD' });
+    await expect(service.setRedirect('tenant-1', 'dom-1', true)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('refuses removing main while redirects point to it', async () => {
+    const { service, prisma } = makeService();
+    prisma.tenantDomain.findFirst.mockResolvedValue({ ...base, status: 'VERIFIED', isPrimary: true, role: 'STANDARD' });
+    prisma.tenantDomain.count.mockResolvedValue(1);
+    await expect(service.remove('tenant-1', 'dom-1')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('resolves redirect target only for verified explicit aliases', async () => {
+    const { service, prisma } = makeService();
+    prisma.tenantDomain.findUnique.mockResolvedValue({
+      tenantId: 'tenant-1', type: 'CUSTOM', role: 'REDIRECT', status: 'VERIFIED', isPrimary: false,
+      tenant: { status: 'ACTIVE' },
+    });
+    prisma.tenantDomain.findFirst.mockResolvedValue({ host: 'www.example.com' });
+    await expect(service.resolveRedirectTarget('example.com')).resolves.toBe('www.example.com');
   });
 });
 

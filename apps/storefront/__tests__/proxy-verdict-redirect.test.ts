@@ -151,4 +151,66 @@ describe('storefront proxy authoritative-verdict redirect', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('location')).toBeNull();
   });
+
+  it('308s a verified custom redirect alias root to www, preserving admin path and query', async () => {
+    fetchMock.mockResolvedValue(
+      resolveResponse({
+        tenantId: 'tenant-acme',
+        slug: 'acme',
+        kind: 'custom',
+        canonicalHost: 'www.example.com',
+        effectiveCanonicalHost: 'www.example.com',
+        isAlias: true,
+        isRedirect: true,
+        redirectStatus: 308,
+        mainHost: 'www.example.com',
+        storefrontEnabled: true,
+      }),
+    );
+    const res = await proxy(request('example.com', '/admin/orders?tab=open'));
+    expect(res.status).toBe(308);
+    expect(res.headers.get('location')).toBe(
+      'https://www.example.com/admin/orders?tab=open',
+    );
+  });
+
+  it('308s www to root and sitemap when root is main', async () => {
+    fetchMock.mockResolvedValue(
+      resolveResponse({
+        tenantId: 'tenant-acme',
+        slug: 'acme',
+        kind: 'custom',
+        canonicalHost: 'example.com',
+        effectiveCanonicalHost: 'example.com',
+        isAlias: true,
+        isRedirect: true,
+        redirectStatus: 308,
+        mainHost: 'example.com',
+        storefrontEnabled: true,
+      }),
+    );
+    const res = await proxy(request('www.example.com', '/sitemap.xml'));
+    expect(res.status).toBe(308);
+    expect(res.headers.get('location')).toBe('https://example.com/sitemap.xml');
+  });
+
+  it('serves a standard custom subdomain without forcing root or www', async () => {
+    fetchMock.mockResolvedValue(
+      resolveResponse({
+        tenantId: 'tenant-acme',
+        slug: 'acme',
+        kind: 'custom',
+        canonicalHost: 'shop.example.com',
+        effectiveCanonicalHost: 'shop.example.com',
+        isAlias: false,
+        isRedirect: false,
+        redirectStatus: null,
+        mainHost: 'shop.example.com',
+        storefrontEnabled: true,
+      }),
+    );
+    const res = await proxy(request('shop.example.com', '/products/x'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('location')).toBeNull();
+  });
 });

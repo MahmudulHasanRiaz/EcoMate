@@ -4,6 +4,7 @@ import {
   Logger,
   OnModuleInit,
 } from '@nestjs/common';
+import { isIP } from 'net';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 
 export interface PlatformHosts {
@@ -36,6 +37,15 @@ export interface DomainConfig {
   adminUrl: string;
   fallbackDomain?: string;
   customDomainCname: string;
+  /**
+   * Public edge IPs tenants publish as A/AAAA for apex/root custom
+   * domains (a standard CNAME cannot live at a zone apex). Console is
+   * the source of truth per environment; env only bootstraps. Empty =
+   * apex traffic DNS cannot be instructed/verified by address yet.
+   * Publish AAAA values only when the edge actually listens on IPv6.
+   */
+  customDomainEdgeIpv4: string[];
+  customDomainEdgeIpv6: string[];
   allowExternalFallback: boolean;
   /**
    * Whether the primary domain is currently usable. Set to false during a
@@ -97,6 +107,46 @@ export function isValidHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Edge IPs must be public unicast addresses tenants can publish in DNS.
+ * Reject loopback/private/link-local/multicast/unspecified so a console
+ * typo can never instruct tenants to point a domain at an internal or
+ * unroutable address. Documentation TEST-NET ranges stay allowed for
+ * staging/tests; they are not private LAN space.
+ */
+export function isPublicEdgeIp(value: string, family: 4 | 6): boolean {
+  const ip = value.trim().toLowerCase();
+  if (isIP(ip) !== family) return false;
+  if (family === 4) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 198 && (b === 18 || b === 19)) return false;
+    return true;
+  }
+  if (ip === '::' || ip === '::1') return false;
+  if (ip.startsWith('fe8') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb')) return false;
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('ff')) return false;
+  if (ip.startsWith('::ffff:')) return false;
+  return true;
+}
+
+export function normaliseEdgeIps(
+  values: string[] | undefined,
+  family: 4 | 6,
+): string[] {
+  return Array.from(
+    new Set(
+      (values ?? [])
+        .map((value) => value.trim().toLowerCase())
+        .filter((value) => isPublicEdgeIp(value, family)),
+    ),
+  );
 }
 
 function isSubdomainOf(host: string, parent: string): boolean {
@@ -304,6 +354,10 @@ export class DomainConfigService implements OnModuleInit {
           ? current.fallbackDomain
           : normaliseDomain(input.fallbackDomain) || undefined,
       customDomainCname,
+      customDomainEdgeIpv4:
+        input.customDomainEdgeIpv4 ?? current.customDomainEdgeIpv4 ?? [],
+      customDomainEdgeIpv6:
+        input.customDomainEdgeIpv6 ?? current.customDomainEdgeIpv6 ?? [],
       allowExternalFallback:
         input.allowExternalFallback ?? current.allowExternalFallback,
       primaryHealthy: input.primaryHealthy ?? current.primaryHealthy,
@@ -418,6 +472,14 @@ export class DomainConfigService implements OnModuleInit {
       `cname.${primaryDomain}`;
     const allowExternalFallback =
       process.env.SAAS_ALLOW_EXTERNAL_FALLBACK === 'true';
+    const customDomainEdgeIpv4 = normaliseEdgeIps(
+      (process.env.SAAS_CUSTOM_DOMAIN_EDGE_IPV4 ?? '').split(','),
+      4,
+    );
+    const customDomainEdgeIpv6 = normaliseEdgeIps(
+      (process.env.SAAS_CUSTOM_DOMAIN_EDGE_IPV6 ?? '').split(','),
+      6,
+    );
 
     // Env bootstrap only: an invalid value is ignored (with a warning),
     // never fatal — a typo'd env var must not brick the boot. The UI path
@@ -475,6 +537,8 @@ export class DomainConfigService implements OnModuleInit {
       ),
       fallbackDomain,
       customDomainCname,
+      customDomainEdgeIpv4,
+      customDomainEdgeIpv6,
       allowExternalFallback,
       primaryHealthy: process.env.SAAS_PRIMARY_UNHEALTHY !== 'true',
       platformHosts,
@@ -557,6 +621,8 @@ export class DomainConfigService implements OnModuleInit {
       adminUrl,
       fallbackDomain,
       customDomainCname,
+      customDomainEdgeIpv4: normaliseEdgeIps(config.customDomainEdgeIpv4, 4),
+      customDomainEdgeIpv6: normaliseEdgeIps(config.customDomainEdgeIpv6, 6),
       primaryHealthy: config.primaryHealthy !== false,
       platformHosts,
     };
@@ -616,6 +682,24 @@ export class DomainConfigService implements OnModuleInit {
       throw new Error(
         'Domain config: customDomainCname must be a hostname',
       );
+    }
+    for (const [field, values, family] of [
+      ['customDomainEdgeIpv4', config.customDomainEdgeIpv4, 4],
+      ['customDomainEdgeIpv6', config.customDomainEdgeIpv6, 6],
+    ] as const) {
+      if (values === undefined) continue;
+      if (!Array.isArray(values) || values.length > 8) {
+        throw new Error(
+          `Domain config: ${field} must be a list of at most 8 public IPv${family} addresses`,
+        );
+      }
+      for (const value of values) {
+        if (typeof value !== 'string' || !isPublicEdgeIp(value, family)) {
+          throw new Error(
+            `Domain config: ${field} contains a non-public IPv${family} address`,
+          );
+        }
+      }
     }
     // App/tenant separation: the app domain must be fully unrelated to the
     // tenant domain. Equal, a base-domain member, a subdomain, or a parent

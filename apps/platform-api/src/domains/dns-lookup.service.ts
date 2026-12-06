@@ -25,7 +25,7 @@ import { Resolver } from 'node:dns/promises';
  *   with the verification poller (lastCheckedAt gate) — this service
  *   never polls.
  * - (c) this service only LOOKS UP records; value comparison (exact TXT
- *   token, exact CNAME target) stays in DomainsService — a pass is never
+ *   token and traffic target) stays in DomainsService — a pass is never
  *   faked here.
  * - (d) results carry a source ('public-resolver' | 'authoritative:<ns>')
  *   and a result class ('found' | 'not-found' | 'resolver-error') for
@@ -57,6 +57,7 @@ interface MinimalResolver {
   resolveNs(name: string): Promise<string[]>;
   resolve4(name: string): Promise<string[]>;
   resolve6(name: string): Promise<string[]>;
+  resolveSoa(name: string): Promise<{ nsname: string }>;
 }
 
 export type ResolverFactory = (servers?: string[]) => MinimalResolver;
@@ -108,6 +109,30 @@ export class DnsLookupService {
 
   async lookupCname(name: string): Promise<DnsLookupResult> {
     return this.lookup(name, (resolver, n) => resolver.resolveCname(n));
+  }
+
+  async lookupA(name: string): Promise<DnsLookupResult> {
+    return this.lookup(name, (resolver, n) => resolver.resolve4(n));
+  }
+
+  async lookupAaaa(name: string): Promise<DnsLookupResult> {
+    return this.lookup(name, (resolver, n) => resolver.resolve6(n));
+  }
+
+  /**
+   * Zone-apex detection: an SOA record at the host itself means a
+   * standard CNAME cannot live there (apex/root or delegated zone), so
+   * traffic DNS must be A/AAAA. Resolver errors return null (unknown)
+   * rather than guessing from label count — `example.co.uk` is an apex
+   * with three labels and `shop.example.com` is not.
+   */
+  async isZoneApex(name: string): Promise<boolean | null> {
+    const result = await this.lookup(name, (resolver, n) =>
+      resolver.resolveSoa(n).then((soa) => [soa.nsname]),
+    );
+    if (result.result === 'found') return true;
+    if (result.result === 'not-found') return false;
+    return null;
   }
 
   private async lookup(

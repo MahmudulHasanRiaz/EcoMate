@@ -137,6 +137,28 @@ describe('InternalController — registry domain config', () => {
   });
 });
 
+describe('InternalController — registry main/redirect hosts', () => {
+  it('publishes only verified explicit redirect aliases', async () => {
+    const { controller, prisma } = makeController();
+    const tenant = tenantFixture();
+    tenant.domains = [
+      { host: 'acme.ecomate.bd', type: 'SUBDOMAIN', status: 'ACTIVE', isPrimary: false, role: 'STANDARD' },
+      { host: 'example.com', type: 'CUSTOM', status: 'VERIFIED', isPrimary: false, role: 'REDIRECT' },
+      { host: 'www.example.com', type: 'CUSTOM', status: 'VERIFIED', isPrimary: true, role: 'STANDARD' },
+      { host: 'pending.example.com', type: 'CUSTOM', status: 'PENDING', isPrimary: false, role: 'REDIRECT' },
+      { host: 'shop.example.com', type: 'CUSTOM', status: 'VERIFIED', isPrimary: false, role: 'STANDARD' },
+    ];
+    prisma.tenant.findMany.mockResolvedValue([tenant]);
+    const result = await controller.registry();
+    expect(result.tenants[0]).toMatchObject({
+      mainHost: 'www.example.com',
+      redirectHosts: ['example.com'],
+    });
+    expect(result.tenants[0].hosts).toContain('shop.example.com');
+    expect(result.tenants[0].hosts).not.toContain('pending.example.com');
+  });
+});
+
 describe('InternalController — effective limits', () => {
   it('applies per-tenant overrides to the registry limits', async () => {
     const { controller, prisma } = makeController();

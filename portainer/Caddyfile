@@ -188,64 +188,91 @@
 # --- Tenant hosts: {slug}.ecomate.bd, alias bases, custom domains ---
 # On-demand TLS: cert issued only if the ask endpoint allows the host
 # (SUBDOMAIN always; CUSTOM only VERIFIED/ACTIVE; DELETED tenant denied).
+#
+# Custom-domain main/redirect: a verified REDIRECT alias (explicitly
+# added by the tenant — root, www, or any subdomain) 308-redirects
+# PAGE paths to the tenant's main host, path+query preserved, /admin
+# and /pos included. /api/* is never redirected, so integrations and
+# webhooks on an alias keep working. The lookup is a forward_auth call
+# to platform-api (cached there); the target host comes only from the
+# stored main-domain row. A STANDARD custom host and the main host
+# itself serve normally — no forced root/www pairing.
 
 :443 {
 	tls {
 		on_demand
 	}
 
-	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
-	# auth service, BEFORE the catch-all /api/* below (first-match-wins).
-	# Without this, tenant-host auth calls still land on backend:4000
-	# (whose Fastify hijack Phase 3 deletes). Host is forwarded
-	# unchanged; X-Forwarded-For is Caddy's default append (see the
-	# routing-shape comment at the top of this file).
-	@better_auth path /api/better-auth /api/better-auth/*
-	handle @better_auth {
-		reverse_proxy auth-service:4200
-	}
+	route {
+		# Domain-verification probe (proxied Cloudflare): must answer on
+		# the tenant host itself, before redirect/auth handling.
+		@domain_probe path /.well-known/ecomate-domain-probe
+		handle @domain_probe {
+			rewrite * /api/internal/domain-probe
+			reverse_proxy platform-api:4100
+		}
 
-	# /api answers on canonical AND alias hosts (aliases are not redirected
-	# for /api, so integrations keep working).
-	@api path /api/*
-	handle @api {
-		reverse_proxy backend:4000
-	}
+		# Central auth (Phase 3): same-origin /api/better-auth/* goes to
+		# the auth service, BEFORE the catch-all /api/* below
+		# (first-match-wins). Host is forwarded unchanged;
+		# X-Forwarded-For is Caddy's default append.
+		@better_auth path /api/better-auth /api/better-auth/*
+		handle @better_auth {
+			reverse_proxy auth-service:4200
+		}
 
-	# Admin/POS are routed directly (not through the storefront proxy), so
-	# the edge must do the alias→canonical 301 itself. The storefront proxy
-	# owns this rule for storefront paths; until an edge-side 301 is
-	# implemented (needs host→tenant lookup at the edge), alias hosts serve
-	# /admin and /pos directly with noindex headers from the apps.
-	# Caddy's path matcher does NOT match the bare path (/admin/* misses
-	# /admin) — list both, or bare /admin falls through to the storefront.
-	@admin path /admin /admin/*
-	handle @admin {
-		reverse_proxy admin:80
-	}
+		# /api answers on main AND alias hosts (never redirected).
+		@api path /api/*
+		handle @api {
+			reverse_proxy backend:4000
+		}
 
-	# Same bare-path gap as /admin (the storefront's /pos rewrite is only
-	# a fallback — edge routing is Caddy's job).
-	@pos path /pos /pos/*
-	handle @pos {
-		reverse_proxy pos:80
-	}
+		# Page paths only from here: verified redirect aliases 308 to
+		# the main host (Location copied from the auth response);
+		# everything else continues to admin/POS/storefront routing.
+		forward_auth platform-api:4100 {
+			uri /api/internal/domain-redirect
+			copy_headers Location
+			header_up X-Edge-Token {env.TLS_ASK_TOKEN}
+		}
 
-	handle {
-		reverse_proxy storefront:3000
+		# Caddy's path matcher does NOT match the bare path (/admin/*
+		# misses /admin) — list both, or bare /admin falls through to
+		# the storefront.
+		@admin path /admin /admin/*
+		handle @admin {
+			reverse_proxy admin:80
+		}
+
+		@pos path /pos /pos/*
+		handle @pos {
+			reverse_proxy pos:80
+		}
+
+		handle {
+			reverse_proxy storefront:3000
+		}
 	}
 }
 
-# --- HTTP: ACME challenge passthrough + redirect everything else ---
+# --- HTTP: ACME + domain probe passthrough, redirect everything else ---
 :80 {
-	# ACME HTTP-01 challenges MUST NOT be redirected: Caddy's built-in
-	# solver serves /.well-known/acme-challenge/* itself for any request
-	# no handler matches — so the redirect below matches everything
-	# EXCEPT that path, and challenge requests fall through to the solver.
-	# (Do NOT answer challenges with a static body here: the solver's
-	# key-authorization token is the only body the CA accepts.)
+	# Cloudflare Flexible reaches the origin over HTTP: the
+	# verification probe must answer here, not redirect to HTTPS.
+	@domain_probe path /.well-known/ecomate-domain-probe
+	handle @domain_probe {
+		rewrite * /api/internal/domain-probe
+		reverse_proxy platform-api:4100
+	}
+
+	# ACME HTTP-01 challenges MUST NOT be redirected: Caddy's
+	# built-in solver serves /.well-known/acme-challenge/* itself
+	# for any request no handler matches — so the redirect below
+	# matches everything EXCEPT that path (and the probe above), and
+	# challenge requests fall through to the solver.
 	@not_acme {
 		not path /.well-known/acme-challenge/*
+		not path /.well-known/ecomate-domain-probe
 	}
 	redir @not_acme https://{host}{uri} permanent
 }

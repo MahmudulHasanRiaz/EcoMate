@@ -6,7 +6,7 @@ import { DomainsSettings } from './domains'
 import type { TenantDomain } from './lib'
 
 vi.mock('@/lib/api-client', () => ({
-  apiClient: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
+  apiClient: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
 }))
 
 const featureState = vi.hoisted(() => ({ enabled: true }))
@@ -110,7 +110,7 @@ describe('DomainsSettings', () => {
     // The host appears twice: the list row and the CNAME record name.
     expect(screen.getAllByText('shop.example.com').length).toBeGreaterThan(0)
     expect(screen.getByText('Pending verification')).toBeInTheDocument()
-    expect(screen.getByText('Primary')).toBeInTheDocument()
+    expect(screen.getByText('Main')).toBeInTheDocument()
     // DNS instructions for the pending custom domain are shown.
     expect(screen.getByText('cname.ecomate.bd')).toBeInTheDocument()
     expect(screen.getByText('tok-abc-123')).toBeInTheDocument()
@@ -163,6 +163,7 @@ describe('DomainsSettings', () => {
     await waitFor(() => {
       expect(mockedApi.post).toHaveBeenCalledWith('/settings/domains', {
         host: 'shop.example.com',
+        purpose: 'MAIN',
       })
     })
     expect(
@@ -234,8 +235,40 @@ describe('DomainsSettings', () => {
     })
     expect(await screen.findByText('TXT record found')).toBeInTheDocument()
     expect(
-      screen.getByText('CNAME record not pointing to cname.ecomate.bd yet'),
+      screen.getByText('Traffic record not pointing to cname.ecomate.bd yet'),
     ).toBeInTheDocument()
+  })
+
+  it('shows redirect badge and can stop redirect / make main', async () => {
+    const redirect: TenantDomain = {
+      ...verifiedCustom,
+      id: 'dom-3',
+      host: 'example.com',
+      isPrimary: false,
+      role: 'REDIRECT',
+      redirectToHost: 'store.example.com',
+    }
+    mockedApi.get.mockResolvedValue({ data: [verifiedCustom, redirect] })
+    mockedApi.patch.mockResolvedValue({ data: { ...redirect, role: 'STANDARD' } })
+    mockedApi.post.mockResolvedValue({ data: { ...redirect, isPrimary: true } })
+    renderPage()
+    expect(
+      await screen.findByText('Redirects to store.example.com'),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Stop redirect'))
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/settings/domains/dom-3/redirect',
+        { enabled: false },
+      )
+    })
+    fireEvent.click(screen.getByText('Make main'))
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/settings/domains/dom-3/main',
+        {},
+      )
+    })
   })
 
   it('removes a domain only after the in-app confirmation', async () => {

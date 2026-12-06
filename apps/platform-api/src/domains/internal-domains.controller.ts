@@ -7,10 +7,11 @@ import {
   NotFoundException,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { DomainConfigService } from '../config/domain-config.service';
+import { IsBoolean } from 'class-validator';
 import { InternalServiceGuard } from '../internal/internal-service.guard';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { AddDomainDto } from '../tenants/dto/add-domain.dto';
@@ -19,12 +20,20 @@ import {
   DomainsService,
 } from './domains.service';
 
+export class SetRedirectDto {
+  @IsBoolean()
+  enabled!: boolean;
+}
+
 /** A TenantDomain row as the tenant backend may see it — no token field. */
 export interface TenantDomainView {
   id: string;
   host: string;
   type: string;
   isPrimary: boolean;
+  role: string;
+  isApex: boolean;
+  redirectToHost: string | null;
   status: string;
   tlsStatus: string | null;
   verifiedAt: Date | null;
@@ -39,6 +48,9 @@ type TenantDomainRow = {
   host: string;
   type: string;
   isPrimary: boolean;
+  role?: string;
+  isApex?: boolean;
+  redirectToHost?: string | null;
   verificationToken: string | null;
   status: string;
   tlsStatus: string | null;
@@ -62,14 +74,13 @@ type TenantDomainRow = {
  * appears as the TXT record value inside the DNS instructions the
  * tenant must publish — that is its purpose. Recheck responses carry
  * only the per-check ok flags for TXT (the token is the expected
- * value); the CNAME expectation is public DNS data and is kept.
+ * value); traffic expectations are public DNS data and are kept.
  */
 @Controller('internal/tenants/:tenantId/domains')
 @UseGuards(InternalServiceGuard)
 export class InternalDomainsController {
   constructor(
     private readonly domains: DomainsService,
-    private readonly domainConfig: DomainConfigService,
     private readonly prisma: PlatformPrismaService,
   ) {}
 
@@ -122,6 +133,7 @@ export class InternalDomainsController {
           result: result.checks.txt.result,
           source: result.checks.txt.source,
         },
+        traffic: result.checks.traffic,
         cname: {
           ok: result.checks.cname.ok,
           expected: result.checks.cname.expected,
@@ -132,6 +144,26 @@ export class InternalDomainsController {
       },
       dns: result.dns,
     };
+  }
+
+  @Post(':domainId/main')
+  @HttpCode(200)
+  async setMain(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param('domainId', ParseUUIDPipe) domainId: string,
+  ): Promise<TenantDomainView> {
+    return this.toView(await this.domains.setMain(tenantId, domainId));
+  }
+
+  @Patch(':domainId/redirect')
+  async setRedirect(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param('domainId', ParseUUIDPipe) domainId: string,
+    @Body() dto: SetRedirectDto,
+  ): Promise<TenantDomainView> {
+    return this.toView(
+      await this.domains.setRedirect(tenantId, domainId, dto.enabled),
+    );
   }
 
   @Delete(':domainId')
@@ -148,6 +180,9 @@ export class InternalDomainsController {
       host: row.host,
       type: row.type,
       isPrimary: row.isPrimary,
+      role: row.role ?? 'STANDARD',
+      isApex: row.isApex ?? false,
+      redirectToHost: row.redirectToHost ?? null,
       status: row.status,
       tlsStatus: row.tlsStatus,
       verifiedAt: row.verifiedAt,
@@ -156,30 +191,12 @@ export class InternalDomainsController {
       dns:
         row.type === 'CUSTOM' &&
         (row.status === 'PENDING' || row.status === 'FAILED')
-          ? this.dnsInstructions(row.host, row.verificationToken)
+          ? this.domains.dnsInstructions(
+              row.host,
+              row.verificationToken,
+              row.isApex ?? false,
+            )
           : null,
-    };
-  }
-
-  /**
-   * Mirror of DomainsService.dnsInstructions (private there): the CNAME
-   * target comes from the live domain config and the TXT record carries
-   * the verification token. Keep the `_ecomate-verify.` prefix in sync
-   * with domains.service.ts — it is the name verify() looks up.
-   */
-  private dnsInstructions(
-    host: string,
-    token: string | null,
-  ): DomainDnsInstructions {
-    return {
-      cname: {
-        name: host,
-        value: this.domainConfig.getConfig().customDomainCname,
-      },
-      txt: {
-        name: `_ecomate-verify.${host}`,
-        value: token ?? '',
-      },
     };
   }
 }

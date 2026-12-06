@@ -60,12 +60,34 @@ export class TenantDomainsService {
     return this.platformFetch(this.tenantPath(tenantId));
   }
 
-  add(tenantId: string, host: string) {
+  add(
+    tenantId: string,
+    host: string,
+    purpose?: 'MAIN' | 'REDIRECT' | 'STANDARD',
+  ) {
     return this.platformFetch(this.tenantPath(tenantId), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ host }),
+      body: JSON.stringify({ host, purpose }),
     });
+  }
+
+  setMain(tenantId: string, domainId: string) {
+    return this.platformFetch(
+      this.tenantPath(tenantId, `/${encodeURIComponent(domainId)}/main`),
+      { method: 'POST' },
+    );
+  }
+
+  setRedirect(tenantId: string, domainId: string, enabled: boolean) {
+    return this.platformFetch(
+      this.tenantPath(tenantId, `/${encodeURIComponent(domainId)}/redirect`),
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      },
+    );
   }
 
   recheck(tenantId: string, domainId: string) {
