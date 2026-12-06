@@ -38,7 +38,13 @@ export const ORDER_TRANSITIONS: Record<string, string[]> = {
   // the store side never moves an order's status — but the edge stays
   // for manual EcoMate transitions.)
   Confirmed: ['Hold', 'Packed', 'Packing Hold', 'Cancelled', 'Delivered'],
-  Packed: ['Shipping', 'Packing Hold'],
+  // Packed → Cancelled: staff may cancel a packed-but-not-dispatched
+  // order directly (no Packing Hold detour). The Cancelled-target
+  // gates in updateStatus (refund-first money gate + dispatch-cancel
+  // preparation) still run. Automation checked: courier webhook/sync
+  // maps never target Cancelled (CANCELLED → null) and store ingest
+  // never calls updateStatus, so this edge is staff-reachable only.
+  Packed: ['Shipping', 'Packing Hold', 'Cancelled'],
   'Packing Hold': ['Packed', 'Cancelled'],
   // A DISPATCHED order can be cancelled (owner directive, 2026-10-21): the
   // dispatch is cancelled WITH THE COURIER first, then the order. The runtime

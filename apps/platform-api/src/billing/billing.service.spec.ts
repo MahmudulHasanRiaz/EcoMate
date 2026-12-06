@@ -872,6 +872,48 @@ describe('BillingService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it('applies a one-time purchase effect when a credit note settles its invoice PAID', async () => {
+    const { service, prisma, refresh } = makeService();
+    prisma.tenant.findUnique.mockResolvedValue({ id: TENANT_ID });
+    prisma.invoice.findUnique.mockResolvedValue({
+      id: INVOICE_ID,
+      tenantId: TENANT_ID,
+    });
+    prisma.creditNote.create.mockResolvedValue({
+      id: 'note-1',
+      tenantId: TENANT_ID,
+      amount: 500,
+      tenant: { id: TENANT_ID, name: 'Acme', slug: 'acme' },
+      appliedInvoice: { id: INVOICE_ID, number: 'INV-1' },
+    });
+    prisma.tenantPurchase.findUnique.mockResolvedValue({
+      id: 'pur-1',
+      tenantId: TENANT_ID,
+      subscriptionId: 'sub-1',
+      feeKey: 'lifetime-pro',
+      type: 'RATE_TIER',
+      status: 'PENDING',
+      effect: { type: 'rate_tier', perOrderRate: 1.5 },
+    });
+
+    await service.createCreditNote(
+      {
+        tenantId: TENANT_ID,
+        amount: 500,
+        reason: 'Goodwill',
+        appliedInvoiceId: INVOICE_ID,
+      },
+      'admin-1',
+    );
+
+    expect(prisma.tenantPurchase.updateMany).toHaveBeenCalledWith({
+      where: { id: 'pur-1', status: { in: ['PENDING', 'PAID'] } },
+      data: expect.objectContaining({ status: 'APPLIED' }),
+    });
+    expect(prisma.tenantPricingOverride.upsert).toHaveBeenCalled();
+    expect(refresh.pushRefresh).toHaveBeenCalledWith('acme');
+  });
+
   it('validates and creates coupons', async () => {
     const { service, prisma, audit } = makeService();
 

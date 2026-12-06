@@ -2,9 +2,12 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
+import { TenantRefreshService } from '../common/tenant-refresh.service';
+import { BillingService } from '../billing/billing.service';
 import { InvoiceService } from '../billing/invoice.service';
 import { PurchaseStatus, PurchaseType } from '../generated/prisma/client';
 import { PlatformPrismaService } from '../prisma/prisma.service';
@@ -25,16 +28,23 @@ const EFFECT_TO_PURCHASE_TYPE: Record<string, PurchaseType> = {
 /**
  * One-time purchases (design §6). A purchase is a fee from the tenant's
  * version oneTimeFees[] (or a custom one-off) + a ONE_TIME invoice. The
- * effect is applied by BillingService.approveProof when the invoice
- * becomes PAID — never here. Paying a one-time invoice does not extend
- * the subscription and does not clear PAST_DUE.
+ * effect is applied when the invoice becomes PAID: by
+ * BillingService.approveProof for proof payments, and HERE when open
+ * credit settles the invoice at creation (it is already PAID, so no
+ * proof will ever arrive — leaving the effect unapplied would strand
+ * the purchase PENDING forever). Paying a one-time invoice does not
+ * extend the subscription and does not clear PAST_DUE.
  */
 @Injectable()
 export class PurchasesService {
+  private readonly logger = new Logger(PurchasesService.name);
+
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly invoices: InvoiceService,
+    private readonly billing: BillingService,
+    private readonly refresh: TenantRefreshService,
   ) {}
 
   async listPurchases(tenantId: string, status?: string) {
@@ -79,6 +89,7 @@ export class PurchasesService {
       where: { id: tenantId },
       select: {
         id: true,
+        slug: true,
         subscription: {
           select: {
             id: true,
@@ -173,21 +184,43 @@ export class PurchasesService {
       actorId,
     );
 
-    const linked = await this.prisma.tenantPurchase.update({
-      where: { id: purchase.id },
-      data: { invoiceId: invoice.id },
-      include: {
-        invoice: {
-          select: {
-            id: true,
-            number: true,
-            status: true,
-            total: true,
-            currency: true,
+    // Link + (when open credit already settled the invoice PAID at
+    // creation) apply the effect in ONE transaction. The effect claim
+    // is status-guarded in BillingService, so this is idempotent even
+    // if a later proof/credit path calls it again.
+    const { linked, purchaseApplied } = await this.prisma.$transaction(
+      async (tx) => {
+        const linked = await tx.tenantPurchase.update({
+          where: { id: purchase.id },
+          data: { invoiceId: invoice.id },
+          include: {
+            invoice: {
+              select: {
+                id: true,
+                number: true,
+                status: true,
+                total: true,
+                currency: true,
+              },
+            },
           },
-        },
+        });
+        let purchaseApplied: { id: string; type: string } | null = null;
+        if ((invoice as { status?: string }).status === 'PAID') {
+          purchaseApplied = await this.billing.applyOneTimePurchaseEffect(
+            tx,
+            invoice.id,
+            new Date(),
+          );
+          if (purchaseApplied) {
+            // The claim flipped the row to APPLIED after `linked` was
+            // read; reflect that instead of returning a stale PENDING.
+            (linked as { status: string }).status = 'APPLIED';
+          }
+        }
+        return { linked, purchaseApplied };
       },
-    });
+    );
 
     await this.audit.record({
       actorId,
@@ -201,8 +234,17 @@ export class PurchasesService {
         amount,
         type,
         invoiceId: invoice.id,
+        purchaseApplied,
       },
     });
+    if (purchaseApplied && tenant.slug) {
+      const pushed = await this.refresh.pushRefresh(tenant.slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
+        );
+      }
+    }
     return linked;
   }
 

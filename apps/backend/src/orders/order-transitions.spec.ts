@@ -113,3 +113,11 @@ describe('ORDER_TRANSITIONS — Confirmed → Delivered (Boss directive 2026-11-
     expect(ORDER_TRANSITIONS['Partial']).not.toContain('Delivered');
   });
 });
+
+describe('ORDER_TRANSITIONS — Packed → Cancelled', () => {
+  it('Packed can step directly to Cancelled (staff cancel before dispatch)', () => {
+    expect(ORDER_TRANSITIONS['Packed']).toContain('Cancelled');
+    expect(ORDER_TRANSITIONS['Packed']).toContain('Shipping');
+    expect(ORDER_TRANSITIONS['Packed']).toContain('Packing Hold');
+  });
+});

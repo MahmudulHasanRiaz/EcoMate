@@ -175,6 +175,9 @@ export class StoresController {
   /** Re-auth onto the same Store row (§8.10). */
   @Post(':id/reconnect')
   @Roles('superadmin', 'admin')
+  // BillingArea parity with connect (create above): reconnect is a
+  // workspace change, so strict blocking applies to it too.
+  @BillingArea('admin_writes')
   reconnect(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RotateStoreCredentialsDto,

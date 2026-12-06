@@ -25,6 +25,12 @@ import { CacheService } from './cache/cache.service';
 import { PrismaService } from './prisma/prisma.service';
 import { TenantPrismaManager } from './tenancy/tenant-prisma.manager';
 import { tenantStorage } from './tenancy/tenant-context';
+import { TenantRegistryService } from './tenancy/tenant-registry.service';
+import {
+  resolveUploadsTenantId,
+  uploadsAccessDenied,
+} from './tenancy/uploads-access';
+import { isInternalRequest } from './common/rate-limit/internal-request';
 import { setBaPrismaResolver } from './better-auth/prisma';
 import { getTenantAuthMode } from './common/tenant-auth-mode';
 import { randomUUID } from 'crypto';
@@ -92,6 +98,15 @@ async function bootstrap() {
   const cacheService = app.get(CacheService);
   const prismaService = app.get(PrismaService);
   const tenantManager = app.get(TenantPrismaManager);
+  // For the /uploads cross-tenant guard below. Best-effort: if the
+  // registry cannot be resolved, sensitive prefixes still block and
+  // legacy public media is preserved (uploads-access.ts).
+  let tenantRegistry: TenantRegistryService | null = null;
+  try {
+    tenantRegistry = app.get(TenantRegistryService, { strict: false });
+  } catch {
+    tenantRegistry = null;
+  }
   // The hardcoded fallback tenant is TEST-ONLY (same gating as
   // tenant-job.ts): in production a Better Auth call without tenant
   // context fails closed instead of silently scoping to the fallback
@@ -171,14 +186,26 @@ async function bootstrap() {
       } catch {
         return reply.code(400).send({ message: 'Malformed request path' });
       }
-      // Legacy local backups were written beneath uploads before private
-      // backup storage existed. Never expose them through the public static
-      // media route; authenticated backup streaming remains available.
-      if (
-        pathname === '/uploads/backups' ||
-        pathname.startsWith('/uploads/backups/')
-      ) {
-        return reply.code(404).send({ message: 'Not found' });
+      // Public /uploads guard: sensitive prefixes (legacy backups,
+      // courier-settlement invoice files, private storage — including
+      // tenant-scoped t/<id>/… forms) are never served publicly, and
+      // another tenant's t/<uuid>/ media 404s when the host safely
+      // resolves to a different tenant. Legacy public media and
+      // unresolved hosts are preserved (tenancy/uploads-access.ts).
+      // x-tenant-host is trusted only for internal requests, exactly
+      // as in TenantMiddleware.
+      if (pathname.startsWith('/uploads')) {
+        const forwardedHost = request.headers?.['x-tenant-host'];
+        const hostHeader = isInternalRequest(request as any)
+          ? forwardedHost ?? request.headers?.host
+          : request.headers?.host;
+        const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+        const resolvedTenantId = tenantRegistry
+          ? resolveUploadsTenantId(tenantRegistry, host)
+          : null;
+        if (uploadsAccessDenied(pathname, resolvedTenantId)) {
+          return reply.code(404).send({ message: 'Not found' });
+        }
       }
 
       const isHealthRead =

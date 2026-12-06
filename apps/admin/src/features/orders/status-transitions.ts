@@ -23,7 +23,7 @@ export const ORDER_TRANSITIONS: Record<string, string[]> = {
   // Confirmed → Hold exists in the authoritative backend map — the admin
   // copy must offer both so staff see what the backend allows.
   'Confirmed': ['Hold', 'Packed', 'Packing Hold', 'Cancelled', 'Delivered'],
-  'Packed': ['Shipping', 'Packing Hold'],
+  'Packed': ['Shipping', 'Packing Hold', 'Cancelled'],
   'Packing Hold': ['Packed', 'Cancelled'],
   'Shipping': ['Delivered', 'Partial', 'Return Pending'],
   'Delivered': ['Return Pending'],

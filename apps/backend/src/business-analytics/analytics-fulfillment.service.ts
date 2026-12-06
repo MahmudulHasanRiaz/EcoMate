@@ -548,6 +548,7 @@ export class AnalyticsFulfillmentService {
       select: {
         id: true,
         total: true,
+        paymentStatus: true,
         payments: { select: { amount: true, status: true, appliedCreditAmount: true, gatewayCode: true } },
         items: {
           select: {
@@ -577,6 +578,7 @@ export class AnalyticsFulfillmentService {
           returns: (o as any).returns ?? [],
           orderItems: (o as any).items ?? [],
         }),
+        (o as any).paymentStatus ?? null,
       );
       acc.codPosition =
         Math.round((expected - acc.charges - acc.net + Number.EPSILON) * 100) / 100;
@@ -602,9 +604,11 @@ function expectedCodFromOrder(
   total: unknown,
   payments: { amount: unknown; status: string; appliedCreditAmount?: unknown; gatewayCode?: unknown }[],
   receivedReturns = 0,
+  paymentStatus: string | null = null,
 ): number {
   return round2(
     deriveOrderDue({
+      paymentStatus,
       receivedReturnValue: receivedReturns,
       total: Number(total) || 0,
       payments: (payments ?? []).map((p) => ({

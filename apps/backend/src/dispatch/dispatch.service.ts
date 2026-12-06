@@ -102,7 +102,7 @@ const SYNC_ORDER_TRANSITIONS: Record<string, string[]> = {
   // Confirmed → Hold exists in the authoritative map — the SYNC copy must
   // offer both so courier-sync BFS can use the shorter path.
   Confirmed: ['Hold', 'Packed', 'Packing Hold', 'Cancelled', 'Delivered'],
-  Packed: ['Shipping', 'Packing Hold'],
+  Packed: ['Shipping', 'Packing Hold', 'Cancelled'],
   'Packing Hold': ['Packed', 'Cancelled'],
   // Task A (F11): Shipping → Return Pending is DIRECT (mirrors the webhook
   // pipeline) — the fallback path must never walk through Delivered.

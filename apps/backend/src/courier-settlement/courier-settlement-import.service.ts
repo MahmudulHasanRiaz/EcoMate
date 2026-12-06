@@ -1108,6 +1108,7 @@ export class CourierSettlementImportService {
       select: {
         id: true,
         paymentOptionType: true,
+        paymentStatus: true,
         trashedAt: true,
         total: true,
         status: { select: { name: true } },
@@ -1117,6 +1118,7 @@ export class CourierSettlementImportService {
     for (const order of orders) {
       const res = expectedCod({
         paymentOptionType: order.paymentOptionType,
+        paymentStatus: (order as { paymentStatus?: string | null }).paymentStatus ?? null,
         trashedAt: order.trashedAt,
         statusName: order.status?.name ?? null,
         total: num(order.total),

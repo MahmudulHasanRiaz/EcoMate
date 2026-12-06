@@ -17,7 +17,7 @@ const ORDER_TRANSITIONS: Record<string, string[]> = {
   'Payment Verifying': ['Confirmed', 'Hold', 'Cancelled'],
   'Hold': ['Pending', 'Confirmed', 'Cancelled'],
   'Confirmed': ['Packed', 'Packing Hold', 'Cancelled'],
-  'Packed': ['Shipping', 'Packing Hold'],
+  'Packed': ['Shipping', 'Packing Hold', 'Cancelled'],
   'Packing Hold': ['Packed', 'Cancelled'],
   // Task A (owner-locked): Shipping → Return Pending is DIRECT (a parcel can
   // turn back without ever delivering). The previous map forced the fallback

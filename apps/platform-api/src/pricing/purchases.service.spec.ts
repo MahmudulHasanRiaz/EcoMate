@@ -49,12 +49,20 @@ function makeService() {
   prisma.$transaction = jest.fn((fn: (tx: any) => unknown) => fn(prisma));
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const invoiceService = { createInvoice: jest.fn() };
+  const billing = {
+    applyOneTimePurchaseEffect: jest
+      .fn()
+      .mockResolvedValue({ id: 'pur-1', type: 'LIMIT_INCREASE' }),
+  };
+  const refresh = { pushRefresh: jest.fn().mockResolvedValue({ ok: true }) };
   const service = new PurchasesService(
     prisma,
     audit as any,
     invoiceService as any,
+    billing as any,
+    refresh as any,
   );
-  return { service, prisma, invoiceService, audit };
+  return { service, prisma, invoiceService, audit, billing, refresh };
 }
 
 function tenantWithPlan() {
@@ -132,6 +140,75 @@ describe('PurchasesService.createPurchase', () => {
       expect.objectContaining({ action: 'tenant.purchase.create' }),
     );
     expect(result.invoice?.total).toBe(500);
+  });
+
+  it('applies the effect immediately when open credit settles the invoice PAID at creation', async () => {
+    const { service, prisma, invoiceService, billing, refresh } =
+      makeService();
+    prisma.tenant.findUnique.mockResolvedValue(tenantWithPlan());
+    prisma.tenantPurchase.create.mockResolvedValue({
+      id: 'pur-1',
+      feeKey: 'extra-products',
+      status: 'PENDING',
+    });
+    invoiceService.createInvoice.mockResolvedValue({
+      id: 'inv-1',
+      number: 'INV-1',
+      total: 500,
+      status: 'PAID',
+    });
+    prisma.tenantPurchase.update.mockResolvedValue({
+      id: 'pur-1',
+      feeKey: 'extra-products',
+      status: 'PENDING',
+      invoice: { id: 'inv-1', number: 'INV-1', status: 'PAID', total: 500 },
+    });
+
+    const result: any = await service.createPurchase(
+      'tenant-1',
+      { feeKey: 'extra-products' },
+      'admin-1',
+    );
+
+    expect(billing.applyOneTimePurchaseEffect).toHaveBeenCalledTimes(1);
+    expect(billing.applyOneTimePurchaseEffect).toHaveBeenCalledWith(
+      prisma,
+      'inv-1',
+      expect.any(Date),
+    );
+    expect(result.status).toBe('APPLIED');
+    expect(refresh.pushRefresh).toHaveBeenCalledWith('acme');
+  });
+
+  it('does not apply the effect while the invoice is OPEN', async () => {
+    const { service, prisma, invoiceService, billing, refresh } =
+      makeService();
+    prisma.tenant.findUnique.mockResolvedValue(tenantWithPlan());
+    prisma.tenantPurchase.create.mockResolvedValue({
+      id: 'pur-1',
+      status: 'PENDING',
+    });
+    invoiceService.createInvoice.mockResolvedValue({
+      id: 'inv-1',
+      number: 'INV-1',
+      total: 500,
+      status: 'OPEN',
+    });
+    prisma.tenantPurchase.update.mockResolvedValue({
+      id: 'pur-1',
+      status: 'PENDING',
+      invoice: { id: 'inv-1', status: 'OPEN', total: 500 },
+    });
+
+    const result: any = await service.createPurchase(
+      'tenant-1',
+      { feeKey: 'extra-products' },
+      'admin-1',
+    );
+
+    expect(billing.applyOneTimePurchaseEffect).not.toHaveBeenCalled();
+    expect(result.status).toBe('PENDING');
+    expect(refresh.pushRefresh).not.toHaveBeenCalled();
   });
 
   it('creates an ad-hoc purchase from a custom fee', async () => {

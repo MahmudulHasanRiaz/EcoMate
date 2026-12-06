@@ -52,6 +52,7 @@ export class CodMismatchService {
         orderItems: (order as any).items ?? [],
       }),
       cancelled: (order as any).status?.name === 'Cancelled',
+      paymentStatus: (order as any).paymentStatus ?? null,
     }).due;
     // Task 10 (owner-locked): approval_pending NEVER settles — only
     // delivered/partial_delivered/cancelled count in the COD-alert. Unsettled

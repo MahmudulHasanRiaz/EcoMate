@@ -1149,6 +1149,25 @@ export class StoresService implements OnModuleInit {
     if (store.kind === NATIVE_STORE_KIND) {
       throw new BadRequestException('NATIVE store cannot be reconnected (BR-20)');
     }
+    // Reconnect parity with connect(): the per-provider entitlement and
+    // the read-only workspace gate apply here too — a plan downgrade or
+    // an expired subscription must not be bypassed by re-authing an
+    // existing row (the OAuth callback path already re-checks both, but
+    // this direct route/service entry did not). NO limit check:
+    // reconnect reuses the retained row, so it never consumes a new
+    // per-provider slot.
+    const entitlement = entitlementForStoreKind(store.kind as string);
+    if (!entitlement) {
+      throw new BadRequestException(`Unknown store kind: ${store.kind}`);
+    }
+    if (this.entitlements && !this.entitlements.canUse(entitlement.featureKey)) {
+      throw new ForbiddenException(
+        `Your plan does not include ${store.kind} stores. Upgrade your plan to connect one.`,
+      );
+    }
+    if (this.entitlements?.isReadOnly()) {
+      throw new ForbiddenException('This workspace is read-only');
+    }
     const { credentials, secretChanged } = await this.preservedCredentials(
       id,
       store.kind as string,

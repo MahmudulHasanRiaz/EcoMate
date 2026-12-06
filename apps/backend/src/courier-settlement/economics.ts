@@ -22,6 +22,8 @@ export interface ExpectedCodPaymentInput {
 
 export interface ExpectedCodOrderInput {
   paymentOptionType?: string | null;
+  /** Order.paymentStatus — PAID row-less means expected COD 0. */
+  paymentStatus?: string | null;
   trashedAt?: Date | null;
   statusName?: string | null;
   /** Raw courier running status (Order.courierStatus / Dispatch.courierStatus). */
@@ -71,10 +73,12 @@ export function derivedDue(
     appliedCreditAmount?: number | null;
     gatewayCode?: string | null;
   }[],
+  paymentStatus?: string | null,
 ): number {
   // ONE shared derivation (common/finance/order-due): total − ΣPAID
-  // (settlement rows excluded) − applied credit, floored at 0.
-  return round2(deriveOrderDue({ total, payments }).due);
+  // (settlement rows excluded) − applied credit, floored at 0; a
+  // paymentStatus-PAID order with no qualifying PAID row is due 0.
+  return round2(deriveOrderDue({ total, payments, paymentStatus }).due);
 }
 
 /**
@@ -104,6 +108,17 @@ export function expectedCod(order: ExpectedCodOrderInput): ExpectedCodResult {
   }
 
   if (order.payments.length === 0) {
+    // Row-less PAID: the status records receipt, so nothing is
+    // collectable — never the order-total fallback.
+    if (order.paymentStatus === 'PAID') {
+      return {
+        value: 0,
+        source: 'cash_payments',
+        divergence: false,
+        cashPaymentSum: null,
+        orderTotal,
+      };
+    }
     // COD order with no payment row yet — flagged fallback (== derived due).
     return {
       value: orderTotal,
@@ -115,7 +130,7 @@ export function expectedCod(order: ExpectedCodOrderInput): ExpectedCodResult {
   }
 
   return {
-    value: derivedDue(orderTotal, order.payments),
+    value: derivedDue(orderTotal, order.payments, order.paymentStatus),
     source: 'cash_payments',
     divergence: false,
     cashPaymentSum: null,

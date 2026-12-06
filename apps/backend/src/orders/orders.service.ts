@@ -940,6 +940,7 @@ export class OrdersService {
           : []) as DuePayment[],
         receivedReturnValue: returnsValue,
         cancelled: order.status?.name === 'Cancelled',
+        paymentStatus: (order as any).paymentStatus ?? null,
       }).due;
     }
     return transformed;

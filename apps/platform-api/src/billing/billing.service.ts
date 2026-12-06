@@ -436,9 +436,12 @@ export class BillingService {
 
   /**
    * One-time purchase effect (pricing engine §6 step 4). Runs inside the
-   * approveProof transaction, after settleInvoice, only when the invoice
-   * is now PAID. The claim is a single updateMany status guard (same
-   * pattern as the proof claim) — a double approve cannot double-apply.
+   * caller's transaction, only when the invoice is PAID: approveProof
+   * (proof payment), PurchasesService.createPurchase (open credit
+   * settled the invoice at creation — no proof will ever arrive), and
+   * createCreditNote (a credit note applied to the invoice settled it).
+   * The claim is a single updateMany status guard (same pattern as the
+   * proof claim) — repeated calls cannot double-apply (idempotent).
    *
    * - SETUP_FEE: money only, no entitlement effect.
    * - LIMIT_INCREASE: upsert TenantLimitOverride rows, additive on the
@@ -459,7 +462,7 @@ export class BillingService {
    * existing pushRefresh below), so the effect reaches the tenant
    * runtime within the refresh window.
    */
-  private async applyOneTimePurchaseEffect(
+  async applyOneTimePurchaseEffect(
     tx: Prisma.TransactionClient,
     invoiceId: string,
     now: Date,
@@ -1131,6 +1134,7 @@ export class BillingService {
       }
     }
 
+    let purchaseApplied: { id: string; type: string } | null = null;
     const note = await this.prisma.$transaction(async (tx) => {
       const created = await tx.creditNote.create({
         data: {
@@ -1148,9 +1152,23 @@ export class BillingService {
       // A credit note applied to an invoice reduces what the tenant owes:
       // settle the invoice so a fully-covered invoice becomes PAID. A
       // credit-paid invoice does NOT extend the subscription — only a real
-      // payment does (see approveProof).
+      // payment does (see approveProof). A one-time purchase backed by
+      // that invoice DOES apply its effect immediately, though: the
+      // invoice is PAID and no proof will ever arrive for it. The
+      // status-guard claim makes this idempotent.
       if (dto.appliedInvoiceId) {
-        await this.invoiceService.settleInvoice(tx, dto.appliedInvoiceId, new Date());
+        const settled = await this.invoiceService.settleInvoice(
+          tx,
+          dto.appliedInvoiceId,
+          new Date(),
+        );
+        if (settled.status === 'PAID') {
+          purchaseApplied = await this.applyOneTimePurchaseEffect(
+            tx,
+            dto.appliedInvoiceId,
+            new Date(),
+          );
+        }
       }
       return created;
     });
@@ -1164,8 +1182,17 @@ export class BillingService {
       after: {
         amount: String(dto.amount),
         appliedInvoiceId: dto.appliedInvoiceId ?? null,
+        purchaseApplied,
       },
     });
+    if (purchaseApplied) {
+      const pushed = await this.refresh.pushRefresh(note.tenant.slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${note.tenant.slug}: ${pushed.error}`,
+        );
+      }
+    }
     return note;
   }
 
