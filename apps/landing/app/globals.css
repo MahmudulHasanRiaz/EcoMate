@@ -1856,7 +1856,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 
 /* .mk-page fills the viewport (replaces Tailwind's min-h-screen utility). */
 .mk-page {
-  min-height: 100vh;
+  min-height: 100dvh;
 }
 
 /* ---- SaaS auth pages (signup wizard, verify, sign-in, legal) ----
@@ -2414,7 +2414,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   position: relative;
   width: 100%;
   max-width: 720px;
-  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
   overflow-y: auto;
   background: var(--mk-s1);
   border: 1px solid var(--mk-bd);
@@ -3101,7 +3101,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 
 .mk-blog-lightbox img {
   max-width: 100%;
-  max-height: calc(100vh - 96px);
+  max-height: calc(100dvh - 96px);
   border-radius: 6px;
   cursor: default;
 }

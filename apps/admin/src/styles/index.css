@@ -57,7 +57,7 @@
     @apply overflow-x-hidden;
   }
   body {
-    @apply min-h-svh w-full overflow-x-clip bg-background text-foreground has-[div[data-variant='inset']]:bg-sidebar;
+    @apply min-h-dvh w-full overflow-x-clip bg-background text-foreground has-[div[data-variant='inset']]:bg-sidebar;
     /* Ambient aurora wash: barely-there brand glows fixed to the viewport
        so the whole theme reads premium, not flat. Alpha stays tiny so
        text contrast is unaffected in both modes. */

@@ -20,7 +20,7 @@ class ErrorBoundary extends Component<
     if (this.state.error) {
       const err = this.state.error as Error;
       return (
-        <div className="flex h-screen items-center justify-center bg-slate-950 p-8 text-center">
+        <div className="flex min-h-dvh items-center justify-center overflow-y-auto bg-slate-950 p-8 text-center">
           <div>
             <h1 className="text-2xl font-bold text-red-400">Something went wrong</h1>
             <pre className="mt-4 max-w-xl overflow-auto rounded-xl bg-slate-900 p-4 text-left text-sm text-slate-400">

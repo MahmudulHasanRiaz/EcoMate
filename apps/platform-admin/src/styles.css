@@ -125,7 +125,7 @@ button {
 .shell {
   display: grid;
   grid-template-columns: var(--em-sidebar-width) minmax(0, 1fr);
-  min-height: 100vh;
+  min-height: 100dvh;
 }
 
 .sidebar {
@@ -137,8 +137,12 @@ button {
   gap: var(--em-space-3);
   position: sticky;
   top: 0;
-  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: max(var(--em-space-3), env(safe-area-inset-bottom));
   z-index: var(--em-z-drawer);
 }
 
@@ -602,7 +606,10 @@ kbd,
   position: absolute;
   right: 0;
   top: calc(100% + 4px);
-  min-width: 320px;
+  width: min(320px, calc(100vw - 16px));
+  max-height: calc(100dvh - var(--em-topbar-height) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--em-dialog-bg);
   border: 1px solid var(--em-border);
   border-radius: var(--em-radius-lg);
@@ -707,7 +714,10 @@ kbd,
   position: absolute;
   right: calc(100% + 4px);
   top: 0;
-  min-width: 200px;
+  min-width: min(200px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   background: var(--em-dialog-bg);
   border: 1px solid var(--em-border);
   border-radius: var(--em-radius-lg);
@@ -741,8 +751,12 @@ kbd,
   gap: 2px;
   position: sticky;
   top: var(--em-topbar-height);
-  height: calc(100vh - var(--em-topbar-height));
+  height: calc(100dvh - var(--em-topbar-height));
+  max-height: calc(100dvh - var(--em-topbar-height));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: max(var(--em-space-3), env(safe-area-inset-bottom));
 }
 
 .settings-nav-brand {
@@ -2610,7 +2624,7 @@ button.table-link {
    .login-panel/.login-card. */
 
 .login-page {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
   grid-template-columns: 1.05fr 0.95fr;
 }
@@ -2965,7 +2979,7 @@ button.table-link {
   border-radius: var(--em-radius-xl);
   box-shadow: var(--em-shadow-lg);
   width: min(480px, 100%);
-  max-height: calc(100vh - 64px);
+  max-height: calc(100dvh - 32px);
   overflow-y: auto;
   padding: var(--em-space-6);
 }
@@ -3909,7 +3923,10 @@ button.media-card:hover,
 }
 .media-picker-toolbar input {
   flex: 1;
-  min-width: 200px;
+  min-width: min(200px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
 }
 .media-picker-empty {
   text-align: center;

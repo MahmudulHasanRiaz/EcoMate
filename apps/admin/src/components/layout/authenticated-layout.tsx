@@ -414,7 +414,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
 
   if (access !== 'allowed') {
     return (
-      <div className='flex min-h-svh items-center justify-center bg-background p-4'>
+      <div className='flex min-h-dvh items-center justify-center bg-background p-4'>
         {access === 'checking' ? (
           <p className='text-sm text-muted-foreground'>Checking access…</p>
         ) : access === 'unavailable' ? (
@@ -479,7 +479,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
             <div className="no-print"><SkipToMain /></div>
             <main
               data-panel="packing"
-              className="flex flex-col h-screen w-screen overflow-hidden bg-zinc-50 dark:bg-zinc-950"
+              className="flex h-dvh w-full flex-col overflow-hidden bg-zinc-50 dark:bg-zinc-950"
             >
               <div className="panel-accent-line" aria-hidden />
               <div className="px-3 pt-2 empty:hidden">
@@ -512,8 +512,8 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
             data-panel={panel}
             className={cn(
               '@container/content',
-              'has-data-[layout=fixed]:h-svh',
-              'peer-data-[variant=inset]:has-data-[layout=fixed]:h-[calc(100svh-(var(--spacing)*4))]'
+              'has-data-[layout=fixed]:h-dvh',
+              'peer-data-[variant=inset]:has-data-[layout=fixed]:h-[calc(100dvh-(var(--spacing)*4))]'
             )}
           >
             <div className="px-3 pt-2 empty:hidden">

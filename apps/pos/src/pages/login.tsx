@@ -250,7 +250,7 @@ export function LoginPage({ onSuccess }: Props) {
   }
 
   return (
-    <div className="relative flex h-screen items-center justify-center overflow-hidden bg-slate-950">
+    <div className="relative flex min-h-dvh items-center justify-center overflow-x-hidden overflow-y-auto bg-slate-950 py-[max(1rem,env(safe-area-inset-top))]">
       {/* Dynamic ambient background shapes */}
       <div className="absolute -left-20 -top-20 h-96 w-96 rounded-full bg-emerald-500/10 blur-[100px]" />
       <div className="absolute -bottom-20 -right-20 h-96 w-96 rounded-full bg-teal-500/10 blur-[100px]" />
