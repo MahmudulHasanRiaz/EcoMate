@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Outlet, useLocation } from '@tanstack/react-router'
-import { Monitor, Palette, UserCog, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, Globe, Shield, Printer } from 'lucide-react'
+import { Monitor, Palette, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, Globe, Shield, Printer } from 'lucide-react'
 import { Separator } from '@/components/ui/separator'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -23,15 +23,6 @@ export function Settings() {
   // Store Availability Rules is gated by the admin_stores feature (Phase 9
   // central-commerce); fail open while entitlements load, like SMTP above.
   const showStoreAvailability = featuresLoading || hasFeature('admin_stores')
-
-  const opNavGroups = [
-    {
-      groupLabel: 'Profile',
-      items: [
-        { title: 'Profile', href: '/op/settings/personal', icon: <UserCog size={18} /> },
-      ],
-    },
-  ]
 
   const monNavGroups = [
     {
@@ -89,7 +80,7 @@ export function Settings() {
     },
   ]
 
-  const navGroups = isMon ? monNavGroups : opNavGroups
+  const navGroups = monNavGroups
 
   if (isLoading) {
     return (
@@ -99,6 +90,24 @@ export function Settings() {
           <Skeleton className='h-96 w-full rounded-lg' />
         </div>
       </Main>
+    )
+  }
+
+  // Profile settings are the signed-in user's own page, independent of
+  // the generic store/panel Settings shell: no Settings heading, nav
+  // dropdown, or store/system settings anywhere in its hierarchy.
+  if (!isMon) {
+    return (
+      <>
+        <Header>
+          <GlobalSearchBar className='me-auto' />
+          <ThemeSwitch />
+          <ProfileDropdown />
+        </Header>
+        <Main>
+          <Outlet />
+        </Main>
+      </>
     )
   }
 
@@ -114,9 +123,7 @@ export function Settings() {
         <div className='space-y-0.5'>
           <h1 className='text-2xl font-bold tracking-tight md:text-3xl'>Settings</h1>
           <p className='text-muted-foreground'>
-            {isMon
-              ? 'Configure system-level settings, storefront appearance, and third-party integrations.'
-              : 'Manage your account settings and preferences.'}
+            Configure system-level settings, storefront appearance, and third-party integrations.
           </p>
         </div>
         <Separator className='my-4 lg:my-6' />

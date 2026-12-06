@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { AlertTriangle, Check, KeyRound, Download, Monitor, Moon, Palette, Save, ShieldCheck, Sun, User } from 'lucide-react'
+import { AlertTriangle, Check, Download, Monitor, Moon, Palette, Save, ShieldCheck, Sun, User } from 'lucide-react'
 import { apiClient } from '@/lib/api-client'
 import { useAuthStore } from '@/stores/auth-store'
 import { useTheme } from '@/context/theme-provider'
@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PasswordInput } from '@/components/password-input'
 import { cn } from '@/lib/utils'
@@ -80,13 +80,22 @@ export function PersonalSettings({
     )
   }
 
+  const identityName =
+    [data?.firstName, data?.lastName].filter(Boolean).join(' ') ||
+    data?.username ||
+    data?.email
+
   return (
-    <div className='mx-auto w-full max-w-2xl'>
-      <div className='mb-5'>
-        <h2 className='text-xl font-bold tracking-tight'>Profile Settings</h2>
-        <p className='mt-0.5 text-[13px] text-muted-foreground'>
-          Your account, security and preferences.
-        </p>
+    <div className='mx-auto w-full min-w-0 max-w-2xl'>
+      <div className='mb-5 min-w-0'>
+        <h1 className='text-xl font-bold tracking-tight'>Profile Settings</h1>
+        {data && (
+          <p className='mt-1 truncate text-[13px] text-muted-foreground' title={data.email}>
+            {identityName}
+            {identityName !== data.email ? ` · ${data.email}` : ''}
+            {data.role ? ` · ${String(data.role).replace(/_/g, ' ')}` : ''}
+          </p>
+        )}
       </div>
       <Tabs value={section} onValueChange={changeSection}>
         <TabsList className='mb-4 grid w-full grid-cols-3 sm:inline-flex sm:w-auto'>
@@ -113,7 +122,7 @@ export function PersonalSettings({
           )}
         </TabsContent>
         <TabsContent value='security'>
-          <SecurityForm email={data?.email} />
+          <SecurityForm />
         </TabsContent>
         <TabsContent value='preferences'>
           <PreferencesForm />
@@ -165,11 +174,7 @@ function ProfileForm({ data }: { data: MyProfile }) {
 
   return (
     <Card className='rounded-md'>
-      <CardHeader className='pb-3'>
-        <CardTitle className='text-base'>Profile</CardTitle>
-        <CardDescription>Your name and contact details.</CardDescription>
-      </CardHeader>
-      <CardContent className='space-y-3'>
+      <CardContent className='space-y-3 pt-4'>
         <div className='grid gap-3 sm:grid-cols-2'>
           <div className='space-y-1.5'>
             <Label htmlFor='profile-first-name'>First name</Label>
@@ -246,7 +251,7 @@ function ProfileForm({ data }: { data: MyProfile }) {
   )
 }
 
-function SecurityForm({ email }: { email?: string }) {
+function SecurityForm() {
   const [cpw, setCpw] = useState({ current: '', newPass: '', confirm: '' })
   const pwMut = useMutation({
     mutationFn: (d: { currentPassword: string; newPassword: string }) =>
@@ -267,15 +272,7 @@ function SecurityForm({ email }: { email?: string }) {
 
   return (
     <Card className='rounded-md'>
-      <CardHeader className='pb-3'>
-        <CardTitle className='flex items-center gap-2 text-base'>
-          <KeyRound className='size-4' /> Password
-        </CardTitle>
-        <CardDescription>
-          Change the password for {email || 'your account'}.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className='space-y-3'>
+      <CardContent className='space-y-3 pt-4'>
         {pwMut.isSuccess && (
           <div className='flex items-start gap-2 rounded-md bg-amber-50 p-3 text-sm text-amber-700 dark:bg-amber-950 dark:text-amber-300'>
             <AlertTriangle className='mt-0.5 size-4 shrink-0' />
@@ -345,11 +342,7 @@ function PreferencesForm() {
   const pwaInstall = usePwaInstall()
   return (
     <Card className='rounded-md'>
-      <CardHeader className='pb-3'>
-        <CardTitle className='text-base'>Preferences</CardTitle>
-        <CardDescription>How EcoMate looks for you on this device.</CardDescription>
-      </CardHeader>
-      <CardContent className='space-y-3'>
+      <CardContent className='space-y-3 pt-4'>
         <div className='space-y-1.5'>
           <Label>Theme</Label>
           <div className='grid grid-cols-3 gap-2' role='radiogroup' aria-label='Theme'>
@@ -376,10 +369,6 @@ function PreferencesForm() {
               )
             })}
           </div>
-          <p className='text-xs text-muted-foreground'>
-            Applies immediately and stays in sync with the theme option in your
-            account menu.
-          </p>
         </div>
         {(pwaInstall.canPrompt || pwaInstall.showIosGuidance) && (
           <div className='flex items-center justify-between gap-3 border-t pt-3'>

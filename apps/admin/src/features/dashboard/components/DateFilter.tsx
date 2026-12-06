@@ -46,15 +46,15 @@ export function DateFilter() {
   }, [customOpen])
 
   return (
-    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 py-1">
-      <div className="inline-flex min-h-9 shrink-0 flex-wrap items-center gap-1 rounded-xl bg-muted p-1 text-muted-foreground border border-border/50">
+    <div className="flex min-w-0 flex-1 flex-col gap-1 py-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5">
+      <div className="grid min-h-9 w-full min-w-0 grid-cols-4 items-center gap-1 rounded-xl bg-muted p-1 text-muted-foreground border border-border/50 sm:inline-flex sm:w-auto sm:flex-wrap">
         {DISPLAY_PRESETS.map(p => {
           const isActive = preset === p.key
           return (
             <button
               key={p.key}
               onClick={() => setPreset(p.key)}
-              className={`rounded-lg px-3 py-1.5 min-h-8 text-xs font-bold transition-all duration-200 ${
+              className={`min-w-0 truncate rounded-lg px-1 py-1.5 min-h-8 text-[11px] font-bold transition-all duration-200 sm:px-3 sm:text-xs ${
                 isActive
                   ? 'bg-background text-foreground shadow-sm'
                   : 'hover:bg-background/40 hover:text-foreground/90'
@@ -68,22 +68,19 @@ export function DateFilter() {
         <Popover open={customOpen} onOpenChange={setCustomOpen}>
           <PopoverTrigger asChild>
             <button
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 min-h-8 text-xs font-bold transition-all duration-200 ${
+              title={preset === 'custom' ? resolvedLabel : 'Custom range'}
+              className={`inline-flex min-w-0 items-center justify-center gap-1 rounded-lg px-1 py-1.5 min-h-8 text-[11px] font-bold transition-all duration-200 sm:gap-1.5 sm:px-3 sm:text-xs ${
                 preset === 'custom'
                   ? 'bg-background text-foreground shadow-sm'
                   : 'hover:bg-background/40 hover:text-foreground/90'
               }`}
             >
-              <Calendar className="h-3.5 w-3.5" />
-              <span>
-                {preset === 'custom'
-                  ? `${formatParam(dateRange.start)} - ${formatParam(dateRange.end)}`
-                  : 'Custom'}
-              </span>
-              <ChevronDown className="h-3 w-3 opacity-50" />
+              <Calendar className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Custom</span>
+              <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
             </button>
           </PopoverTrigger>
-            <PopoverContent className="w-auto max-w-[calc(100vw-2rem)] p-4" align="end">
+            <PopoverContent className="w-auto max-w-[calc(100vw-2rem)] p-4" align="end" collisionPadding={8}>
             <div className="flex flex-col gap-3">
               <div className="flex flex-col sm:flex-row gap-4">
                 <div className="space-y-1">
@@ -129,11 +126,12 @@ export function DateFilter() {
           </PopoverContent>
         </Popover>
       </div>
-      {preset !== 'custom' && (
-        <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
-          {resolvedLabel}
-        </span>
-      )}
+      <span
+        title={resolvedLabel}
+        className="max-w-full truncate text-[11px] font-medium text-muted-foreground"
+      >
+        {resolvedLabel}
+      </span>
     </div>
   )
 }

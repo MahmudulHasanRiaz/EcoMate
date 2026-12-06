@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   Check,
@@ -14,6 +14,7 @@ import {
   UserCog,
 } from 'lucide-react'
 import useDialogState from '@/hooks/use-dialog-state'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { useAuthStore } from '@/stores/auth-store'
 import { useTheme } from '@/context/theme-provider'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -50,6 +51,8 @@ const THEME_OPTIONS = [
  */
 export function HeaderUserMenu() {
   const [open, setOpen] = useDialogState()
+  const isMobile = useIsMobile()
+  const [mobileThemeOpen, setMobileThemeOpen] = useState(false)
   const user = useAuthStore((s) => s.auth.user)
   const { theme, setTheme } = useTheme()
   const pwaInstall = usePwaInstall()
@@ -198,29 +201,65 @@ export function HeaderUserMenu() {
                 Install app
               </DropdownMenuItem>
             )}
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className='rounded px-2.5 py-2 text-[13px] [&_svg]:size-4 [&_svg]:text-muted-foreground'>
-                <Sun className='size-4' />
-                Theme
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent
-                sideOffset={4}
-                collisionPadding={8}
-                className='w-[min(200px,calc(100vw-16px))] rounded-md border-border/80 p-1 shadow-md'
-              >
-                {THEME_OPTIONS.map(({ value, label, icon: Icon }) => (
-                  <DropdownMenuItem
-                    key={value}
-                    onSelect={() => setTheme(value)}
-                    className='rounded px-2.5 py-2 text-[13px]'
-                  >
-                    <Icon className='size-4' />
-                    {label}
-                    {theme === value && <Check className='ms-auto size-4' />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
+            {isMobile ? (
+              <>
+                {/* Mobile: expand inline inside the account menu. A fly-out
+                    submenu from a right-edge 320px menu lands offscreen. */}
+                <DropdownMenuItem
+                  aria-expanded={mobileThemeOpen}
+                  onSelect={(event) => {
+                    event.preventDefault()
+                    setMobileThemeOpen((value) => !value)
+                  }}
+                  className='rounded px-2.5 py-2 text-[13px]'
+                >
+                  <Sun className='size-4' />
+                  Theme
+                  <ChevronDown
+                    className={`ms-auto size-4 transition-transform ${mobileThemeOpen ? 'rotate-180' : ''}`}
+                  />
+                </DropdownMenuItem>
+                {mobileThemeOpen && (
+                  <div data-testid='mobile-theme-options' className='space-y-0.5 ps-4'>
+                    {THEME_OPTIONS.map(({ value, label, icon: Icon }) => (
+                      <DropdownMenuItem
+                        key={value}
+                        onSelect={() => setTheme(value)}
+                        className='rounded px-2.5 py-2 text-[13px]'
+                      >
+                        <Icon className='size-4' />
+                        {label}
+                        {theme === value && <Check className='ms-auto size-4' />}
+                      </DropdownMenuItem>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className='rounded px-2.5 py-2 text-[13px] [&_svg]:size-4 [&_svg]:text-muted-foreground'>
+                  <Sun className='size-4' />
+                  Theme
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent
+                  sideOffset={4}
+                  collisionPadding={8}
+                  className='w-[min(200px,calc(100vw-16px))] rounded-md border-border/80 p-1 shadow-md'
+                >
+                  {THEME_OPTIONS.map(({ value, label, icon: Icon }) => (
+                    <DropdownMenuItem
+                      key={value}
+                      onSelect={() => setTheme(value)}
+                      className='rounded px-2.5 py-2 text-[13px]'
+                    >
+                      <Icon className='size-4' />
+                      {label}
+                      {theme === value && <Check className='ms-auto size-4' />}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
           </DropdownMenuGroup>
 
           <DropdownMenuSeparator className='bg-border/60' />

@@ -79,7 +79,7 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
             className="sticky top-0 z-20 border-b border-border bg-background"
             style={{ boxShadow: 'inset 0 -2px 0 0 var(--panel-accent, transparent)' }}
           >
-            <div className="flex flex-col gap-3 px-4 py-3 md:flex-row md:items-center md:justify-between md:px-6">
+            <div className="flex min-w-0 flex-col gap-3 py-3 md:flex-row md:items-center md:justify-between">
               <div className="page-header">
                 <span className="page-header-icon bg-info-soft text-info">
                   <LayoutGrid className="size-4" />
@@ -93,7 +93,7 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
                   </p>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex w-full min-w-0 flex-col gap-2 md:w-auto md:flex-row md:flex-wrap md:items-center">
                 <ViewSwitch view={view} onChange={setView} />
                 <DateFilter />
               </div>

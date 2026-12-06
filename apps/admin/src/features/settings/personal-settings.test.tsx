@@ -61,6 +61,14 @@ describe('PersonalSettings', () => {
     await expect.element(screen.getByLabelText('Email')).toBeVisible()
     await expect.element(screen.getByLabelText('Phone')).toBeVisible()
     const text = screen.container.textContent || ''
+    expect(screen.container.querySelectorAll('h1').length).toBe(1)
+    expect(screen.container.querySelector('h1')?.textContent).toBe(
+      'Profile Settings'
+    )
+    expect(text).toContain('Rahim Ahmed')
+    expect(text).toContain('rahim@ecomate.com')
+    expect(text).not.toContain('Your account, security and preferences')
+    expect(text).not.toContain('Your name and contact details')
     expect(text).not.toContain('Display')
     expect(text).not.toContain('Notifications')
     expect(text).not.toContain('Bio')

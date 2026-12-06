@@ -137,6 +137,8 @@ function presentationFor(name: string): StatusPresentation {
   }
 }
 
+const CORE_STATUS_NAMES = ['Pending', 'Confirmed', 'Delivered'] as const
+
 export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: WidgetProps) {
   const startStr = dateRange.start.toISOString()
   const endStr = dateRange.end.toISOString()
@@ -224,11 +226,26 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
   // null in that case (never a fake 0), or the zero-filter below would hide the
   // fallback tiles again.
   const hasServerCatalogue = Boolean(kpi?.statusCounts?.length)
-  const knownStatusFallback: OrderStatusCount[] = Object.keys(STATUS_PRESENTATION).map(
-    (name, i) => ({ name, count: 0, color: '', sortOrder: i }),
+  const knownStatusNames = Object.keys(STATUS_PRESENTATION)
+  const knownStatusFallback: OrderStatusCount[] = CORE_STATUS_NAMES.map(
+    (name) => ({
+      name,
+      count: 0,
+      color: '',
+      sortOrder: knownStatusNames.indexOf(name),
+    }),
   )
+  const serverStatusCounts = hasServerCatalogue ? kpi!.statusCounts! : []
+  const missingCoreStatuses = CORE_STATUS_NAMES.filter(
+    (name) => !serverStatusCounts.some((s) => s.name === name),
+  ).map((name) => ({
+    name,
+    count: 0,
+    color: '',
+    sortOrder: knownStatusNames.indexOf(name),
+  }))
   const statusCounts: OrderStatusCount[] = hasServerCatalogue
-    ? kpi!.statusCounts!
+    ? [...serverStatusCounts, ...missingCoreStatuses]
     : isLoading || hasError || kpi
       ? knownStatusFallback
       : []
@@ -271,16 +288,21 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
         filterStatusName: isCreationTile ? null : s.name,
       }
     })
-    // A status with no orders in the selected period is not shown at all —
-    // but only once its real (zero) value is known, never while loading.
-    // Today is explicit: Created Today stays visible at 0 so an empty
-    // day reads as a real zero, not missing KPI data.
-    .filter((t) => t.raw === null || t.raw > 0 || (preset === 'today' && !isPipeline && t.statusName === 'Pending'))
+    // Core KPIs always stay visible (including a real zero); extra
+    // statuses appear only when non-zero. Unknown values stay dash-only
+    // for the core set, never a wall of placeholder cards.
+    .filter(
+      (t) =>
+        CORE_STATUS_NAMES.includes(
+          t.statusName as (typeof CORE_STATUS_NAMES)[number],
+        ) ||
+        (t.raw !== null && t.raw > 0),
+    )
 
   // Activity view only: "Currently Pending" next to "Created Today" — the
   // pipeline cohort's current Pending count, from the pipeline endpoint
-  // above. Hidden while the pipeline query errors (no phantom dash) and
-  // when the count is a known zero, like every other tile.
+  // above. Hidden while the pipeline query errors (no phantom dash);
+  // a known zero stays visible as a core KPI.
   const currentlyPendingTile: KpiTile | null =
     !isPipeline && !pipelineKpiError
       ? {
@@ -305,11 +327,11 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
   // below says the two views share that total instead. Gated on `kpi`
   // so no phantom dash renders while loading.
   const totalTile: KpiTile | null =
-    kpi && isPipeline
+    isPipeline && (kpi || hasError)
       ? {
           label: 'Total Orders',
           statusName: '__total__',
-          raw: kpi.newOrders,
+          raw: kpi?.newOrders ?? null,
           format: formatNumber,
           subtext: `Cohort total · ${periodLabel}`,
           tooltip:
@@ -320,13 +342,10 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
           filterStatusName: null,
         }
       : null
-  const allTiles = [
-    ...(totalTile && totalTile.raw !== null && (totalTile.raw > 0 || preset === 'today') ? [totalTile] : []),
-    ...tiles,
-  ]
+  const allTiles = [...(totalTile ? [totalTile] : []), ...tiles]
   // Currently Pending sits directly after Created Today, so the two numbers
-  // the owner compares are adjacent; a known-zero backlog stays hidden.
-  if (currentlyPendingTile && (currentlyPendingTile.raw === null || currentlyPendingTile.raw > 0 || preset === 'today')) {
+  // the owner compares are adjacent, including at zero.
+  if (currentlyPendingTile) {
     const createdIdx = allTiles.findIndex((t) => t.statusName === 'Pending')
     allTiles.splice(createdIdx >= 0 ? createdIdx + 1 : 0, 0, currentlyPendingTile)
   }
@@ -347,21 +366,40 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
           the caption excepts the creation tile — creation is not a
           status-entry event. The shared total is named, not left to be
           inferred: Activity's creation count IS Pipeline's Total Orders. */}
-      <p className="text-[11px] text-muted-foreground font-medium">
-        {isPipeline
-          ? 'Pipeline basis: current status of orders created in the selected period. One count per order; tiles sum to Total Orders. Total Orders is the same total the Activity view shows as created orders.'
-          : `Activity basis: orders entering each status in the selected period — except ${createdLabel}, which counts orders created in the period (all statuses). One order can appear under several statuses, so tiles do not sum to a total. ${createdLabel} is the same total Pipeline calls Total Orders.`}
+      <p
+        className="text-[11px] text-muted-foreground font-medium"
+        title={
+          isPipeline
+            ? 'Pipeline basis: current status of orders created in the selected period. One count per order; tiles sum to Total Orders. Total Orders is the same total the Activity view shows as created orders.'
+            : `Activity basis: orders entering each status in the selected period — except ${createdLabel}, which counts orders created in the period (all statuses). One order can appear under several statuses, so tiles do not sum to a total. ${createdLabel} is the same total Pipeline calls Total Orders.`
+        }
+      >
+        {isPipeline ? `Pipeline · ${periodLabel}` : `Activity · ${periodLabel}`}
       </p>
       {!isLoading && !hasError && allTiles.length === 0 && (
         <p className="rounded-[4px] border p-4 text-center text-sm text-muted-foreground">No KPI data for this period yet.</p>
       )}
-      {/* Every configured order status gets a card, so the row reflows with the
-          filter: a status with no orders in the period is simply absent. */}
-      {/* auto-fit with a capped track: two Activity tiles stay compact
-          instead of stretching across the whole row, while many tiles
-          still wrap responsively. */}
-      <div key={view} className="grid justify-start gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(160px, 100%), 220px))' }}>
-        {allTiles.map((tile, i) => {
+      {/* Core KPIs always render; extra statuses join only when non-zero.
+          Explicit columns keep mobile at a compact 2-up grid instead of
+          capped tracks stacking with empty space beside them. */}
+      <div
+        key={view}
+        className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4 xl:grid-cols-6"
+      >
+        {isLoading && !kpi
+          ? Array.from({ length: 4 }, (_, i) => (
+              <div
+                key={i}
+                data-testid="kpi-skeleton"
+                aria-hidden
+                className="kpi-card min-w-0 animate-pulse p-2.5 sm:p-3"
+              >
+                <div className="h-3 w-2/3 rounded bg-muted" />
+                <div className="mt-4 h-6 w-1/2 rounded bg-muted" />
+                <div className="mt-2 h-2.5 w-3/4 rounded bg-muted" />
+              </div>
+            ))
+          : allTiles.map((tile, i) => {
           // G5: a creation/cohort total has no status filter, so it must not
           // look clickable — it renders as a plain card (no link, no hover
           // lift), never as a tile that promises to show the counted orders.
@@ -370,7 +408,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
           const card = (
             <div
               title={tile.tooltip}
-              className={`kpi-card kpi-accent-${tile.accent} flex flex-col h-full p-3 ${isLoading ? 'opacity-75' : ''}`}
+              className={`kpi-card kpi-accent-${tile.accent} flex h-full min-w-0 flex-col p-2.5 sm:p-3 ${isLoading ? 'opacity-75' : ''}`}
               style={
                 tile.filterStatusName === null
                   ? { transform: 'none', boxShadow: 'var(--shadow-card)' }
@@ -378,7 +416,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
               }
             >
               <div className="flex items-start justify-between gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground leading-tight line-clamp-2">
+                <span className="min-w-0 text-[11px] font-bold uppercase tracking-wider text-muted-foreground leading-tight line-clamp-2">
                   {tile.label}
                 </span>
                 <span className="kpi-icon-badge shrink-0" aria-hidden>
@@ -399,7 +437,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
             </div>
           )
           return tile.filterStatusName === null ? (
-            <div key={tile.statusName} className="block h-full animate-rise cursor-default" style={riseStyle(i)}>
+            <div key={tile.statusName} className="block h-full min-w-0 animate-rise cursor-default" style={riseStyle(i)}>
               {card}
             </div>
           ) : (
@@ -407,7 +445,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
               key={tile.statusName}
               to={tile.link as any}
               onClick={() => handleTileClick(tile)}
-              className="block h-full animate-rise"
+              className="block h-full min-w-0 animate-rise"
               style={riseStyle(i)}
             >
               {card}

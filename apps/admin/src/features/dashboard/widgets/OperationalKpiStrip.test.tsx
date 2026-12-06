@@ -270,7 +270,7 @@ describe('OperationalKpiStrip', () => {
         .not.toBeInTheDocument()
     })
 
-    it('shows explicit zero for today when no status has orders', async () => {
+    it('shows core four explicit zeros for today when no status has orders', async () => {
       vi.mocked(dashboardApi.getOperationalKpis).mockResolvedValue({
         data: { ...KPIS, newOrders: 0, statusCounts: statusCounts({}) },
       } as any)
@@ -283,7 +283,12 @@ describe('OperationalKpiStrip', () => {
       const view = await wrap(makeClient(), RANGE_TODAY, 'today')
 
       await vi.waitFor(() => {
-        expect(cardLabels(view)).toEqual(['Created Today', 'Currently Pending'])
+        expect(cardLabels(view)).toEqual([
+          'Created Today',
+          'Currently Pending',
+          'Confirmed',
+          'Delivered',
+        ])
         expect(view.container.textContent).toContain('0')
         expect(view.container.textContent).not.toContain('No KPI data')
       })
@@ -317,9 +322,15 @@ describe('OperationalKpiStrip', () => {
       )
 
       await vi.waitFor(() => {
-        // Currently Pending survives the refilter (pipeline mock still
-        // reports Pending 42) and sits right after the creation tile.
-        expect(cardLabels(view)).toEqual(['Created · Last 7 days', 'Currently Pending', 'Hold'])
+        // Core Confirmed/Delivered stay at zero; non-zero Hold joins in
+        // lifecycle order. Currently Pending sits after the creation tile.
+        expect(cardLabels(view)).toEqual([
+          'Created · Last 7 days',
+          'Currently Pending',
+          'Hold',
+          'Confirmed',
+          'Delivered',
+        ])
       })
     })
   })
@@ -363,7 +374,7 @@ describe('OperationalKpiStrip', () => {
   })
 
   describe('loading and error never fake a zero', () => {
-    it('renders a dash (not a hidden card) while loading', async () => {
+    it('renders four skeletons (not dash cards) while loading', async () => {
       vi.mocked(dashboardApi.getOperationalKpis).mockReturnValue(
         new Promise(() => {}) as any,
       )
@@ -376,10 +387,10 @@ describe('OperationalKpiStrip', () => {
       const view = await wrap(makeClient(), RANGE_TODAY, 'today')
 
       await vi.waitFor(() => {
-        // The known statuses render as — until the real value is known,
-        // plus the Currently Pending tile (17 cards while loading).
-        // Exact match: the caption's em dash must not count as a tile.
-        expect(view.getByText('—', { exact: true }).elements().length).toBe(17)
+        expect(
+          view.container.querySelectorAll('[data-testid="kpi-skeleton"]').length,
+        ).toBe(4)
+        expect(view.getByText('—', { exact: true }).elements().length).toBe(0)
       })
     })
 
@@ -414,8 +425,9 @@ describe('OperationalKpiStrip', () => {
       const view = await wrap(makeClient(), RANGE_7D, 'last_7_days')
 
       await vi.waitFor(() => {
-        // The known statuses render as — (unknown), never as hidden zeroes.
-        expect(view.container.querySelectorAll('.kpi-card').length).toBeGreaterThan(0)
+        // Only the core four render as — (unknown), never hidden zeroes
+        // or a wall of placeholder statuses.
+        expect(view.container.querySelectorAll('.kpi-card').length).toBe(4)
       })
       expect(view.getByText('—', { exact: true }).elements().length).toBeGreaterThan(0)
       expect(view.getByText('0', { exact: true }).elements().length).toBe(0)
@@ -466,13 +478,11 @@ describe('OperationalKpiStrip', () => {
       await vi.waitFor(() => {
         const grid = view.container.querySelector('.grid') as HTMLElement
         expect(grid).toBeTruthy()
-        // Compact capped tracks: few tiles do not stretch full-width,
-        // and many tiles wrap instead of using fixed breakpoint counts.
-        expect(grid.className).toContain('gap-3')
-        expect(grid.style.gridTemplateColumns).toContain('auto-fit')
-        expect(grid.style.gridTemplateColumns).toContain('minmax')
-        expect(grid.style.gridTemplateColumns).toContain('220px')
-        expect(grid.style.gridTemplateColumns).not.toContain('1fr')
+        expect(grid.className).toContain('grid-cols-2')
+        expect(grid.className).toContain('sm:grid-cols-3')
+        expect(grid.className).toContain('lg:grid-cols-4')
+        expect(grid.className).toContain('xl:grid-cols-6')
+        expect(grid.style.gridTemplateColumns).toBe('')
       })
     })
   })
@@ -570,29 +580,44 @@ describe('OperationalKpiStrip', () => {
         .not.toBeInTheDocument()
     })
 
-    it('states the counting basis for each view, excepting the creation tile', async () => {
+    it('shows a short basis label with the full basis in its tooltip', async () => {
       const activity = await wrap(makeClient(), RANGE_TODAY, 'today', 'activity')
 
-      await expect
-        .element(activity.getByText(/tiles do not sum to a total/))
-        .toBeInTheDocument()
-      // G1: the caption must except the creation tile — creation is not a
-      // status-entry event — and name the total the two views share.
-      await expect
-        .element(activity.getByText(/except Created Today/))
-        .toBeInTheDocument()
-      await expect
-        .element(activity.getByText(/same total Pipeline calls Total Orders/))
-        .toBeInTheDocument()
+      await vi.waitFor(() => {
+        const label = activity.getByText('Activity · Today', { exact: true }).element()
+        expect(label.getAttribute('title')).toContain('except Created Today')
+        expect(label.getAttribute('title')).toContain(
+          'same total Pipeline calls Total Orders',
+        )
+        expect(activity.container.textContent).not.toContain(
+          'Activity basis: orders entering',
+        )
+      })
 
       const pipeline = await wrap(makeClient(), RANGE_TODAY, 'today', 'pipeline')
 
-      await expect
-        .element(pipeline.getByText(/tiles sum to Total Orders/))
-        .toBeInTheDocument()
-      await expect
-        .element(pipeline.getByText(/same total the Activity view shows as created orders/))
-        .toBeInTheDocument()
+      await vi.waitFor(() => {
+        const label = pipeline.getByText('Pipeline · Today', { exact: true }).element()
+        expect(label.getAttribute('title')).toContain('tiles sum to Total Orders')
+        expect(pipeline.container.textContent).not.toContain('Pipeline basis:')
+      })
+    })
+
+    it('shows pipeline core four at zero', async () => {
+      vi.mocked(dashboardApi.getOperationalPipelineKpis).mockResolvedValue({
+        data: { ...KPIS, newOrders: 0, statusCounts: statusCounts({}) },
+      } as any)
+
+      const view = await wrap(makeClient(), RANGE_TODAY, 'today', 'pipeline')
+
+      await vi.waitFor(() => {
+        expect(cardLabels(view)).toEqual([
+          'Total Orders',
+          'Currently Pending',
+          'Confirmed',
+          'Delivered',
+        ])
+      })
     })
 
     it('clicking a status tile filters the order list to that status', async () => {

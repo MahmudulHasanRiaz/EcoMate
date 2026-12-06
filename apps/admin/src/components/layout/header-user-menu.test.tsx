@@ -20,6 +20,10 @@ vi.mock('@/components/sign-out-dialog', () => ({
 }))
 
 const mockProfile = vi.hoisted(() => vi.fn())
+const mockIsMobile = vi.hoisted(() => vi.fn(() => false))
+vi.mock('@/hooks/use-mobile', () => ({
+  useIsMobile: () => mockIsMobile(),
+}))
 vi.mock('@/features/hr-attendance/hooks', () => ({
   useMyHrProfileQuery: () => ({ data: mockProfile() }),
 }))
@@ -44,6 +48,7 @@ function wrap() {
 describe('HeaderUserMenu', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockIsMobile.mockReturnValue(false)
     useAuthStore.getState().auth.setUser({
       id: 'u-1',
       email: 'rahim@ecomate.com',
@@ -128,6 +133,31 @@ describe('HeaderUserMenu', () => {
     // Pointer-clicking the submenu item races Radix's hover-open submenu
     // (the item detaches / html intercepts pointer events in CI). Keyboard
     // selection is the deterministic path and exercises the same onSelect.
+    const darkItem = screen.getByRole('menuitem', { name: /Dark/ }).element()
+    darkItem.focus()
+    await userEvent.keyboard('{Enter}')
+    await vi.waitFor(() => {
+      expect(document.documentElement.classList.contains('dark')).toBe(true)
+    })
+  })
+
+  it('expands theme inline on mobile so every option is reachable', async () => {
+    mockIsMobile.mockReturnValue(true)
+    const screen = await wrap()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Account menu' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /Theme/ }))
+
+    const options = screen.container.querySelector(
+      '[data-testid="mobile-theme-options"]'
+    )
+    expect(options).not.toBeNull()
+    for (const label of ['System', 'Dark', 'Light']) {
+      await expect
+        .element(screen.getByRole('menuitem', { name: new RegExp(label) }))
+        .toBeVisible()
+    }
+
     const darkItem = screen.getByRole('menuitem', { name: /Dark/ }).element()
     darkItem.focus()
     await userEvent.keyboard('{Enter}')

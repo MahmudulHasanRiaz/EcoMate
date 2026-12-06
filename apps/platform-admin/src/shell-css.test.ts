@@ -22,6 +22,11 @@ describe('console shell viewport safety', () => {
     expect(css).toContain('.settings-nav-group + .settings-nav-group');
   });
 
+  it('expands the console theme submenu inline on mobile', () => {
+    expect(css).toContain('@media (max-width: 640px)');
+    expect(css).toMatch(/\.menu-sub \{\s+position: static;/);
+  });
+
   it('caps account menu to the viewport', () => {
     expect(css).toContain('width: min(320px, calc(100vw - 16px))');
     expect(css).toContain(
