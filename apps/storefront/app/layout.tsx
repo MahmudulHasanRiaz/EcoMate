@@ -167,7 +167,7 @@ export default async function RootLayout({
     >
       <head>
         <link rel="manifest" href="/manifest.webmanifest" />
-        <meta name="theme-color" content={initialConfig?.branding?.colors?.primary || '#0089CD'} />
+        <meta name="theme-color" content={initialConfig?.branding?.colors?.primary || '#1446CB'} />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
         <meta name="apple-mobile-web-app-title" content={initialConfig?.store?.name || 'EcoMate'} />

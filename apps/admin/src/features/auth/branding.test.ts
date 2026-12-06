@@ -356,6 +356,9 @@ describe('normalizeBrandDisplay', () => {
 describe('normalizeBrandColors (login redesign Step 1)', () => {
   it('returns the storefront defaults when nothing is provided', () => {
     expect(normalizeBrandColors(undefined)).toEqual(DEFAULT_BRAND_COLORS)
+    expect(DEFAULT_BRAND_COLORS.primary).toBe('#1446CB')
+    expect(DEFAULT_BRAND_COLORS.primaryDark).toBe('#0F3497')
+    expect(DEFAULT_BRAND_COLORS.accent).toBe('#E77250')
     expect(normalizeBrandColors(null)).toEqual(DEFAULT_BRAND_COLORS)
     expect(normalizeBrandColors({})).toEqual(DEFAULT_BRAND_COLORS)
   })

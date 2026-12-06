@@ -42,8 +42,8 @@
 }
 
 :root {
-  --color-brand-blue: #0089CD;
-  --color-brand-blue-dark: #006da3;
+  --color-brand-blue: #1446CB;
+  --color-brand-blue-dark: #0F3497;
   --color-brand-blue-text: color-mix(in srgb, var(--color-brand-blue) 85%, black);
   --color-brand-coral: #E77250;
   --color-brand-dark: #0a0a0a;
@@ -71,6 +71,7 @@
   .bg-brand-blue\/\[0\.03\] { background-color: color-mix(in srgb, var(--color-brand-blue) 3%, transparent); }
   .bg-brand-blue\/\[0\.04\] { background-color: color-mix(in srgb, var(--color-brand-blue) 4%, transparent); }
   .bg-brand-coral { background-color: var(--color-brand-coral); }
+  .bg-brand-blue-dark\/90 { background-color: color-mix(in srgb, var(--color-brand-blue-dark) 90%, transparent); }
   .bg-brand-success { background-color: var(--color-brand-success); }
   .bg-brand-success-dark { background-color: var(--color-brand-success-dark); }
   .bg-brand-danger { background-color: var(--color-brand-danger); }
@@ -98,6 +99,7 @@
   .border-brand-danger { border-color: var(--color-brand-danger); }
   .border-brand-dark { border-color: var(--color-brand-dark); }
   .border-brand-bg { border-color: var(--color-brand-bg); }
+  .border-l-brand-bg { border-left-color: var(--color-brand-bg); }
 
   /* Ring */
   .ring-brand-blue { --tw-ring-color: var(--color-brand-blue); }
@@ -115,10 +117,13 @@
   /* Fill / Outline */
   .fill-brand-blue { fill: var(--color-brand-blue); }
   .outline-brand-coral { outline-color: var(--color-brand-coral); }
+  .outline-brand-blue\/20 { outline-color: color-mix(in srgb, var(--color-brand-blue) 20%, transparent); }
+  .outline-brand-dark\/20 { outline-color: color-mix(in srgb, var(--color-brand-dark) 20%, transparent); }
 
   /* Hover variants */
   .hover\:bg-brand-blue:hover { background-color: var(--color-brand-blue); }
   .hover\:bg-brand-blue-dark:hover { background-color: var(--color-brand-blue-dark); }
+  .hover\:bg-brand-blue-dark\/90:hover { background-color: color-mix(in srgb, var(--color-brand-blue-dark) 90%, transparent); }
   .hover\:text-brand-blue:hover { color: var(--color-brand-blue); }
   .hover\:border-brand-blue:hover { border-color: var(--color-brand-blue); }
   .hover\:ring-brand-blue:hover { --tw-ring-color: var(--color-brand-blue); }
