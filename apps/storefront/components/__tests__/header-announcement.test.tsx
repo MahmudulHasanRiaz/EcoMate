@@ -19,7 +19,7 @@ const CONFIG = {
   currency: { code: 'BDT', symbol: '৳' },
   delivery: { charge: 60, freeDeliveryMin: 3000 },
   features: {},
-  menu: { header: { items: [] }, mobile: { items: [] }, footer: { columns: [] } },
+  menu: { header: { items: [] }, mobile: { items: [] }, footer: { version: 1, configured: false, groups: [], columns: [] } },
   order: { whatsapp: '', callNumber: '' },
   social: { whatsapp: '' },
   store: { name: 'EcoMate', phone: '' },

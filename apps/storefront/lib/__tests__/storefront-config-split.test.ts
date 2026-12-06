@@ -33,7 +33,7 @@ function fullConfig(): StorefrontConfig {
     menu: {
       header: { mode: 'include', showAllCategories: false, excludedCategories: [], items: [{ label: 'Home' }] },
       mobile: { mode: 'include', showAllCategories: false, excludedCategories: [], items: [{ label: 'Home' }] },
-      footer: { columns: [{ title: 'Links', items: [{ label: 'FAQ' }] }] },
+      footer: { version: 1, configured: true, groups: [{ id: 'g1', title: 'Links', items: [{ id: 'i1', type: 'page', label: 'FAQ', url: '/faq' }] }], columns: [{ title: 'Links', items: [{ label: 'FAQ' }] }] },
     },
     faq: { items: Array.from({ length: 12 }, (_, i) => ({ question: `Q${i}`, answer: 'Answer '.repeat(20) })) },
     hours: { label: '9-9', details: [] },

@@ -27,7 +27,7 @@ const DEFAULT_CONFIG: StorefrontConfig = {
   payment: { info: "" },
   meta: { pixelEnabled: false, pixelId: "", pixelIds: [], purchaseMode: "instant", validatedStatus: "" },
   tiktok: { pixelEnabled: false, pixelCode: "", purchaseMode: "instant", validatedStatus: "" },
-  menu: { header: { mode: "include", showAllCategories: false, excludedCategories: [], items: [] }, mobile: { mode: "include", showAllCategories: false, excludedCategories: [], items: [] }, footer: { columns: [] } },
+  menu: { header: { mode: "include", showAllCategories: false, excludedCategories: [], items: [] }, mobile: { mode: "include", showAllCategories: false, excludedCategories: [], items: [] }, footer: { version: 1, configured: false, groups: [], columns: [] } },
   faq: { items: [] },
   hours: { label: "", details: [] },
   company: { name: "", registration: "", certifications: "", teamSize: "", ceoName: "" },
@@ -141,7 +141,7 @@ export const getStorefrontConfigServer = cache(async (): Promise<StorefrontConfi
       config.menu.mobile.items = deduplicateItems(config.menu.mobile.items);
       enrichMenuItemsWithSlug(config.menu.mobile.items);
     }
-    for (const col of config.menu.footer?.columns || []) {
+    for (const col of [...(config.menu.footer?.groups || []), ...(config.menu.footer?.columns || [])]) {
       if (col.items) {
         col.items = deduplicateItems(col.items);
         enrichMenuItemsWithSlug(col.items);

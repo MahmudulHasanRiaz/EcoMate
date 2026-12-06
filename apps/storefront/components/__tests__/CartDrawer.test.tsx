@@ -25,7 +25,7 @@ const CONFIG = {
   currency: { code: 'BDT', symbol: '৳' },
   delivery: { freeDeliveryMin: 0 },
   features: {},
-  menu: { header: { items: [] }, mobile: { items: [] }, footer: { columns: [] } },
+  menu: { header: { items: [] }, mobile: { items: [] }, footer: { version: 1, configured: false, groups: [], columns: [] } },
   planFeatures: [],
 } as unknown as StorefrontConfig;
 
