@@ -13,6 +13,10 @@ vi.mock('@/lib/api-client', () => ({
 }))
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => mockNavigate,
+  useLocation: () => ({
+    href: '/admin/op/settings/personal?section=security',
+    pathname: '/op/settings/personal',
+  }),
 }))
 vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
@@ -65,10 +69,32 @@ describe('PersonalSettings', () => {
 
   it('security deep link opens password section', async () => {
     const screen = await wrap('security')
-    await expect
-      .element(screen.getByLabelText('Current password'))
-      .toBeVisible()
-    await expect.element(screen.getByLabelText('New password')).toBeVisible()
+    // Password inputs have no textbox ARIA role, so Vitest's getByLabelText
+    // (which resolves through role=textbox) can never find them. Assert on
+    // the labelled inputs directly once the profile query settles.
+    await vi.waitFor(() => {
+      const current = screen.container.querySelector<HTMLInputElement>(
+        '#security-current-password'
+      )
+      const next = screen.container.querySelector<HTMLInputElement>(
+        '#security-new-password'
+      )
+      expect(current).not.toBeNull()
+      expect(next).not.toBeNull()
+      expect(current?.type).toBe('password')
+      expect(next?.type).toBe('password')
+      expect(current?.offsetParent).not.toBeNull()
+      expect(next?.offsetParent).not.toBeNull()
+      expect(
+        screen.container.querySelector(
+          "label[for='security-current-password']"
+        )?.textContent
+      ).toContain('Current password')
+      expect(
+        screen.container.querySelector("label[for='security-new-password']")
+          ?.textContent
+      ).toContain('New password')
+    })
   })
 
   it('preferences theme syncs the real app theme', async () => {

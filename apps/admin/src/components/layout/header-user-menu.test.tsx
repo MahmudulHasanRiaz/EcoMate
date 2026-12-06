@@ -4,6 +4,8 @@ import { userEvent } from 'vitest/browser'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 vi.mock('@tanstack/react-router', () => ({
+  useNavigate: () => vi.fn(),
+  useLocation: () => ({ href: '/admin/op/overview', pathname: '/op/overview' }),
   Link: ({ to, search, children, ...rest }: any) => (
     <a
       href={`${to}${search?.section ? `?section=${search.section}` : ''}`}
@@ -118,7 +120,12 @@ describe('HeaderUserMenu', () => {
       .element(screen.getByRole('menuitem', { name: /Light/ }))
       .toBeVisible()
 
-    await userEvent.click(screen.getByRole('menuitem', { name: /Dark/ }))
+    // Pointer-clicking the submenu item races Radix's hover-open submenu
+    // (the item detaches / html intercepts pointer events in CI). Keyboard
+    // selection is the deterministic path and exercises the same onSelect.
+    const darkItem = screen.getByRole('menuitem', { name: /Dark/ }).element()
+    darkItem.focus()
+    await userEvent.keyboard('{Enter}')
     await vi.waitFor(() => {
       expect(document.documentElement.classList.contains('dark')).toBe(true)
     })

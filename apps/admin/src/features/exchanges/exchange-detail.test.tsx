@@ -5,6 +5,7 @@ import { ExchangeDetail } from './detail'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
+  useLocation: () => ({ href: '/admin/op/overview', pathname: '/op/overview' }),
   useParams: () => ({ id: 'ex-1' }),
   Link: ({
     children,

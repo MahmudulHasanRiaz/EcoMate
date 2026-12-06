@@ -12,7 +12,11 @@ describe('Sidebar small-height structure', () => {
   it('uses dynamic viewport height with one scrolling nav region', async () => {
     const screen = await render(
       <SidebarProvider>
-        <Sidebar>
+        {/* collapsible='none' renders the always-visible sidebar structure
+            deterministically at any test viewport; the default offcanvas
+            sidebar becomes a closed mobile Sheet below 768px, so the
+            container/content nodes do not exist to assert on. */}
+        <Sidebar collapsible='none'>
           <SidebarHeader>Workspace</SidebarHeader>
           <SidebarContent>
             {Array.from({ length: 40 }, (_, i) => (
@@ -29,10 +33,10 @@ describe('Sidebar small-height structure', () => {
     )
     expect(wrapper?.className).toContain('min-h-dvh')
 
-    const container = screen.container.querySelector(
-      "[data-slot='sidebar-container']"
-    )
+    const container = screen.container.querySelector("[data-slot='sidebar']")
+    expect(container).not.toBeNull()
     expect(container?.className).toContain('h-dvh')
+    expect(container?.className).toContain('max-h-dvh')
 
     const content = screen.container.querySelector(
       "[data-slot='sidebar-content']"
