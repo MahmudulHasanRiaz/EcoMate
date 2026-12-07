@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { MessageCircle, Send, X } from "lucide-react";
+import { CornerUpLeft, ImagePlus, MessageCircle, Mic, Send, X } from "lucide-react";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import { isWebsiteLiveChatSettingOn } from "@/lib/api/storefront-config";
 
@@ -24,6 +24,32 @@ import { isWebsiteLiveChatSettingOn } from "@/lib/api/storefront-config";
 const CONVERSATION_KEY = "ecomate.websiteChat.conversationId";
 const TOKEN_KEY = "ecomate.websiteChat.visitorToken";
 
+interface ChatQuote {
+  messageId: string;
+  body: string;
+  direction: string;
+  senderLabel: string;
+}
+
+interface ChatAttachment {
+  kind: string;
+  url: string;
+  mimeType?: string | null;
+  durationSeconds?: number | null;
+  name?: string | null;
+}
+
+interface CatalogItem {
+  productId: string;
+  variantId?: string | null;
+  variantName?: string | null;
+  name: string;
+  price: number;
+  imageUrl?: string | null;
+  url?: string | null;
+  variants?: Array<{ variantId: string; variantName: string; price: number }> | null;
+}
+
 interface ChatMessage {
   id: string;
   body: string;
@@ -34,6 +60,10 @@ interface ChatMessage {
   pending?: boolean;
   failed?: boolean;
   status?: string;
+  quoted?: ChatQuote | null;
+  attachment?: ChatAttachment | null;
+  catalog?: { products: CatalogItem[] } | null;
+  catalogOrder?: { orderId: string; displayId?: string | null; total: number } | null;
 }
 
 type Raw = Record<string, unknown>;
@@ -65,7 +95,12 @@ function normalizeMessage(input: unknown): ChatMessage | null {
     return null; // internal notes are never shown to visitors
   }
   const body = typeof raw.body === "string" ? raw.body : typeof raw.text === "string" ? raw.text : "";
-  if (!body) return null;
+  const attachment = asRecord(raw.attachment);
+  const catalog = asRecord(raw.catalog);
+  const catalogOrder = asRecord(raw.catalogOrder);
+  // Media / catalog messages may carry no text body — keep them.
+  if (!body && !attachment.url && !Array.isArray(catalog.products) && !catalogOrder.orderId) return null;
+  const quoted = asRecord(raw.quoted);
   return {
     id: String(raw.id ?? raw.messageId ?? `${body}-${String(raw.createdAt ?? "")}`),
     body,
@@ -78,6 +113,57 @@ function normalizeMessage(input: unknown): ChatMessage | null {
           ? String(asRecord(raw.metadata).clientMessageId)
           : undefined,
     status: typeof raw.status === "string" ? raw.status : undefined,
+    quoted:
+      quoted.body || raw.replyToMessageId
+        ? {
+            messageId: String(raw.replyToMessageId ?? quoted.messageId ?? ""),
+            body: String(quoted.body ?? ""),
+            direction: String(quoted.direction ?? ""),
+            senderLabel: String(quoted.senderLabel ?? ""),
+          }
+        : null,
+    attachment: attachment.url
+      ? {
+          kind: String(attachment.kind ?? ""),
+          url: String(attachment.url),
+          mimeType: typeof attachment.mimeType === "string" ? attachment.mimeType : null,
+          durationSeconds: typeof attachment.durationSeconds === "number" ? attachment.durationSeconds : null,
+          name: typeof attachment.name === "string" ? attachment.name : null,
+        }
+      : null,
+    catalog: Array.isArray(catalog.products)
+      ? {
+          products: (catalog.products as unknown[]).map((p) => {
+            const item = asRecord(p);
+            return {
+              productId: String(item.productId ?? ""),
+              variantId: typeof item.variantId === "string" ? item.variantId : null,
+              variantName: typeof item.variantName === "string" ? item.variantName : null,
+              name: String(item.name ?? "Product"),
+              price: Number(item.price ?? 0) || 0,
+              imageUrl: typeof item.imageUrl === "string" ? item.imageUrl : null,
+              url: typeof item.url === "string" ? item.url : null,
+              variants: Array.isArray(item.variants)
+                ? (item.variants as unknown[]).map((v) => {
+                    const variant = asRecord(v);
+                    return {
+                      variantId: String(variant.variantId ?? ""),
+                      variantName: String(variant.variantName ?? ""),
+                      price: Number(variant.price ?? 0) || 0,
+                    };
+                  })
+                : null,
+            };
+          }),
+        }
+      : null,
+    catalogOrder: catalogOrder.orderId
+      ? {
+          orderId: String(catalogOrder.orderId),
+          displayId: typeof catalogOrder.displayId === "string" ? catalogOrder.displayId : null,
+          total: Number(catalogOrder.total ?? 0) || 0,
+        }
+      : null,
   };
 }
 
@@ -112,6 +198,95 @@ function mergeMessages(current: ChatMessage[], incoming: ChatMessage[]): ChatMes
   );
 }
 
+function money(value: number): string {
+  return `৳${Number(value || 0).toLocaleString()}`;
+}
+
+function WidgetCatalogCard({
+  item,
+  messageId,
+  ordering,
+  ordered,
+  onOrder,
+}: {
+  item: CatalogItem;
+  messageId: string;
+  ordering: boolean;
+  ordered: boolean;
+  onOrder: (input: { messageId: string; productId: string; variantId?: string | null; quantity: number }) => void;
+}) {
+  const variants = item.variants ?? [];
+  const [variantId, setVariantId] = useState<string | null>(
+    item.variantId ?? variants[0]?.variantId ?? null,
+  );
+  const [quantity, setQuantity] = useState(1);
+  const selected = variants.find((v) => v.variantId === variantId) ?? variants[0];
+  const price = selected?.price ?? item.price;
+  return (
+    <span className="flex w-52 shrink-0 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white text-gray-900">
+      {item.imageUrl ? (
+        <img src={item.imageUrl} alt="" className="h-24 w-full object-cover" loading="lazy" />
+      ) : null}
+      <span className="flex flex-col gap-1 p-2">
+        <span className="line-clamp-2 text-xs leading-snug font-medium">{item.name}</span>
+        <span className="text-xs font-semibold">{money(price)}</span>
+        {variants.length > 1 && (
+          <select
+            aria-label={`Variant for ${item.name}`}
+            className="h-7 w-full rounded-md border border-gray-300 px-1.5 text-xs outline-none"
+            value={variantId ?? ""}
+            onChange={(e) => setVariantId(e.target.value || null)}
+          >
+            {variants.map((v) => (
+              <option key={v.variantId} value={v.variantId}>
+                {v.variantName || "Default"} · {money(v.price)}
+              </option>
+            ))}
+          </select>
+        )}
+        {ordered ? (
+          <span className="text-[11px] font-medium text-gray-500">Ordered</span>
+        ) : (
+          <span className="flex items-center gap-1.5">
+            <span className="flex items-center rounded-md border border-gray-300">
+              <button
+                type="button"
+                aria-label="Decrease quantity"
+                className="px-2 py-1 text-xs"
+                onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+              >
+                −
+              </button>
+              <span className="min-w-6 text-center text-xs font-medium">{quantity}</span>
+              <button
+                type="button"
+                aria-label="Increase quantity"
+                className="px-2 py-1 text-xs"
+                onClick={() => setQuantity((q) => Math.min(99, q + 1))}
+              >
+                +
+              </button>
+            </span>
+            <button
+              type="button"
+              disabled={ordering}
+              onClick={() => onOrder({ messageId, productId: item.productId, variantId, quantity })}
+              className="h-7 flex-1 rounded-md bg-brand-blue px-2 text-xs font-medium text-white disabled:opacity-40"
+            >
+              {ordering ? "Ordering…" : `Order · ${money(price * quantity)}`}
+            </button>
+          </span>
+        )}
+        {item.url && (
+          <a href={item.url} target="_blank" rel="noreferrer" className="text-[11px] font-medium text-brand-blue hover:underline">
+            View product
+          </a>
+        )}
+      </span>
+    </span>
+  );
+}
+
 export default function WebsiteChatWidget() {
   const { config } = useStorefrontConfig();
   const settingOn = isWebsiteLiveChatSettingOn(config);
@@ -130,6 +305,16 @@ export default function WebsiteChatWidget() {
   const [storeTyping, setStoreTyping] = useState(false);
   const [storeOnline, setStoreOnline] = useState(false);
   const [seen, setSeen] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [orderingId, setOrderingId] = useState<string | null>(null);
+  const [orderedIds, setOrderedIds] = useState<Set<string>>(new Set());
+  const [orderAddress, setOrderAddress] = useState("");
+  const [addressFor, setAddressFor] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const socketRef = useRef<any>(null);
@@ -330,9 +515,9 @@ export default function WebsiteChatWidget() {
 
   if (!settingOn || !enabled) return null;
 
-  const send = async () => {
+  const send = async (attachment?: ChatAttachment) => {
     const body = draft.trim();
-    if (!body || sending) return;
+    if ((!body && !attachment) || sending) return;
     const clientMessageId =
       typeof crypto !== "undefined" && "randomUUID" in crypto
         ? crypto.randomUUID()
@@ -340,6 +525,8 @@ export default function WebsiteChatWidget() {
     setSending(true);
     setError("");
     setDraft("");
+    const replyTo = replyTarget;
+    setReplyTarget(null);
     setMessages((current) => [
       ...current,
       {
@@ -349,6 +536,15 @@ export default function WebsiteChatWidget() {
         mine: true,
         createdAt: new Date().toISOString(),
         pending: true,
+        quoted: replyTo
+          ? {
+              messageId: replyTo.id,
+              body: replyTo.body,
+              direction: replyTo.mine ? "INBOUND" : "OUTBOUND",
+              senderLabel: replyTo.mine ? "You" : "Store",
+            }
+          : null,
+        attachment: attachment ?? null,
       },
     ]);
     try {
@@ -359,9 +555,12 @@ export default function WebsiteChatWidget() {
       const socket = socketRef.current;
       if (socket?.connected) {
         try {
-          const ack = await socket
-            .timeout(10000)
-            .emitWithAck("message:send", { body, clientMessageId });
+          const ack = await socket.timeout(10000).emitWithAck("message:send", {
+            body,
+            clientMessageId,
+            ...(replyTo ? { replyToMessageId: replyTo.id } : {}),
+            ...(attachment ? { attachment } : {}),
+          });
           if (!ack?.ok) throw new Error(String(ack?.error ?? "send failed"));
           message = normalizeMessage(ack.message);
         } catch (error) {
@@ -374,7 +573,13 @@ export default function WebsiteChatWidget() {
           `/api/inbox/public/website/conversations/${encodeURIComponent(conversationId)}/messages`,
           {
             method: "POST",
-            body: JSON.stringify({ visitorToken, body, clientMessageId }),
+            body: JSON.stringify({
+              visitorToken,
+              body,
+              clientMessageId,
+              ...(replyTo ? { replyToMessageId: replyTo.id } : {}),
+              ...(attachment ? { attachment } : {}),
+            }),
           },
         );
         if (!sent.ok) throw new Error("send failed");
@@ -397,6 +602,112 @@ export default function WebsiteChatWidget() {
       setError("Message could not be sent. Please try again.");
     } finally {
       setSending(false);
+    }
+  };
+
+  const uploadMedia = async (file: File) => {
+    const { conversationId, visitorToken } = stored();
+    if (!conversationId || !visitorToken || uploading) return;
+    setUploading(true);
+    setError("");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("visitorToken", visitorToken);
+      const res = await fetch(
+        `/api/inbox/public/website/conversations/${encodeURIComponent(conversationId)}/upload`,
+        { method: "POST", body: fd, credentials: "same-origin" },
+      );
+      if (!res.ok) throw new Error("upload failed");
+      const data = asRecord(await res.json());
+      await send({
+        kind: String(data.kind ?? (file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "voice" : "image")),
+        url: String(data.url ?? ""),
+        mimeType: typeof data.mimeType === "string" ? data.mimeType : file.type,
+        name: typeof data.name === "string" ? data.name : file.name,
+      });
+    } catch {
+      setError("Could not upload that file. Please try again.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const toggleRecording = async () => {
+    if (recording) {
+      recorderRef.current?.stop();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data.size) chunksRef.current.push(event.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        setRecording(false);
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        if (blob.size > 0) {
+          await uploadMedia(new File([blob], `voice-${Date.now()}.webm`, { type: blob.type }));
+        }
+      };
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch {
+      setError("Microphone is not available.");
+    }
+  };
+
+  /** Order picked catalog items right here in the chat. */
+  const orderCatalog = async (input: {
+    messageId: string;
+    productId: string;
+    variantId?: string | null;
+    quantity: number;
+  }) => {
+    const { conversationId, visitorToken } = stored();
+    if (!conversationId || !visitorToken || orderingId) return;
+    if (addressFor !== input.messageId && !orderAddress.trim()) {
+      setAddressFor(input.messageId);
+      return;
+    }
+    setOrderingId(input.messageId);
+    setError("");
+    try {
+      const clientOrderId =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `o-${Date.now()}`;
+      const res = await fetchJson(
+        `/api/inbox/public/website/conversations/${encodeURIComponent(conversationId)}/catalog-order`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            visitorToken,
+            messageId: input.messageId,
+            items: [
+              {
+                productId: input.productId,
+                variantId: input.variantId ?? null,
+                quantity: input.quantity,
+              },
+            ],
+            address: orderAddress.trim() || undefined,
+            clientOrderId,
+          }),
+        },
+      );
+      if (!res.ok) throw new Error("order failed");
+      setOrderedIds((current) => new Set(current).add(input.messageId));
+      setAddressFor(null);
+      await loadMessages();
+    } catch {
+      setError("Could not place that order. Please try again.");
+    } finally {
+      setOrderingId(null);
     }
   };
 
@@ -557,18 +868,63 @@ export default function WebsiteChatWidget() {
                   </li>
                 ))}
                 {messages.map((message) => (
-                  <li key={message.id} className={`flex ${message.mine ? "justify-end" : "justify-start"}`}>
+                  <li key={message.id} className={`group flex ${message.mine ? "justify-end" : "justify-start"}`}>
                     <span
-                      className={`max-w-[85%] whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-sm ${
+                      className={`relative max-w-[85%] whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-sm ${
                         message.mine ? "bg-brand-blue text-white" : "bg-gray-100 text-gray-900"
                       }`}
                     >
+                      {message.quoted && (
+                        <span className="mb-1 block rounded border-l-2 border-current/40 pl-2 text-xs opacity-80">
+                          <span className="block font-semibold">{message.quoted.senderLabel || "Reply"}</span>
+                          <span className="line-clamp-2 block">{message.quoted.body}</span>
+                        </span>
+                      )}
+                      {message.attachment?.kind === "image" && (
+                        <a href={message.attachment.url} target="_blank" rel="noreferrer" className="mb-1 block">
+                          <img src={message.attachment.url} alt={message.attachment.name ?? "Photo"} className="max-h-48 max-w-full rounded-lg object-cover" loading="lazy" />
+                        </a>
+                      )}
+                      {message.attachment?.kind === "video" && (
+                        <video src={message.attachment.url} controls preload="metadata" className="mb-1 max-h-48 max-w-full rounded-lg" />
+                      )}
+                      {message.attachment?.kind === "voice" && (
+                        <audio src={message.attachment.url} controls preload="metadata" className="mb-1 h-9 w-56 max-w-full" />
+                      )}
+                      {message.catalog?.products.length ? (
+                        <span className="-mx-0.5 flex gap-2 overflow-x-auto py-0.5">
+                          {message.catalog.products.map((item) => (
+                            <WidgetCatalogCard
+                              key={`${item.productId}-${item.variantId ?? ""}`}
+                              item={item}
+                              messageId={message.id}
+                              ordering={orderingId === message.id}
+                              ordered={orderedIds.has(message.id)}
+                              onOrder={(input) => void orderCatalog(input)}
+                            />
+                          ))}
+                        </span>
+                      ) : null}
+                      {message.catalogOrder && (
+                        <span className="mb-1 block rounded-md bg-green-100 px-2 py-1 text-xs font-medium text-green-800">
+                          Order {message.catalogOrder.displayId ?? ""} placed · {money(message.catalogOrder.total)}
+                        </span>
+                      )}
                       {message.body}
                       {(message.pending || message.failed) && (
                         <span className="mt-0.5 block text-[10px] opacity-75">
                           {message.failed ? "Failed" : "Sending…"}
                         </span>
                       )}
+                      <button
+                        type="button"
+                        aria-label="Reply to this message"
+                        title="Reply"
+                        className="absolute -top-2 right-0 hidden rounded-full border border-gray-200 bg-white p-1 text-gray-500 shadow-sm group-hover:block"
+                        onClick={() => setReplyTarget(message)}
+                      >
+                        <CornerUpLeft size={12} aria-hidden />
+                      </button>
                     </span>
                   </li>
                 ))}
@@ -600,7 +956,73 @@ export default function WebsiteChatWidget() {
               </button>
             </div>
           )}
+          {replyTarget && step === "chat" && (
+            <div className="mx-2.5 mt-1 flex items-center gap-2 rounded-md bg-gray-100 px-2 py-1 text-xs">
+              <span className="min-w-0 flex-1 truncate">
+                <span className="font-semibold">Replying to</span>{" "}
+                {replyTarget.body || (replyTarget.attachment ? "a media message" : "a catalog")}
+              </span>
+              <button type="button" aria-label="Cancel reply" onClick={() => setReplyTarget(null)}>
+                <X size={14} aria-hidden />
+              </button>
+            </div>
+          )}
+          {addressFor && (
+            <div className="mx-2.5 mt-1 flex items-center gap-2">
+              <input
+                value={orderAddress}
+                onChange={(e) => setOrderAddress(e.target.value)}
+                placeholder="Delivery address for this order…"
+                aria-label="Delivery address"
+                className="h-8 min-w-0 flex-1 rounded-md border border-brand-border px-2 text-xs outline-none focus:border-brand-blue"
+              />
+              <button
+                type="button"
+                onClick={() => setAddressFor(null)}
+                aria-label="Cancel address"
+                className="shrink-0 rounded-full p-1 text-gray-500 hover:bg-gray-100"
+              >
+                <X size={14} aria-hidden />
+              </button>
+            </div>
+          )}
           <div className="flex items-end gap-2 px-2.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,video/*"
+              className="hidden"
+              aria-label="Attach photo or video"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void uploadMedia(file);
+              }}
+            />
+            {step === "chat" && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Attach photo or video"
+                  title="Photo / video"
+                  disabled={uploading || sending}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-gray-500 hover:bg-gray-100 disabled:opacity-40"
+                >
+                  <ImagePlus size={18} aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  aria-label={recording ? "Stop voice recording" : "Record voice message"}
+                  title="Voice message"
+                  disabled={sending}
+                  onClick={() => void toggleRecording()}
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full hover:bg-gray-100 ${recording ? "text-red-500" : "text-gray-500"}`}
+                >
+                  <Mic size={18} aria-hidden />
+                </button>
+              </>
+            )}
             <textarea
               ref={composerRef}
               value={draft}
@@ -622,7 +1044,7 @@ export default function WebsiteChatWidget() {
                   submitComposer();
                 }
               }}
-              placeholder={step === "phone" ? "Type your mobile number…" : step === "name" ? "Type your name (optional)…" : "Write a message…"}
+              placeholder={step === "phone" ? "Type your mobile number…" : step === "name" ? "Type your name (optional)…" : recording ? "Recording voice…" : uploading ? "Uploading…" : "Write a message…"}
               aria-label={step === "phone" ? "Mobile number" : step === "name" ? "Name (optional)" : "Message"}
               rows={1}
               className="max-h-24 min-h-9 flex-1 resize-y rounded-md border border-brand-border px-2 py-1.5 text-sm outline-none focus:border-brand-blue"

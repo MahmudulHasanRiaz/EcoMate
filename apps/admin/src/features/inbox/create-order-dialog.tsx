@@ -14,6 +14,15 @@ import {
 import { Input } from '@/components/ui/input'
 import { apiClient } from '@/lib/api-client'
 import { CHANNEL_LABELS, type ConversationDetail, type InboxChannel } from './api'
+import { channelIdentityLabel } from './shared'
+
+interface VariantOption {
+  id: string
+  name?: string
+  sku?: string
+  salePrice?: number | string
+  price?: number | string
+}
 
 interface ProductOption {
   id: string
@@ -21,7 +30,7 @@ interface ProductOption {
   salePrice?: number | string
   basePrice?: number | string
   price?: number | string
-  variants?: { id: string; name?: string; sku?: string; salePrice?: number | string; price?: number | string }[]
+  variants?: VariantOption[]
 }
 
 interface CartLine {
@@ -48,23 +57,52 @@ const SOURCE_SLUG: Record<string, string | undefined> = {
  */
 export function CreateOrderDialog({
   conversation,
+  open: controlledOpen,
+  onOpenChange,
+  prefillProduct,
 }: {
   conversation: ConversationDetail
+  /** Controlled open (used when opened from a collected product in chat). */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  /** Product collected from the chat (SKU) — starts as the first line. */
+  prefillProduct?: { productId: string; name: string; price: number } | null
 }) {
   const queryClient = useQueryClient()
-  const [open, setOpen] = useState(false)
+  const [internalOpen, setInternalOpen] = useState(false)
+  const open = controlledOpen ?? internalOpen
+  const setOpen = onOpenChange ?? setInternalOpen
   const [name, setName] = useState(conversation.customer.name ?? '')
   const [phone, setPhone] = useState(conversation.customer.phone ?? '')
-  const [address, setAddress] = useState('')
+  const [address, setAddress] = useState(conversation.customer.address ?? '')
   const [shippingCharge, setShippingCharge] = useState('0')
   const [search, setSearch] = useState('')
   const [results, setResults] = useState<ProductOption[]>([])
   const [lines, setLines] = useState<CartLine[]>([])
+  /** Product with several variants: pick one before it joins the cart. */
+  const [pendingProduct, setPendingProduct] = useState<ProductOption | null>(null)
 
   useEffect(() => {
     if (!open) return
     setName(conversation.customer.name ?? conversation.customerName ?? '')
     setPhone(conversation.customer.phone ?? conversation.customerPhone ?? '')
+    // Auto-fill what the conversation already knows: the delivery
+    // address from the customer profile / last order. Staff can edit it.
+    setAddress(conversation.customer.address ?? '')
+    setLines(
+      prefillProduct
+        ? [
+            {
+              productId: prefillProduct.productId,
+              name: prefillProduct.name,
+              quantity: 1,
+              price: prefillProduct.price,
+            },
+          ]
+        : [],
+    )
+    setPendingProduct(null)
+    setSearch('')
   }, [open, conversation])
 
   useEffect(() => {
@@ -84,15 +122,15 @@ export function CreateOrderDialog({
     return () => clearTimeout(timer)
   }, [search])
 
-  const addProduct = (product: ProductOption) => {
-    const variant = product.variants?.[0]
+  const addProduct = (product: ProductOption, variant?: VariantOption) => {
+    const chosen = variant ?? product.variants?.[0]
     const price = Number(
-      variant?.salePrice ?? variant?.price ?? product.salePrice ??
+      chosen?.salePrice ?? chosen?.price ?? product.salePrice ??
         product.basePrice ?? product.price ?? 0,
     ) || 0
     setLines((current) => {
       const existing = current.findIndex(
-        (l) => l.productId === product.id && l.variantId === variant?.id,
+        (l) => l.productId === product.id && l.variantId === chosen?.id,
       )
       if (existing >= 0) {
         const next = [...current]
@@ -103,8 +141,8 @@ export function CreateOrderDialog({
         ...current,
         {
           productId: product.id,
-          variantId: variant?.id,
-          name: variant?.name ? `${product.name} (${variant.name})` : product.name,
+          variantId: chosen?.id,
+          name: chosen?.name ? `${product.name} (${chosen.name})` : product.name,
           quantity: 1,
           price,
         },
@@ -112,6 +150,17 @@ export function CreateOrderDialog({
     })
     setSearch('')
     setResults([])
+    setPendingProduct(null)
+  }
+
+  /** Tap a product: single variant (or none) joins at once; several
+   * variants ask which one — never silently the first. */
+  const pickProduct = (product: ProductOption) => {
+    if ((product.variants?.length ?? 0) > 1) {
+      setPendingProduct(product)
+      return
+    }
+    addProduct(product)
   }
 
   const total =
@@ -174,12 +223,17 @@ export function CreateOrderDialog({
         </DialogHeader>
         <div className='flex flex-col gap-3'>
           <p className='text-xs text-muted-foreground'>
-            {CHANNEL_LABELS[conversation.channel as InboxChannel] ??
-              conversation.channel}
-            {conversation.salesChannelEntityName || conversation.accountName
-              ? ` · ${conversation.salesChannelEntityName ?? conversation.accountName}`
-              : ''}
+            {channelIdentityLabel({
+              channel: conversation.channel,
+              entityName: conversation.salesChannelEntityName,
+              entityUsername: conversation.salesChannelEntityUsername,
+              entityPhone: conversation.salesChannelEntityPhone,
+              accountName: conversation.accountName,
+            })}
             {' · Cash on delivery'}
+            {conversation.customer.totalOrders !== undefined && (
+              <> · {conversation.customer.totalOrders} past orders</>
+            )}
           </p>
           <div className='grid grid-cols-1 gap-2 sm:grid-cols-2'>
             <label className='flex flex-col gap-1 text-xs font-medium'>
@@ -194,6 +248,11 @@ export function CreateOrderDialog({
           <label className='flex flex-col gap-1 text-xs font-medium'>
             Delivery address
             <Input value={address} onChange={(e) => setAddress(e.target.value)} className='h-8' aria-label='Delivery address' placeholder='Address (optional)' />
+            {conversation.customer.address && (
+              <span className='text-[11px] font-normal text-muted-foreground'>
+                Filled from the customer&apos;s saved address — edit if needed.
+              </span>
+            )}
           </label>
 
           <label className='flex flex-col gap-1 text-xs font-medium'>
@@ -213,16 +272,41 @@ export function CreateOrderDialog({
                   <button
                     type='button'
                     className='flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-sm hover:bg-muted'
-                    onClick={() => addProduct(product)}
+                    onClick={() => pickProduct(product)}
                   >
                     <span className='min-w-0 truncate'>{product.name}</span>
-                    <span className='shrink-0 text-xs text-muted-foreground'>
-                      {Number(product.salePrice ?? product.basePrice ?? product.price ?? 0) || ''}
+                    <span className='flex shrink-0 items-center gap-2 text-xs text-muted-foreground'>
+                      {(product.variants?.length ?? 0) > 1 && (
+                        <span>{product.variants?.length} variants</span>
+                      )}
+                      <span>{Number(product.salePrice ?? product.basePrice ?? product.price ?? 0) || ''}</span>
                     </span>
                   </button>
                 </li>
               ))}
             </ul>
+          )}
+
+          {pendingProduct && (
+            <div className='rounded-md border p-2'>
+              <p className='mb-1.5 text-xs font-medium'>
+                Choose a variant — {pendingProduct.name}
+              </p>
+              <div className='flex flex-wrap gap-1.5'>
+                {pendingProduct.variants?.map((variant) => (
+                  <Button
+                    key={variant.id}
+                    size='sm'
+                    variant='outline'
+                    className='h-7 px-2 text-xs'
+                    onClick={() => addProduct(pendingProduct, variant)}
+                  >
+                    {variant.name ?? variant.sku ?? 'Default'} ·{' '}
+                    {Number(variant.salePrice ?? variant.price ?? 0)}
+                  </Button>
+                ))}
+              </div>
+            </div>
           )}
 
           {lines.length === 0 ? (

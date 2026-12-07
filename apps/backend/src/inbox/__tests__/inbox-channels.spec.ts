@@ -15,7 +15,11 @@ const TENANT = '11111111-1111-4111-8111-111111111111';
 process.env.APP_ENCRYPTION_KEY =
   process.env.APP_ENCRYPTION_KEY || 'a'.repeat(64);
 
-function makeService(features: string[], connection: unknown = null) {
+function makeService(
+  features: string[],
+  connection: unknown = null,
+  deps: { media?: any; orders?: any } = {},
+) {
   const prisma: any = {
     inboxChannelConnection: {
       findFirst: jest.fn().mockResolvedValue(connection),
@@ -57,6 +61,8 @@ function makeService(features: string[], connection: unknown = null) {
     customerPhone: { findFirst: jest.fn().mockResolvedValue(null) },
     customerProfile: { findFirst: jest.fn().mockResolvedValue(null) },
     order: { findFirst: jest.fn().mockResolvedValue(null) },
+    product: { findMany: jest.fn().mockResolvedValue([]) },
+    productVariant: { findFirst: jest.fn().mockResolvedValue(null) },
     salesChannelEntity: {
       findFirst: jest.fn().mockResolvedValue(null),
       findMany: jest.fn().mockResolvedValue([]),
@@ -85,6 +91,8 @@ function makeService(features: string[], connection: unknown = null) {
     encryption,
     events,
     entitlements,
+    deps.media,
+    deps.orders,
   );
   return { svc, prisma, apps, events };
 }
@@ -356,5 +364,182 @@ describe('resolveEntityForAccount', () => {
         }),
       }),
     );
+  });
+});
+
+describe('visitor reply, media and catalog order', () => {
+  const token = () => signVisitorToken(TENANT, 'conv-1', 'visitor-1');
+
+  it('visitor can quote an admin message; quoting an internal note is refused', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront']);
+    prisma.inboxMessage.findFirst.mockResolvedValue({
+      id: 'm0',
+      tenantId: TENANT,
+      conversationId: 'conv-1',
+      direction: 'OUTBOUND',
+      body: 'Do you need help with sizing?',
+      createdAt: new Date(),
+    });
+    await inTenant(async () => {
+      const msg: any = await svc.visitorSendByTicket('conv-1', 'Yes, size L please', undefined, {
+        replyToMessageId: 'm0',
+      });
+      expect(prisma.inboxMessage.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          replyToMessageId: 'm0',
+          quotedBody: 'Do you need help with sizing?',
+          quotedDirection: 'OUTBOUND',
+        }),
+      });
+      expect(msg.direction).toBe('INBOUND');
+    });
+    prisma.inboxMessage.findFirst.mockResolvedValue({
+      id: 'm-note',
+      tenantId: TENANT,
+      conversationId: 'conv-1',
+      direction: 'INTERNAL_NOTE',
+      body: 'slow customer',
+      createdAt: new Date(),
+    });
+    await inTenant(async () => {
+      await expect(
+        svc.visitorSendByTicket('conv-1', 'hello again', undefined, {
+          replyToMessageId: 'm-note',
+        }),
+      ).rejects.toThrow(/Internal notes cannot be quoted/);
+      // The rejected send never created a message.
+      expect(prisma.inboxMessage.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('visitor image upload is token-bound, magic-byte checked, stored via MediaService', async () => {
+    const media: any = {
+      ingestFromMulter: jest.fn().mockResolvedValue({
+        url: 'https://cdn.example.com/m/p.png',
+        mimeType: 'image/png',
+        size: 8,
+        filename: 'p.png',
+      }),
+    };
+    const { svc } = makeService(['admin_unified_inbox', 'storefront'], null, { media });
+    await inTenant(async () => {
+      const attachment = await svc.visitorUpload('conv-1', token(), {
+        buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        mimetype: 'image/png',
+        filename: 'p.png',
+        size: 8,
+      });
+      expect(attachment).toEqual(
+        expect.objectContaining({ kind: 'image', url: 'https://cdn.example.com/m/p.png' }),
+      );
+      await expect(
+        svc.visitorUpload('conv-1', token(), {
+          buffer: Buffer.from('not a png'),
+          mimetype: 'image/png',
+          filename: 'p.png',
+          size: 9,
+        }),
+      ).rejects.toThrow(/Invalid file signature/);
+      await expect(
+        svc.visitorUpload('conv-1', token(), {
+          buffer: Buffer.from('x'),
+          mimetype: 'application/pdf',
+          filename: 'p.pdf',
+          size: 1,
+        }),
+      ).rejects.toThrow(/Only images, videos and voice/);
+    });
+  });
+
+  it('catalog order from chat re-prices server-side and flows into EcoMate orders', async () => {
+    const orders: any = {
+      create: jest.fn().mockResolvedValue({ id: 'o1', displayId: 'ORD-1', total: 2200 }),
+    };
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront'], null, { orders });
+    prisma.inboxConversation.findFirst.mockResolvedValue({
+      id: 'conv-1',
+      channel: 'WEBSITE',
+      customerName: 'Riaz',
+      customerPhone: '+8801601701567',
+      customerId: null,
+    });
+    prisma.inboxMessage.findFirst.mockResolvedValue({
+      id: 'm-cat',
+      metadata: {
+        catalog: {
+          products: [
+            {
+              productId: 'p1',
+              name: 'Panjabi',
+              price: 1200,
+              variants: [{ variantId: 'v1', variantName: 'Red / L', price: 1100 }],
+            },
+          ],
+        },
+      },
+    });
+    prisma.product.findMany.mockResolvedValue([
+      { id: 'p1', salePrice: 1200, basePrice: 1200, effectivePrice: 1200 },
+    ]);
+    prisma.productVariant.findFirst.mockResolvedValue({ salePrice: 1100, price: 1200 });
+    await inTenant(async () => {
+      const result = await svc.visitorCatalogOrder('conv-1', token(), {
+        messageId: 'm-cat',
+        items: [{ productId: 'p1', variantId: 'v1', quantity: 2 }],
+        address: 'Dhaka',
+        clientOrderId: 'client-order-1',
+      });
+      expect(result).toEqual(
+        expect.objectContaining({ orderId: 'o1', displayId: 'ORD-1', total: 2200, duplicate: false }),
+      );
+      expect(orders.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          items: [{ productId: 'p1', variantId: 'v1', quantity: 2, price: 1100 }],
+          channel: 'WEBSITE',
+          guestName: 'Riaz',
+          guestPhone: '+8801601701567',
+          paymentOptionType: 'CASH_ON_DELIVERY',
+        }),
+        undefined,
+        undefined,
+        undefined,
+      );
+      const orderMessage = prisma.inboxMessage.create.mock.calls.at(-1)[0];
+      expect(orderMessage.data.metadata.catalogOrder.orderId).toBe('o1');
+    });
+  });
+
+  it('catalog order is idempotent on clientOrderId and rejects off-catalog items', async () => {
+    const orders: any = { create: jest.fn() };
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront'], null, { orders });
+    prisma.inboxConversation.findFirst.mockResolvedValue({
+      id: 'conv-1',
+      channel: 'WEBSITE',
+      customerName: 'Riaz',
+      customerPhone: '+8801601701567',
+    });
+    prisma.inboxMessage.findFirst.mockResolvedValue({
+      id: 'm-cat',
+      metadata: { catalog: { products: [{ productId: 'p1', name: 'Panjabi', price: 1200 }] } },
+    });
+    prisma.order.findFirst.mockResolvedValue({ id: 'o0', displayId: 'ORD-0', total: 1200 });
+    await inTenant(async () => {
+      const dup = await svc.visitorCatalogOrder('conv-1', token(), {
+        messageId: 'm-cat',
+        items: [{ productId: 'p1', quantity: 1 }],
+        clientOrderId: 'client-order-1',
+      });
+      expect(dup.duplicate).toBe(true);
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+    prisma.order.findFirst.mockResolvedValue(null);
+    await inTenant(async () => {
+      await expect(
+        svc.visitorCatalogOrder('conv-1', token(), {
+          messageId: 'm-cat',
+          items: [{ productId: 'p9', quantity: 1 }],
+        }),
+      ).rejects.toThrow(/not in this catalog/);
+    });
   });
 });

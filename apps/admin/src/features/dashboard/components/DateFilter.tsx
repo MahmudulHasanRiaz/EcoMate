@@ -1,10 +1,12 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Calendar, ChevronDown } from 'lucide-react'
+import type { DateRange } from 'react-day-picker'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Calendar as CalendarComponent } from '@/components/ui/calendar'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { useDateFilter } from '../use-date-filter'
 import type { DatePresetKey } from '../types'
 
@@ -26,8 +28,11 @@ const DISPLAY_PRESETS: PresetOption[] = [
 export function DateFilter() {
   const { preset, dateRange, setPreset, setCustomRange, formatParam } = useDateFilter()
   const [customOpen, setCustomOpen] = useState(false)
-  const [startDate, setStartDate] = useState<Date | undefined>(undefined)
-  const [endDate, setEndDate] = useState<Date | undefined>(undefined)
+  // One range selection (not two separate single calendars): the calendar
+  // highlights the start date, the end date AND every day in between, so
+  // the whole selected range reads at a glance.
+  const [range, setRange] = useState<DateRange | undefined>(undefined)
+  const isMobile = useIsMobile()
 
   // The resolved range for the active preset, in Dhaka calendar dates.
   // Custom already shows its range inside its own button, so the text is
@@ -38,12 +43,49 @@ export function DateFilter() {
   const resolvedLabel =
     resolvedStart === resolvedEnd ? resolvedStart : `${resolvedStart} – ${resolvedEnd}`
 
-  useEffect(() => {
-    if (!customOpen) {
-      setStartDate(undefined)
-      setEndDate(undefined)
+  const handleOpenChange = (open: boolean) => {
+    setCustomOpen(open)
+    if (open) {
+      // Re-opening custom starts from the range already applied, if any.
+      setRange(
+        preset === 'custom' ? { from: dateRange.start, to: dateRange.end } : undefined,
+      )
+    } else {
+      setRange(undefined)
     }
-  }, [customOpen])
+  }
+
+  const handleSelect = (next: DateRange | undefined) => {
+    if (!next) {
+      setRange(undefined)
+      return
+    }
+    // Keep from <= to even if the user taps the later date first.
+    if (next.from && next.to && next.to < next.from) {
+      setRange({ from: next.to, to: next.from })
+      return
+    }
+    setRange(next)
+  }
+
+  const selectedDays =
+    range?.from && range?.to
+      ? Math.round(
+          (Date.UTC(range.to.getFullYear(), range.to.getMonth(), range.to.getDate()) -
+            Date.UTC(
+              range.from.getFullYear(),
+              range.from.getMonth(),
+              range.from.getDate(),
+            )) /
+            86400000,
+        ) + 1
+      : 0
+  const rangeSummary =
+    range?.from && range?.to
+      ? `${formatParam(range.from)} – ${formatParam(range.to)} · ${selectedDays} day${selectedDays === 1 ? '' : 's'}`
+      : range?.from
+        ? `${formatParam(range.from)} – pick an end date`
+        : 'Pick a start date, then an end date'
 
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1 py-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5">
@@ -65,7 +107,7 @@ export function DateFilter() {
           )
         })}
 
-        <Popover open={customOpen} onOpenChange={setCustomOpen}>
+        <Popover open={customOpen} onOpenChange={handleOpenChange}>
           <PopoverTrigger asChild>
             <button
               title={preset === 'custom' ? resolvedLabel : 'Custom range'}
@@ -80,47 +122,45 @@ export function DateFilter() {
               <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
             </button>
           </PopoverTrigger>
-            <PopoverContent className="w-auto max-w-[calc(100vw-2rem)] p-4" align="end" collisionPadding={8}>
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-col sm:flex-row gap-4">
-                <div className="space-y-1">
-                  <p className="text-xs font-bold text-muted-foreground">Start Date</p>
-                  <CalendarComponent
-                    mode="single"
-                    selected={startDate}
-                    onSelect={d => setStartDate(d)}
-                    initialFocus
-                    className="rounded-md border border-border/50"
-                  />
+          <PopoverContent
+            className="w-auto max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain p-3 sm:p-4"
+            align="end"
+            side="bottom"
+            collisionPadding={12}
+          >
+            <div className="flex min-w-0 flex-col gap-3">
+              <p aria-live="polite" className="min-w-0 truncate text-xs font-bold text-foreground">
+                {rangeSummary}
+              </p>
+              <CalendarComponent
+                mode="range"
+                selected={range}
+                onSelect={handleSelect}
+                numberOfMonths={isMobile ? 1 : 2}
+                className="rounded-md border border-border/50"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 border-border/50">
+                <p className="text-[11px] text-muted-foreground">
+                  Start and end are solid — every day between them is shaded.
+                </p>
+                <div className="flex gap-2">
+                  <Button variant="outline" size="sm" onClick={() => setCustomOpen(false)} className="text-xs tap-h">
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={!range?.from || !range?.to}
+                    onClick={() => {
+                      if (range?.from && range?.to) {
+                        setCustomRange(formatParam(range.from), formatParam(range.to))
+                        setCustomOpen(false)
+                      }
+                    }}
+                    className="text-xs tap-h"
+                  >
+                    Apply Range
+                  </Button>
                 </div>
-                <div className="space-y-1">
-                  <p className="text-xs font-bold text-muted-foreground">End Date</p>
-                  <CalendarComponent
-                    mode="single"
-                    selected={endDate}
-                    onSelect={d => setEndDate(d)}
-                    initialFocus
-                    className="rounded-md border border-border/50"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 border-t pt-3 border-border/50">
-                <Button variant="outline" size="sm" onClick={() => setCustomOpen(false)} className="text-xs tap-h">
-                  Cancel
-                </Button>
-                <Button
-                  size="sm"
-                  disabled={!startDate || !endDate}
-                  onClick={() => {
-                    if (startDate && endDate) {
-                      setCustomRange(formatParam(startDate), formatParam(endDate))
-                      setCustomOpen(false)
-                    }
-                  }}
-                  className="text-xs tap-h"
-                >
-                  Apply Range
-                </Button>
               </div>
             </div>
           </PopoverContent>

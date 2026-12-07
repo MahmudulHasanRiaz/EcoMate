@@ -14,6 +14,7 @@ import { signInboxSocketTicket } from './inbox-state';
 import { requireTenantId } from '../tenancy/tenant-context';
 import {
   AddConversationTagDto,
+  CollectCustomerInfoDto,
   BulkConversationsDto,
   ConnectIntentDto,
   CreateInboxEntityDto,
@@ -297,6 +298,17 @@ export class InboxController {
     @CurrentUser() user: { userId: string },
   ) {
     return this.svc.postMessage(id, dto, user?.userId);
+  }
+
+  /** One-click collect: save an email/phone/address from a message to the customer profile. */
+  @Permissions('edit_inbox')
+  @Post('conversations/:id/collect')
+  collectFromMessage(
+    @Param('id') id: string,
+    @Body() dto: CollectCustomerInfoDto,
+    @CurrentUser() user: { userId: string },
+  ) {
+    return this.svc.collectFromMessage(id, dto, user?.userId);
   }
 
   @Permissions('edit_inbox')

@@ -222,3 +222,124 @@ describe('WebsiteChatWidget', () => {
     ).toBe('');
   });
 });
+
+describe('WebsiteChatWidget rich messages', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    container?.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('renders quote, image, voice and catalog cards, and orders from the catalog in chat', async () => {
+    window.localStorage.setItem('ecomate.websiteChat.conversationId', 'conv-9');
+    window.localStorage.setItem('ecomate.websiteChat.visitorToken', 'tok-9');
+    const calls: { url: string; init?: any }[] = [];
+    let messageCalls = 0;
+    const thread = () => ({
+      items: [
+        {
+          id: 'm-cat',
+          body: 'Here are some picks',
+          direction: 'OUTBOUND',
+          createdAt: '2026-12-07T01:00:00Z',
+          catalog: {
+            products: [
+              {
+                productId: 'p1',
+                name: 'Panjabi',
+                price: 1200,
+                url: '/product/panjabi',
+                variants: [{ variantId: 'v1', variantName: 'Red / L', price: 1100 }],
+              },
+            ],
+          },
+        },
+        {
+          id: 'm2',
+          body: 'Yes, size L is in stock',
+          direction: 'OUTBOUND',
+          createdAt: '2026-12-07T00:30:00Z',
+          replyToMessageId: 'm1',
+          quoted: { messageId: 'm1', body: 'Do you have this in red?', direction: 'INBOUND', senderLabel: 'Customer' },
+        },
+        {
+          id: 'm3',
+          body: '',
+          direction: 'OUTBOUND',
+          createdAt: '2026-12-07T00:20:00Z',
+          attachment: { kind: 'image', url: 'https://cdn.example.com/p.jpg', name: 'p.jpg' },
+        },
+        {
+          id: 'm4',
+          body: '',
+          direction: 'INBOUND',
+          createdAt: '2026-12-07T00:10:00Z',
+          attachment: { kind: 'voice', url: 'https://cdn.example.com/v.webm' },
+        },
+      ],
+      nextCursor: null,
+    });
+    const fetchMock = vi.fn(async (url: string, init?: any) => {
+      calls.push({ url, init });
+      if (url.includes('/status')) return jsonResponse({ enabled: true });
+      if (url.includes('/conv-9/messages')) {
+        messageCalls += 1;
+        if (messageCalls > 1) {
+          // After ordering, the thread reload shows the order banner.
+          return jsonResponse({
+            items: [
+              {
+                id: 'm-ord',
+                body: 'Order ORD-1 placed · ৳1,100',
+                direction: 'INBOUND',
+                createdAt: '2026-12-07T02:00:00Z',
+                catalogOrder: { orderId: 'o1', displayId: 'ORD-1', total: 1100 },
+              },
+              ...thread().items,
+            ],
+            nextCursor: null,
+          });
+        }
+        return jsonResponse(thread());
+      }
+      if (url.includes('/catalog-order')) return jsonResponse({ orderId: 'o1', displayId: 'ORD-1', total: 1100 });
+      return jsonResponse({}, false, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderWidget();
+    await act(async () => { (byLabel('Open live chat') as HTMLButtonElement).click(); await sleep(100); });
+    expect(container.textContent).toContain('Do you have this in red?');
+    expect(container.querySelector('img[src="https://cdn.example.com/p.jpg"]')).not.toBeNull();
+    expect(container.querySelector('audio[src="https://cdn.example.com/v.webm"]')).not.toBeNull();
+    expect(container.textContent).toContain('Panjabi');
+    const orderButton = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Order ·'),
+    ) as HTMLButtonElement;
+    expect(orderButton).toBeTruthy();
+    // First tap asks for the delivery address instead of ordering blind.
+    await act(async () => { orderButton.click(); await sleep(50); });
+    expect(byLabel('Delivery address')).not.toBeNull();
+    expect(calls.some((c) => c.url.includes('/catalog-order'))).toBe(false);
+    await act(async () => setValue(byLabel('Delivery address'), 'Dhaka'));
+    await act(async () => { orderButton.click(); await sleep(200); });
+    const orderCall = calls.find((c) => c.url.includes('/catalog-order'));
+    expect(orderCall).toBeTruthy();
+    expect(JSON.parse(orderCall!.init.body)).toEqual(
+      expect.objectContaining({
+        messageId: 'm-cat',
+        items: [{ productId: 'p1', variantId: 'v1', quantity: 1 }],
+        address: 'Dhaka',
+      }),
+    );
+    expect(container.textContent).toContain('Order ORD-1 placed');
+    // Reply: picking a message shows the reply preview in the composer.
+    const replyButton = container.querySelector('[aria-label="Reply to this message"]') as HTMLButtonElement;
+    expect(replyButton).not.toBeNull();
+    await act(async () => { replyButton.click(); await sleep(50); });
+    expect(container.textContent).toContain('Replying to');
+  });
+});

@@ -25,6 +25,19 @@ export function normalizePhone(input: string): string | null {
   return '+' + digits;
 }
 
+/**
+ * Every stored form of one canonical BD mobile: +880…, 880… and 01….
+ * Legacy rows were written in all three forms (orders, profiles, linked
+ * phones, inbox conversations), so exact-match lookups on a single form
+ * silently miss history. Always match on all variants.
+ */
+export function phoneVariants(input: string): string[] {
+  const normalized = normalizePhone(input);
+  if (!normalized) return [];
+  const national = `0${normalized.slice(4)}`;
+  return [normalized, normalized.slice(1), national];
+}
+
 export function formatPhone(input: string, format: PhoneFormat): string {
   const normalized = normalizePhone(input);
   if (!normalized) return input;

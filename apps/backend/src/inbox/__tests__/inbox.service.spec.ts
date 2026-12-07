@@ -28,7 +28,12 @@ function mockPrisma() {
     },
     inboxConversation: {
       groupBy: jest.fn().mockResolvedValue([]),
-      aggregate: jest.fn().mockResolvedValue({ _sum: { unreadCount: 0 } }),
+      aggregate: jest.fn().mockResolvedValue({
+        _sum: { unreadCount: 0 },
+        _min: { createdAt: null },
+        _max: { createdAt: null },
+        _count: { _all: 0 },
+      }),
       count: jest.fn().mockResolvedValue(0),
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue(null),
@@ -43,6 +48,7 @@ function mockPrisma() {
     },
     inboxMessage: {
       findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
       count: jest.fn().mockResolvedValue(0),
       create: jest
         .fn()
@@ -99,11 +105,43 @@ function mockPrisma() {
       findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'ent-1', ...data })),
     },
-    customerProfile: { findFirst: jest.fn().mockResolvedValue(null) },
+    customerProfile: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest
+        .fn()
+        .mockImplementation(async ({ data }: any) => ({ id: 'cust-new', ...data })),
+      update: jest
+        .fn()
+        .mockImplementation(async ({ where, data }: any) => ({ id: where.id, ...data })),
+    },
+    customerPhone: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest
+        .fn()
+        .mockImplementation(async ({ data }: any) => ({ id: 'cp-1', ...data })),
+    },
+    customerAddress: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest
+        .fn()
+        .mockImplementation(async ({ data }: any) => ({ id: 'ca-1', ...data })),
+    },
     order: {
       groupBy: jest.fn().mockResolvedValue([]),
       findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+      aggregate: jest.fn().mockResolvedValue({
+        _sum: { total: 0 },
+        _min: { createdAt: null },
+        _max: { createdAt: null },
+      }),
     },
+    payment: { findFirst: jest.fn().mockResolvedValue(null) },
+    product: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+    productVariantAttributeValue: { findMany: jest.fn().mockResolvedValue([]) },
     orderStatus: { findMany: jest.fn().mockResolvedValue([]) },
     userProfile: {
       findMany: jest.fn().mockResolvedValue([]),
@@ -112,8 +150,18 @@ function mockPrisma() {
   };
 }
 
-function makeService(prisma = mockPrisma()) {
-  return { prisma, svc: new InboxService(prisma as never) };
+function makeService(
+  prisma = mockPrisma(),
+  extras: { channels?: unknown; events?: unknown } = {},
+) {
+  return {
+    prisma,
+    svc: new InboxService(
+      prisma as never,
+      extras.channels as never,
+      extras.events as never,
+    ),
+  };
 }
 
 const inTenant = <T>(fn: () => Promise<T>) =>
@@ -465,15 +513,25 @@ describe('InboxService customer summary + overview + performance', () => {
     ]);
 
     const result = await inTenant(() => svc.getConversation('conv-1'));
-    // Exact-phone match only, tenant-scoped.
+    // Phone matched on all stored forms; orders matched by customerId
+    // OR any order phone column in any stored form.
     expect(prisma.customerProfile.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { tenantId: TENANT, phone: '+8801711111111' },
+        where: {
+          tenantId: TENANT,
+          phone: { in: ['+8801711111111', '8801711111111', '01711111111'] },
+        },
       }),
     );
     expect(prisma.order.groupBy).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { tenantId: TENANT, customerId: 'cust-1' },
+        where: expect.objectContaining({
+          tenantId: TENANT,
+          OR: expect.arrayContaining([
+            { customerId: 'cust-1' },
+            { guestPhone: { in: ['+8801711111111', '8801711111111', '01711111111'] } },
+          ]),
+        }),
       }),
     );
     const summary = result.customerSummary;
@@ -696,5 +754,363 @@ describe('InboxService entity/account filters + queues + bulk', () => {
     await expect(inTenant(() => svc.bulkConversations({
       ids: Array.from({ length: 101 }, (_, i) => `c${i}`), action: 'markRead',
     }))).rejects.toThrow(BadRequestException);
+  });
+});
+
+describe('InboxService phone-variant customer summary (Boss 2026-12-07)', () => {
+  it('finds guest orders stored under a legacy phone form (0160… vs +880…)', async () => {
+    const { prisma, svc } = makeService();
+    prisma.inboxConversation.findFirst.mockResolvedValue({
+      id: 'conv-1',
+      customerId: null,
+      customerPhone: '+8801601701567',
+      tags: [],
+    });
+    // No profile row at all: the customer only has guest orders.
+    prisma.customerPhone.findFirst.mockResolvedValue(null);
+    prisma.customerProfile.findFirst.mockResolvedValue(null);
+    prisma.order.groupBy.mockResolvedValue([
+      { statusId: 's-delivered', _count: { _all: 2 } },
+    ]);
+    prisma.orderStatus.findMany.mockResolvedValue([
+      { id: 's-delivered', name: 'Delivered' },
+    ]);
+    prisma.order.findMany.mockResolvedValue([
+      {
+        id: 'ord-9',
+        displayId: '1042',
+        total: 1200,
+        paymentStatus: 'PAID',
+        createdAt: new Date('2026-12-01T10:00:00Z'),
+        shippingAddress: { address: 'House 12, Road 5, Dhanmondi, Dhaka' },
+        status: { name: 'Delivered' },
+      },
+    ]);
+    prisma.order.aggregate.mockResolvedValue({
+      _sum: { total: 2400 },
+      _min: { createdAt: new Date('2026-11-20T10:00:00Z') },
+      _max: { createdAt: new Date('2026-12-01T10:00:00Z') },
+    });
+
+    const result = await inTenant(() => svc.getConversation('conv-1'));
+    // The guestPhone column must be searched in every stored form.
+    const groupByWhere = prisma.order.groupBy.mock.calls[0][0].where;
+    expect(JSON.stringify(groupByWhere)).toContain('guestPhone');
+    expect(JSON.stringify(groupByWhere)).toContain('01601701567');
+    expect(JSON.stringify(groupByWhere)).toContain('8801601701567');
+    const summary = result.customerSummary;
+    expect(summary.matched).toBe(false);
+    expect(summary.totalOrders).toBe(2);
+    expect(summary.totalSpent).toBe(2400);
+    expect(summary.address).toBe('House 12, Road 5, Dhanmondi, Dhaka');
+    expect(summary.recentOrders[0].displayId).toBe('1042');
+  });
+});
+
+describe('InboxService reply quotes + auto-assign', () => {
+  const channels = {
+    websiteChatEnabled: jest.fn().mockResolvedValue(true),
+    cleanClientMessageId: jest.fn((v: string) => v),
+    findByClientMessageId: jest.fn().mockResolvedValue(null),
+  };
+  const events = { publishMessage: jest.fn() };
+
+  function websiteConversation(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'conv-1',
+      channel: 'WEBSITE',
+      connectionId: 'conn-1',
+      assignedToUserId: null,
+      firstResponseAt: null,
+      ...overrides,
+    };
+  }
+
+  it('stores a quote snapshot and rejects quoting an internal note in a public reply', async () => {
+    const { prisma, svc } = makeService(mockPrisma(), { channels, events });
+    prisma.inboxConversation.findFirst.mockResolvedValue(websiteConversation());
+    prisma.inboxChannelConnection.findFirst.mockResolvedValue({ status: 'CONNECTED' });
+    prisma.inboxMessage.findFirst.mockResolvedValue({
+      id: 'msg-0',
+      body: 'Do you have this in red?',
+      direction: 'INBOUND',
+    });
+    const msg = await inTenant(() =>
+      svc.postMessage(
+        'conv-1',
+        { direction: 'OUTBOUND', body: 'Yes, we do.', replyToMessageId: 'msg-0' },
+        'user-1',
+      ),
+    );
+    expect(msg.replyToMessageId).toBe('msg-0');
+    expect(msg.quotedBody).toBe('Do you have this in red?');
+    expect(msg.quotedDirection).toBe('INBOUND');
+
+    prisma.inboxMessage.findFirst.mockResolvedValue({
+      id: 'msg-note',
+      body: 'Secret note',
+      direction: 'INTERNAL_NOTE',
+    });
+    await expect(
+      inTenant(() =>
+        svc.postMessage(
+          'conv-1',
+          { direction: 'OUTBOUND', body: 'Hi', replyToMessageId: 'msg-note' },
+          'user-1',
+        ),
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('rejects quoting a message from another conversation', async () => {
+    const { prisma, svc } = makeService(mockPrisma(), { channels, events });
+    prisma.inboxConversation.findFirst.mockResolvedValue(websiteConversation());
+    prisma.inboxChannelConnection.findFirst.mockResolvedValue({ status: 'CONNECTED' });
+    prisma.inboxMessage.findFirst.mockResolvedValue(null);
+    await expect(
+      inTenant(() =>
+        svc.postMessage(
+          'conv-1',
+          { direction: 'OUTBOUND', body: 'Hi', replyToMessageId: 'msg-other' },
+          'user-1',
+        ),
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('first staff reply auto-assigns an unassigned conversation; never reassigns', async () => {
+    const { prisma, svc } = makeService(mockPrisma(), { channels, events });
+    prisma.inboxConversation.findFirst.mockResolvedValue(websiteConversation());
+    prisma.inboxChannelConnection.findFirst.mockResolvedValue({ status: 'CONNECTED' });
+    await inTenant(() =>
+      svc.postMessage('conv-1', { direction: 'OUTBOUND', body: 'Hello' }, 'user-1'),
+    );
+    expect(prisma.inboxConversation.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ assignedToUserId: 'user-1' }),
+      }),
+    );
+
+    const { prisma: prisma2, svc: svc2 } = makeService(mockPrisma(), { channels, events });
+    prisma2.inboxConversation.findFirst.mockResolvedValue(
+      websiteConversation({ assignedToUserId: 'user-9' }),
+    );
+    prisma2.inboxChannelConnection.findFirst.mockResolvedValue({ status: 'CONNECTED' });
+    await inTenant(() =>
+      svc2.postMessage('conv-1', { direction: 'OUTBOUND', body: 'Hello again' }, 'user-1'),
+    );
+    expect(prisma2.inboxConversation.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.not.objectContaining({ assignedToUserId: 'user-1' }),
+      }),
+    );
+  });
+
+  it('sends a catalog as a server-resolved snapshot, never client prices', async () => {
+    const { prisma, svc } = makeService(mockPrisma(), { channels, events });
+    prisma.inboxConversation.findFirst.mockResolvedValue(websiteConversation());
+    prisma.inboxChannelConnection.findFirst.mockResolvedValue({ status: 'CONNECTED' });
+    prisma.product.findMany.mockResolvedValue([
+      {
+        id: 'prod-1',
+        name: 'Panjabi',
+        slug: 'panjabi',
+        effectivePrice: 1500,
+        salePrice: 1200,
+        basePrice: 1500,
+        images: [{ url: 'https://cdn.example.com/p.jpg' }],
+        variants: [
+          { id: 'var-1', price: 1200, salePrice: 1100, image: null },
+        ],
+      },
+    ]);
+    const msg = await inTenant(() =>
+      svc.postMessage(
+        'conv-1',
+        { direction: 'OUTBOUND', body: '', catalogProductIds: ['prod-1'] },
+        'user-1',
+      ),
+    );
+    const metadata = msg.metadata as { catalog: { products: Array<Record<string, unknown>> } };
+    expect(metadata.catalog.products[0].name).toBe('Panjabi');
+    expect(metadata.catalog.products[0].price).toBe(1200);
+    expect(metadata.catalog.products[0].url).toBe('/product/panjabi');
+    expect(metadata.catalog.products[0].variants?.[0].price).toBe(1100);
+  });
+});
+
+describe('InboxService one-click collect', () => {
+  const conversation = {
+    id: 'conv-1',
+    channel: 'WEBSITE',
+    customerId: 'cust-1',
+    customerPhone: '+8801601701567',
+    customerName: 'Riaz',
+  };
+  const profile = {
+    id: 'cust-1',
+    name: 'Riaz',
+    phone: '+8801601701567',
+    email: null,
+    dateOfBirth: null,
+    company: null,
+  };
+  function collectSetup(overrides: { profile?: any; messageBody?: string } = {}) {
+    const { prisma, svc } = makeService();
+    prisma.inboxConversation.findFirst.mockResolvedValue(conversation);
+    prisma.customerProfile.findFirst.mockResolvedValue(overrides.profile ?? profile);
+    prisma.inboxMessage.findFirst.mockResolvedValue({
+      body: overrides.messageBody ?? 'Reach me at riaz@example.com or 01712345678',
+    });
+    return { prisma, svc };
+  }
+  const collect = (svc: any, dto: any) =>
+    inTenant(() => svc.collectFromMessage('conv-1', dto, 'staff-1'));
+
+  it('saves an email onto the profile and audits the write', async () => {
+    const channels: any = { audit: jest.fn().mockResolvedValue(undefined) };
+    const { prisma, svc } = collectSetup();
+    const result = await collect(
+      new (svc.constructor as any)(prisma, channels, {}),
+      { kind: 'email', value: 'Riaz@Example.com', messageId: 'm1' },
+    );
+    expect(prisma.customerProfile.update).toHaveBeenCalledWith({
+      where: { id: 'cust-1' },
+      data: { email: 'riaz@example.com' },
+    });
+    expect(channels.audit).toHaveBeenCalledWith(
+      TENANT,
+      'collect_customer_email',
+      'WEBSITE',
+      null,
+      'staff-1',
+    );
+    expect(result.duplicate).toBe(false);
+    expect(result.value).toBe('riaz@example.com');
+  });
+
+  it('reports duplicate email with no write and no audit', async () => {
+    const channels: any = { audit: jest.fn() };
+    const { prisma, svc } = collectSetup({ profile: { ...profile, email: 'riaz@example.com' } });
+    const result = await collect(
+      new (svc.constructor as any)(prisma, channels, {}),
+      { kind: 'email', value: 'riaz@example.com', messageId: 'm1' },
+    );
+    expect(result.duplicate).toBe(true);
+    expect(prisma.customerProfile.update).not.toHaveBeenCalled();
+    expect(channels.audit).not.toHaveBeenCalled();
+  });
+
+  it('saves a second phone as secondary, never as primary', async () => {
+    const { prisma, svc } = collectSetup({ messageBody: 'My second number is 01812345678' });
+    const result = await collect(svc, { kind: 'phone', value: '01812345678', messageId: 'm1' });
+    expect(result.value).toBe('+8801812345678');
+    expect(prisma.customerPhone.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        customerProfileId: 'cust-1',
+        phone: '+8801812345678',
+        source: 'secondary',
+      }),
+    });
+    expect(prisma.customerProfile.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ phone: expect.anything() }) }),
+    );
+  });
+
+  it('refuses a phone that belongs to another customer', async () => {
+    const { prisma, svc } = collectSetup({ messageBody: 'Call me on 01912345678' });
+    prisma.customerPhone.findFirst.mockResolvedValue({ customerProfileId: 'cust-9' });
+    await expect(
+      collect(svc, { kind: 'phone', value: '01912345678', messageId: 'm1' }),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('rejects a value that is not in the cited message', async () => {
+    const { svc } = collectSetup();
+    await expect(
+      collect(svc, { kind: 'email', value: 'other@example.com', messageId: 'm1' }),
+    ).rejects.toThrow(/not in the message/);
+  });
+
+  it('saves birthday (ISO) and company from the message', async () => {
+    const { prisma, svc } = collectSetup({
+      messageBody: 'Birthday: 12 Jan 1990. Company: Panjabi Club',
+    });
+    const birthday = await collect(svc, {
+      kind: 'birthday',
+      value: '1990-01-12',
+      messageId: 'm1',
+      sourceText: '12 Jan 1990',
+    });
+    expect(birthday.value).toBe('1990-01-12');
+    expect(prisma.customerProfile.update).toHaveBeenCalledWith({
+      where: { id: 'cust-1' },
+      data: { dateOfBirth: new Date('1990-01-12T00:00:00.000Z') },
+    });
+    const company = await collect(svc, {
+      kind: 'company',
+      value: 'Panjabi Club',
+      messageId: 'm1',
+    });
+    expect(company.duplicate).toBe(false);
+    expect(prisma.customerProfile.update).toHaveBeenCalledWith({
+      where: { id: 'cust-1' },
+      data: { company: 'Panjabi Club' },
+    });
+    await expect(
+      collect(svc, { kind: 'birthday', value: '12 Jan 1990', messageId: 'm1' }),
+    ).rejects.toThrow(/valid birthday/);
+  });
+
+  it('verifies order, payment and product without writing anything', async () => {
+    const { prisma, svc } = collectSetup({
+      messageBody: 'Order ORD-261207-0001, TrxID: 9HX7K2M4QW, SKU: PANJABI-RED-L',
+    });
+    prisma.order.findFirst.mockResolvedValue({
+      id: 'o1',
+      displayId: 'ORD-261207-0001',
+      total: 2400,
+      paymentStatus: 'PAID',
+    });
+    const order = await collect(svc, { kind: 'order', value: 'ORD-261207-0001', messageId: 'm1' });
+    expect(order.match).toEqual(
+      expect.objectContaining({ orderId: 'o1', displayId: 'ORD-261207-0001', total: 2400 }),
+    );
+    prisma.payment.findFirst.mockResolvedValue({
+      id: 'pay-1',
+      orderId: 'o1',
+      amount: 2400,
+      gatewayCode: 'bkash',
+      status: 'PAID',
+    });
+    const payment = await collect(svc, { kind: 'payment', value: '9HX7K2M4QW', messageId: 'm1' });
+    expect(payment.match).toEqual(
+      expect.objectContaining({ displayId: 'ORD-261207-0001', gatewayCode: 'bkash' }),
+    );
+    prisma.product.findFirst.mockResolvedValue({
+      id: 'p1',
+      name: 'Panjabi',
+      slug: 'panjabi',
+      salePrice: 1200,
+      basePrice: 1200,
+      effectivePrice: 1200,
+      images: ['https://cdn.example.com/p.jpg'],
+    });
+    const product = await collect(svc, { kind: 'product', value: 'PANJABI-RED-L', messageId: 'm1' });
+    expect(product.match).toEqual(
+      expect.objectContaining({ productId: 'p1', price: 1200, url: '/product/panjabi' }),
+    );
+    expect(prisma.customerProfile.update).not.toHaveBeenCalled();
+    expect(prisma.customerPhone.create).not.toHaveBeenCalled();
+    expect(prisma.customerAddress.create).not.toHaveBeenCalled();
+  });
+
+  it('returns no match (not a guess) for unknown order/payment/product', async () => {
+    const { svc } = collectSetup({
+      messageBody: 'Order ORD-261207-9999, TrxID: NOPE123456, SKU: NOPE-1',
+    });
+    expect((await collect(svc, { kind: 'order', value: 'ORD-261207-9999', messageId: 'm1' })).match).toBeNull();
+    expect((await collect(svc, { kind: 'payment', value: 'NOPE123456', messageId: 'm1' })).match).toBeNull();
+    expect((await collect(svc, { kind: 'product', value: 'NOPE-1', messageId: 'm1' })).match).toBeNull();
   });
 });

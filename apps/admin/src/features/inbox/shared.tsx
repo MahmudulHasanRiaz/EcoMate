@@ -35,14 +35,93 @@ export function relativeTime(iso?: string): string {
   })
 }
 
+import { Camera, Globe, MessageCircle, Music2, Phone } from 'lucide-react'
+
 export function channelLabel(channel: string): string {
   return CHANNEL_LABELS[channel as InboxChannel] ?? channel
 }
 
-export function ChannelBadge({ channel }: { channel: string }) {
+const CHANNEL_ICONS: Record<string, typeof Globe> = {
+  MESSENGER: MessagesSquare,
+  INSTAGRAM: Camera, // lucide-react 1.x dropped brand icons; Camera reads as Instagram
+  WHATSAPP: Phone,
+  TIKTOK: Music2,
+  WEBSITE: Globe,
+}
+
+/**
+ * Single compact channel indicator: icon + WHICH source it came from.
+ * Website shows the store domain, WhatsApp the account name/number,
+ * Facebook the Page name, Instagram the handle, TikTok the account.
+ * One badge carries both facts — never a generic badge plus a second
+ * text label repeating it.
+ */
+export interface ChannelIdentity {
+  channel: string
+  entityName?: string | null
+  entityUsername?: string | null
+  entityPhone?: string | null
+  accountName?: string | null
+  /** Website source: the store domain. Defaults to the admin host. */
+  storeDomain?: string | null
+}
+
+const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/** Generic label text that carries no identity (e.g. "Website chat"). */
+function isGeneric(value: string, channel: string): boolean {
+  const label = channelLabel(channel)
+  const n = norm(value)
+  return !n || n === norm(label) || n === norm(`${label} chat`)
+}
+
+export function channelIdentityLabel(input: ChannelIdentity): string {
+  const channel = input.channel.toUpperCase()
+  const label = channelLabel(channel)
+  const pick = (...values: Array<string | null | undefined>) => {
+    for (const value of values) {
+      const trimmed = (value ?? '').trim()
+      if (trimmed && !isGeneric(trimmed, channel)) return trimmed
+    }
+    return null
+  }
+  switch (channel) {
+    case 'WEBSITE':
+      return pick(input.storeDomain) ?? label
+    case 'INSTAGRAM': {
+      const handle = pick(input.entityUsername)
+      if (handle) return handle.startsWith('@') ? handle : `@${handle}`
+      return pick(input.entityName, input.accountName) ?? label
+    }
+    case 'WHATSAPP':
+      return pick(input.accountName, input.entityPhone, input.entityName) ?? label
+    case 'MESSENGER':
+      return pick(input.entityName, input.accountName) ?? label
+    case 'TIKTOK': {
+      const handle = pick(input.entityUsername)
+      if (handle) return handle.startsWith('@') ? handle : `@${handle}`
+      return pick(input.entityName, input.accountName) ?? label
+    }
+    default:
+      return pick(input.entityName, input.accountName) ?? label
+  }
+}
+
+export function ChannelIdentityBadge(input: ChannelIdentity) {
+  const Icon = CHANNEL_ICONS[input.channel.toUpperCase()] ?? MessageCircle
+  // Website source is the store domain; the admin runs on the tenant
+  // host, so the current hostname is that domain.
+  const storeDomain =
+    input.channel.toUpperCase() === 'WEBSITE'
+      ? (input.storeDomain ??
+        (typeof window !== 'undefined' ? window.location.hostname : null))
+      : input.storeDomain
   return (
-    <span className='inline-flex shrink-0 items-center rounded-full border border-border bg-muted/60 px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
-      {channelLabel(channel)}
+    <span className='inline-flex min-w-0 shrink-0 items-center gap-1 rounded-full border border-border bg-muted/60 px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
+      <Icon className='size-3 shrink-0' aria-hidden />
+      <span className='truncate'>
+        {channelIdentityLabel({ ...input, storeDomain })}
+      </span>
     </span>
   )
 }

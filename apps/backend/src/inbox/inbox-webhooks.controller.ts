@@ -14,6 +14,7 @@
  * signature = generic 401, no oracle.
  */
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -334,14 +335,67 @@ export class InboxPublicController {
   @Post('conversations/:id/messages')
   send(
     @Param('id') id: string,
-    @Body() body: { visitorToken?: string; body?: string; clientMessageId?: string },
+    @Body()
+    body: {
+      visitorToken?: string;
+      body?: string;
+      clientMessageId?: string;
+      replyToMessageId?: string;
+      attachment?: Record<string, unknown>;
+    },
   ) {
     return this.channels.visitorSend(
       id,
       body?.visitorToken ?? '',
       body?.body ?? '',
       body?.clientMessageId,
+      {
+        replyToMessageId: body?.replyToMessageId,
+        attachment: body?.attachment,
+      },
     );
+  }
+
+  /** Visitor media upload: multipart file + visitorToken in a field. */
+  @Post('conversations/:id/upload')
+  async upload(
+    @Param('id') id: string,
+    @Req() req: any,
+  ) {
+    const file = await req.file();
+    if (!file) throw new BadRequestException('No file uploaded');
+    const token =
+      file.fields?.visitorToken && typeof file.fields.visitorToken === 'object'
+        ? String((file.fields.visitorToken as { value?: unknown }).value ?? '')
+        : '';
+    const buffer = await file.toBuffer();
+    return this.channels.visitorUpload(id, token, {
+      buffer,
+      mimetype: file.mimetype ?? '',
+      filename: file.filename ?? 'upload',
+      size: buffer.length,
+    });
+  }
+
+  /** Order from a catalog message, right in the chat. */
+  @Post('conversations/:id/catalog-order')
+  catalogOrder(
+    @Param('id') id: string,
+    @Body()
+    body: {
+      visitorToken?: string;
+      messageId?: string;
+      items?: Array<{ productId?: string; variantId?: string | null; quantity?: number }>;
+      address?: string;
+      clientOrderId?: string;
+    },
+  ) {
+    return this.channels.visitorCatalogOrder(id, body?.visitorToken ?? '', {
+      messageId: body?.messageId,
+      items: body?.items,
+      address: body?.address,
+      clientOrderId: body?.clientOrderId,
+    });
   }
 
   /** 60s Socket.IO ticket; visitor token travels in the POST body only. */

@@ -2,7 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
+  Bell,
   Bookmark,
+  Eye,
+  ImagePlus,
+  Lock,
+  Mic,
   MoreVertical,
   Send,
   StickyNote,
@@ -25,20 +30,26 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { cn } from '@/lib/utils'
 import {
   CONVERSATION_STATUSES,
+  emitInboxHeartbeat,
   emitInboxRead,
   emitInboxTyping,
   inboxApi,
   joinInboxConversation,
   leaveInboxConversation,
+  requestInboxViewer,
   sendInboxMessageRealtime,
   subscribeInboxEvents,
+  uploadInboxMedia,
   type ConversationDetail,
   type InboxMessage,
+  type MessageAttachment,
 } from './api'
+import { CatalogPickerDialog } from './catalog-picker-dialog'
 import { CreateOrderDialog } from './create-order-dialog'
 import { CustomerPanel } from './customer-panel'
+import { MessageBody } from './message-content'
 import { useAuthStore } from '@/stores/auth-store'
-import { ChannelBadge, relativeTime } from './shared'
+import { ChannelIdentityBadge, relativeTime } from './shared'
 
 const selectClass =
   'h-8 min-w-0 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
@@ -64,6 +75,27 @@ export function ThreadView({
   const [kind, setKind] = useState<'reply' | 'note'>('reply')
   const [tagDraft, setTagDraft] = useState('')
   const [showCustomer, setShowCustomer] = useState(false)
+  const [replyTarget, setReplyTarget] = useState<InboxMessage | null>(null)
+  /** Create-order dialog opened from a collected product (SKU) in chat. */
+  const [orderDialogOpen, setOrderDialogOpen] = useState(false)
+  const [orderPrefill, setOrderPrefill] = useState<{
+    productId: string
+    name: string
+    price: number
+  } | null>(null)
+  const [locked, setLocked] = useState<{
+    viewer: { userId: string; name: string; since?: string } | null
+    notified: boolean
+  } | null>(null)
+  const [handoverRequest, setHandoverRequest] = useState<{
+    userId: string
+    name: string
+  } | null>(null)
+  const [recording, setRecording] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const chunksRef = useRef<Blob[]>([])
   // Older pages fetched via the cursor endpoint, oldest-first.
   // nextCursor: undefined = not fetched yet, null = no older page.
   const [olderMessages, setOlderMessages] = useState<InboxMessage[]>([])
@@ -103,10 +135,18 @@ export function ThreadView({
     const last = conversation.messages[conversation.messages.length - 1]
     const cursor = last?.createdAt ? `${last.createdAt}|${last.id}` : undefined
     let cancelled = false
-    joinInboxConversation(conversation.id, cursor).then((missed) => {
-      if (!cancelled && missed.length) setResumed(missed)
+    joinInboxConversation(conversation.id, cursor).then((result) => {
+      if (cancelled) return
+      if (result.locked) {
+        setLocked({ viewer: result.viewer ?? null, notified: false })
+        return
+      }
+      setLocked(null)
+      if (result.messages.length) setResumed(result.messages)
     })
     emitInboxRead(conversation.id)
+    // Presence heartbeat keeps the viewing lock while the thread is open.
+    const heartbeatTimer = setInterval(() => emitInboxHeartbeat(), 15_000)
     const unsubscribe = subscribeInboxEvents((event) => {
       if (event.conversationId !== conversation.id) return
       if (event.type === 'inbox.typing' && event.actor === 'visitor') {
@@ -121,10 +161,18 @@ export function ThreadView({
       if (event.type === 'inbox.message' && event.message?.kind === 'inbound') {
         emitInboxRead(conversation.id)
       }
+      if (event.type === 'inbox.viewer-request' && event.from) {
+        setHandoverRequest({ userId: event.from.userId, name: event.from.name })
+      }
+      if (event.type === 'inbox.viewer-evicted') {
+        toast.info('Another admin took over this conversation.')
+        onBack()
+      }
     })
     return () => {
       cancelled = true
       unsubscribe()
+      clearInterval(heartbeatTimer)
       leaveInboxConversation()
       if (typingTimer.current) clearTimeout(typingTimer.current)
     }
@@ -191,12 +239,22 @@ export function ThreadView({
   const onError = (fallback: string) => () => toast.error(fallback)
 
   const sendMutation = useMutation({
-    mutationFn: async (input: { body: string; kind: 'reply' | 'note'; clientMessageId: string }) =>
+    mutationFn: async (input: {
+      body: string
+      kind: 'reply' | 'note'
+      clientMessageId: string
+      replyToMessageId?: string
+      attachment?: MessageAttachment | null
+      catalogProductIds?: string[]
+    }) =>
       sendInboxMessageRealtime({
         conversationId: conversation.id,
         body: input.body,
         kind: input.kind,
         clientMessageId: input.clientMessageId,
+        replyToMessageId: input.replyToMessageId,
+        attachment: input.attachment,
+        catalogProductIds: input.catalogProductIds,
       }),
     onMutate: (input) => {
       setOptimistic((current) => [
@@ -208,9 +266,22 @@ export function ThreadView({
           kind: input.kind === 'note' ? 'note' : 'reply',
           createdAt: new Date().toISOString(),
           pending: true,
+          replyToMessageId: input.replyToMessageId ?? null,
+          quoted: input.replyToMessageId && replyTarget
+            ? {
+                messageId: replyTarget.id,
+                body: replyTarget.body,
+                direction: replyTarget.kind === 'inbound' ? 'INBOUND' : 'OUTBOUND',
+                senderLabel: replyTarget.senderName ?? '',
+              }
+            : null,
+          attachment: input.attachment ?? null,
+          catalog: null,
+          catalogOrder: null,
         },
       ])
       setDraft('')
+      setReplyTarget(null)
       emitInboxTyping(false)
     },
     onSuccess: (message, input) => {
@@ -234,14 +305,79 @@ export function ThreadView({
     },
   })
 
+  const newClientMessageId = () =>
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `c-${Date.now()}-${Math.random().toString(36).slice(2)}`
+
   const submitReply = () => {
     const body = draft.trim()
-    if (!body || sendMutation.isPending) return
-    const clientMessageId =
-      typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : `c-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    sendMutation.mutate({ body, kind, clientMessageId })
+    if ((!body && kind === 'note') || sendMutation.isPending) return
+    if (!body) return
+    sendMutation.mutate({
+      body,
+      kind,
+      clientMessageId: newClientMessageId(),
+      replyToMessageId: replyTarget?.id,
+    })
+  }
+
+  const sendAttachment = async (file: File) => {
+    if (sendMutation.isPending || uploading) return
+    setUploading(true)
+    try {
+      const attachment = await uploadInboxMedia(file)
+      sendMutation.mutate({
+        body: '',
+        kind: 'reply',
+        clientMessageId: newClientMessageId(),
+        attachment,
+      })
+    } catch {
+      toast.error('Could not upload that file.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const toggleRecording = async () => {
+    if (recording) {
+      recorderRef.current?.stop()
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const recorder = new MediaRecorder(stream)
+      chunksRef.current = []
+      recorder.ondataavailable = (event) => {
+        if (event.data.size) chunksRef.current.push(event.data)
+      }
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop())
+        setRecording(false)
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        if (blob.size > 0) {
+          await sendAttachment(
+            new File([blob], `voice-${Date.now()}.webm`, { type: blob.type }),
+          )
+        }
+      }
+      recorderRef.current = recorder
+      recorder.start()
+      setRecording(true)
+    } catch {
+      toast.error('Microphone is not available.')
+    }
+  }
+
+  const sendCatalog = (productIds: string[]) => {
+    if (sendMutation.isPending || !productIds.length) return
+    sendMutation.mutate({
+      body: '',
+      kind: 'reply',
+      clientMessageId: newClientMessageId(),
+      catalogProductIds: productIds,
+    })
   }
 
   const patchMutation = useMutation({
@@ -300,17 +436,21 @@ export function ThreadView({
               {conversation.customerName}
             </p>
             <div className='flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap'>
-              <ChannelBadge channel={conversation.channel} />
-              {(conversation.salesChannelEntityName || conversation.accountName) && (
-                <span className='max-w-36 truncate text-[11px] font-medium'>
-                  {conversation.salesChannelEntityName ?? conversation.accountName}
+              <ChannelIdentityBadge
+                channel={conversation.channel}
+                entityName={conversation.salesChannelEntityName}
+                entityUsername={conversation.salesChannelEntityUsername}
+                entityPhone={conversation.salesChannelEntityPhone}
+                accountName={conversation.accountName}
+              />
+              {conversation.viewer && conversation.viewer.userId !== currentUserId && (
+                <span className='inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
+                  <Eye className='size-3' aria-hidden />
+                  {conversation.viewer.name} viewing
                 </span>
               )}
-              {conversation.customerPhone && (
-                <span className='truncate text-[11px] text-muted-foreground'>
-                  {conversation.customerPhone}
-                </span>
-              )}
+              {/* Phone lives only in the customer card (with Call /
+                  WhatsApp), never repeated here under the name. */}
               {visitorTyping ? (
                 <span className='text-[11px] font-medium text-primary-ink'>typing…</span>
               ) : presence && presence.visitors > 0 ? (
@@ -321,7 +461,15 @@ export function ThreadView({
             </div>
           </div>
 
-          <CreateOrderDialog conversation={conversation} />
+          <CreateOrderDialog
+            conversation={conversation}
+            open={orderDialogOpen}
+            onOpenChange={(open) => {
+              setOrderDialogOpen(open)
+              if (!open) setOrderPrefill(null)
+            }}
+            prefillProduct={orderPrefill}
+          />
           <Button
             size='sm'
             variant='ghost'
@@ -411,13 +559,99 @@ export function ThreadView({
           </Popover>
         </div>
 
-        {showCustomer && (
+        {handoverRequest && (
+          <div className='flex shrink-0 items-center gap-2 border-b bg-warning-soft px-3 py-1.5 text-xs'>
+            <Bell className='size-3.5 shrink-0' aria-hidden />
+            <span className='min-w-0 flex-1 truncate'>
+              {handoverRequest.name} wants to view this conversation.
+            </span>
+            <Button
+              size='sm'
+              variant='outline'
+              className='h-7 px-2 text-xs'
+              onClick={() => {
+                setHandoverRequest(null)
+                leaveInboxConversation()
+                onBack()
+              }}
+            >
+              Hand over
+            </Button>
+            <Button
+              size='sm'
+              variant='ghost'
+              className='h-7 px-2 text-xs'
+              onClick={() => setHandoverRequest(null)}
+            >
+              Dismiss
+            </Button>
+          </div>
+        )}
+
+        {locked && (
+          <div className='flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center'>
+            <span className='flex size-11 items-center justify-center rounded-full bg-muted'>
+              <Lock className='size-5 text-muted-foreground' aria-hidden />
+            </span>
+            <div>
+              <p className='text-sm font-semibold'>
+                {locked.viewer?.name ?? 'Another staff member'} is viewing this
+                conversation
+              </p>
+              <p className='mt-0.5 text-xs text-muted-foreground'>
+                Only one person can be inside a conversation at a time, so
+                replies don&apos;t collide.
+              </p>
+            </div>
+            <div className='flex flex-wrap justify-center gap-2'>
+              <Button
+                size='sm'
+                variant='outline'
+                disabled={locked.notified}
+                onClick={() => {
+                  requestInboxViewer(conversation.id)
+                  setLocked((current) => (current ? { ...current, notified: true } : current))
+                }}
+              >
+                <Bell className='size-3.5' aria-hidden />
+                {locked.notified ? 'Notified' : 'Notify them'}
+              </Button>
+              <Button
+                size='sm'
+                onClick={() => {
+                  joinInboxConversation(conversation.id, undefined, { force: true }).then(
+                    (result) => {
+                      if (!result.locked) setLocked(null)
+                    },
+                  )
+                }}
+              >
+                Force open (admin)
+              </Button>
+              <Button size='sm' variant='ghost' onClick={onBack}>
+                Back to list
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {!locked && showCustomer && (
           <div className='max-h-64 shrink-0 overflow-y-auto border-b xl:hidden'>
-            <CustomerPanel customer={conversation.customer} />
+            <CustomerPanel
+              customer={conversation.customer}
+              source={{
+                channel: conversation.channel,
+                entityName: conversation.salesChannelEntityName,
+                entityUsername: conversation.salesChannelEntityUsername,
+                entityPhone: conversation.salesChannelEntityPhone,
+                accountName: conversation.accountName,
+              }}
+            />
           </div>
         )}
 
         {/* Messages */}
+        {!locked && (
         <div
           ref={scrollRef}
           className='min-h-0 flex-1 overflow-y-auto px-2.5 py-2'
@@ -481,7 +715,17 @@ export function ThreadView({
                           Internal note
                         </span>
                       )}
-                      {message.body}
+                      <MessageBody
+                        message={message}
+                        onReply={note ? undefined : setReplyTarget}
+                        conversationId={conversation.id}
+                        customer={conversation.customer}
+                        onCollected={invalidate}
+                        onAddProduct={(product) => {
+                          setOrderPrefill(product)
+                          setOrderDialogOpen(true)
+                        }}
+                      />
                     </div>
                     {showMeta && (
                       <span className='mt-0.5 px-1 text-[10px] text-muted-foreground'>
@@ -497,13 +741,15 @@ export function ThreadView({
             </ul>
           )}
         </div>
+        )}
 
-        {visitorTyping && (
+        {!locked && visitorTyping && (
           <p className='shrink-0 px-3 pt-1 text-[11px] text-muted-foreground' role='status'>
             Customer is typing…
           </p>
         )}
         {/* Composer */}
+        {!locked && (
         <div className='shrink-0 border-t px-2.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]'>
           <div className='mb-1.5 flex items-center gap-1'>
             {(['reply', 'note'] as const).map((option) => (
@@ -562,7 +808,61 @@ export function ThreadView({
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
+          {replyTarget && kind === 'reply' && (
+            <div className='mb-1.5 flex items-center gap-2 rounded-md bg-muted px-2 py-1 text-xs'>
+              <span className='min-w-0 flex-1 truncate'>
+                <span className='font-semibold'>Replying to</span>{' '}
+                {replyTarget.body || (replyTarget.attachment ? 'a media message' : 'a catalog')}
+              </span>
+              <button
+                type='button'
+                aria-label='Cancel reply'
+                onClick={() => setReplyTarget(null)}
+              >
+                <X className='size-3.5' aria-hidden />
+              </button>
+            </div>
+          )}
           <div className='flex items-end gap-2'>
+            <input
+              ref={fileInputRef}
+              type='file'
+              accept='image/*,video/*'
+              className='hidden'
+              aria-label='Attach photo or video'
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void sendAttachment(file)
+              }}
+            />
+            {kind === 'reply' && (
+              <>
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  className='size-9 shrink-0 px-0'
+                  disabled={uploading || sendMutation.isPending}
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label='Attach photo or video'
+                  title='Photo / video'
+                >
+                  <ImagePlus className='size-4' aria-hidden />
+                </Button>
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  className={cn('size-9 shrink-0 px-0', recording && 'text-destructive')}
+                  disabled={sendMutation.isPending}
+                  onClick={() => void toggleRecording()}
+                  aria-label={recording ? 'Stop voice recording' : 'Record voice message'}
+                  title='Voice message'
+                >
+                  <Mic className='size-4' aria-hidden />
+                </Button>
+                <CatalogPickerDialog onSend={sendCatalog} />
+              </>
+            )}
             <Textarea
               value={draft}
               onChange={(e) => {
@@ -582,7 +882,11 @@ export function ThreadView({
               placeholder={
                 kind === 'note'
                   ? 'Internal note — the customer will not see this…'
-                  : 'Write a reply…'
+                  : recording
+                    ? 'Recording voice…'
+                    : uploading
+                      ? 'Uploading…'
+                      : 'Write a reply…'
               }
               aria-label={kind === 'note' ? 'Internal note' : 'Reply'}
               rows={1}
@@ -599,11 +903,21 @@ export function ThreadView({
             </Button>
           </div>
         </div>
+        )}
       </div>
 
       {/* Customer panel, wide screens */}
       <aside className='hidden w-72 shrink-0 border-l xl:block'>
-        <CustomerPanel customer={conversation.customer} />
+        <CustomerPanel
+          customer={conversation.customer}
+          source={{
+            channel: conversation.channel,
+            entityName: conversation.salesChannelEntityName,
+            entityUsername: conversation.salesChannelEntityUsername,
+            entityPhone: conversation.salesChannelEntityPhone,
+            accountName: conversation.accountName,
+          }}
+        />
       </aside>
     </div>
   )

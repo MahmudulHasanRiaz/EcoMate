@@ -75,9 +75,17 @@ describe('inbox realtime gateway', () => {
       attachServer: jest.fn(),
       publish: jest.fn(),
       publishMessage: jest.fn(),
+      tryAcquireViewer: jest.fn().mockReturnValue({ ok: true }),
+      forceAcquireViewer: jest.fn().mockReturnValue(null),
+      viewerFor: jest.fn().mockReturnValue(null),
+      broadcastViewer: jest.fn(),
+      heartbeatViewer: jest.fn().mockReturnValue(true),
+      releaseViewer: jest.fn().mockReturnValue(true),
+      pruneViewers: jest.fn().mockReturnValue([]),
     };
     const inbox: any = {
       assertConversation: jest.fn().mockResolvedValue({ id: 'c1' }),
+      staffName: jest.fn().mockResolvedValue('Ayesha'),
       postMessage: jest.fn().mockResolvedValue({
         id: 'm-admin',
         conversationId: 'c1',
@@ -169,7 +177,12 @@ describe('inbox realtime gateway', () => {
       conversationId: 'other-tenant-conversation',
     });
     expect(ack.ok).toBe(true);
-    expect(channels.visitorSendByTicket).toHaveBeenCalledWith('c1', 'hello', 'client-123');
+    expect(channels.visitorSendByTicket).toHaveBeenCalledWith(
+      'c1',
+      'hello',
+      'client-123',
+      { replyToMessageId: undefined, attachment: undefined },
+    );
   });
 
   it('admin send requires create_inbox in the ticket', async () => {
@@ -207,5 +220,95 @@ describe('inbox realtime gateway', () => {
     expect(channels.messagesAfter).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: 'c1', publicOnly: true }),
     );
+  });
+});
+
+describe('inbox realtime rich payloads', () => {
+  it('carries quote, attachment and catalog on the wire message', () => {
+    expect(
+      realtimeMessage({
+        id: 'm1',
+        conversationId: 'c1',
+        direction: 'OUTBOUND',
+        body: 'Here is the catalog',
+        status: 'SENT',
+        replyToMessageId: 'm0',
+        quotedBody: 'Do you have this in red?',
+        quotedDirection: 'INBOUND',
+        quotedSenderLabel: 'Customer',
+        metadata: {
+          clientMessageId: 'client-9',
+          attachment: { kind: 'image', url: 'https://cdn.example.com/p.jpg' },
+          catalog: {
+            products: [
+              { productId: 'p1', name: 'Panjabi', price: 1200, url: '/product/panjabi' },
+            ],
+          },
+        },
+        createdAt: new Date('2026-12-07T00:00:00Z'),
+      }),
+    ).toEqual(
+      expect.objectContaining({
+        replyToMessageId: 'm0',
+        quoted: expect.objectContaining({
+          messageId: 'm0',
+          body: 'Do you have this in red?',
+          senderLabel: 'Customer',
+        }),
+        attachment: expect.objectContaining({ kind: 'image' }),
+        catalog: expect.objectContaining({
+          products: [expect.objectContaining({ productId: 'p1', price: 1200 })],
+        }),
+      }),
+    );
+  });
+});
+
+describe('inbox presence lock (one viewer per conversation)', () => {
+  it('refuses a second staff member, allows the same one back, frees on release', () => {
+    const events = new InboxEventsService();
+    expect(events.tryAcquireViewer('t1', 'c1', 'u1', 'Ayesha')).toEqual({ ok: true });
+    const refused = events.tryAcquireViewer('t1', 'c1', 'u2', 'Rahim');
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.viewer).toEqual(
+      expect.objectContaining({ userId: 'u1', name: 'Ayesha' }),
+    );
+    expect(events.tryAcquireViewer('t1', 'c1', 'u1', 'Ayesha')).toEqual({ ok: true });
+    expect(events.viewerFor('t1', 'c1')).toEqual(
+      expect.objectContaining({ userId: 'u1', name: 'Ayesha' }),
+    );
+    expect(events.releaseViewer('t1', 'c1', 'u2')).toBe(false);
+    expect(events.releaseViewer('t1', 'c1', 'u1')).toBe(true);
+    expect(events.viewerFor('t1', 'c1')).toBeNull();
+    expect(events.tryAcquireViewer('t1', 'c1', 'u2', 'Rahim')).toEqual({ ok: true });
+  });
+
+  it('force-acquire evicts the previous viewer', () => {
+    const events = new InboxEventsService();
+    events.tryAcquireViewer('t1', 'c1', 'u1', 'Ayesha');
+    const evicted = events.forceAcquireViewer('t1', 'c1', 'u2', 'Rahim');
+    expect(evicted).toEqual(expect.objectContaining({ userId: 'u1' }));
+    expect(events.viewerFor('t1', 'c1')).toEqual(
+      expect.objectContaining({ userId: 'u2', name: 'Rahim' }),
+    );
+  });
+
+  it('stale locks (no heartbeat) are pruned and free the conversation', () => {
+    jest.useFakeTimers();
+    try {
+      const events = new InboxEventsService();
+      events.tryAcquireViewer('t1', 'c1', 'u1', 'Ayesha');
+      jest.setSystemTime(Date.now() + 46_000);
+      expect(events.viewerFor('t1', 'c1')).toBeNull();
+      expect(events.pruneViewers()).toEqual([]);
+      events.tryAcquireViewer('t1', 'c1', 'u1', 'Ayesha');
+      jest.setSystemTime(Date.now() + 46_000);
+      expect(events.pruneViewers()).toEqual([
+        { tenantId: 't1', conversationId: 'c1' },
+      ]);
+      expect(events.tryAcquireViewer('t1', 'c1', 'u2', 'Rahim')).toEqual({ ok: true });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

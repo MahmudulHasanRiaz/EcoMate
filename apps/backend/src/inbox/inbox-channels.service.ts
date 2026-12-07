@@ -28,7 +28,18 @@ import { PrismaService } from '../prisma/prisma.service';
 import { requireTenantId, runWithTenant } from '../tenancy/tenant-context';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
-import { normalizePhone } from '../common/utils/phone-utils';
+import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
+import { validateMagicBytes } from '../common/utils/file-validation';
+import { MediaService } from '../media/media.service';
+import { OrdersService } from '../orders/orders.service';
+import {
+  asRecord,
+  contentMetadata,
+  parseAttachment,
+  resolveQuote,
+  richPreview,
+  type InboxAttachment,
+} from './inbox-message-content';
 import {
   ChannelAppsClient,
   InboxChannelApps,
@@ -55,6 +66,7 @@ import {
 } from './providers';
 import { signInboxSocketTicket, signInboxState, verifyInboxState, verifyVisitorToken, signVisitorToken } from './inbox-state';
 import { InboxEventsService } from './inbox-events.service';
+import { realtimeMessage } from './inbox-events.service';
 import {
   CreateInboxEntityDto,
   INBOX_CHANNELS,
@@ -77,6 +89,8 @@ export class InboxChannelsService {
     private readonly encryption: EncryptionService,
     private readonly events: InboxEventsService,
     @Optional() private readonly entitlements?: TenantEntitlementsService,
+    @Optional() private readonly media?: MediaService,
+    @Optional() private readonly orders?: OrdersService,
   ) {}
 
   // ── Feature dependency ─────────────────────────────────────────────
@@ -1010,8 +1024,7 @@ export class InboxChannelsService {
     customerPhone: string,
   ): Promise<{ name: string; customerId: string | null } | null> {
     // Match legacy stored forms too; all are the same BD mobile.
-    const local = `0${customerPhone.slice(4)}`;
-    const variants = [customerPhone, customerPhone.slice(1), local];
+    const variants = phoneVariants(customerPhone);
     const clean = (value?: string | null) =>
       value?.trim().replace(/\s+/g, ' ').slice(0, 120) || null;
 
@@ -1106,32 +1119,52 @@ export class InboxChannelsService {
     return conversation;
   }
 
-  async visitorSend(conversationId: string, token: string, bodyRaw: string, clientMessageIdRaw?: string) {
+  async visitorSend(
+    conversationId: string,
+    token: string,
+    bodyRaw: string,
+    clientMessageIdRaw?: string,
+    opts?: { replyToMessageId?: string; attachment?: unknown },
+  ) {
     const tenantId = requireTenantId();
-    const body = bodyRaw?.trim();
-    if (!body) throw new BadRequestException('body must not be empty');
+    const body = bodyRaw?.trim() ?? '';
+    const attachment = parseAttachment(opts?.attachment);
+    if (!body && !attachment) throw new BadRequestException('body must not be empty');
     if (body.length > 4000) throw new BadRequestException('Message too long');
     const conversation = await this.visitorConversation(conversationId, token);
-    return this.createVisitorMessage(conversation, body, clientMessageIdRaw);
+    return this.createVisitorMessage(conversation, body, clientMessageIdRaw, {
+      replyToMessageId: opts?.replyToMessageId,
+      attachment,
+    });
   }
 
   /** Socket path: ticket already proved tenant+conversation ownership. */
-  async visitorSendByTicket(conversationId: string, bodyRaw: string, clientMessageIdRaw?: string) {
+  async visitorSendByTicket(
+    conversationId: string,
+    bodyRaw: string,
+    clientMessageIdRaw?: string,
+    opts?: { replyToMessageId?: string; attachment?: unknown },
+  ) {
     const tenantId = requireTenantId();
-    const body = bodyRaw?.trim();
-    if (!body) throw new BadRequestException('body must not be empty');
+    const body = bodyRaw?.trim() ?? '';
+    const attachment = parseAttachment(opts?.attachment);
+    if (!body && !attachment) throw new BadRequestException('body must not be empty');
     if (body.length > 4000) throw new BadRequestException('Message too long');
     const conversation = await this.prisma.inboxConversation.findFirst({
       where: { tenantId, id: conversationId, channel: 'WEBSITE' },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
-    return this.createVisitorMessage(conversation, body, clientMessageIdRaw);
+    return this.createVisitorMessage(conversation, body, clientMessageIdRaw, {
+      replyToMessageId: opts?.replyToMessageId,
+      attachment,
+    });
   }
 
   private async createVisitorMessage(
     conversation: { id: string },
     body: string,
     clientMessageIdRaw?: string,
+    opts?: { replyToMessageId?: string; attachment?: InboxAttachment | null },
   ) {
     const tenantId = requireTenantId();
     if (!(await this.websiteChatEnabled(tenantId))) {
@@ -1142,6 +1175,16 @@ export class InboxChannelsService {
       const existing = await this.findByClientMessageId(conversation.id, clientMessageId);
       if (existing) return existing;
     }
+    const quote = await resolveQuote(this.prisma as never, {
+      tenantId,
+      conversationId: conversation.id,
+      replyToMessageId: opts?.replyToMessageId,
+      publicMessage: true,
+    });
+    const metadata = contentMetadata({
+      clientMessageId,
+      attachment: opts?.attachment ?? null,
+    });
     const message = await this.prisma.inboxMessage.create({
       data: {
         tenantId,
@@ -1149,7 +1192,8 @@ export class InboxChannelsService {
         direction: 'INBOUND',
         body,
         status: 'RECEIVED',
-        ...(clientMessageId ? { metadata: { clientMessageId } as never } : {}),
+        ...quote,
+        ...(metadata ? { metadata: metadata as never } : {}),
       },
     });
     await this.prisma.inboxConversation.update({
@@ -1158,11 +1202,207 @@ export class InboxChannelsService {
         status: 'OPEN',
         unreadCount: { increment: 1 },
         lastMessageAt: message.createdAt,
-        lastMessagePreview: body.slice(0, 200),
+        lastMessagePreview: richPreview({ body, attachment: opts?.attachment ?? null }),
       },
     });
     this.events.publishMessage({ tenantId, channel: 'WEBSITE', message });
     return message;
+  }
+
+  /**
+   * Visitor media upload (image/video/voice) for website chat. Token-bound
+   * to one conversation; magic-byte checked; 15 MB cap; stored through
+   * the same MediaService as admin uploads.
+   */
+  async visitorUpload(
+    conversationId: string,
+    token: string,
+    file: { buffer: Buffer; mimetype: string; filename: string; size: number },
+  ): Promise<InboxAttachment> {
+    const tenantId = requireTenantId();
+    await this.visitorConversation(conversationId, token);
+    if (!(await this.websiteChatEnabled(tenantId))) {
+      throw new ForbiddenException('Website live chat is not available for this store');
+    }
+    if (!this.media) throw new BadRequestException('Media upload is unavailable');
+    const mimetype = file.mimetype ?? '';
+    const kind =
+      mimetype.startsWith('image/') ? 'image'
+      : mimetype.startsWith('video/') ? 'video'
+      : mimetype.startsWith('audio/') ? 'voice'
+      : null;
+    if (!kind) throw new BadRequestException('Only images, videos and voice messages are allowed');
+    if (file.size > 15 * 1024 * 1024) throw new BadRequestException('File too large (max 15 MB)');
+    validateMagicBytes(file.buffer, mimetype);
+    const stored = await this.media.ingestFromMulter(
+      { buffer: file.buffer, mimetype, size: file.size, originalname: file.filename },
+      { uploadedBy: `visitor:${conversationId}` },
+    );
+    return {
+      kind,
+      url: stored.url,
+      mimeType: stored.mimeType,
+      sizeBytes: stored.size,
+      name: stored.filename,
+    };
+  }
+
+  /**
+   * Order right from a catalog message in chat. Items are validated
+   * against the catalog snapshot on the quoted message and re-priced
+   * from the server catalog — client prices are never trusted. The
+   * order flows into EcoMate orders (COD, website channel) with the
+   * conversation + customer linked, and an order message is posted
+   * back into the thread so both sides see it instantly.
+   */
+  async visitorCatalogOrder(
+    conversationId: string,
+    token: string,
+    input: {
+      messageId?: string;
+      items?: Array<{ productId?: string; variantId?: string | null; quantity?: number }>;
+      address?: string;
+      clientOrderId?: string;
+    },
+  ) {
+    const tenantId = requireTenantId();
+    const conversation = await this.visitorConversation(conversationId, token);
+    if (!(await this.websiteChatEnabled(tenantId))) {
+      throw new ForbiddenException('Website live chat is not available for this store');
+    }
+    if (!this.orders) throw new BadRequestException('Ordering is unavailable');
+    const messageId = input.messageId?.trim();
+    if (!messageId) throw new BadRequestException('messageId is required');
+    const catalogMessage = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, conversationId, id: messageId },
+    });
+    if (!catalogMessage) throw new NotFoundException('Catalog message not found');
+    const catalog = asRecord(catalogMessage.metadata).catalog as
+      | { products?: Array<Record<string, unknown>> }
+      | undefined;
+    const snapshot = Array.isArray(catalog?.products) ? catalog!.products : [];
+    if (!snapshot.length) throw new BadRequestException('That message has no catalog');
+    const rawItems = Array.isArray(input.items) ? input.items : [];
+    if (!rawItems.length || rawItems.length > 20) {
+      throw new BadRequestException('Pick 1–20 items to order');
+    }
+    // Idempotency: same clientOrderId on the same conversation returns
+    // the original order instead of creating a duplicate.
+    const clientOrderId = input.clientOrderId?.trim().slice(0, 100);
+    if (clientOrderId) {
+      const prior = await this.prisma.order.findFirst({
+        where: {
+          tenantId,
+          officeNotes: { contains: `catalog-order:${clientOrderId}` },
+        } as never,
+        select: { id: true, displayId: true, total: true },
+      });
+      if (prior) {
+        return {
+          orderId: prior.id,
+          displayId: prior.displayId,
+          total: Number(prior.total),
+          duplicate: true,
+        };
+      }
+    }
+    const byProduct = new Map(snapshot.map((p) => [String(p.productId), p]));
+    const items: Array<{ productId: string; variantId?: string; quantity: number; price: number }> = [];
+    for (const raw of rawItems) {
+      const productId = String(raw.productId ?? '').trim();
+      const snap = byProduct.get(productId);
+      if (!snap) throw new BadRequestException('A selected product is not in this catalog');
+      const quantity = Math.floor(Number(raw.quantity) || 0);
+      if (quantity < 1 || quantity > 999) throw new BadRequestException('Quantity must be 1–999');
+      const variantId = raw.variantId ? String(raw.variantId).trim() : null;
+      let price = Number(snap.price);
+      let variantName: string | null = null;
+      if (variantId) {
+        const variants = Array.isArray(snap.variants) ? snap.variants : [];
+        const match = variants.find((v) => String(asRecord(v).variantId) === variantId);
+        if (!match) throw new BadRequestException('A selected variant is not in this catalog');
+        price = Number(asRecord(match).price);
+        variantName = typeof asRecord(match).variantName === 'string'
+          ? String(asRecord(match).variantName)
+          : null;
+      }
+      if (!Number.isFinite(price) || price < 0) throw new BadRequestException('Invalid product price');
+      items.push({
+        productId,
+        ...(variantId ? { variantId } : {}),
+        quantity,
+        price,
+      });
+      void variantName;
+    }
+    // Server-side stock/price truth: re-check the live catalog rows.
+    const live = await this.prisma.product.findMany({
+      where: { tenantId, id: { in: items.map((i) => i.productId) }, isActive: true },
+      select: { id: true, salePrice: true, basePrice: true, effectivePrice: true },
+    });
+    const liveById = new Map(live.map((p) => [p.id, p]));
+    for (const item of items) {
+      const row = liveById.get(item.productId);
+      if (!row) throw new BadRequestException('A selected product is no longer available');
+      if (item.variantId) {
+        const v = await this.prisma.productVariant.findFirst({
+          where: { tenantId, id: item.variantId, productId: item.productId, isActive: true },
+          select: { salePrice: true, price: true },
+        });
+        if (!v) throw new BadRequestException('A selected variant is no longer available');
+        item.price = Number(v.salePrice ?? v.price ?? item.price);
+      } else {
+        item.price = Number(row.salePrice ?? row.effectivePrice ?? row.basePrice ?? item.price);
+      }
+    }
+    const total = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
+    const address = input.address?.trim().slice(0, 500) || undefined;
+    const order = await this.orders.create(
+      {
+        items,
+        shippingCharge: 0,
+        discount: 0,
+        discountType: 'flat',
+        channel: 'WEBSITE',
+        guestName: conversation.customerName ?? undefined,
+        guestPhone: conversation.customerPhone ?? undefined,
+        ...(conversation.customerId ? { customerId: conversation.customerId } : {}),
+        ...(address ? { shippingAddress: { address } } : {}),
+        paymentOptionType: 'CASH_ON_DELIVERY',
+        officeNotes: [
+          `Created from catalog in Unified Inbox chat (conversation ${conversationId})`,
+          ...(clientOrderId ? [`catalog-order:${clientOrderId}`] : []),
+        ].join(' · '),
+      } as never,
+      undefined,
+      undefined,
+      undefined,
+    );
+    const orderTotal = Number((order as { total?: unknown }).total ?? total);
+    const displayId = (order as { displayId?: string | null }).displayId ?? null;
+    const orderMessage = await this.prisma.inboxMessage.create({
+      data: {
+        tenantId,
+        conversationId,
+        direction: 'INBOUND',
+        body: `Order ${displayId ?? ''} placed · ৳${orderTotal.toLocaleString()}`,
+        status: 'RECEIVED',
+        metadata: {
+          catalogOrder: { orderId: order.id, displayId, total: orderTotal },
+        } as never,
+      },
+    });
+    await this.prisma.inboxConversation.update({
+      where: { id: conversationId },
+      data: {
+        status: 'OPEN',
+        unreadCount: { increment: 1 },
+        lastMessageAt: orderMessage.createdAt,
+        lastMessagePreview: `Order ${displayId ?? ''} placed`,
+      },
+    });
+    this.events.publishMessage({ tenantId, channel: 'WEBSITE', message: orderMessage });
+    return { orderId: order.id, displayId, total: orderTotal, duplicate: false };
   }
 
   cleanClientMessageId(raw?: string): string | undefined {
@@ -1263,7 +1503,7 @@ export class InboxChannelsService {
     const items = rows.slice(0, limit);
     const last = items[items.length - 1];
     return {
-      items,
+      items: items.map((row) => realtimeMessage(row as never)),
       nextCursor:
         rows.length > limit && last
           ? `${last.createdAt.toISOString()}|${last.id}`
@@ -1314,7 +1554,11 @@ export class InboxChannelsService {
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
     return {
-      items: page,
+      // One wire shape everywhere: REST pages carry the same top-level
+      // quoted/attachment/catalog/catalogOrder as realtime events, so
+      // admin + widget never have to re-assemble metadata. (This is the
+      // Go/Rust extraction contract: the wire is plain JSON, not Prisma.)
+      items: page.map((row) => realtimeMessage(row as never)),
       nextCursor:
         rows.length > limit && last
           ? Buffer.from(`${last.createdAt.toISOString()}|${last.id}`).toString('base64url')

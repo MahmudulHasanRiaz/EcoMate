@@ -13,9 +13,15 @@ import { InboxRealtimeGateway } from './inbox-realtime.gateway';
 import { InboxSendProcessor } from './inbox-send.processor';
 import { EncryptionService } from '../common/utils/encryption';
 import { processorsEnabled } from '../common/worker-mode';
+import { OrdersModule } from '../orders/orders.module';
+import { MediaModule } from '../media/media.module';
 
 @Module({
-  imports: [BullModule.registerQueue({ name: 'inbox-send' })],
+  imports: [
+    BullModule.registerQueue({ name: 'inbox-send' }),
+    OrdersModule,
+    MediaModule,
+  ],
   controllers: [InboxController, InboxWebhooksController, InboxPublicController],
   providers: [
     InboxService,

@@ -127,6 +127,9 @@ export interface InboxRealtimeEvent {
   typing?: boolean
   presence?: { admins: number; visitors: number }
   readThrough?: string
+  viewer?: { userId: string; name: string; since?: string } | null
+  from?: { userId: string; name: string }
+  by?: { userId: string; name: string }
   at?: string
 }
 
@@ -141,13 +144,44 @@ export interface ConversationSummary {
   unreadCount: number
   assigneeId?: string | null
   assigneeName?: string
+  /** Staff member currently viewing this conversation (presence lock). */
+  viewer?: { userId: string; name: string; since?: string } | null
   tags: string[]
   connectionId?: string
   accountName?: string
   salesChannelEntityId?: string
   salesChannelEntityName?: string
+  salesChannelEntityUsername?: string | null
+  salesChannelEntityPhone?: string | null
   waitingMinutes?: number | null
   priority?: 'urgent' | 'high' | 'normal' | string
+}
+
+export interface MessageQuote {
+  messageId: string
+  body: string
+  direction: string
+  senderLabel: string
+}
+
+export interface MessageAttachment {
+  kind: 'image' | 'video' | 'voice' | string
+  url: string
+  mimeType?: string | null
+  sizeBytes?: number | null
+  durationSeconds?: number | null
+  name?: string | null
+}
+
+export interface CatalogItem {
+  productId: string
+  variantId?: string | null
+  variantName?: string | null
+  name: string
+  price: number
+  imageUrl?: string | null
+  url?: string | null
+  variants?: Array<{ variantId: string; variantName: string; price: number }> | null
 }
 
 export interface InboxMessage {
@@ -159,6 +193,11 @@ export interface InboxMessage {
   createdAt?: string
   status?: string
   clientMessageId?: string
+  replyToMessageId?: string | null
+  quoted?: MessageQuote | null
+  attachment?: MessageAttachment | null
+  catalog?: { products: CatalogItem[] } | null
+  catalogOrder?: { orderId: string; displayId?: string | null; total: number } | null
   /** Optimistic local row awaiting the server ack. */
   pending?: boolean
   failed?: boolean
@@ -175,9 +214,20 @@ export interface RecentOrder {
 export interface CustomerPanelData {
   name: string
   phone?: string
+  email?: string | null
+  address?: string | null
+  dateOfBirth?: string | null
+  company?: string | null
+  channel?: string
   totalOrders?: number
   deliveredOrders?: number
   returnedOrders?: number
+  totalSpent?: number
+  firstOrderAt?: string | null
+  lastOrderAt?: string | null
+  firstSeenAt?: string | null
+  lastSeenAt?: string | null
+  totalConversations?: number
   recentOrders: RecentOrder[]
 }
 
@@ -303,6 +353,16 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
     assigneeName:
       asString(pick(raw, ['assigneeName', 'assignedToName'])) ??
       asString(assignee.name),
+    viewer: (() => {
+      const viewer = asRecord(raw.viewer)
+      return Object.keys(viewer).length
+        ? {
+            userId: asString(viewer.userId) ?? '',
+            name: asString(viewer.name) ?? '',
+            since: asString(viewer.since),
+          }
+        : null
+    })(),
     tags: normalizeTags(raw.tags),
     connectionId: asString(pick(raw, ['connectionId'])),
     accountName:
@@ -314,6 +374,12 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
     salesChannelEntityName:
       asString(raw.salesChannelEntityName) ??
       asString(asRecord(asRecord(raw.connection).salesChannelEntity).name),
+    salesChannelEntityUsername:
+      asString(raw.salesChannelEntityUsername) ??
+      asString(asRecord(asRecord(raw.connection).salesChannelEntity).username),
+    salesChannelEntityPhone:
+      asString(raw.salesChannelEntityPhone) ??
+      asString(asRecord(asRecord(raw.connection).salesChannelEntity).phone),
     waitingMinutes:
       typeof raw.waitingMinutes === 'number' ? raw.waitingMinutes : null,
     priority: asString(raw.priority),
@@ -331,6 +397,13 @@ function normalizeMessage(rawInput: unknown): InboxMessage {
         ? 'inbound'
         : 'reply'
   const sender = asRecord(raw.sender)
+  const quotedRaw = asRecord(raw.quoted)
+  // Rich content arrives top-level on realtime payloads and inside
+  // metadata on REST list payloads — accept both shapes.
+  const metadataRaw = asRecord(raw.metadata)
+  const attachmentRaw = asRecord(raw.attachment ?? metadataRaw.attachment)
+  const catalogRaw = asRecord(raw.catalog ?? metadataRaw.catalog)
+  const catalogOrderRaw = asRecord(raw.catalogOrder ?? metadataRaw.catalogOrder)
   return {
     id: String(pick(raw, ['id', 'messageId']) ?? ''),
     body: asString(pick(raw, ['body', 'text', 'content'])) ?? '',
@@ -342,6 +415,61 @@ function normalizeMessage(rawInput: unknown): InboxMessage {
     clientMessageId:
       asString(raw.clientMessageId) ??
       asString(asRecord(raw.metadata).clientMessageId),
+    replyToMessageId:
+      asString(raw.replyToMessageId) ?? asString(quotedRaw.messageId),
+    quoted:
+      asString(raw.replyToMessageId) || Object.keys(quotedRaw).length
+        ? {
+            messageId:
+              asString(raw.replyToMessageId) ?? asString(quotedRaw.messageId) ?? '',
+            body: asString(quotedRaw.body) ?? '',
+            direction: asString(quotedRaw.direction) ?? '',
+            senderLabel: asString(quotedRaw.senderLabel) ?? '',
+          }
+        : null,
+    attachment: Object.keys(attachmentRaw).length
+      ? {
+          kind: asString(attachmentRaw.kind) ?? '',
+          url: asString(attachmentRaw.url) ?? '',
+          mimeType: asString(attachmentRaw.mimeType),
+          sizeBytes: asNumber(attachmentRaw.sizeBytes),
+          durationSeconds: asNumber(attachmentRaw.durationSeconds),
+          name: asString(attachmentRaw.name),
+        }
+      : null,
+    catalog: Array.isArray(catalogRaw.products)
+      ? {
+          products: (catalogRaw.products as unknown[]).map((p) => {
+            const item = asRecord(p)
+            return {
+              productId: asString(item.productId) ?? '',
+              variantId: asString(item.variantId),
+              variantName: asString(item.variantName),
+              name: asString(item.name) ?? 'Product',
+              price: asNumber(item.price) ?? 0,
+              imageUrl: asString(item.imageUrl),
+              url: asString(item.url),
+              variants: Array.isArray(item.variants)
+                ? (item.variants as unknown[]).map((v) => {
+                    const variant = asRecord(v)
+                    return {
+                      variantId: asString(variant.variantId) ?? '',
+                      variantName: asString(variant.variantName) ?? '',
+                      price: asNumber(variant.price) ?? 0,
+                    }
+                  })
+                : null,
+            }
+          }),
+        }
+      : null,
+    catalogOrder: Object.keys(catalogOrderRaw).length
+      ? {
+          orderId: asString(catalogOrderRaw.orderId) ?? '',
+          displayId: asString(catalogOrderRaw.displayId),
+          total: asNumber(catalogOrderRaw.total) ?? 0,
+        }
+      : null,
   }
 }
 
@@ -370,6 +498,12 @@ function normalizeCustomer(raw: Raw, fallback: ConversationSummary): CustomerPan
     name:
       asString(pick(customer, ['name', 'customerName'])) ?? fallback.customerName,
     phone: asString(customer.phone) ?? fallback.customerPhone,
+    email: asString(pick(summary, ['email'])) ?? asString(customer.email),
+    dateOfBirth:
+      asString(pick(summary, ['dateOfBirth'])) ?? asString(customer.dateOfBirth),
+    company: asString(pick(summary, ['company'])) ?? asString(customer.company),
+    address: asString(pick(summary, ['address'])) ?? asString(customer.address),
+    channel: asString(pick(summary, ['channel'])),
     totalOrders:
       asNumber(pick(summary, ['totalOrders', 'total'])) ??
       asNumber(customer.totalOrders),
@@ -384,6 +518,20 @@ function normalizeCustomer(raw: Raw, fallback: ConversationSummary): CustomerPan
           'returned',
         ]),
       ) ?? asNumber(customer.returnedOrders),
+    totalSpent:
+      asNumber(pick(summary, ['totalSpent', 'totalSpend', 'lifetimeValue'])) ??
+      asNumber(customer.totalSpent),
+    firstOrderAt:
+      asString(pick(summary, ['firstOrderAt'])) ?? asString(customer.firstOrderAt),
+    lastOrderAt:
+      asString(pick(summary, ['lastOrderAt'])) ?? asString(customer.lastOrderAt),
+    firstSeenAt:
+      asString(pick(summary, ['firstSeenAt'])) ?? asString(customer.firstSeenAt),
+    lastSeenAt:
+      asString(pick(summary, ['lastSeenAt'])) ?? asString(customer.lastSeenAt),
+    totalConversations:
+      asNumber(pick(summary, ['totalConversations'])) ??
+      asNumber(customer.totalConversations),
     recentOrders,
   }
 }
@@ -550,23 +698,52 @@ export function subscribeInboxEvents(
 }
 
 /** Join a thread room (presence/typing/message fan-out) + durable resume. */
+export interface JoinResult {
+  messages: InboxMessage[]
+  /** Set when another staff member is viewing this conversation. */
+  locked?: boolean
+  viewer?: { userId: string; name: string; since?: string } | null
+}
+
 export async function joinInboxConversation(
   conversationId: string,
   cursor?: string,
-): Promise<InboxMessage[]> {
+  opts?: { force?: boolean },
+): Promise<JoinResult> {
   const socket = getInboxSocket()
   inboxSocketUsers += 1
   try {
-    await socket.timeout(8000).emitWithAck('conversation:join', { conversationId })
-    if (!cursor) return []
+    const ack = asRecord(
+      await socket
+        .timeout(8000)
+        .emitWithAck('conversation:join', {
+          conversationId,
+          ...(opts?.force ? { force: true } : {}),
+        }),
+    )
+    if (ack.ok !== true) {
+      const viewerRaw = asRecord(ack.viewer)
+      return {
+        messages: [],
+        locked: ack.error === 'locked',
+        viewer: Object.keys(viewerRaw).length
+          ? {
+              userId: asString(viewerRaw.userId) ?? '',
+              name: asString(viewerRaw.name) ?? '',
+              since: asString(viewerRaw.since),
+            }
+          : null,
+      }
+    }
+    if (!cursor) return { messages: [] }
     const resumed = asRecord(
       await socket
         .timeout(8000)
         .emitWithAck('resume', { conversationId, cursor }),
     )
-    return unwrapList(resumed.messages).map(normalizeMessage)
+    return { messages: unwrapList(resumed.messages).map(normalizeMessage) }
   } catch {
-    return []
+    return { messages: [] }
   } finally {
     releaseInboxSocket()
   }
@@ -574,6 +751,16 @@ export async function joinInboxConversation(
 
 export function leaveInboxConversation() {
   inboxSocket?.emit('conversation:leave')
+}
+
+/** Keep the presence lock alive while a thread stays open. */
+export function emitInboxHeartbeat() {
+  inboxSocket?.emit('presence:heartbeat')
+}
+
+/** Ask the staff member viewing a locked conversation to hand it over. */
+export function requestInboxViewer(conversationId: string) {
+  inboxSocket?.emit('presence:request', { conversationId })
 }
 
 export function emitInboxTyping(typing: boolean) {
@@ -594,6 +781,9 @@ export async function sendInboxMessageRealtime(input: {
   body: string
   kind: 'reply' | 'note'
   clientMessageId: string
+  replyToMessageId?: string
+  attachment?: MessageAttachment | null
+  catalogProductIds?: string[]
 }): Promise<InboxMessage> {
   const socket = inboxSocket
   if (socket?.connected) {
@@ -604,6 +794,11 @@ export async function sendInboxMessageRealtime(input: {
           body: input.body,
           kind: input.kind,
           clientMessageId: input.clientMessageId,
+          ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
+          ...(input.attachment ? { attachment: input.attachment } : {}),
+          ...(input.catalogProductIds?.length
+            ? { catalogProductIds: input.catalogProductIds }
+            : {}),
         }),
       )
       if (ack.ok === true && ack.message) return normalizeMessage(ack.message)
@@ -622,9 +817,38 @@ export async function sendInboxMessageRealtime(input: {
       body: input.body,
       direction: input.kind === 'note' ? 'INTERNAL_NOTE' : 'OUTBOUND',
       clientMessageId: input.clientMessageId,
+      ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
+      ...(input.attachment ? { attachment: input.attachment } : {}),
+      ...(input.catalogProductIds?.length
+        ? { catalogProductIds: input.catalogProductIds }
+        : {}),
     },
   )
   return normalizeMessage(res.data)
+}
+
+/** Upload one inbox media file through the admin upload endpoint. */
+export async function uploadInboxMedia(file: File): Promise<MessageAttachment> {
+  const fd = new FormData()
+  fd.append('file', file)
+  const res = await apiClient.post<{ url: string; filename: string; size: number; mimeType: string }>(
+    '/upload/image',
+    fd,
+    { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120_000 },
+  )
+  const data = (res.data ?? {}) as { url: string; filename: string; size: number; mimeType: string }
+  const mimeType = data.mimeType ?? file.type
+  return {
+    kind: mimeType.startsWith('video/')
+      ? 'video'
+      : mimeType.startsWith('audio/')
+        ? 'voice'
+        : 'image',
+    url: data.url,
+    mimeType,
+    sizeBytes: data.size ?? file.size,
+    name: data.filename ?? file.name,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -888,6 +1112,53 @@ export const inboxApi = {
         ...(clientMessageId ? { clientMessageId } : {}),
       })
       .then((res) => res.data),
+
+  /**
+   * One-click collect: save / look up a value the customer wrote in a
+   * message. Write kinds return {duplicate}; verify kinds return
+   * {match} (or match: null — never a guess).
+   */
+  collectFromMessage: (
+    id: string,
+    input: {
+      kind:
+        | 'email'
+        | 'phone'
+        | 'address'
+        | 'birthday'
+        | 'company'
+        | 'order'
+        | 'payment'
+        | 'product'
+      value: string
+      messageId?: string
+      sourceText?: string
+    },
+  ) =>
+    apiClient
+      .post(`/inbox/conversations/${id}/collect`, input)
+      .then((res) => res.data as {
+        ok: boolean
+        kind: string
+        value: string
+        duplicate?: boolean
+        match?: {
+          orderId?: string
+          displayId?: string | null
+          total?: number
+          paymentStatus?: string | null
+          status?: string | null
+          paymentId?: string
+          amount?: number
+          gatewayCode?: string
+          productId?: string
+          name?: string
+          price?: number
+          imageUrl?: string | null
+          url?: string | null
+        } | null
+        customer?: CustomerPanelData
+      }),
 
   addTag: (id: string, tag: string) =>
     apiClient

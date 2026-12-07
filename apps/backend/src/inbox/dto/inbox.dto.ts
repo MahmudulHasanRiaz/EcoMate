@@ -55,15 +55,68 @@ export class PostMessageDto {
   @IsIn(['OUTBOUND', 'INTERNAL_NOTE'])
   direction: 'OUTBOUND' | 'INTERNAL_NOTE';
 
+  @IsOptional()
   @IsString()
   @MaxLength(10000)
-  body: string;
+  body?: string;
 
   /** Client-generated idempotency key for optimistic realtime sends. */
   @IsOptional()
   @IsString()
   @MaxLength(100)
   clientMessageId?: string;
+
+  /** Reply-to-message: id of a message in the same conversation. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  replyToMessageId?: string;
+
+  /** Media attachment (image/video/voice). Validated in service. */
+  @IsOptional()
+  attachment?: Record<string, unknown>;
+
+  /**
+   * Product catalog to send: list of product ids. The server resolves
+   * name/price/image/url at send time and stores a snapshot, so cards
+   * keep rendering even if the product later changes.
+   */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @ArrayMaxSize(20)
+  catalogProductIds?: string[];
+}
+
+export class CollectCustomerInfoDto {
+  /**
+   * What to do with the value. Write kinds save onto the customer
+   * profile (email → profile email, phone → secondary phone, address →
+   * shipping address, birthday/company → new profile columns). Verify
+   * kinds never write: order/payment look the value up and return the
+   * match (or no_match) — attaching a transaction or order id to the
+   * wrong order would be guessing, so there is no write path for them.
+   * Product verifies the SKU against the catalog and returns the product
+   * so staff can add it to an order from the chat.
+   */
+  @IsIn(['email', 'phone', 'address', 'birthday', 'company', 'order', 'payment', 'product'])
+  kind: 'email' | 'phone' | 'address' | 'birthday' | 'company' | 'order' | 'payment' | 'product';
+
+  @IsString()
+  @MaxLength(500)
+  value: string;
+
+  /** The message the value was collected from — the value must appear in it. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  messageId?: string;
+
+  /** Exact text as it appeared in the message (e.g. "12 Jan 1990" for a birthday saved as ISO). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  sourceText?: string;
 }
 
 export class AddConversationTagDto {

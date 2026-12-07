@@ -1,0 +1,222 @@
+import { BadRequestException } from '@nestjs/common';
+
+/**
+ * Rich Inbox message content: reply quotes, media attachments and product
+ * catalogs. All three ride the existing InboxMessage row: the quote FK +
+ * snapshot live in columns (migration 20261207093000), while attachment /
+ * catalog / catalog-order payloads live in metadata JSON so the realtime
+ * wire stays self-contained and resume/list need no joins.
+ *
+ * HYBRID-BACKEND BOUNDARY (decided architecture, finalised by Boss): this module is the transport-
+ * neutral contract for rich messages. The Socket.IO/HTTP wire carries
+ * plain JSON ({replyToMessageId, quoted, attachment, catalog,
+ * catalogOrder}) — a future Go realtime/webhook service can emit and
+ * consume the same payloads without knowing Nest internals. Media
+ * bytes never flow through here: upload/ingest lives behind
+ * MediaService (Rust extraction candidate: transcode/thumbnail/search),
+ * and provider webhook intake (Go extraction candidate) only needs to
+ * produce these same payload shapes.
+ */
+
+export interface InboxAttachment {
+  kind: 'image' | 'video' | 'voice';
+  url: string;
+  mimeType?: string | null;
+  sizeBytes?: number | null;
+  durationSeconds?: number | null;
+  name?: string | null;
+}
+
+export interface CatalogProductItem {
+  productId: string;
+  variantId?: string | null;
+  variantName?: string | null;
+  name: string;
+  price: number;
+  imageUrl?: string | null;
+  url?: string | null;
+  /** All active variants, so the customer can pick in chat. */
+  variants?: Array<{ variantId: string; variantName: string; price: number }> | null;
+}
+
+export interface CatalogOrderInfo {
+  orderId: string;
+  displayId?: string | null;
+  total: number;
+}
+
+export interface MessageContent {
+  replyToMessageId?: string | null;
+  quotedBody?: string | null;
+  quotedDirection?: string | null;
+  quotedSenderLabel?: string | null;
+  attachment?: InboxAttachment | null;
+  catalog?: { products: CatalogProductItem[] } | null;
+  catalogOrder?: CatalogOrderInfo | null;
+}
+
+const MAX_URL = 2000;
+
+export function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function cleanUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const url = value.trim().slice(0, MAX_URL);
+  // Only same-origin / app-hosted media or https product links. Never
+  // javascript: / data: URLs from a client.
+  if (!/^(https?:\/\/|\/)/i.test(url)) return null;
+  return url || null;
+}
+
+/** Validate a client-supplied attachment; returns null when absent. */
+export function parseAttachment(raw: unknown): InboxAttachment | null {
+  const v = asRecord(raw);
+  if (!v.kind && !v.url) return null;
+  if (v.kind !== 'image' && v.kind !== 'video' && v.kind !== 'voice') {
+    throw new BadRequestException('attachment.kind must be image, video or voice');
+  }
+  const url = cleanUrl(v.url);
+  if (!url) throw new BadRequestException('attachment.url is required');
+  const sizeBytes =
+    typeof v.sizeBytes === 'number' && v.sizeBytes > 0
+      ? Math.floor(v.sizeBytes)
+      : null;
+  if (sizeBytes !== null && sizeBytes > 25 * 1024 * 1024) {
+    throw new BadRequestException('Attachment is too large (max 25 MB)');
+  }
+  const durationSeconds =
+    typeof v.durationSeconds === 'number' && v.durationSeconds > 0
+      ? Math.min(3600, Math.floor(v.durationSeconds))
+      : null;
+  return {
+    kind: v.kind,
+    url,
+    mimeType: typeof v.mimeType === 'string' ? v.mimeType.slice(0, 120) : null,
+    sizeBytes,
+    durationSeconds,
+    name: typeof v.name === 'string' ? v.name.slice(0, 160) : null,
+  };
+}
+
+export function parseCatalog(raw: unknown): { products: CatalogProductItem[] } | null {
+  const v = asRecord(raw);
+  const list = Array.isArray(v.products) ? v.products : [];
+  if (!list.length) return null;
+  if (list.length > 20) throw new BadRequestException('At most 20 products per catalog');
+  const products: CatalogProductItem[] = [];
+  for (const item of list) {
+    const p = asRecord(item);
+    if (typeof p.productId !== 'string' || !p.productId.trim()) {
+      throw new BadRequestException('catalog products need productId');
+    }
+    const price = Number(p.price);
+    if (!Number.isFinite(price) || price < 0) {
+      throw new BadRequestException('catalog product price is invalid');
+    }
+    products.push({
+      productId: p.productId.trim().slice(0, 100),
+      variantId:
+        typeof p.variantId === 'string' ? p.variantId.slice(0, 100) : null,
+      variantName:
+        typeof p.variantName === 'string' ? p.variantName.slice(0, 160) : null,
+      name: typeof p.name === 'string' ? p.name.trim().slice(0, 200) : 'Product',
+      price,
+      imageUrl: cleanUrl(p.imageUrl),
+      url: cleanUrl(p.url),
+      variants: Array.isArray(p.variants)
+        ? (p.variants as unknown[])
+            .map((v) => asRecord(v))
+            .filter((v) => typeof v.variantId === 'string' && Number.isFinite(Number(v.price)))
+            .slice(0, 20)
+            .map((v) => ({
+              variantId: String(v.variantId).slice(0, 100),
+              variantName: typeof v.variantName === 'string' ? v.variantName.slice(0, 160) : '',
+              price: Number(v.price),
+            }))
+        : null,
+    });
+  }
+  return { products };
+}
+
+/**
+ * Resolve a reply target: same tenant + same conversation, and never an
+ * internal note quoted into a public message (visitors must never see
+ * notes). Returns the FK + snapshot to store atomically at create time.
+ */
+export async function resolveQuote(
+  prisma: {
+    inboxMessage: {
+      findFirst: (args: unknown) => Promise<{
+        id: string;
+        body: string;
+        direction: string;
+        senderUserId?: string | null;
+      } | null>;
+    };
+  },
+  opts: {
+    tenantId: string;
+    conversationId: string;
+    replyToMessageId?: string | null;
+    /** True when the quoting message itself is public (OUTBOUND/INBOUND). */
+    publicMessage: boolean;
+    senderLabel?: string | null;
+  },
+): Promise<Pick<MessageContent, 'replyToMessageId' | 'quotedBody' | 'quotedDirection' | 'quotedSenderLabel'>> {
+  const id = opts.replyToMessageId?.trim();
+  if (!id) return {};
+  if (id.length > 100) throw new BadRequestException('replyToMessageId is invalid');
+  const target = await prisma.inboxMessage.findFirst({
+    where: { tenantId: opts.tenantId, conversationId: opts.conversationId, id } as never,
+  });
+  if (!target) throw new BadRequestException('Quoted message not found');
+  if (opts.publicMessage && target.direction === 'INTERNAL_NOTE') {
+    throw new BadRequestException('Internal notes cannot be quoted in a reply');
+  }
+  return {
+    replyToMessageId: target.id,
+    quotedBody: target.body.slice(0, 2000),
+    quotedDirection: target.direction,
+    quotedSenderLabel:
+      opts.senderLabel ??
+      (target.direction === 'INBOUND' ? 'Customer' : 'Store'),
+  };
+}
+
+/** Merge rich content into the metadata JSON stored on the message row. */
+export function contentMetadata(input: {
+  clientMessageId?: string | null;
+  attachment?: InboxAttachment | null;
+  catalog?: { products: CatalogProductItem[] } | null;
+  catalogOrder?: CatalogOrderInfo | null;
+}): Record<string, unknown> | undefined {
+  const metadata: Record<string, unknown> = {};
+  if (input.clientMessageId) metadata.clientMessageId = input.clientMessageId;
+  if (input.attachment) metadata.attachment = input.attachment;
+  if (input.catalog) metadata.catalog = input.catalog;
+  if (input.catalogOrder) metadata.catalogOrder = input.catalogOrder;
+  return Object.keys(metadata).length ? metadata : undefined;
+}
+
+/** Short human preview for a rich message (list rows, notifications). */
+export function richPreview(input: {
+  body?: string;
+  attachment?: InboxAttachment | null;
+  catalog?: { products: CatalogProductItem[] } | null;
+}): string {
+  if (input.body?.trim()) return input.body.trim().slice(0, 200);
+  if (input.attachment) {
+    return input.attachment.kind === 'image'
+      ? 'Photo'
+      : input.attachment.kind === 'video'
+        ? 'Video'
+        : 'Voice message';
+  }
+  if (input.catalog) return `Catalog · ${input.catalog.products.length} products`;
+  return '';
+}

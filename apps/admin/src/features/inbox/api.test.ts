@@ -365,3 +365,124 @@ describe('inboxApi paths', () => {
     expect(mockApi.delete).toHaveBeenCalledWith('/inbox/auto-reply-rules/r1')
   })
 })
+
+describe('rich message normalisation', () => {
+  it('keeps quote, attachment, catalog and catalog-order on messages', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'm2',
+            body: 'See these',
+            direction: 'OUTBOUND',
+            replyToMessageId: 'm1',
+            quoted: {
+              messageId: 'm1',
+              body: 'Do you have this?',
+              direction: 'INBOUND',
+              senderLabel: 'Customer',
+            },
+            metadata: {
+              clientMessageId: 'c-1',
+              attachment: { kind: 'image', url: 'https://cdn.example.com/p.jpg' },
+              catalog: {
+                products: [
+                  {
+                    productId: 'p1',
+                    name: 'Panjabi',
+                    price: 1200,
+                    url: '/product/panjabi',
+                    variants: [{ variantId: 'v1', variantName: 'Red / L', price: 1100 }],
+                  },
+                ],
+              },
+              catalogOrder: { orderId: 'o1', total: 2400, status: 'PLACED' },
+            },
+          },
+          { id: 'm1', body: '', direction: 'INBOUND', metadata: { attachment: { kind: 'voice', url: 'https://cdn.example.com/v.webm' } } },
+        ],
+        nextCursor: null,
+      },
+    })
+    const page = await inboxApi.messages('c1', {})
+    const [catalogMsg, voiceMsg] = page.items
+    expect(catalogMsg.quoted?.body).toBe('Do you have this?')
+    expect(catalogMsg.attachment?.kind).toBe('image')
+    expect(catalogMsg.catalog?.products[0].variants[0].variantName).toBe('Red / L')
+    expect(catalogMsg.catalogOrder?.orderId).toBe('o1')
+    expect(voiceMsg.body).toBe('')
+    expect(voiceMsg.attachment?.kind).toBe('voice')
+  })
+
+  it('normalises the glanceable customer panel from a conversation', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        id: 'c1',
+        channel: 'WEBSITE',
+        status: 'OPEN',
+        customerName: 'Riaz',
+        customerPhone: '+8801601701567',
+        customer: {
+          name: 'Riaz',
+          phone: '+8801601701567',
+          email: 'riaz@example.com',
+          address: 'Dhaka',
+          totalOrders: 2,
+          totalSpent: 2400,
+          deliveredOrders: 1,
+          returnedOrders: 0,
+          totalConversations: 3,
+          lastOrderAt: '2026-12-01T00:00:00Z',
+          firstOrderAt: '2026-11-01T00:00:00Z',
+        },
+        messages: [],
+      },
+    })
+    const detail = await inboxApi.conversation('c1')
+    expect(detail.customer.totalOrders).toBe(2)
+    expect(detail.customer.totalSpent).toBe(2400)
+    expect(detail.customer.address).toBe('Dhaka')
+    expect(detail.customer.totalConversations).toBe(3)
+    expect(detail.customer.email).toBe('riaz@example.com')
+  })
+
+  it('carries the source entity identity on conversation summaries', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'c1',
+            channel: 'INSTAGRAM',
+            status: 'OPEN',
+            customerName: 'Ayesha',
+            accountName: 'Instagram',
+            salesChannelEntityName: 'Panjabi Club',
+            salesChannelEntityUsername: 'panjabiclub',
+          },
+        ],
+      },
+    })
+    const [conversation] = await inboxApi.conversations()
+    expect(conversation.salesChannelEntityName).toBe('Panjabi Club')
+    expect(conversation.salesChannelEntityUsername).toBe('panjabiclub')
+  })
+})
+
+describe('one-click collect', () => {
+  it('posts the collected value with its source message', async () => {
+    mockApi.post.mockResolvedValue({ data: { ok: true, kind: 'email', value: 'a@b.com', duplicate: false } })
+    const res = await inboxApi.collectFromMessage('c1', {
+      kind: 'email',
+      value: 'a@b.com',
+      messageId: 'm1',
+      sourceText: 'a@b.com',
+    })
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/conversations/c1/collect', {
+      kind: 'email',
+      value: 'a@b.com',
+      messageId: 'm1',
+      sourceText: 'a@b.com',
+    })
+    expect(res.duplicate).toBe(false)
+  })
+})

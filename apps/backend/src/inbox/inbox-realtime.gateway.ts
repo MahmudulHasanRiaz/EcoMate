@@ -90,6 +90,12 @@ export class InboxRealtimeGateway
 
   afterInit(server: Server): void {
     this.events.attachServer(server);
+    // Sweep stale presence locks (idle/timeout release) every 15s.
+    setInterval(() => {
+      for (const pruned of this.events.pruneViewers()) {
+        this.events.broadcastViewer(pruned.tenantId, pruned.conversationId, null);
+      }
+    }, 15_000).unref?.();
     server.use((socket, next) => {
       try {
         if (!sameHostOrigin(socket)) return next(new Error('origin_not_allowed'));
@@ -136,6 +142,7 @@ export class InboxRealtimeGateway
     const data = socket.data as SocketData;
     if (data.maxSessionTimer) clearTimeout(data.maxSessionTimer);
     if (data.ticket && data.joinedConversationId) {
+      this.releaseViewerLock(data, data.joinedConversationId);
       await this.emitPresence(data.ticket.tenantId, data.joinedConversationId);
     }
   }
@@ -144,7 +151,7 @@ export class InboxRealtimeGateway
   async joinConversation(
     @ConnectedSocket() socket: Socket,
     @MessageBody() body: unknown,
-  ): Promise<{ ok: boolean; error?: string }> {
+  ): Promise<{ ok: boolean; error?: string; viewer?: unknown }> {
     const data = socket.data as SocketData;
     const { ticket } = data;
     if (ticket.actor !== 'admin') return { ok: false, error: 'forbidden' };
@@ -155,13 +162,57 @@ export class InboxRealtimeGateway
     } catch {
       return { ok: false, error: 'not_found' };
     }
+    const force = asRecord(body).force === true;
+    const canForce = (ticket.permissions ?? []).includes('manage_channels_inbox');
+    const name = await this.inTenant(ticket, () =>
+      this.inbox.staffName(ticket.userId ?? ''),
+    );
+    // Presence lock: one staff viewer per conversation. A second staff
+    // member is refused (with the viewer's name) instead of silently
+    // colliding. Owner/admin may force-open; the evicted viewer is told.
+    const acquired = this.events.tryAcquireViewer(
+      ticket.tenantId,
+      conversationId,
+      ticket.userId ?? '',
+      name,
+    );
+    if (!acquired.ok) {
+      if (!force || !canForce) {
+        return { ok: false, error: 'locked', viewer: acquired.viewer };
+      }
+      const evicted = this.events.forceAcquireViewer(
+        ticket.tenantId,
+        conversationId,
+        ticket.userId ?? '',
+        name,
+      );
+      this.logger.warn(
+        `Inbox presence lock force-open: ${ticket.userId} took ${conversationId} from ${evicted?.userId ?? 'unknown'}`,
+      );
+      this.server
+        ?.to(inboxConversationRoom(ticket.tenantId, conversationId))
+        .emit('inbox.viewer-evicted', {
+          id: `${Date.now()}`,
+          type: 'inbox.viewer-evicted',
+          tenantId: ticket.tenantId,
+          conversationId,
+          by: { userId: ticket.userId, name },
+          at: new Date().toISOString(),
+        });
+    }
     if (data.joinedConversationId && data.joinedConversationId !== conversationId) {
+      this.releaseViewerLock(data, data.joinedConversationId);
       await socket.leave(inboxConversationRoom(ticket.tenantId, data.joinedConversationId));
       await this.emitPresence(ticket.tenantId, data.joinedConversationId);
     }
     data.joinedConversationId = conversationId;
     await socket.join(inboxConversationRoom(ticket.tenantId, conversationId));
     await this.emitPresence(ticket.tenantId, conversationId);
+    this.events.broadcastViewer(
+      ticket.tenantId,
+      conversationId,
+      this.events.viewerFor(ticket.tenantId, conversationId),
+    );
     return { ok: true };
   }
 
@@ -171,10 +222,65 @@ export class InboxRealtimeGateway
     if (data.joinedConversationId) {
       const conversationId = data.joinedConversationId;
       data.joinedConversationId = undefined;
+      this.releaseViewerLock(data, conversationId);
       await socket.leave(inboxConversationRoom(data.ticket.tenantId, conversationId));
       await this.emitPresence(data.ticket.tenantId, conversationId);
     }
     return { ok: true };
+  }
+
+  /** Heartbeat while a staff member keeps a thread open (every ~15s). */
+  @SubscribeMessage('presence:heartbeat')
+  heartbeat(@ConnectedSocket() socket: Socket): { ok: boolean } {
+    const data = socket.data as SocketData;
+    const { ticket } = data;
+    if (ticket.actor !== 'admin' || !data.joinedConversationId) return { ok: false };
+    return {
+      ok: this.events.heartbeatViewer(
+        ticket.tenantId,
+        data.joinedConversationId,
+        ticket.userId ?? '',
+      ),
+    };
+  }
+
+  /** Ask the current viewer to hand a locked conversation over. */
+  @SubscribeMessage('presence:request')
+  async requestViewer(
+    @ConnectedSocket() socket: Socket,
+    @MessageBody() body: unknown,
+  ): Promise<{ ok: boolean }> {
+    const data = socket.data as SocketData;
+    const { ticket } = data;
+    if (ticket.actor !== 'admin') return { ok: false };
+    const conversationId = asString(asRecord(body).conversationId);
+    if (!conversationId) return { ok: false };
+    const name = await this.inTenant(ticket, () =>
+      this.inbox.staffName(ticket.userId ?? ''),
+    );
+    this.server
+      ?.to(inboxConversationRoom(ticket.tenantId, conversationId))
+      .emit('inbox.viewer-request', {
+        id: `${Date.now()}`,
+        type: 'inbox.viewer-request',
+        tenantId: ticket.tenantId,
+        conversationId,
+        from: { userId: ticket.userId, name },
+        at: new Date().toISOString(),
+      });
+    return { ok: true };
+  }
+
+  private releaseViewerLock(data: SocketData, conversationId: string): void {
+    if (data.ticket.actor !== 'admin') return;
+    const released = this.events.releaseViewer(
+      data.ticket.tenantId,
+      conversationId,
+      data.ticket.userId,
+    );
+    if (released) {
+      this.events.broadcastViewer(data.ticket.tenantId, conversationId, null);
+    }
   }
 
   @SubscribeMessage('message:send')
@@ -188,7 +294,11 @@ export class InboxRealtimeGateway
     const input = asRecord(body);
     const text = asString(input.body).trim();
     const clientMessageId = asString(input.clientMessageId) || undefined;
-    if (!text) return { ok: false, error: 'empty_message' };
+    const replyToMessageId = asString(input.replyToMessageId) || undefined;
+    const attachment = asRecord(input.attachment);
+    const attachmentInput =
+      Object.keys(attachment).length > 0 ? attachment : undefined;
+    if (!text && !attachmentInput) return { ok: false, error: 'empty_message' };
     try {
       const message = await this.inTenant(ticket, async () => {
         if (ticket.actor === 'visitor') {
@@ -197,6 +307,7 @@ export class InboxRealtimeGateway
             ticket.conversationId,
             text,
             clientMessageId,
+            { replyToMessageId, attachment: attachmentInput },
           );
         }
         if (!(ticket.permissions ?? []).includes('create_inbox')) {
@@ -206,9 +317,21 @@ export class InboxRealtimeGateway
           asString(input.conversationId) || data.joinedConversationId || '';
         if (!conversationId) throw new Error('conversation_required');
         const direction = input.kind === 'note' ? 'INTERNAL_NOTE' : 'OUTBOUND';
+        const catalogProductIds = Array.isArray(input.catalogProductIds)
+          ? (input.catalogProductIds as unknown[]).filter(
+              (v): v is string => typeof v === 'string',
+            )
+          : undefined;
         return this.inbox.postMessage(
           conversationId,
-          { body: text, direction, clientMessageId },
+          {
+            body: text,
+            direction,
+            clientMessageId,
+            replyToMessageId,
+            attachment: attachmentInput,
+            catalogProductIds,
+          },
           ticket.userId,
         );
       });

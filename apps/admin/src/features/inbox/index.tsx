@@ -1,7 +1,7 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Keyboard, MessagesSquare, Search, SlidersHorizontal, X } from 'lucide-react'
+import { Eye, Keyboard, MessagesSquare, Search, SlidersHorizontal, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -22,7 +22,7 @@ import {
   type InboxChannel,
 } from './api'
 import {
-  ChannelBadge,
+  ChannelIdentityBadge,
   InboxErrorState,
   InboxGate,
   InboxShell,
@@ -594,10 +594,17 @@ function ConversationList({
                       </span>
                     )}
                     <span className='flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap'>
-                      <ChannelBadge channel={conversation.channel} />
-                      {(conversation.salesChannelEntityName || conversation.accountName) && (
-                        <span className='max-w-36 truncate text-[11px] font-medium'>
-                          {conversation.salesChannelEntityName ?? conversation.accountName}
+                      <ChannelIdentityBadge
+                        channel={conversation.channel}
+                        entityName={conversation.salesChannelEntityName}
+                        entityUsername={conversation.salesChannelEntityUsername}
+                        entityPhone={conversation.salesChannelEntityPhone}
+                        accountName={conversation.accountName}
+                      />
+                      {conversation.viewer && conversation.viewer.userId !== currentUserId && (
+                        <span className='inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
+                          <Eye className='size-3' aria-hidden />
+                          {conversation.viewer.name} viewing
                         </span>
                       )}
                       {waiting && (

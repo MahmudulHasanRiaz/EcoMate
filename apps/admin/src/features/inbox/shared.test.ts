@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest'
+import { channelIdentityLabel } from './shared'
+
+describe('channelIdentityLabel', () => {
+  it('shows the store domain for Website, never "Website chat"', () => {
+    expect(
+      channelIdentityLabel({
+        channel: 'WEBSITE',
+        accountName: 'Website chat',
+        storeDomain: 'www.panjabiclub.com',
+      }),
+    ).toBe('www.panjabiclub.com')
+  })
+
+  it('shows the Facebook Page name for Messenger', () => {
+    expect(
+      channelIdentityLabel({
+        channel: 'MESSENGER',
+        entityName: 'Panjabi Club',
+        accountName: 'Messenger',
+      }),
+    ).toBe('Panjabi Club')
+  })
+
+  it('shows the Instagram handle with @', () => {
+    expect(
+      channelIdentityLabel({
+        channel: 'INSTAGRAM',
+        entityName: 'Panjabi Club',
+        entityUsername: 'panjabiclub',
+      }),
+    ).toBe('@panjabiclub')
+  })
+
+  it('shows the WhatsApp account name/number', () => {
+    expect(
+      channelIdentityLabel({
+        channel: 'WHATSAPP',
+        entityName: 'Shop WA',
+        entityPhone: '+8801700000000',
+        accountName: 'Shop WA',
+      }),
+    ).toBe('Shop WA')
+    expect(
+      channelIdentityLabel({
+        channel: 'WHATSAPP',
+        entityPhone: '+8801700000000',
+      }),
+    ).toBe('+8801700000000')
+  })
+
+  it('shows the TikTok account', () => {
+    expect(
+      channelIdentityLabel({
+        channel: 'TIKTOK',
+        entityName: 'Panjabi Club',
+        entityUsername: 'panjabiclub',
+      }),
+    ).toBe('@panjabiclub')
+  })
+
+  it('falls back to the plain channel label when no identity exists', () => {
+    expect(channelIdentityLabel({ channel: 'WEBSITE', storeDomain: '' })).toBe(
+      'Website',
+    )
+    expect(
+      channelIdentityLabel({ channel: 'MESSENGER', accountName: 'Messenger' }),
+    ).toBe('Messenger')
+  })
+})

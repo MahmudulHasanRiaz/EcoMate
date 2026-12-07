@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 
+const dhakaDate = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Dhaka',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+
 vi.mock('../use-date-filter', () => ({
   useDateFilter: () => ({
     preset: 'today',
@@ -10,7 +17,7 @@ vi.mock('../use-date-filter', () => ({
     },
     setPreset: vi.fn(),
     setCustomRange: vi.fn(),
-    formatParam: () => '2026-12-06',
+    formatParam: (d: Date) => dhakaDate.format(d),
   }),
 }))
 
@@ -39,5 +46,45 @@ describe('DateFilter', () => {
     expect(grid).not.toBeNull()
     expect(grid?.className).not.toContain('shrink-0')
     expect(view.container.textContent).toContain('2026-12-06')
+  })
+
+  it('custom range marks the whole range: distinct solid endpoints plus shaded middle days', async () => {
+    const view = await render(<DateFilter />)
+
+    await view.getByRole('button', { name: /Custom/ }).click()
+
+    // The calendar opens on the current month (December 2026).
+    await view.getByRole('button', { name: /December 1st, 2026/ }).click()
+    await view.getByRole('button', { name: /December 5th, 2026/ }).click()
+
+    // Start and end are separate, solid endpoints. (The popover renders
+    // in a Radix portal, so query the document, not the render container.)
+    const popoverDoc = document
+    expect(popoverDoc.querySelector('[data-range-start="true"]')).not.toBeNull()
+    expect(popoverDoc.querySelector('[data-range-end="true"]')).not.toBeNull()
+    // Every day in between is marked too — not just the two endpoints.
+    const middleDays = popoverDoc.querySelectorAll('[data-range-middle="true"]')
+    expect(middleDays.length).toBe(3)
+
+    await expect
+      .element(view.getByRole('button', { name: 'Apply Range' }))
+      .toBeEnabled()
+    const popoverText =
+      popoverDoc.querySelector('[data-slot="popover-content"]')?.textContent ?? ''
+    expect(popoverText).toContain('2026-12-01')
+    expect(popoverText).toContain('2026-12-05')
+    expect(popoverText).toContain('5 days')
+  })
+
+  it('custom range popover is capped to the viewport so it cannot clip', async () => {
+    const view = await render(<DateFilter />)
+
+    await view.getByRole('button', { name: /Custom/ }).click()
+
+    const popover = document.querySelector('[data-slot="popover-content"]')
+    expect(popover).not.toBeNull()
+    expect(popover?.className).toContain('max-w-[calc(100vw-1rem)]')
+    expect(popover?.className).toContain('max-h-[calc(100dvh-1rem)]')
+    expect(popover?.className).toContain('overflow-y-auto')
   })
 })

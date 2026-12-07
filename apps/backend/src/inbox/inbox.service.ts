@@ -9,8 +9,19 @@ import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import { InboxChannelsService } from './inbox-channels.service';
 import { InboxEventsService } from './inbox-events.service';
+import { realtimeMessage } from './inbox-events.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { requireTenantId } from '../tenancy/tenant-context';
+import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
+import { addressFingerprint } from '../customers/customer-address.util';
+import {
+  asRecord,
+  contentMetadata,
+  parseAttachment,
+  resolveQuote,
+  richPreview,
+  type CatalogProductItem,
+} from './inbox-message-content';
 import {
   AddConversationTagDto,
   BulkConversationsDto,
@@ -54,6 +65,24 @@ const DELIVERED_STATUSES = ['Delivered'];
 const RETURNED_CANCELLED_FAILED_STATUSES = ['Returned', 'Cancelled', 'Damaged'];
 
 const THREAD_MESSAGE_LIMIT = 200;
+
+/**
+ * Strict birthday parse for one-click collect: only YYYY-MM-DD, a real
+ * calendar date, in the past, at most 120 years ago. Anything else is
+ * not a birthday — never guess one from a loose date.
+ */
+function parseCollectBirthday(value: string): string | null {
+  const trimmed = value.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return null;
+  const date = new Date(`${trimmed}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime())) return null;
+  if (date.toISOString().slice(0, 10) !== trimmed) return null;
+  const now = new Date();
+  if (date.getTime() > now.getTime()) return null;
+  if (now.getUTCFullYear() - date.getUTCFullYear() > 120) return null;
+  return trimmed;
+}
 
 @Injectable()
 export class InboxService {
@@ -324,7 +353,7 @@ export class InboxService {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: Math.min(100, Math.max(1, limit || 50)),
     });
-    return { items: rows, nextCursor: null };
+    return { items: rows.map((row) => realtimeMessage(row as never)), nextCursor: null };
   }
 
   // ── Conversations ───────────────────────────────────────────────────
@@ -587,8 +616,15 @@ export class InboxService {
     });
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
+    const viewers = this.events?.viewersFor(
+      tenantId,
+      page.map((row) => row.id),
+    );
     return {
-      data: page.map((row) => this.conversationView(row)),
+      data: page.map((row) => ({
+        ...this.conversationView(row),
+        viewer: viewers?.get(row.id) ?? null,
+      })),
       total,
       nextCursor:
         rows.length > limit && last
@@ -695,10 +731,23 @@ export class InboxService {
 
     return {
       ...this.conversationView(conversation),
-      messages: [...messagesDesc].reverse(),
+      messages: [...messagesDesc]
+        .reverse()
+        .map((row) => realtimeMessage(row as never)),
       messageCount,
       customerSummary,
+      viewer: this.events?.viewerFor(tenantId, id) ?? null,
     };
+  }
+
+  /** Display name for a staff user (presence lock, auto-assign). */
+  async staffName(userId: string): Promise<string> {
+    const tenantId = requireTenantId();
+    const user = await this.prisma.userProfile.findFirst({
+      where: { tenantId, id: userId },
+      select: { firstName: true, lastName: true },
+    });
+    return user ? `${user.firstName} ${user.lastName}`.trim() || 'Staff' : 'Staff';
   }
 
   async updateConversation(id: string, dto: UpdateConversationDto) {
@@ -773,8 +822,18 @@ export class InboxService {
 
   async postMessage(id: string, dto: PostMessageDto, userId?: string) {
     const tenantId = requireTenantId();
-    const body = dto.body?.trim();
-    if (!body) throw new BadRequestException('body must not be empty');
+    const body = dto.body?.trim() ?? '';
+    const attachment = parseAttachment(dto.attachment);
+    const catalog = dto.catalogProductIds?.length
+      ? await this.resolveCatalogProducts(tenantId, dto.catalogProductIds)
+      : null;
+    if (!body && !attachment && !catalog) {
+      throw new BadRequestException('body, attachment or catalog is required');
+    }
+    if (body.length > 10000) throw new BadRequestException('body must be at most 10000 characters');
+    if (dto.direction === 'INTERNAL_NOTE' && (attachment || catalog)) {
+      throw new BadRequestException('Internal notes are text only');
+    }
     const conversation = await this.prisma.inboxConversation.findFirst({
       where: { tenantId, id },
     });
@@ -815,6 +874,16 @@ export class InboxService {
       status = conversation.channel === 'WEBSITE' ? 'SENT' : 'QUEUED';
     }
 
+    // Reply quote: resolved + snapshotted atomically with the message.
+    // A note may quote anything; a public reply may never quote a note.
+    const quote = await resolveQuote(this.prisma as never, {
+      tenantId,
+      conversationId: id,
+      replyToMessageId: dto.replyToMessageId,
+      publicMessage: dto.direction === 'OUTBOUND',
+    });
+
+    const metadata = contentMetadata({ clientMessageId, attachment, catalog });
     const message = await this.prisma.inboxMessage.create({
       data: {
         tenantId,
@@ -823,7 +892,8 @@ export class InboxService {
         body,
         senderUserId: userId ?? null,
         status,
-        ...(clientMessageId ? { metadata: { clientMessageId } as never } : {}),
+        ...quote,
+        ...(metadata ? { metadata: metadata as never } : {}),
       },
     });
 
@@ -845,15 +915,107 @@ export class InboxService {
         where: { id },
         data: {
           lastMessageAt: message.createdAt,
-          lastMessagePreview: body.slice(0, 200),
+          lastMessagePreview: richPreview({ body, attachment, catalog }),
           ...(conversation.firstResponseAt
             ? {}
             : { firstResponseAt: message.createdAt }),
+          // First staff reply on an unassigned conversation auto-assigns
+          // it to the replier. Never reassigns an assigned conversation.
+          ...(!conversation.assignedToUserId && userId
+            ? { assignedToUserId: userId }
+            : {}),
         },
       });
     }
     this.events?.publishMessage({ tenantId, channel: conversation.channel, message });
     return message;
+  }
+
+  /**
+   * Resolve admin-chosen product ids into a catalog snapshot (name, price,
+   * image, product URL, active variants) stored on the message, so cards
+   * render even if the product later changes or is deleted.
+   */
+  private async resolveCatalogProducts(
+    tenantId: string,
+    productIds: string[],
+  ): Promise<{ products: CatalogProductItem[] }> {
+    const ids = [...new Set(productIds.map((p) => p.trim()).filter(Boolean))].slice(0, 20);
+    if (!ids.length) throw new BadRequestException('catalogProductIds is empty');
+    const products = await this.prisma.product.findMany({
+      where: { tenantId, id: { in: ids }, isActive: true },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        effectivePrice: true,
+        salePrice: true,
+        basePrice: true,
+        images: true,
+        variants: {
+          where: { isActive: true },
+          orderBy: { sortOrder: 'asc' },
+          take: 20,
+          select: { id: true, price: true, salePrice: true, image: true },
+        },
+      },
+    });
+    if (!products.length) throw new BadRequestException('No active products found');
+    const byId = new Map(products.map((p) => [p.id, p]));
+    const items: CatalogProductItem[] = [];
+    for (const id of ids) {
+      const p = byId.get(id);
+      if (!p) continue;
+      const variantNames = await this.variantNames(tenantId, p.variants.map((v) => v.id));
+      const variants = p.variants.map((v) => ({
+        variantId: v.id,
+        variantName: variantNames.get(v.id) ?? '',
+        price: Number(v.salePrice ?? v.price ?? p.salePrice ?? p.basePrice ?? 0),
+      }));
+      const firstImage = Array.isArray(p.images)
+        ? (p.images as unknown[]).map((i) =>
+            typeof i === 'string' ? i : (asRecord(i).url as string | undefined),
+          ).find(Boolean)
+        : undefined;
+      const price = Number(p.salePrice ?? p.effectivePrice ?? p.basePrice ?? 0);
+      items.push({
+        productId: p.id,
+        variantId: variants[0]?.variantId ?? null,
+        variantName: variants[0]?.variantName ?? null,
+        name: p.name,
+        price,
+        imageUrl: typeof firstImage === 'string' ? firstImage : null,
+        url: `/product/${p.slug}`,
+        variants: variants.length ? variants : null,
+      });
+    }
+    if (!items.length) throw new BadRequestException('No active products found');
+    return { products: items };
+  }
+
+  /** Human variant labels (e.g. "Red / L") from attribute values. */
+  private async variantNames(
+    tenantId: string,
+    variantIds: string[],
+  ): Promise<Map<string, string>> {
+    const names = new Map<string, string>();
+    if (!variantIds.length) return names;
+    const rows = await this.prisma.productVariantAttributeValue.findMany({
+      where: { tenantId, variantId: { in: variantIds } },
+      select: {
+        variantId: true,
+        attributeValue: { select: { value: true } },
+      },
+    });
+    for (const row of rows) {
+      const value = row.attributeValue?.value;
+      if (!value) continue;
+      names.set(
+        row.variantId,
+        names.get(row.variantId) ? `${names.get(row.variantId)} / ${value}` : value,
+      );
+    }
+    return names;
   }
 
   // ── Tags ────────────────────────────────────────────────────────────
@@ -1188,32 +1350,343 @@ export class InboxService {
   // ── Customer order summary ──────────────────────────────────────────
 
   /**
-   * ERP context for the thread. Matching is exact only: the linked
-   * customerId, or an exact phone match on CustomerProfile.phone.
-   * Uncertain identity is never merged on a guess (roadmap §7).
+   * ERP context for the thread. Phone identity is matched on ALL stored
+   * forms (+880… / 880… / 01…) and on every order phone column
+   * (customerPhone, guestPhone, secondaryPhone) plus linked phones.
+   * A guest order's phone lives in guestPhone with a null customerId,
+   * so matching on customerId or one exact phone form alone showed
+   * "0 orders" for customers with real order history. Uncertain
+   * identity is still never merged on a guess (roadmap §7): only an
+   * exact normalized-phone match links history.
    */
+  /**
+   * Canonical customer identity for a conversation: linked customerId
+   * first, else the primary phone in any stored form, else a linked
+   * (secondary) phone. Shared by the profile panel and one-click collect.
+   */
+  private async resolveCustomerProfile(conversation: {
+    customerId: string | null;
+    customerPhone: string | null;
+  }): Promise<{ id: string; name: string; phone: string; email?: string | null; dateOfBirth?: Date | null; company?: string | null } | null> {
+    const tenantId = requireTenantId();
+    const variants = conversation.customerPhone
+      ? phoneVariants(conversation.customerPhone)
+      : [];
+    let profile: { id: string; name: string; phone: string; email?: string | null; dateOfBirth?: Date | null; company?: string | null } | null = null;
+    if (conversation.customerId) {
+      profile = await this.prisma.customerProfile.findFirst({
+        where: { tenantId, id: conversation.customerId },
+        select: { id: true, name: true, phone: true, email: true, dateOfBirth: true, company: true },
+      });
+    }
+    if (!profile && variants.length) {
+      // Primary phone in any stored form, or a linked (secondary) phone.
+      const linked = await this.prisma.customerPhone.findFirst({
+        where: { tenantId, phone: { in: variants } },
+        select: { customerProfile: { select: { id: true, name: true, phone: true, email: true, dateOfBirth: true, company: true } } },
+      });
+      profile =
+        linked?.customerProfile ??
+        (await this.prisma.customerProfile.findFirst({
+          where: { tenantId, phone: { in: variants } },
+          select: { id: true, name: true, phone: true, email: true, dateOfBirth: true, company: true },
+        }));
+    }
+    return profile;
+  }
+
+  /**
+   * One-click collect: save a value a customer wrote in a message onto
+   * their profile — email → profile email, phone → secondary phone,
+   * address → shipping address, birthday/company → profile columns.
+   * Staff-only (edit_inbox). The value must appear in the cited message,
+   * is normalized (phone → +880…, birthday → ISO date), deduped (already
+   * saved → {duplicate:true}, no write), and audited. No profile row yet
+   * → one is created from the conversation's phone/name so the collect
+   * still lands on the right customer.
+   *
+   * Verify-only kinds never write: order / payment / product look the
+   * value up and return the match (or no_match). Attaching a transaction
+   * or order id to an order from a chat line alone would be guessing —
+   * there is no conversation→order link field, so the match is shown and
+   * staff opens the order instead. Product matches return the catalog
+   * row so staff can add it to an order from the chat.
+   *
+   * NOT collected: social handle (no profile field, and a handle alone
+   * does not identify an account) — never guess wildly.
+   */
+  async collectFromMessage(
+    conversationId: string,
+    dto: {
+      kind: 'email' | 'phone' | 'address' | 'birthday' | 'company' | 'order' | 'payment' | 'product';
+      value: string;
+      messageId?: string;
+      sourceText?: string;
+    },
+    userId?: string,
+  ) {
+    const tenantId = requireTenantId();
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id: conversationId },
+      select: { id: true, channel: true, customerId: true, customerPhone: true, customerName: true },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    const rawValue = dto.value?.trim() ?? '';
+    if (!rawValue) throw new BadRequestException('value is required');
+    if (dto.messageId) {
+      const message = await this.prisma.inboxMessage.findFirst({
+        where: { tenantId, conversationId, id: dto.messageId },
+        select: { body: true },
+      });
+      if (!message) throw new NotFoundException('Message not found');
+      const haystack = message.body ?? '';
+      const needle = (dto.sourceText ?? rawValue).trim();
+      const appears =
+        dto.kind === 'phone'
+          ? phoneVariants(rawValue).some((v) => haystack.includes(v)) ||
+            haystack.includes(rawValue.replace(/\D/g, '').slice(-11))
+          : haystack.toLowerCase().includes(needle.toLowerCase());
+      if (!appears) throw new BadRequestException('That value is not in the message');
+    }
+    // ── Verify-only kinds: look up, never write. ──────────────────
+    if (dto.kind === 'order') {
+      const order = await this.prisma.order.findFirst({
+        where: {
+          tenantId,
+          OR: [{ displayId: rawValue }, { courierTrackingCode: rawValue }],
+        } as never,
+        select: { id: true, displayId: true, total: true, paymentStatus: true },
+      });
+      if (!order) return { ok: true, kind: 'order', value: rawValue, match: null };
+      const statusRow = await this.prisma.order.findFirst({
+        where: { tenantId, id: order.id },
+        select: { status: { select: { name: true } } },
+      });
+      return {
+        ok: true,
+        kind: 'order',
+        value: rawValue,
+        match: {
+          orderId: order.id,
+          displayId: order.displayId,
+          total: Number(order.total ?? 0),
+          paymentStatus: order.paymentStatus,
+          status: statusRow?.status?.name ?? null,
+        },
+      };
+    }
+    if (dto.kind === 'payment') {
+      const payment = await this.prisma.payment.findFirst({
+        where: { tenantId, transactionId: rawValue },
+        select: { id: true, orderId: true, amount: true, gatewayCode: true, status: true },
+      });
+      if (!payment) return { ok: true, kind: 'payment', value: rawValue, match: null };
+      const order = await this.prisma.order.findFirst({
+        where: { tenantId, id: payment.orderId },
+        select: { displayId: true },
+      });
+      return {
+        ok: true,
+        kind: 'payment',
+        value: rawValue,
+        match: {
+          paymentId: payment.id,
+          orderId: payment.orderId,
+          displayId: order?.displayId ?? null,
+          amount: Number(payment.amount ?? 0),
+          gatewayCode: payment.gatewayCode,
+          status: payment.status,
+        },
+      };
+    }
+    if (dto.kind === 'product') {
+      const product = await this.prisma.product.findFirst({
+        where: { tenantId, sku: { equals: rawValue, mode: 'insensitive' } },
+        select: { id: true, name: true, slug: true, salePrice: true, basePrice: true, effectivePrice: true, images: true },
+      });
+      if (!product) return { ok: true, kind: 'product', value: rawValue, match: null };
+      const images = Array.isArray(product.images) ? product.images : [];
+      const firstImage = images[0];
+      const firstImageObj =
+        firstImage && typeof firstImage === 'object' && !Array.isArray(firstImage)
+          ? (firstImage as Record<string, unknown>)
+          : null;
+      const imageUrl =
+        typeof firstImage === 'string'
+          ? firstImage
+          : typeof firstImageObj?.url === 'string'
+            ? firstImageObj.url
+            : null;
+      return {
+        ok: true,
+        kind: 'product',
+        value: rawValue,
+        match: {
+          productId: product.id,
+          name: product.name,
+          price: Number(product.salePrice ?? product.effectivePrice ?? product.basePrice ?? 0),
+          imageUrl,
+          url: `/product/${product.slug}`,
+        },
+      };
+    }
+    // ── Write kinds: resolve (or create) the profile, then save. ──
+    let profile = await this.resolveCustomerProfile(conversation);
+    if (!profile) {
+      const phone = conversation.customerPhone
+        ? normalizePhone(conversation.customerPhone)
+        : null;
+      if (!phone) throw new BadRequestException('No customer linked to this conversation');
+      profile = await this.prisma.customerProfile.create({
+        data: { phone, name: conversation.customerName?.trim() || 'Customer' },
+        select: { id: true, name: true, phone: true, email: true, dateOfBirth: true, company: true },
+      });
+    }
+    let value = rawValue;
+    let duplicate = false;
+    if (dto.kind === 'email') {
+      value = rawValue.toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value)) {
+        throw new BadRequestException('Not a valid email address');
+      }
+      if (profile.email?.toLowerCase() === value) {
+        duplicate = true;
+      } else {
+        await this.prisma.customerProfile.update({
+          where: { id: profile.id },
+          data: { email: value },
+        });
+      }
+    } else if (dto.kind === 'phone') {
+      const normalized = normalizePhone(rawValue);
+      if (!normalized) throw new BadRequestException('Not a valid BD mobile number');
+      value = normalized;
+      const ownVariants = phoneVariants(profile.phone);
+      if (ownVariants.includes(normalized)) {
+        duplicate = true;
+      } else {
+        const existing = await this.prisma.customerPhone.findFirst({
+          where: { tenantId, phone: normalized },
+          select: { customerProfileId: true },
+        });
+        if (existing?.customerProfileId === profile.id) {
+          duplicate = true;
+        } else if (existing) {
+          throw new ConflictException('That number belongs to another customer');
+        } else {
+          await this.prisma.customerPhone.create({
+            data: { customerProfileId: profile.id, phone: normalized, source: 'secondary' },
+          });
+        }
+      }
+    } else if (dto.kind === 'birthday') {
+      const parsed = parseCollectBirthday(rawValue);
+      if (!parsed) throw new BadRequestException('Not a valid birthday (YYYY-MM-DD)');
+      value = parsed;
+      const stored = profile.dateOfBirth
+        ? new Date(profile.dateOfBirth).toISOString().slice(0, 10)
+        : null;
+      if (stored === parsed) {
+        duplicate = true;
+      } else {
+        await this.prisma.customerProfile.update({
+          where: { id: profile.id },
+          data: { dateOfBirth: new Date(`${parsed}T00:00:00.000Z`) },
+        });
+      }
+    } else if (dto.kind === 'company') {
+      if (value.length < 2 || value.length > 120) {
+        throw new BadRequestException('Company must be 2–120 characters');
+      }
+      if (profile.company?.toLowerCase() === value.toLowerCase()) {
+        duplicate = true;
+      } else {
+        await this.prisma.customerProfile.update({
+          where: { id: profile.id },
+          data: { company: value },
+        });
+      }
+    } else {
+      // address → default shipping address (first one wins the default).
+      // Dedupe uses the address book's own fingerprint hash so a collected
+      // address never duplicates one the customer already has.
+      if (value.length < 5 || value.length > 500) {
+        throw new BadRequestException('Address must be 5–500 characters');
+      }
+      const hash = addressFingerprint({
+        fullName: profile.name,
+        phone: profile.phone,
+        addressLine: value,
+        country: 'Bangladesh',
+      });
+      const existing = await this.prisma.customerAddress.findFirst({
+        where: { customerProfileId: profile.id, type: 'SHIPPING', normalizedHash: hash },
+        select: { id: true },
+      });
+      if (existing) {
+        duplicate = true;
+      } else {
+        const hasDefault = await this.prisma.customerAddress.findFirst({
+          where: { tenantId, customerProfileId: profile.id, type: 'SHIPPING', isDefault: true },
+          select: { id: true },
+        });
+        await this.prisma.customerAddress.create({
+          data: {
+            customerProfileId: profile.id,
+            type: 'SHIPPING',
+            fullName: profile.name,
+            phone: profile.phone,
+            addressLine: value,
+            normalizedHash: hash,
+            isDefault: !hasDefault,
+          },
+        });
+      }
+    }
+    if (!duplicate) {
+      await this.channels?.audit(
+        tenantId,
+        `collect_customer_${dto.kind}`,
+        conversation.channel,
+        null,
+        userId,
+      );
+    }
+    const customer = await this.customerSummary({
+      customerId: profile.id,
+      customerPhone: profile.phone,
+    });
+    return { ok: true, kind: dto.kind, value, duplicate, customer };
+  }
+
   private async customerSummary(conversation: {
     customerId: string | null;
     customerPhone: string | null;
   }) {
     const tenantId = requireTenantId();
-    let profile: { id: string; name: string; phone: string } | null = null;
-    if (conversation.customerId) {
-      profile = await this.prisma.customerProfile.findFirst({
-        where: { tenantId, id: conversation.customerId },
-        select: { id: true, name: true, phone: true },
-      });
-    } else if (conversation.customerPhone) {
-      profile = await this.prisma.customerProfile.findFirst({
-        where: { tenantId, phone: conversation.customerPhone },
-        select: { id: true, name: true, phone: true },
-      });
-    }
+    const variants = conversation.customerPhone
+      ? phoneVariants(conversation.customerPhone)
+      : [];
+    const profile = await this.resolveCustomerProfile(conversation);
 
-    const orderWhere: Record<string, unknown> | null = profile
-      ? { tenantId, customerId: profile.id }
-      : conversation.customerPhone
-        ? { tenantId, customerPhone: conversation.customerPhone }
+    // Orders match by linked customer OR by phone in any order phone
+    // column, in any stored form. Guest orders (customerId null,
+    // guestPhone set) are included — that was the "0 orders" bug.
+    const orderWhere: Record<string, unknown> | null =
+      profile || variants.length
+        ? {
+            tenantId,
+            OR: [
+              ...(profile ? [{ customerId: profile.id }] : []),
+              ...(variants.length
+                ? [
+                    { customerPhone: { in: variants } },
+                    { guestPhone: { in: variants } },
+                    { secondaryPhone: { in: variants } },
+                  ]
+                : []),
+            ],
+          }
         : null;
 
     if (!orderWhere) {
@@ -1227,29 +1700,63 @@ export class InboxService {
         returnedCancelledFailed: 0,
         returnedCancelledFailedRatio: null,
         recentOrders: [],
+        email: null,
+        dateOfBirth: null,
+        company: null,
+        address: null,
+        firstOrderAt: null,
+        lastOrderAt: null,
+        totalSpent: 0,
+        firstSeenAt: null,
+        lastSeenAt: null,
+        totalConversations: 0,
       };
     }
 
-    const [grouped, recentOrders] = await Promise.all([
-      this.prisma.order.groupBy({
-        by: ['statusId'],
-        where: orderWhere as never,
-        _count: { _all: true },
-      }),
-      this.prisma.order.findMany({
-        where: orderWhere as never,
-        orderBy: { createdAt: 'desc' },
-        take: 10,
-        select: {
-          id: true,
-          displayId: true,
-          total: true,
-          paymentStatus: true,
-          createdAt: true,
-          status: { select: { name: true } },
-        },
-      }),
-    ]);
+    const [grouped, recentOrders, addressRow, conversationRange] =
+      await Promise.all([
+        this.prisma.order.groupBy({
+          by: ['statusId'],
+          where: orderWhere as never,
+          _count: { _all: true },
+        }),
+        this.prisma.order.findMany({
+          where: orderWhere as never,
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          select: {
+            id: true,
+            displayId: true,
+            total: true,
+            paymentStatus: true,
+            createdAt: true,
+            shippingAddress: true,
+            status: { select: { name: true } },
+          },
+        }),
+        // Delivery address: default address book entry first, else the
+        // latest order's shipping snapshot. Never invented.
+        profile
+          ? this.prisma.customerAddress.findFirst({
+              where: { tenantId, customerProfileId: profile.id },
+              orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+              select: { addressLine: true, area: true, thana: true, district: true },
+            })
+          : Promise.resolve(null),
+        this.prisma.inboxConversation.aggregate({
+          where: {
+            tenantId,
+            ...(profile
+              ? { customerId: profile.id }
+              : variants.length
+                ? { customerPhone: { in: variants } }
+                : {}),
+          },
+          _min: { createdAt: true },
+          _max: { createdAt: true },
+          _count: { _all: true },
+        }),
+      ]);
 
     const statusIds = grouped.map((g) => g.statusId);
     const statuses = statusIds.length
@@ -1274,6 +1781,49 @@ export class InboxService {
     const ratio = (n: number) =>
       totalOrders > 0 ? Math.round((n / totalOrders) * 10000) / 10000 : null;
 
+    const formatAddress = (parts: (string | null | undefined)[]) =>
+      parts.filter(Boolean).join(', ') || null;
+    const latestShipping = (recentOrders[0]?.shippingAddress ?? null) as Record<
+      string,
+      unknown
+    > | null;
+    const address = addressRow
+      ? formatAddress([
+          addressRow.addressLine,
+          addressRow.area,
+          addressRow.thana,
+          addressRow.district,
+        ])
+      : latestShipping
+        ? formatAddress([
+            typeof latestShipping.address === 'string'
+              ? (latestShipping.address as string)
+              : typeof latestShipping.addressLine === 'string'
+                ? (latestShipping.addressLine as string)
+                : null,
+            typeof latestShipping.area === 'string'
+              ? (latestShipping.area as string)
+              : null,
+            typeof latestShipping.thana === 'string'
+              ? (latestShipping.thana as string)
+              : null,
+            typeof latestShipping.district === 'string'
+              ? (latestShipping.district as string)
+              : null,
+            typeof latestShipping.city === 'string'
+              ? (latestShipping.city as string)
+              : null,
+          ])
+        : null;
+
+    // Total spend across ALL matched orders (not just the recent 10).
+    const spentAgg = await this.prisma.order.aggregate({
+      where: orderWhere as never,
+      _sum: { total: true },
+      _min: { createdAt: true },
+      _max: { createdAt: true },
+    });
+
     return {
       matched: profile !== null,
       customer: profile,
@@ -1291,6 +1841,16 @@ export class InboxService {
         status: o.status.name,
         createdAt: o.createdAt,
       })),
+      email: profile?.email ?? null,
+      dateOfBirth: profile?.dateOfBirth ?? null,
+      company: profile?.company ?? null,
+      address,
+      firstOrderAt: spentAgg._min.createdAt ?? null,
+      lastOrderAt: spentAgg._max.createdAt ?? null,
+      totalSpent: Number(spentAgg._sum.total ?? 0),
+      firstSeenAt: conversationRange._min.createdAt ?? null,
+      lastSeenAt: conversationRange._max.createdAt ?? null,
+      totalConversations: conversationRange._count._all ?? 0,
     };
   }
 
@@ -1313,7 +1873,12 @@ export class InboxService {
         id: string;
         displayName?: string | null;
         salesChannelEntityId?: string | null;
-        salesChannelEntity?: { id: string; name: string } | null;
+        salesChannelEntity?: {
+          id: string;
+          name: string;
+          username?: string | null;
+          phone?: string | null;
+        } | null;
       } | null;
       status?: string;
       unreadCount?: number;
@@ -1351,6 +1916,9 @@ export class InboxService {
         row.connection?.salesChannelEntity?.id ??
         null,
       salesChannelEntityName: row.connection?.salesChannelEntity?.name ?? null,
+      salesChannelEntityUsername:
+        row.connection?.salesChannelEntity?.username ?? null,
+      salesChannelEntityPhone: row.connection?.salesChannelEntity?.phone ?? null,
       waitingMinutes,
       priority,
     };

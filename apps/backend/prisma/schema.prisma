@@ -338,6 +338,9 @@ model CustomerProfile {
   phone     String
   email     String?
   name      String
+  /** Collected from chat (one-click collect, staff-confirmed): birthday / company. */
+  dateOfBirth DateTime?
+  company     String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -6736,6 +6739,14 @@ model InboxMessage {
   direction         String
   body              String   @db.Text
   senderUserId      String?
+  // Reply-to-message (quote): FK + denormalised snapshot. A quoted
+  // INTERNAL_NOTE is never shown to visitors (enforced in service).
+  replyToMessageId  String?
+  replyTo           InboxMessage?  @relation("MessageReply", fields: [replyToMessageId], references: [id], onDelete: SetNull)
+  replies           InboxMessage[] @relation("MessageReply")
+  quotedBody        String?  @db.Text
+  quotedDirection   String?
+  quotedSenderLabel String?
   externalMessageId String?
   // RECEIVED | SENT | DELIVERED | READ | QUEUED | RECORDED | FAILED
   status            String   @default("RECORDED")
