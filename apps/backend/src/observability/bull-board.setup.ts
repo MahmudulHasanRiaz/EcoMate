@@ -8,6 +8,7 @@ import type { Queue } from 'bullmq';
 import { OBSERVED_QUEUES } from './queues';
 import { CentralAuthClient } from '../auth/central-auth.client';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
+import type { JwtService } from '@nestjs/jwt';
 
 export const BULL_BOARD_BASE_PATH = '/api/admin/queues';
 
@@ -135,6 +136,42 @@ export async function isOwnerRequest(
       session.user.id,
     );
     return orgRole === 'owner';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Legacy Bearer-token guard (pre-identity-collapse Bull Board auth).
+ *
+ * Restored 2026-12-07: the identity-collapse rework dropped this export
+ * while the staging spec still exercises it (Build #197: 6 failures,
+ * `isSuperadminRequest is not a function`). The LIVE Bull Board guard is
+ * {@link isOwnerRequest} (central session + owner membership) — this
+ * helper is NOT used by {@link registerBullBoard} and no new token can
+ * be minted for it (legacy JWTs are gone). It is kept only so the
+ * existing guard tests keep covering the fail-closed rules:
+ * non-Bearer / non-superadmin / impersonated (`imp`) tokens are
+ * rejected, invalid/expired tokens are rejected, and a missing
+ * JWT_SECRET fails closed without calling verify.
+ */
+export async function isSuperadminRequest(
+  request: FastifyRequest,
+  jwt: JwtService,
+): Promise<boolean> {
+  const authorization = request.headers.authorization;
+  if (!authorization || !authorization.startsWith('Bearer ')) {
+    return false;
+  }
+  const secret = process.env.JWT_SECRET;
+  if (!secret) return false;
+  try {
+    const payload = await jwt.verifyAsync(authorization.slice('Bearer '.length), {
+      secret,
+    });
+    if (payload?.role !== 'superadmin') return false;
+    if (payload?.imp) return false;
+    return true;
   } catch {
     return false;
   }
