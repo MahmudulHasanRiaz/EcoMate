@@ -34,7 +34,22 @@
 // Secrets come from the environment only — never argv, never the repo.
 // PORTAINER_STACK_NAME (optional): refuse to deploy if the stack's name
 // differs (guards against pointing at the wrong stack).
+//
+// PREREQUISITES — Deploy #55/#56 failed 3x with "fetch failed" at the
+// very first GET, in ~12s, before any HTTP status existed. Leading
+// cause, verified 2026-12-07: Portainer was installed normally with NO
+// SSL certificate, so it serves a self-signed cert on :9443. The old
+// webhook flow used `curl -k` (certificate check ignored) and worked;
+// this script's Node `fetch` does a strict TLS check and rejects it.
+// Set PORTAINER_TLS_INSECURE=1 only as a documented fallback (mirrors
+// the old `curl -k` behaviour). NOTE: the hostname in PORTAINER_URL
+// (srv1134375.hstgr.cloud) is the Portainer server's own hostname, NOT
+// the staging VPS — it is correct as-is and must NOT be changed to the
+// staging VPS IP (189.31.38.170), where Portainer does not listen at
+// all. The preflight below only logs where the hostname resolves, so a
+// genuine DNS/reachability failure is visible in the log.
 import { pathToFileURL } from 'node:url';
+import dns from 'node:dns/promises';
 
 // Compose service -> stack env var pinning its image tag. `worker`
 // shares the backend image, so it shares BACKEND_IMAGE_TAG.
@@ -168,22 +183,79 @@ export function buildRedeployPayload(env) {
   };
 }
 
-async function portainerFetch(fetchImpl, baseUrl, apiKey, path, init = {}) {
-  const response = await fetchImpl(`${baseUrl}${path}`, {
-    ...init,
-    headers: {
-      'X-API-Key': apiKey,
-      'Content-Type': 'application/json',
-      ...(init.headers ?? {}),
-    },
-  });
-  if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    throw new Error(
-      `Portainer ${init.method ?? 'GET'} ${path} failed: HTTP ${response.status} ${body.slice(0, 300)}`,
-    );
+// Node's fetch throws a bare `TypeError: fetch failed` and hides the
+// real reason (DNS, ECONNREFUSED, TLS cert) in `error.cause`. Flatten
+// the whole cause chain so the deploy log names the failure instead of
+// just saying "fetch failed".
+export function describeFetchError(error) {
+  const parts = [];
+  let current = error;
+  while (current) {
+    const code = current.code ? ` [${current.code}]` : '';
+    parts.push(`${current.name ?? 'Error'}: ${current.message ?? current}${code}`);
+    current = current.cause;
+    if (parts.length > 5) break;
   }
-  return response;
+  return parts.join(' <- caused by ');
+}
+
+// Best-effort preflight: log which IP the Portainer hostname resolves
+// to, so a DNS-to-the-wrong-server failure is visible in the log before
+// the fetch even runs. Never throws — the fetch itself is the authority.
+export async function preflight(baseUrl, log = console.log) {
+  try {
+    const { hostname } = new URL(baseUrl);
+    const { address } = await dns.lookup(hostname);
+    log(`portainer host ${hostname} resolves to ${address}`);
+    return address;
+  } catch (error) {
+    log(`portainer DNS preflight warning: ${describeFetchError(error)}`);
+    return null;
+  }
+}
+
+const FETCH_ATTEMPTS = 3;
+
+async function portainerFetch(
+  fetchImpl,
+  baseUrl,
+  apiKey,
+  path,
+  init = {},
+  { log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {},
+) {
+  const url = `${baseUrl}${path}`;
+  let lastError;
+  for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt += 1) {
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        ...init,
+        headers: {
+          'X-API-Key': apiKey,
+          'Content-Type': 'application/json',
+          ...(init.headers ?? {}),
+        },
+      });
+    } catch (error) {
+      // Network-level failure (DNS / refused / TLS): retry, it may be
+      // transient. HTTP errors are handled below and are never retried.
+      lastError = error;
+      log(
+        `portainer ${init.method ?? 'GET'} ${path} attempt ${attempt}/${FETCH_ATTEMPTS} network failure: ${describeFetchError(error)}`,
+      );
+      if (attempt < FETCH_ATTEMPTS) await sleep(2000 * attempt);
+      continue;
+    }
+    if (!response.ok) {
+      const body = await response.text().catch(() => '');
+      throw new Error(
+        `Portainer ${init.method ?? 'GET'} ${path} failed: HTTP ${response.status} ${body.slice(0, 300)}`,
+      );
+    }
+    return response;
+  }
+  throw lastError;
 }
 
 export async function deploy({
@@ -196,12 +268,16 @@ export async function deploy({
   dryRun = false,
   fetchImpl = fetch,
   log = console.log,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
 }) {
+  await preflight(baseUrl, log);
   const stackResponse = await portainerFetch(
     fetchImpl,
     baseUrl,
     apiKey,
     `/api/stacks/${stackId}`,
+    {},
+    { log, sleep },
   );
   const stack = await stackResponse.json();
   if (expectedStackName && stack.Name !== expectedStackName) {
@@ -241,6 +317,7 @@ export async function deploy({
     apiKey,
     `/api/stacks/${stackId}/git/redeploy?endpointId=${endpointId}`,
     { method: 'PUT', body: JSON.stringify(buildRedeployPayload(env)) },
+    { log, sleep },
   );
   log(
     'redeploy accepted. Verify task timestamps + the changed surface in Portainer — accepted is not live.',
@@ -260,6 +337,16 @@ async function main() {
   if (missing.length) {
     throw new Error(`Missing required env: ${missing.join(', ')}`);
   }
+  if (process.env.PORTAINER_TLS_INSECURE === '1') {
+    // Fallback only: staging Portainer serves a self-signed cert (Chrome
+    // showed Privacy errors for this host). Mirrors the old `curl -k`
+    // webhook flow. Prefer a valid cert / correct DNS; do not set this
+    // for a host you do not own.
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    console.log(
+      'WARNING: PORTAINER_TLS_INSECURE=1 — TLS certificate verification disabled for the Portainer API call.',
+    );
+  }
   await deploy({
     baseUrl: process.env.PORTAINER_URL.replace(/\/$/, ''),
     apiKey: process.env.PORTAINER_API_KEY,
@@ -273,7 +360,7 @@ async function main() {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
-    console.error(`portainer-deploy: ${error.message}`);
+    console.error(`portainer-deploy: ${describeFetchError(error)}`);
     process.exit(1);
   });
 }
