@@ -423,7 +423,10 @@ export class StoreProductImportImagesProcessor extends TenantWorkerHost {
       let failedCount = 0;
       for (const img of images) {
         try {
-          const ingested = await this.media.ingestFromUrl(img.src, { alt: img.alt ?? undefined });
+          const ingested = await this.media.ingestFromUrl(img.src, {
+            alt: img.alt ?? undefined,
+            folder: 'products',
+          });
           succeeded.push(ingested.url);
         } catch (err) {
           failedCount += 1;

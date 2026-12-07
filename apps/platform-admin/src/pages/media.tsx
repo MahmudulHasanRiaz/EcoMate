@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Building2,
+  ChevronRight,
   Copy,
   FolderOpen,
+  FolderTree,
   HardDrive,
   Image as ImageIcon,
   Images,
@@ -25,22 +28,64 @@ import {
 import { errorMessage, readJson } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import {
+  buildFolderTree,
+  deleteTenantMediaAsset,
   fetchMediaFolders,
   fetchMediaList,
   fetchMediaStats,
   fetchMediaUsage,
+  fetchTenantMediaBlob,
+  fetchTenantMediaFolders,
+  fetchTenantMediaList,
   folderLabel,
   formatBytes,
   mediaAcceptForKinds,
   MEDIA_KIND_LABELS,
   MEDIA_KINDS,
+  moveTenantMediaAsset,
+  renameTenantMediaAsset,
   resolveMediaUrl,
+  TENANT_MEDIA_CATEGORIES,
+  TENANT_MEDIA_CATEGORY_LABELS,
+  tenantScopeLabel,
   uploadMediaFile,
+  type FolderTreeNode,
   type MediaAsset,
   type MediaKind,
   type MediaStats,
   type MediaUsageRef,
+  type TenantMediaAsset,
+  type TenantMediaCategory,
+  type TenantMediaFoldersResponse,
 } from '../lib/media';
+import type { Page, Tenant } from '../types';
+
+/**
+ * Console media library — two scopes, one page:
+ * - Platform: the SaaS library itself (landing/branding files), scope
+ *   path `platform/<folder>`. Full manage: upload, rename, move, tags,
+ *   delete.
+ * - Tenant: any tenant's library, scope path
+ *   `tenants/<tenantId>/<folder>`. The folders are the tenant
+ *   library's own (Media.folder, built-in roots products / branding /
+ *   inbox, everything else `general`). This scope is browse + rename
+ *   (physical — refused while attached) + logical move + delete.
+ *   Upload stays in the tenant's own admin.
+ */
+interface DisplayAsset {
+  id: string;
+  originalFilename: string;
+  mimeType: string;
+  kind: MediaKind;
+  byteSize: number;
+  width: number | null;
+  height: number | null;
+  folder: string;
+  createdAt: string;
+  contentUrl: string;
+}
+
+const TENANT_KINDS: readonly MediaKind[] = ['image', 'video', 'audio', 'other'];
 
 export function MediaPage() {
   const { api, session } = useAuth();
@@ -48,6 +93,7 @@ export function MediaPage() {
   const role = session?.user.role ?? '';
   const canManage = role === 'SUPERADMIN' || role === 'BILLING';
 
+  const [scope, setScope] = useState<'platform' | 'tenant'>('platform');
   const [items, setItems] = useState<MediaAsset[]>([]);
   const [total, setTotal] = useState(0);
   const [folders, setFolders] = useState<string[]>([]);
@@ -79,6 +125,31 @@ export function MediaPage() {
   const [newFolder, setNewFolder] = useState('');
   const [editTags, setEditTags] = useState('');
 
+  // ── Tenant scope state ──────────────────────────────────────────
+  const [tenantId, setTenantId] = useState('');
+  const [tenantChoice, setTenantChoice] = useState<Tenant | null>(null);
+  const [tenantQuery, setTenantQuery] = useState('');
+  const [tenantOptions, setTenantOptions] = useState<Tenant[]>([]);
+  const [tenantItems, setTenantItems] = useState<TenantMediaAsset[]>([]);
+  const [tenantTotal, setTenantTotal] = useState(0);
+  const [tenantFolders, setTenantFolders] =
+    useState<TenantMediaFoldersResponse | null>(null);
+  const [tenantCategory, setTenantCategory] = useState<
+    TenantMediaCategory | ''
+  >('');
+  const [tenantFolder, setTenantFolder] = useState('');
+  const [tenantDetail, setTenantDetail] = useState<TenantMediaAsset | null>(null);
+  const [confirmTenantDelete, setConfirmTenantDelete] = useState<
+    TenantMediaAsset[] | null
+  >(null);
+  const [editTenantName, setEditTenantName] = useState('');
+  const [editTenantFolder, setEditTenantFolder] = useState('');
+  const [newTenantFolder, setNewTenantFolder] = useState('');
+  // Tenant bytes are not public: thumbnails are authenticated blob
+  // fetches, object-URLed per asset (see lib/media fetchTenantMediaBlob).
+  const thumbUrlsRef = useRef(new Map<string, string>());
+  const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setSearch(searchInput.trim());
@@ -87,10 +158,47 @@ export function MediaPage() {
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
+  // Tenant picker options (debounced search over /tenants).
+  useEffect(() => {
+    if (scope !== 'tenant') return;
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ page: '1', limit: '10' });
+      if (tenantQuery.trim()) params.set('search', tenantQuery.trim());
+      api(`/tenants?${params.toString()}`)
+        .then((r) => readJson<Page<Tenant>>(r))
+        .then((result) => setTenantOptions(result.data ?? []))
+        .catch(() => setTenantOptions([]));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [api, scope, tenantQuery]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
+      if (scope === 'tenant') {
+        if (!tenantId) {
+          setTenantItems([]);
+          setTenantTotal(0);
+          setTenantFolders(null);
+          return;
+        }
+        const [list, folderData] = await Promise.all([
+          fetchTenantMediaList(api, tenantId, {
+            q: search || undefined,
+            type: kind || undefined,
+            category: tenantCategory || undefined,
+            folder: tenantFolder || undefined,
+            page,
+            perPage: limit,
+          }),
+          fetchTenantMediaFolders(api, tenantId),
+        ]);
+        setTenantItems(list.data);
+        setTenantTotal(list.meta.total);
+        setTenantFolders(folderData);
+        return;
+      }
       const [list, folderList, nextStats] = await Promise.all([
         fetchMediaList(api, {
           q: search || undefined,
@@ -111,7 +219,18 @@ export function MediaPage() {
     } finally {
       setLoading(false);
     }
-  }, [api, search, kind, folder, page, limit]);
+  }, [
+    api,
+    scope,
+    tenantId,
+    tenantCategory,
+    tenantFolder,
+    search,
+    kind,
+    folder,
+    page,
+    limit,
+  ]);
 
   useEffect(() => {
     void load();
@@ -133,6 +252,47 @@ export function MediaPage() {
       .then(setUsage)
       .catch(() => setUsage([]));
   }, [detail, api]);
+
+  useEffect(() => {
+    if (!tenantDetail) return;
+    setEditTenantName(tenantDetail.filename);
+    setEditTenantFolder(tenantDetail.folder);
+    setNewTenantFolder('');
+  }, [tenantDetail]);
+
+  // Fetch authenticated thumbnails for the visible tenant items.
+  useEffect(() => {
+    if (scope !== 'tenant' || !tenantId) return;
+    let cancelled = false;
+    const missing = tenantItems.filter(
+      (asset) =>
+        (asset.kind === 'image' || asset.kind === 'video') &&
+        !thumbUrlsRef.current.has(asset.id),
+    );
+    if (missing.length === 0) return;
+    void Promise.all(
+      missing.map(async (asset) => {
+        const blob = await fetchTenantMediaBlob(api, tenantId, asset.id);
+        if (!blob || cancelled) return;
+        const url = URL.createObjectURL(blob);
+        thumbUrlsRef.current.set(asset.id, url);
+        setThumbUrls((prev) => ({ ...prev, [asset.id]: url }));
+      }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [tenantItems, scope, api, tenantId]);
+
+  // Revoke thumbnail object URLs when the tenant/scope changes.
+  useEffect(
+    () => () => {
+      thumbUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      thumbUrlsRef.current.clear();
+      setThumbUrls({});
+    },
+    [tenantId, scope],
+  );
 
   async function handleFiles(files: FileList | File[] | null) {
     const list = files ? Array.from(files) : [];
@@ -167,6 +327,15 @@ export function MediaPage() {
       // Clipboard API unavailable (permissions) — fall back to a
       // selectable prompt-free path: select the URL in the detail view.
       pushToast(`Copy the URL from the detail view: ${url}`, 'info');
+    }
+  }
+
+  async function copyTenantUrl(asset: TenantMediaAsset) {
+    try {
+      await navigator.clipboard.writeText(asset.url);
+      pushToast('URL copied to the clipboard.', 'success');
+    } catch {
+      pushToast(`Copy the URL from the detail view: ${asset.url}`, 'info');
     }
   }
 
@@ -208,6 +377,48 @@ export function MediaPage() {
     }
   }
 
+  async function saveTenantDetail() {
+    if (!tenantDetail) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await renameTenantMediaAsset(
+        api,
+        tenantId,
+        tenantDetail.id,
+        editTenantName.trim(),
+      );
+      setTenantDetail(updated);
+      setNotice('File renamed. The file URL is unchanged.');
+      void load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveTenantMove() {
+    if (!tenantDetail) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await moveTenantMediaAsset(
+        api,
+        tenantId,
+        tenantDetail.id,
+        newTenantFolder.trim() ? newTenantFolder.trim() : editTenantFolder,
+      );
+      setTenantDetail(updated);
+      setNotice('File moved. The file URL is unchanged.');
+      void load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function deleteAssets(assets: MediaAsset[]) {
     setBusy(true);
     setError(null);
@@ -232,6 +443,30 @@ export function MediaPage() {
     }
   }
 
+  async function deleteTenantAssets(assets: TenantMediaAsset[]) {
+    setBusy(true);
+    setError(null);
+    let done = 0;
+    for (const asset of assets) {
+      try {
+        await deleteTenantMediaAsset(api, tenantId, asset.id);
+        done += 1;
+      } catch (err) {
+        pushToast(errorMessage(err), 'error');
+      }
+    }
+    setBusy(false);
+    setConfirmTenantDelete(null);
+    setSelectedIds(new Set());
+    if (tenantDetail && assets.some((a) => a.id === tenantDetail.id)) {
+      setTenantDetail(null);
+    }
+    if (done > 0) {
+      setNotice(done === 1 ? 'File deleted.' : `${done} files deleted.`);
+      void load();
+    }
+  }
+
   function toggleSelect(id: string) {
     setSelectedIds((current) => {
       const next = new Set(current);
@@ -241,9 +476,88 @@ export function MediaPage() {
     });
   }
 
-  const totalPages = Math.max(1, Math.ceil(total / limit));
+  function switchScope(next: 'platform' | 'tenant') {
+    setScope(next);
+    setPage(1);
+    setSelectedIds(new Set());
+    setDetail(null);
+    setTenantDetail(null);
+    setError(null);
+    setNotice(null);
+  }
+
+  function pickTenant(tenant: Tenant) {
+    setTenantId(tenant.id);
+    setTenantChoice(tenant);
+    setTenantCategory('');
+    setTenantFolder('');
+    setPage(1);
+    setSelectedIds(new Set());
+    setTenantDetail(null);
+  }
+
+  function browseTenantFolder(category: TenantMediaCategory | '', folder: string) {
+    setTenantCategory(category);
+    setTenantFolder(folder);
+    setPage(1);
+  }
+
+  // ── Shared display rows (grid/list render both scopes) ────────────
+  const displayItems: DisplayAsset[] =
+    scope === 'tenant'
+      ? tenantItems.map((asset) => ({
+          id: asset.id,
+          originalFilename: asset.filename,
+          mimeType: asset.mimeType,
+          kind: asset.kind,
+          byteSize: asset.size,
+          width: asset.width,
+          height: asset.height,
+          // The folder already IS the path below tenants/<id>/ (e.g.
+          // 'products/gallery'); the category is shown by the chips,
+          // breadcrumb and detail view, not doubled into the path.
+          folder: asset.folder,
+          createdAt: asset.createdAt,
+          contentUrl: thumbUrls[asset.id] ?? '',
+        }))
+      : items.map((asset) => ({
+          id: asset.id,
+          originalFilename: asset.originalFilename,
+          mimeType: asset.mimeType,
+          kind: asset.kind,
+          byteSize: asset.byteSize,
+          width: asset.width,
+          height: asset.height,
+          folder: asset.folder,
+          createdAt: asset.createdAt,
+          contentUrl: resolveMediaUrl(asset.contentUrl),
+        }));
+  const displayTotal = scope === 'tenant' ? tenantTotal : total;
+  const totalPages = Math.max(1, Math.ceil(displayTotal / limit));
   const selectedAssets = items.filter((item) => selectedIds.has(item.id));
-  const detailUrl = detail ? resolveMediaUrl(detail.contentUrl) : '';
+  const selectedTenantAssets = tenantItems.filter((item) =>
+    selectedIds.has(item.id),
+  );
+  const folderTree =
+    scope === 'tenant' && tenantId
+      ? buildFolderTree(tenantFolders?.folders ?? [], tenantId)
+      : [];
+  const tenantCategoryCount = (id: TenantMediaCategory): number =>
+    folderTree.find((node) => node.folder === id)?.totalCount ?? 0;
+  const tenantDetailUrl = tenantDetail
+    ? (thumbUrls[tenantDetail.id] ?? '')
+    : '';
+
+  function openDetail(display: DisplayAsset) {
+    if (scope === 'tenant') {
+      setTenantDetail(
+        tenantItems.find((item) => item.id === display.id) ?? null,
+      );
+    } else {
+      setDetail(items.find((item) => item.id === display.id) ?? null);
+    }
+  }
+
   // The move select must always offer the open file's own folder —
   // the folders list refreshes a beat after a move, and without this
   // the select briefly shows the wrong folder (Root) while its value
@@ -251,13 +565,25 @@ export function MediaPage() {
   const moveFolders = detail
     ? [...new Set([...folders, detail.folder])]
     : folders;
+  const detailUrl = detail ? resolveMediaUrl(detail.contentUrl) : '';
+  const currentTenantScopePath = tenantId
+    ? tenantFolder
+      ? `tenants/${tenantId}/${tenantFolder}`
+      : tenantCategory
+        ? `tenants/${tenantId}/${tenantCategory}`
+        : ''
+    : '';
 
   return (
     <>
       <PageHeader
-        eyebrow="Website"
+        eyebrow={scope === 'tenant' ? 'Tenants' : 'Website'}
         title="Media library"
-        description="Files for the landing page and platform branding — logos, images, documents. Pick them from any image field in the console, or manage them here."
+        description={
+          scope === 'tenant'
+            ? 'Browse any tenant’s library — product images, branding, inbox attachments and general files — under tenants/<tenant>. Rename, move or delete as an operator; upload stays in the tenant’s own admin.'
+            : 'Files for the landing page and platform branding — logos, images, documents. Pick them from any image field in the console, or manage them here.'
+        }
       />
       {error ? <ErrorNote message={error} /> : null}
       {notice ? (
@@ -266,7 +592,66 @@ export function MediaPage() {
         </div>
       ) : null}
 
-      {stats ? (
+      <div className="media-scope-tabs" role="group" aria-label="Library scope">
+        <button
+          type="button"
+          className={`media-kind-chip${scope === 'platform' ? ' media-kind-chip--active' : ''}`}
+          onClick={() => switchScope('platform')}
+          aria-pressed={scope === 'platform'}
+        >
+          Platform
+        </button>
+        <button
+          type="button"
+          className={`media-kind-chip${scope === 'tenant' ? ' media-kind-chip--active' : ''}`}
+          onClick={() => switchScope('tenant')}
+          aria-pressed={scope === 'tenant'}
+        >
+          Tenants
+        </button>
+      </div>
+
+      {scope === 'tenant' ? (
+        <div className="toolbar media-tenant-picker">
+          <div className="toolbar-search">
+            <input
+              value={tenantQuery}
+              onChange={(event) => setTenantQuery(event.target.value)}
+              placeholder="Search tenants by name or slug…"
+              aria-label="Search tenants"
+              autoComplete="off"
+            />
+          </div>
+          <select
+            value={tenantId}
+            onChange={(event) => {
+              const next = tenantOptions.find((t) => t.id === event.target.value);
+              if (next) pickTenant(next);
+            }}
+            aria-label="Choose a tenant"
+          >
+            <option value="">Choose a tenant…</option>
+            {tenantOptions.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name} ({t.slug})
+              </option>
+            ))}
+            {tenantChoice &&
+            !tenantOptions.some((t) => t.id === tenantChoice.id) ? (
+              <option key={tenantChoice.id} value={tenantChoice.id}>
+                {tenantChoice.name} ({tenantChoice.slug})
+              </option>
+            ) : null}
+          </select>
+          {tenantChoice ? (
+            <span className="media-tenant-current">
+              <Building2 size={14} /> {tenantChoice.name}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {scope === 'platform' && stats ? (
         <section className="metric-grid">
           <article className="metric metric--tint-1">
             <span className="metric-icon" aria-hidden="true">
@@ -303,6 +688,43 @@ export function MediaPage() {
         </section>
       ) : null}
 
+      {scope === 'tenant' && tenantFolders ? (
+        <section className="metric-grid">
+          <article className="metric metric--tint-1">
+            <span className="metric-icon" aria-hidden="true">
+              <Images size={16} strokeWidth={2} />
+            </span>
+            <span>Total files</span>
+            <strong>{tenantFolders.totalFiles}</strong>
+            <small>{tenantChoice?.name ?? 'This tenant'}</small>
+          </article>
+          <article className="metric metric--tint-2">
+            <span className="metric-icon" aria-hidden="true">
+              <HardDrive size={16} strokeWidth={2} />
+            </span>
+            <span>Storage used</span>
+            <strong>{formatBytes(tenantFolders.totalBytes)}</strong>
+            <small>Across all categories</small>
+          </article>
+          <article className="metric metric--tint-3">
+            <span className="metric-icon" aria-hidden="true">
+              <ImageIcon size={16} strokeWidth={2} />
+            </span>
+            <span>Images</span>
+            <strong>{tenantFolders.byKind.image}</strong>
+            <small>Videos {tenantFolders.byKind.video}</small>
+          </article>
+          <article className="metric metric--tint-4">
+            <span className="metric-icon" aria-hidden="true">
+              <FolderOpen size={16} strokeWidth={2} />
+            </span>
+            <span>Folders</span>
+            <strong>{tenantFolders.folders.length}</strong>
+            <small>Derived from file paths</small>
+          </article>
+        </section>
+      ) : null}
+
       <div className="toolbar">
         <div className="toolbar-search">
           <input
@@ -313,21 +735,23 @@ export function MediaPage() {
             autoComplete="off"
           />
         </div>
-        <select
-          value={folder}
-          onChange={(event) => {
-            setFolder(event.target.value);
-            setPage(1);
-          }}
-          aria-label="Filter by folder"
-        >
-          <option value="">All folders</option>
-          {folders.map((f) => (
-            <option key={f} value={f}>
-              {folderLabel(f)}
-            </option>
-          ))}
-        </select>
+        {scope === 'platform' ? (
+          <select
+            value={folder}
+            onChange={(event) => {
+              setFolder(event.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter by folder"
+          >
+            <option value="">All folders</option>
+            {folders.map((f) => (
+              <option key={f} value={f}>
+                {folderLabel(f)}
+              </option>
+            ))}
+          </select>
+        ) : null}
         <div className="media-view-toggle" role="group" aria-label="View">
           <button
             type="button"
@@ -346,7 +770,7 @@ export function MediaPage() {
             <ListIcon size={14} /> List
           </button>
         </div>
-        {canManage ? (
+        {canManage && scope === 'platform' ? (
           <>
             <input
               ref={fileInputRef}
@@ -371,6 +795,28 @@ export function MediaPage() {
         ) : null}
       </div>
 
+      {scope === 'tenant' && tenantId ? (
+        <div className="media-kind-chips" role="group" aria-label="Filter by category">
+          <button
+            type="button"
+            className={`media-kind-chip${tenantCategory === '' ? ' media-kind-chip--active' : ''}`}
+            onClick={() => browseTenantFolder('', '')}
+          >
+            All categories
+          </button>
+          {TENANT_MEDIA_CATEGORIES.map((c) => (
+            <button
+              key={c}
+              type="button"
+              className={`media-kind-chip${tenantCategory === c ? ' media-kind-chip--active' : ''}`}
+              onClick={() => browseTenantFolder(c, '')}
+            >
+              {TENANT_MEDIA_CATEGORY_LABELS[c]} ({tenantCategoryCount(c)})
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       <div className="media-kind-chips" role="group" aria-label="Filter by type">
         <button
           type="button"
@@ -382,7 +828,7 @@ export function MediaPage() {
         >
           All
         </button>
-        {MEDIA_KINDS.map((k) => (
+        {(scope === 'tenant' ? TENANT_KINDS : MEDIA_KINDS).map((k) => (
           <button
             key={k}
             type="button"
@@ -393,7 +839,10 @@ export function MediaPage() {
             }}
           >
             {MEDIA_KIND_LABELS[k]}
-            {stats ? ` (${stats.byKind[k].files})` : ''}
+            {scope === 'platform' && stats ? ` (${stats.byKind[k].files})` : ''}
+            {scope === 'tenant' && tenantFolders && k in tenantFolders.byKind
+              ? ` (${tenantFolders.byKind[k as 'image' | 'video' | 'audio' | 'other']})`
+              : ''}
           </button>
         ))}
       </div>
@@ -412,7 +861,11 @@ export function MediaPage() {
             <button
               type="button"
               className="button button--sm button--danger-solid"
-              onClick={() => setConfirmDelete(selectedAssets)}
+              onClick={() =>
+                scope === 'tenant'
+                  ? setConfirmTenantDelete(selectedTenantAssets)
+                  : setConfirmDelete(selectedAssets)
+              }
             >
               <Trash2 size={14} /> Delete selected
             </button>
@@ -421,169 +874,263 @@ export function MediaPage() {
       ) : null}
 
       <div
-        className={`card media-dropzone${dragOver ? ' media-dropzone--dragover' : ''}`}
-        onDragOver={(event) => {
-          if (!canManage) return;
-          event.preventDefault();
-          setDragOver(true);
-        }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={(event) => {
-          if (!canManage) return;
-          event.preventDefault();
-          setDragOver(false);
-          void handleFiles(event.dataTransfer.files);
-        }}
+        className={
+          scope === 'tenant' && tenantId ? 'media-layout' : undefined
+        }
       >
-        {loading ? (
-          <Skeleton rows={4} />
-        ) : items.length === 0 ? (
-          <EmptyState
-            icon={Images}
-            title={
-              search || kind || folder
-                ? 'No files match'
-                : 'The library is empty'
-            }
-          >
-            {search || kind || folder
-              ? 'Try a different search or filter — or upload a file.'
-              : 'Upload your first file to use it anywhere in the console.'}
-          </EmptyState>
-        ) : view === 'grid' ? (
-          <div className="media-grid">
-            {items.map((asset) => {
-              const Icon = mediaKindIcon(asset.kind);
-              return (
-                <article key={asset.id} className="media-card media-card--page">
-                  {canManage ? (
-                    <input
-                      type="checkbox"
-                      className="media-card-select"
-                      checked={selectedIds.has(asset.id)}
-                      onChange={() => toggleSelect(asset.id)}
-                      aria-label={`Select ${asset.originalFilename}`}
-                    />
-                  ) : null}
+        {scope === 'tenant' && tenantId ? (
+          <aside className="media-tree" aria-label="Folder tree">
+            <p className="media-tree-title">
+              <FolderTree size={14} /> Folders
+            </p>
+            <button
+              type="button"
+              className={`media-tree-node${tenantCategory === '' ? ' media-tree-node--active' : ''}`}
+              onClick={() => browseTenantFolder('', '')}
+            >
+              All files
+            </button>
+            {folderTree.map((node) => (
+              <MediaTreeNode
+                key={node.path}
+                node={node}
+                depth={0}
+                activePath={currentTenantScopePath}
+                onSelect={(category, folder) =>
+                  browseTenantFolder(category, folder)
+                }
+              />
+            ))}
+            <p className="media-tree-note">
+              Folders are derived from the tenant’s file paths — custom
+              folders appear here as they exist on disk.
+            </p>
+          </aside>
+        ) : null}
+
+        <div className="media-main">
+          {scope === 'tenant' && tenantId ? (
+            <nav className="media-breadcrumb" aria-label="Breadcrumb">
+              <button type="button" onClick={() => browseTenantFolder('', '')}>
+                {tenantChoice?.name ?? 'Tenant'}
+              </button>
+              {tenantCategory ? (
+                <>
+                  <ChevronRight size={12} aria-hidden="true" />
                   <button
                     type="button"
-                    className="media-card-body"
-                    onClick={() => setDetail(asset)}
-                    title={`${asset.originalFilename} · ${formatBytes(asset.byteSize)}`}
+                    onClick={() => browseTenantFolder(tenantCategory, '')}
                   >
-                    <span className="media-thumb">
-                      {asset.kind === 'image' ? (
-                        <img
-                          src={resolveMediaUrl(asset.contentUrl)}
-                          alt=""
-                          loading="lazy"
-                        />
-                      ) : asset.kind === 'video' ? (
-                        <video
-                          src={resolveMediaUrl(asset.contentUrl)}
-                          preload="metadata"
-                          muted
-                        />
-                      ) : (
-                        <Icon size={28} strokeWidth={1.5} />
-                      )}
-                    </span>
-                    <span className="media-card-name">
-                      {asset.originalFilename}
-                    </span>
-                    <span className="media-card-meta">
-                      {formatBytes(asset.byteSize)}
-                      {asset.width && asset.height
-                        ? ` · ${asset.width}×${asset.height}`
-                        : ''}
-                      {asset.folder ? ` · ${asset.folder}` : ''}
-                    </span>
+                    {TENANT_MEDIA_CATEGORY_LABELS[tenantCategory]}
                   </button>
-                </article>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="table-wrap">
-            <table className="media-table">
-              <thead>
-                <tr>
-                  {canManage ? <th aria-label="Select" /> : null}
-                  <th aria-label="Preview" />
-                  <th>Name</th>
-                  <th>Type</th>
-                  <th>Size</th>
-                  <th>Folder</th>
-                  <th>Uploaded</th>
-                  <th aria-label="Actions" />
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((asset) => {
+                </>
+              ) : null}
+              {tenantFolder
+                ? tenantFolder.split('/').map((segment, index, parts) => (
+                    <span key={segment}>
+                      <ChevronRight size={12} aria-hidden="true" />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          browseTenantFolder(
+                            tenantCategory,
+                            parts.slice(0, index + 1).join('/'),
+                          )
+                        }
+                      >
+                        {segment}
+                      </button>
+                    </span>
+                  ))
+                : null}
+            </nav>
+          ) : null}
+
+          <div
+            className={`card media-dropzone${dragOver ? ' media-dropzone--dragover' : ''}`}
+            onDragOver={(event) => {
+              if (!canManage || scope !== 'platform') return;
+              event.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(event) => {
+              if (!canManage || scope !== 'platform') return;
+              event.preventDefault();
+              setDragOver(false);
+              void handleFiles(event.dataTransfer.files);
+            }}
+          >
+            {loading ? (
+              <Skeleton rows={4} />
+            ) : scope === 'tenant' && !tenantId ? (
+              <EmptyState icon={Building2} title="Choose a tenant">
+                Search and pick a tenant above to browse their media
+                library.
+              </EmptyState>
+            ) : displayItems.length === 0 ? (
+              <EmptyState
+                icon={Images}
+                title={
+                  search || kind || folder || tenantCategory || tenantFolder
+                    ? 'No files match'
+                    : 'The library is empty'
+                }
+              >
+                {search || kind || folder || tenantCategory || tenantFolder
+                  ? 'Try a different search or filter.'
+                  : scope === 'tenant'
+                    ? 'This tenant has no media files yet.'
+                    : 'Upload your first file to use it anywhere in the console.'}
+              </EmptyState>
+            ) : view === 'grid' ? (
+              <div className="media-grid">
+                {displayItems.map((asset) => {
                   const Icon = mediaKindIcon(asset.kind);
                   return (
-                    <tr key={asset.id}>
+                    <article key={asset.id} className="media-card media-card--page">
                       {canManage ? (
-                        <td>
-                          <input
-                            type="checkbox"
-                            checked={selectedIds.has(asset.id)}
-                            onChange={() => toggleSelect(asset.id)}
-                            aria-label={`Select ${asset.originalFilename}`}
-                          />
-                        </td>
+                        <input
+                          type="checkbox"
+                          className="media-card-select"
+                          checked={selectedIds.has(asset.id)}
+                          onChange={() => toggleSelect(asset.id)}
+                          aria-label={`Select ${asset.originalFilename}`}
+                        />
                       ) : null}
-                      <td>
-                        <span className="media-thumb media-thumb--sm">
-                          {asset.kind === 'image' ? (
+                      <button
+                        type="button"
+                        className="media-card-body"
+                        onClick={() => openDetail(asset)}
+                        title={`${asset.originalFilename} · ${formatBytes(asset.byteSize)}`}
+                      >
+                        <span className="media-thumb">
+                          {asset.kind === 'image' && asset.contentUrl ? (
                             <img
-                              src={resolveMediaUrl(asset.contentUrl)}
+                              src={asset.contentUrl}
                               alt=""
                               loading="lazy"
                             />
+                          ) : asset.kind === 'video' && asset.contentUrl ? (
+                            <video
+                              src={asset.contentUrl}
+                              preload="metadata"
+                              muted
+                            />
                           ) : (
-                            <Icon size={20} strokeWidth={1.5} />
+                            <Icon size={28} strokeWidth={1.5} />
                           )}
                         </span>
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="table-link"
-                          onClick={() => setDetail(asset)}
-                        >
+                        <span className="media-card-name">
                           {asset.originalFilename}
-                        </button>
-                      </td>
-                      <td>{MEDIA_KIND_LABELS[asset.kind]}</td>
-                      <td>{formatBytes(asset.byteSize)}</td>
-                      <td>{folderLabel(asset.folder)}</td>
-                      <td>{formatDateTime(asset.createdAt)}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="button button--sm"
-                          onClick={() => void copyUrl(asset)}
-                        >
-                          <Copy size={14} /> Copy URL
-                        </button>
-                      </td>
-                    </tr>
+                        </span>
+                        <span className="media-card-meta">
+                          {formatBytes(asset.byteSize)}
+                          {asset.width && asset.height
+                            ? ` · ${asset.width}×${asset.height}`
+                            : ''}
+                          {asset.folder ? ` · ${asset.folder}` : ''}
+                        </span>
+                      </button>
+                    </article>
                   );
                 })}
-              </tbody>
-            </table>
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table className="media-table">
+                  <thead>
+                    <tr>
+                      {canManage ? <th aria-label="Select" /> : null}
+                      <th aria-label="Preview" />
+                      <th>Name</th>
+                      <th>Type</th>
+                      <th>Size</th>
+                      <th>Folder</th>
+                      <th>Uploaded</th>
+                      <th aria-label="Actions" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {displayItems.map((asset) => {
+                      const Icon = mediaKindIcon(asset.kind);
+                      return (
+                        <tr key={asset.id}>
+                          {canManage ? (
+                            <td>
+                              <input
+                                type="checkbox"
+                                checked={selectedIds.has(asset.id)}
+                                onChange={() => toggleSelect(asset.id)}
+                                aria-label={`Select ${asset.originalFilename}`}
+                              />
+                            </td>
+                          ) : null}
+                          <td>
+                            <span className="media-thumb media-thumb--sm">
+                              {asset.kind === 'image' && asset.contentUrl ? (
+                                <img
+                                  src={asset.contentUrl}
+                                  alt=""
+                                  loading="lazy"
+                                />
+                              ) : (
+                                <Icon size={20} strokeWidth={1.5} />
+                              )}
+                            </span>
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className="table-link"
+                              onClick={() => openDetail(asset)}
+                            >
+                              {asset.originalFilename}
+                            </button>
+                          </td>
+                          <td>{MEDIA_KIND_LABELS[asset.kind]}</td>
+                          <td>{formatBytes(asset.byteSize)}</td>
+                          <td>{folderLabel(asset.folder)}</td>
+                          <td>{formatDateTime(asset.createdAt)}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="button button--sm"
+                              onClick={() => {
+                                if (scope === 'tenant') {
+                                  const original = tenantItems.find(
+                                    (item) => item.id === asset.id,
+                                  );
+                                  if (original) void copyTenantUrl(original);
+                                } else {
+                                  const original = items.find(
+                                    (item) => item.id === asset.id,
+                                  );
+                                  if (original) void copyUrl(original);
+                                }
+                              }}
+                            >
+                              <Copy size={14} /> Copy URL
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {dragOver && scope === 'platform' ? (
+              <p className="media-dropzone-hint">Drop files to upload them</p>
+            ) : null}
           </div>
-        )}
-        {dragOver ? (
-          <p className="media-dropzone-hint">Drop files to upload them</p>
-        ) : null}
+        </div>
       </div>
 
       <Pager
         page={page}
         totalPages={totalPages}
-        total={total}
+        total={displayTotal}
         limit={limit}
         onPage={setPage}
         onLimit={(next) => {
@@ -780,6 +1327,173 @@ export function MediaPage() {
         ) : null}
       </Modal>
 
+      {/* Tenant detail modal: preview + metadata + rename / move /
+          delete. Move is logical (folder only, URL unchanged); rename
+          is physical (URL changes, refused while attached). */}
+      <Modal
+        open={tenantDetail !== null}
+        title={tenantDetail?.filename ?? 'File'}
+        onClose={() => setTenantDetail(null)}
+        wide
+      >
+        {tenantDetail ? (
+          <div className="media-detail">
+            <div className="media-detail-preview">
+              {tenantDetail.kind === 'image' && tenantDetailUrl ? (
+                <img src={tenantDetailUrl} alt={tenantDetail.filename} />
+              ) : tenantDetail.kind === 'video' && tenantDetailUrl ? (
+                <video src={tenantDetailUrl} controls preload="metadata" />
+              ) : (
+                <span className="media-detail-icon">
+                  {(() => {
+                    const Icon = mediaKindIcon(tenantDetail.kind);
+                    return <Icon size={48} strokeWidth={1} />;
+                  })()}
+                </span>
+              )}
+            </div>
+            <dl className="media-detail-meta">
+              <div>
+                <dt>Tenant</dt>
+                <dd>{tenantChoice?.name ?? tenantId}</dd>
+              </div>
+              <div>
+                <dt>Category</dt>
+                <dd>{TENANT_MEDIA_CATEGORY_LABELS[tenantDetail.category]}</dd>
+              </div>
+              <div>
+                <dt>Folder</dt>
+                <dd>{tenantScopeLabel(tenantDetail.scopePath, tenantId)}</dd>
+              </div>
+              <div>
+                <dt>Type</dt>
+                <dd>
+                  {MEDIA_KIND_LABELS[tenantDetail.kind]} · {tenantDetail.mimeType}
+                </dd>
+              </div>
+              <div>
+                <dt>Size</dt>
+                <dd>
+                  {formatBytes(tenantDetail.size)}
+                  {tenantDetail.width && tenantDetail.height
+                    ? ` · ${tenantDetail.width}×${tenantDetail.height}px`
+                    : ''}
+                </dd>
+              </div>
+              <div>
+                <dt>Attached to</dt>
+                <dd>
+                  {tenantDetail.attachments.length === 0
+                    ? 'Not attached anywhere.'
+                    : tenantDetail.attachments
+                        .map((a) => `${a.entityType} ${a.entityId.slice(0, 8)}…`)
+                        .join(' · ')}
+                </dd>
+              </div>
+              <div>
+                <dt>Uploaded</dt>
+                <dd>{formatDateTime(tenantDetail.createdAt)}</dd>
+              </div>
+              <div>
+                <dt>URL</dt>
+                <dd className="media-detail-url">
+                  <span className="media-mono">{tenantDetail.url}</span>
+                  <button
+                    type="button"
+                    className="button button--sm"
+                    onClick={() => void copyTenantUrl(tenantDetail)}
+                  >
+                    <Copy size={14} /> Copy
+                  </button>
+                </dd>
+              </div>
+            </dl>
+
+            {canManage ? (
+              <>
+                <div className="media-detail-edit">
+                  <label className="inline-field">
+                    <span>Rename</span>
+                    <input
+                      value={editTenantName}
+                      onChange={(event) => setEditTenantName(event.target.value)}
+                      aria-label="File name"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="button button--accent button--sm"
+                    disabled={
+                      busy || editTenantName.trim() === tenantDetail.filename
+                    }
+                    onClick={() => void saveTenantDetail()}
+                  >
+                    Save name
+                  </button>
+                </div>
+                <div className="media-detail-edit">
+                  <label className="inline-field">
+                    <span>Move to folder</span>
+                    <select
+                      value={editTenantFolder}
+                      onChange={(event) => {
+                        setEditTenantFolder(event.target.value);
+                        setNewTenantFolder('');
+                      }}
+                      aria-label="Folder"
+                    >
+                      <option value="">Library root</option>
+                      {(tenantFolders?.folders ?? []).map((f) => (
+                        <option key={f.path} value={f.path}>
+                          {tenantScopeLabel(
+                            `tenants/${tenantId}/${f.path}`,
+                            tenantId,
+                          )}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="inline-field">
+                    <span>Or a new folder</span>
+                    <input
+                      value={newTenantFolder}
+                      onChange={(event) => setNewTenantFolder(event.target.value)}
+                      placeholder="products/summer-sale"
+                      aria-label="New folder"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="button button--accent button--sm"
+                    disabled={busy}
+                    onClick={() => void saveTenantMove()}
+                  >
+                    Move
+                  </button>
+                </div>
+                <p className="media-detail-note">
+                  Rename changes the file name and its URL (the extension
+                  stays the same) and is refused while the file is
+                  attached — detach it in the tenant’s admin first. Move
+                  only changes the folder; the URL stays the same.
+                  Upload lives in the tenant’s own admin.
+                </p>
+                <div className="dialog-actions">
+                  <button
+                    type="button"
+                    className="button button--danger-solid"
+                    disabled={busy}
+                    onClick={() => setConfirmTenantDelete([tenantDetail])}
+                  >
+                    <Trash2 size={14} /> Delete file
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+      </Modal>
+
       <ConfirmDialog
         open={confirmDelete !== null}
         title={
@@ -809,6 +1523,74 @@ export function MediaPage() {
         }}
         onClose={() => setConfirmDelete(null)}
       />
+
+      <ConfirmDialog
+        open={confirmTenantDelete !== null}
+        title={
+          confirmTenantDelete && confirmTenantDelete.length > 1
+            ? `Delete ${confirmTenantDelete.length} files from ${tenantChoice?.name ?? 'this tenant'}?`
+            : 'Delete this file?'
+        }
+        body={
+          confirmTenantDelete && confirmTenantDelete.length === 1
+            ? `“${confirmTenantDelete[0]!.filename}” will be removed from ${tenantChoice?.name ?? 'this tenant'}’s library and its stored file deleted.`
+            : `${confirmTenantDelete?.length ?? 0} files will be removed from ${tenantChoice?.name ?? 'this tenant'}’s library and their stored files deleted.`
+        }
+        dangerNote={
+          confirmTenantDelete?.length === 1 &&
+          (confirmTenantDelete[0]!.attachedCount ?? 0) > 0
+            ? `This file is attached to ${confirmTenantDelete[0]!.attachedCount} item(s). Delete is blocked while attached — detach it in the tenant’s admin first.`
+            : undefined
+        }
+        confirmLabel="Delete"
+        danger
+        busy={busy}
+        onConfirm={() => {
+          if (confirmTenantDelete) void deleteTenantAssets(confirmTenantDelete);
+        }}
+        onClose={() => setConfirmTenantDelete(null)}
+      />
+    </>
+  );
+}
+
+function MediaTreeNode({
+  node,
+  depth,
+  activePath,
+  onSelect,
+}: {
+  node: FolderTreeNode;
+  depth: number;
+  activePath: string;
+  onSelect: (category: TenantMediaCategory | '', folder: string) => void;
+}) {
+  const active =
+    activePath === node.path ||
+    (activePath.startsWith(`${node.path}/`) && node.children.length > 0);
+  return (
+    <>
+      <button
+        type="button"
+        className={`media-tree-node${active ? ' media-tree-node--active' : ''}`}
+        style={{ paddingLeft: 8 + depth * 14 }}
+        onClick={() => onSelect(node.category, node.folder)}
+        aria-current={active ? true : undefined}
+      >
+        {node.name}
+        {node.totalCount > 0 ? (
+          <span className="media-tree-count"> {node.totalCount}</span>
+        ) : null}
+      </button>
+      {node.children.map((child) => (
+        <MediaTreeNode
+          key={child.path}
+          node={child}
+          depth={depth + 1}
+          activePath={activePath}
+          onSelect={onSelect}
+        />
+      ))}
     </>
   );
 }

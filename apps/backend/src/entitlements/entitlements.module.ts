@@ -2,7 +2,9 @@ import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { TenancyModule } from '../tenancy/tenancy.module';
+import { MediaModule } from '../media/media.module';
 import { EntitlementsController } from './entitlements.controller';
+import { InternalMediaController } from './internal-media.controller';
 import { InternalUsageController } from './internal-usage.controller';
 import { TenantLimitsService } from './tenant-limits.service';
 import { StorageGaugeProcessor } from './storage-gauge/storage-gauge.processor';
@@ -18,11 +20,13 @@ import { StorefrontMeterService } from './storefront-meter/storefront-meter.serv
 @Module({
   imports: [
     TenancyModule,
+    MediaModule,
     BullModule.registerQueue({ name: STORAGE_GAUGE_QUEUE }),
   ],
   controllers: [
     EntitlementsController,
     InternalUsageController,
+    InternalMediaController,
     StorefrontMeterController,
   ],
   providers: [

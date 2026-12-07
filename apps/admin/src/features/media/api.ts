@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api-client'
+import type { MediaFolderNode } from './folders'
 
 export interface MediaResponse {
   id: string
@@ -14,9 +15,20 @@ export interface MediaResponse {
   processingStatus?: 'UPLOADED' | 'PROCESSING' | 'READY' | 'FAILED' | null
   derivativeManifest?: Record<string, string> | null
   blurUrl?: string | null
+  /** Folder path below tenants/<tenantId>/, '' = library root. */
+  folder?: string
+  /** Built-in category: products, branding, inbox or general. */
+  category?: string
   createdAt: string
   attachments?: { entityType: string; entityId: string }[]
   _count?: { attachments: number }
+}
+
+export type { MediaFolderNode }
+
+export interface FolderListResponse {
+  folders: MediaFolderNode[]
+  rootFileCount: number
 }
 
 export interface PaginatedResponse<T> {
@@ -45,8 +57,23 @@ export const mediaApi = {
     search?: string
     type?: string
     attached?: string
+    folder?: string
+    category?: string
   }) =>
     apiClient.get<PaginatedResponse<MediaResponse>>('/media', { params: query }),
+  folders: () => apiClient.get<FolderListResponse>('/media/folders'),
+  createFolder: (path: string) =>
+    apiClient.post<{ path: string }>('/media/folders', { path }),
+  renameFolder: (from: string, to: string) =>
+    apiClient.patch<{ path: string }>('/media/folders', { from, to }),
+  deleteFolder: (path: string) =>
+    apiClient.delete<{ message: string }>('/media/folders', {
+      params: { path },
+    }),
+  moveMedia: (id: string, folder: string) =>
+    apiClient.patch<MediaResponse>(`/media/${id}/move`, { folder }),
+  renameMedia: (id: string, filename: string) =>
+    apiClient.patch<MediaResponse>(`/media/${id}/rename`, { filename }),
   get: (id: string) => apiClient.get<MediaResponse>(`/media/${id}`),
   getAttachments: (id: string) =>
     apiClient.get<{ entityType: string; entityId: string; entityName: string }[]>(
@@ -78,10 +105,15 @@ export const uploadApi = {
     opts?: {
       filename?: string
       alt?: string
+      /** Folder the file is uploaded into ('' = library root). */
+      folder?: string
       onProgress?: (pct: number) => void
     },
   ) => {
     const fd = new FormData()
+    // Folder first: multipart fields arrive in order, and the bulk
+    // endpoint reads `folder` before the files.
+    if (opts?.folder !== undefined) fd.append('folder', opts.folder)
     fd.append('file', file)
     if (opts?.filename) fd.append('filename', opts.filename)
     if (opts?.alt) fd.append('alt', opts.alt)
@@ -97,19 +129,24 @@ export const uploadApi = {
         : undefined,
     })
   },
-  bulk: (files: File[]) => {
+  bulk: (files: File[], folder?: string) => {
     const fd = new FormData()
+    if (folder !== undefined) fd.append('folder', folder)
     for (const f of files) fd.append('files', f)
     return apiClient.post<{ data: BulkUploadEntry[] }>('/upload/images', fd, {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: 300_000,
     })
   },
-  fromUrl: (url: string, opts?: { filename?: string; alt?: string }) =>
+  fromUrl: (
+    url: string,
+    opts?: { filename?: string; alt?: string; folder?: string },
+  ) =>
     apiClient.post<UploadResult>('/upload/from-url', {
       url,
       filename: opts?.filename,
       alt: opts?.alt,
+      folder: opts?.folder,
     }),
 }
 

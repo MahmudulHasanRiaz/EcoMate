@@ -1607,6 +1607,12 @@ model Media {
   processingError String?
   derivativeManifest Json?
   blurUrl   String?
+  /** Folder path inside the tenant root, e.g. `products/summer-sale` or
+   *  `` (library root, incl. legacy flat uploads). First segment is a
+   *  built-in category (`products`, `branding`, `inbox`) or a custom
+   *  folder. Authoritative for browsing; the physical storage key is
+   *  only the write-time placement under `t/<tenantId>/`. */
+  folder     String @default("")
   createdAt DateTime              @default(now())
   updatedAt DateTime              @default(now())
 
@@ -1615,6 +1621,7 @@ model Media {
   @@index([tenantId, hash])
   @@index([tenantId, url])
   @@index([tenantId, processingStatus])
+  @@index([tenantId, folder])
 }
 
 model MediaAttachment {
@@ -1636,6 +1643,22 @@ enum MediaProcessingStatus {
   PROCESSING
   READY
   FAILED
+}
+
+/** Tenant-created media folder. Exists so an empty custom folder survives
+ *  (folders derived only from Media rows would vanish when emptied).
+ *  `path` is the normalised folder path, e.g. `products/summer-sale`.
+ *  Built-in category roots (`products`, `branding`, `inbox`) are virtual
+ *  and always listed — they need no row. */
+model MediaFolder {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id        String   @id @default(uuid())
+  path      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now())
+
+  @@unique([tenantId, path])
+  @@index([tenantId])
 }
 
 enum CourierService {

@@ -25,6 +25,8 @@ export class MediaController {
     @Query('search') search?: string,
     @Query('type') type?: string,
     @Query('attached') attached?: string,
+    @Query('folder') folder?: string,
+    @Query('category') category?: string,
   ) {
     return this.svc.findAll({
       page: page ? parseInt(page) : undefined,
@@ -32,7 +34,34 @@ export class MediaController {
       search,
       type,
       attached,
+      folder,
+      category,
     });
+  }
+
+  // NOTE: 'folders' must be declared BEFORE ':id' or it matches the :id route.
+  @Permissions('view_media')
+  @Get('folders')
+  listFolders() {
+    return this.svc.listFolders();
+  }
+
+  @Permissions('edit_media')
+  @Post('folders')
+  createFolder(@Body() dto: { path: string }) {
+    return this.svc.createFolder(dto.path);
+  }
+
+  @Permissions('edit_media')
+  @Patch('folders')
+  renameFolder(@Body() dto: { from: string; to: string }) {
+    return this.svc.renameFolder(dto.from, dto.to);
+  }
+
+  @Permissions('edit_media')
+  @Delete('folders')
+  deleteFolder(@Query('path') path: string) {
+    return this.svc.deleteFolder(path ?? '');
   }
 
   @Permissions('view_media')
@@ -51,6 +80,18 @@ export class MediaController {
   @Permissions('edit_media')
   updateMeta(@Param('id') id: string, @Body() dto: { alt?: string }) {
     return this.svc.updateMeta(id, dto);
+  }
+
+  @Patch(':id/move')
+  @Permissions('edit_media')
+  moveMedia(@Param('id') id: string, @Body() dto: { folder: string }) {
+    return this.svc.moveMedia(id, dto.folder ?? '');
+  }
+
+  @Patch(':id/rename')
+  @Permissions('edit_media')
+  renameMedia(@Param('id') id: string, @Body() dto: { filename: string }) {
+    return this.svc.renameMedia(id, dto.filename);
   }
 
   @Delete(':id')

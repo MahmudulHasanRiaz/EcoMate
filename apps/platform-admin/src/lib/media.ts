@@ -267,3 +267,283 @@ export function uploadMediaFile(
     readJson<MediaAsset>(r),
   );
 }
+
+
+// ── Tenant media (console operator view of a tenant's library) ────────
+//
+// The tenant library lives in the tenant runtime, not the platform DB:
+// platform-api proxies it (GET /media/tenants/:tenantId/…) from the
+// backend internal endpoint. The folder model is the tenant one
+// (backend media-folders.ts): `Media.folder` is the path below
+// `tenants/<tenantId>/`, '' is the library root, built-in roots are
+// products / branding / inbox, everything else is `general`.
+// Presentation paths are `tenants/<tenantId>/<folder>` (platform
+// content is the sibling root `platform/<folder>`). Move is a logical
+// move (folder column only — the URL never changes); rename is
+// physical (storage object + URL change, refused while attached).
+// Operator upload stays in the tenant's own admin.
+
+export type TenantMediaKind = 'image' | 'video' | 'audio' | 'other';
+
+/**
+ * Canonical tenant categories (backend media-folders.ts): products /
+ * branding / inbox, plus `general` for everything outside the
+ * built-in roots (root files + custom top-level folders).
+ */
+export type TenantMediaCategory =
+  | 'products'
+  | 'branding'
+  | 'inbox'
+  | 'general';
+
+export const TENANT_MEDIA_CATEGORIES: readonly TenantMediaCategory[] = [
+  'products',
+  'branding',
+  'inbox',
+  'general',
+];
+
+export const TENANT_MEDIA_CATEGORY_LABELS: Record<TenantMediaCategory, string> =
+  {
+    products: 'Product images',
+    branding: 'System / store / branding',
+    inbox: 'Inbox / live-chat attachments',
+    general: 'General',
+  };
+
+export interface TenantMediaAsset {
+  id: string;
+  filename: string;
+  url: string;
+  mimeType: string;
+  kind: TenantMediaKind;
+  size: number;
+  alt: string | null;
+  width: number | null;
+  height: number | null;
+  createdAt: string;
+  attachments: { entityType: string; entityId: string }[];
+  attachedCount: number;
+  category: TenantMediaCategory;
+  /** Path below `tenants/<tenantId>/` ('' = library root). */
+  folder: string;
+  /** Presentation scope path: `tenants/<tenantId>/<folder>`. */
+  scopePath: string;
+}
+
+export interface TenantMediaFolderNode {
+  path: string;
+  name: string;
+  parent: string;
+  depth: number;
+  builtin: boolean;
+  fileCount: number;
+  totalCount: number;
+}
+
+export interface TenantMediaListResponse {
+  data: TenantMediaAsset[];
+  meta: { total: number; page: number; perPage: number; totalPages: number };
+}
+
+export interface TenantMediaFoldersResponse {
+  folders: TenantMediaFolderNode[];
+  rootFileCount: number;
+  totalFiles: number;
+  totalBytes: number;
+  byKind: Record<TenantMediaKind, number>;
+}
+
+export function tenantMediaContentPath(tenantId: string, id: string): string {
+  return `/media/tenants/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}/content`;
+}
+
+export function fetchTenantMediaList(
+  api: ApiFetch,
+  tenantId: string,
+  filters: {
+    q?: string;
+    type?: string;
+    category?: string;
+    folder?: string;
+    page?: number;
+    perPage?: number;
+  },
+): Promise<TenantMediaListResponse> {
+  return api(
+    `/media/tenants/${encodeURIComponent(tenantId)}${mediaQueryString({
+      q: filters.q,
+      type: filters.type,
+      category: filters.category,
+      folder: filters.folder,
+      page: filters.page,
+      perPage: filters.perPage,
+    })}`,
+  ).then((r) => readJson<TenantMediaListResponse>(r));
+}
+
+export function fetchTenantMediaFolders(
+  api: ApiFetch,
+  tenantId: string,
+): Promise<TenantMediaFoldersResponse> {
+  return api(`/media/tenants/${encodeURIComponent(tenantId)}/folders`).then(
+    (r) => readJson<TenantMediaFoldersResponse>(r),
+  );
+}
+
+export function fetchTenantMediaDetail(
+  api: ApiFetch,
+  tenantId: string,
+  id: string,
+): Promise<TenantMediaAsset> {
+  return api(
+    `/media/tenants/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}`,
+  ).then((r) => readJson<TenantMediaAsset>(r));
+}
+
+export function renameTenantMediaAsset(
+  api: ApiFetch,
+  tenantId: string,
+  id: string,
+  filename: string,
+): Promise<TenantMediaAsset> {
+  return api(
+    `/media/tenants/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}/rename`,
+    { method: 'PATCH', body: JSON.stringify({ filename }) },
+  ).then((r) => readJson<TenantMediaAsset>(r));
+}
+
+/**
+ * Logical move (folder column only — the URL never changes, so
+ * attached files keep working). `folder` '' = library root.
+ */
+export function moveTenantMediaAsset(
+  api: ApiFetch,
+  tenantId: string,
+  id: string,
+  folder: string,
+): Promise<TenantMediaAsset> {
+  return api(
+    `/media/tenants/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}/move`,
+    { method: 'PATCH', body: JSON.stringify({ folder }) },
+  ).then((r) => readJson<TenantMediaAsset>(r));
+}
+
+export function deleteTenantMediaAsset(
+  api: ApiFetch,
+  tenantId: string,
+  id: string,
+  force = false,
+): Promise<{ message: string }> {
+  return api(
+    `/media/tenants/${encodeURIComponent(tenantId)}/${encodeURIComponent(id)}${force ? '?force=true' : ''}`,
+    { method: 'DELETE' },
+  ).then((r) => readJson<{ message: string }>(r));
+}
+
+/**
+ * Tenant bytes are NOT public, so thumbnails cannot be plain <img>
+ * srcs: fetch the authenticated content endpoint and object-URL the
+ * blob. Returns null when the fetch fails (the card falls back to a
+ * kind icon).
+ */
+export async function fetchTenantMediaBlob(
+  api: ApiFetch,
+  tenantId: string,
+  id: string,
+): Promise<Blob | null> {
+  try {
+    const response = await api(tenantMediaContentPath(tenantId, id));
+    if (!response.ok) return null;
+    return await response.blob();
+  } catch {
+    return null;
+  }
+}
+
+/** 'tenants/<id>/products/gallery' → 'products / gallery'; the tenant root → 'Root'. */
+export function tenantScopeLabel(scopePath: string, tenantId: string): string {
+  if (scopePath === `tenants/${tenantId}`) return 'Root';
+  const prefix = `tenants/${tenantId}/`;
+  const rest = scopePath.startsWith(prefix)
+    ? scopePath.slice(prefix.length)
+    : scopePath;
+  return folderLabel(rest);
+}
+
+/** Category of a folder path ('' root ⇒ `general`). */
+export function tenantCategoryOfFolder(
+  folder: string | null | undefined,
+): TenantMediaCategory {
+  const first = (folder ?? '').split('/')[0];
+  if (first === 'products' || first === 'branding' || first === 'inbox') {
+    return first;
+  }
+  return 'general';
+}
+
+export interface FolderTreeNode {
+  /** Display segment, e.g. 'products' or 'gallery'. */
+  name: string;
+  /** Full scope path, e.g. 'tenants/<id>/products/gallery'. */
+  path: string;
+  /** Category of this node. */
+  category: TenantMediaCategory;
+  /** Folder path below `tenants/<id>/` ('' = category root). */
+  folder: string;
+  fileCount: number;
+  totalCount: number;
+  builtin: boolean;
+  children: FolderTreeNode[];
+}
+
+/**
+ * Build the folder tree from the server's folder list
+ * (Media.folder values + built-in roots + empty custom folders).
+ * Category roots come first in TENANT_MEDIA_CATEGORIES order;
+ * deeper nodes sort alphabetically.
+ */
+export function buildFolderTree(
+  folders: TenantMediaFolderNode[],
+  tenantId: string,
+): FolderTreeNode[] {
+  const prefix = `tenants/${tenantId}/`;
+  const byPath = new Map<string, FolderTreeNode>();
+  const roots: FolderTreeNode[] = [];
+  const order = (name: string): number => {
+    const idx = (TENANT_MEDIA_CATEGORIES as readonly string[]).indexOf(name);
+    return idx === -1 ? TENANT_MEDIA_CATEGORIES.length : idx;
+  };
+  const sorted = [...folders].sort(
+    (a, b) => a.depth - b.depth || a.path.localeCompare(b.path),
+  );
+  for (const folder of sorted) {
+    const node: FolderTreeNode = {
+      name: folder.name,
+      path: `${prefix}${folder.path}`,
+      category: tenantCategoryOfFolder(folder.path),
+      folder: folder.path,
+      fileCount: folder.fileCount,
+      totalCount: folder.totalCount,
+      builtin: folder.builtin,
+      children: [],
+    };
+    byPath.set(folder.path, node);
+    if (!folder.parent) {
+      roots.push(node);
+    } else {
+      byPath.get(folder.parent)?.children.push(node);
+    }
+  }
+  const sortNodes = (nodes: FolderTreeNode[]): FolderTreeNode[] =>
+    [...nodes].sort(
+      (a, b) => order(a.name) - order(b.name) || a.name.localeCompare(b.name),
+    );
+  const sortDeep = (node: FolderTreeNode): void => {
+    node.children = sortNodes(node.children);
+    node.children.forEach(sortDeep);
+  };
+  const sortedRoots = sortNodes(roots);
+  sortedRoots.forEach(sortDeep);
+  return sortedRoots;
+}
