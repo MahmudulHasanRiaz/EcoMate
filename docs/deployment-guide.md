@@ -10,8 +10,8 @@
 > **Secrets policy.** This guide lists env var and secret **names only**.
 > Never write a secret value in this file, in chat, or in the repo.
 
-Last reviewed: 2026-12-06 (final web batch: IMAGE_TAG/DEPLOYMENT_ENV,
-backup auth, monitoring, rollback).
+Last reviewed: 2026-12-07 (immutable per-service image tags +
+Portainer API deploy; stale-:latest root fix).
 
 ---
 
@@ -21,7 +21,7 @@ backup auth, monitoring, rollback).
 |---|---|---|
 | Branch `staging` | All work lands here first | Staging earns every change before production sees it |
 | Branch `main` | Production | Promote `staging → main` only after staging proof; `main` is never edited directly for SaaS work |
-| Images | `ghcr.io/mahmudulhasanriaz/ecomate-saas-<service>:latest` (+ short-sha tags) | CI builds once; the server only pulls |
+| Images | `ghcr.io/mahmudulhasanriaz/ecomate-saas-<service>:<commit-sha>` (immutable; `latest` also pushed, never deployed) | CI builds once; the server only pulls the pinned SHA |
 | Orchestration | Docker Swarm via Portainer, stack **`ecomate-staging`**, endpoint **6** ("KVM 4") | One stack = the whole SaaS (13 services) |
 | Stack definition | **Git-managed**: Portainer reads `docker-compose.yml` from this repo, ref `refs/heads/staging` | Compose changes are reviewed in git, not typed into Portainer |
 | Edge | Caddy service (only service on host 80/443), on-demand TLS for tenant hosts; 308 redirect aliases to main host | Tenant/custom domains get certs automatically; verified aliases redirect page paths incl. /admin |
@@ -118,8 +118,14 @@ it.
 - [ ] Repo `MahmudulHasanRiaz/EcoMate` (private). Only branches `main`
       (production) and `staging` (work).
 - [ ] Actions secrets (names only):
-  - `SAAS_PORTAINER_WEBHOOK` — Portainer stack redeploy webhook used by
-    Deploy SaaS. Without it the deploy workflow refuses to run.
+  - `SAAS_PORTAINER_WEBHOOK` — legacy Portainer stack redeploy webhook.
+    A bare webhook redeploy does NOT roll unchanged `:latest` specs
+    (stale-image root cause) — superseded by the API deploy below.
+  - `PORTAINER_API_KEY` — Portainer access token used by
+    `scripts/portainer-deploy.mjs` to set per-service SHA tags and
+    git-redeploy with re-pull. Plus Actions variables
+    `PORTAINER_URL`, `PORTAINER_STACK_ID`, `PORTAINER_ENDPOINT_ID`,
+    `PORTAINER_STACK_NAME` (names/ids only, no secret values here).
   - `DOWNLOADS_REPO_TOKEN` — fine-grained PAT scoped to **only**
     `EcoMate-Downloads`, Contents read/write, used by the Flutter publish
     job (§6). Nothing else may use it.
@@ -170,11 +176,16 @@ token for an NXDOMAIN host.
   `PLATFORM_ADMIN_EMAIL`, `PLATFORM_ADMIN_PASSWORD`, `PLATFORM_ADMIN_NAME`.
 - **Signup protection:** `TURNSTILE_SECRET_KEY` (Cloudflare Turnstile;
   staging widget "EcoMate SaaS Signup").
-- **Image tag / environment marker:** `IMAGE_TAG` (default `latest`;
-  every app service image is `…:${IMAGE_TAG:-latest}` — set it to a
-  previous known-good commit-SHA tag to roll the whole stack back,
-  §7; one tag for all app services, per-service tags would need
-  nested `${}` defaults Portainer mangles) and `DEPLOYMENT_ENV`
+- **Image tags / environment marker:** one tag variable PER app
+  service — `BACKEND_IMAGE_TAG` (backend + worker),
+  `STOREFRONT_IMAGE_TAG`, `ADMIN_IMAGE_TAG`, `POS_IMAGE_TAG`,
+  `PLATFORM_API_IMAGE_TAG`, `PLATFORM_ADMIN_IMAGE_TAG`,
+  `LANDING_IMAGE_TAG`, `CADDY_IMAGE_TAG`, `AUTH_SERVICE_IMAGE_TAG`.
+  Each holds the immutable commit-SHA tag CI pushed for that service;
+  deploy/rollback set only the changed services (§5/§7). The
+  `latest` default only boots a fresh stack. (The old whole-stack
+  `IMAGE_TAG` is retired; the deploy script seeds per-service vars
+  from it once if a stack still carries it.) And `DEPLOYMENT_ENV`
   (default `staging`; the **production stack MUST set
   `DEPLOYMENT_ENV=production`** or strict prod env validation —
   required secrets, no localhost/staging hosts — stays off with a
@@ -336,7 +347,7 @@ refresher — no restart.
 |---|---|---|---|
 | Build Images | `.github/workflows/ci.yml` | Manual dispatch | Guards, unit tests, RLS gates, security scan, per-service image build → GHCR |
 | Build service image | `.github/workflows/build-service-image.yml` | Called by Build Images | Shared buildx build/push logic (`latest` + short-sha) |
-| Deploy SaaS | `.github/workflows/deploy-saas.yml` | Manual dispatch + confirm checkbox | POSTs the Portainer webhook; builds nothing |
+| Deploy SaaS | `.github/workflows/deploy-saas.yml` | Manual dispatch + confirm checkbox | Must set per-service SHA tags via `scripts/portainer-deploy.mjs` (webhook-only POST is the stale-image bug); builds nothing |
 | Build Flutter Apps | `.github/workflows/build-flutter-apps.yml` | Manual dispatch + push path-filter `apps/packing/**` | 4 apps × 5 platforms (§6) |
 | Build Mobile | `.github/workflows/build-mobile.yml` | Manual | Legacy Capacitor workflow — Capacitor removed 2026-12-04; delete/replace this workflow via GitHub web UI (connector cannot write workflows). Flutter apps build in `build-flutter-apps.yml` |
 | Perf Budgets | `.github/workflows/perf-budgets.yml` | — | Performance budget checks |
@@ -369,16 +380,23 @@ Build rules:
 4. **Runtime-presence gate:** a green build is not proof of a runnable
    image. Confirm the built image actually contains the expected runtime
    files/entrypoint before deploying.
-5. **Dispatch Deploy SaaS** with the confirm checkbox. It triggers the
-   Portainer webhook; Portainer re-pulls `:latest` images and the latest
-   compose from `staging`.
+5. **Deploy the pinned SHA tags** for exactly the services Build
+   Images built, at that build's commit SHA:
+   `node scripts/portainer-deploy.mjs --tag <short-sha> --services <csv>`
+   with `PORTAINER_URL`/`PORTAINER_API_KEY`/`PORTAINER_STACK_ID`/
+   `PORTAINER_ENDPOINT_ID`/`PORTAINER_STACK_NAME` in the environment.
+   It merges the tag vars into the stack env (preserving everything
+   else) and git-redeploys with `RepullImageAndRedeploy`. The changed
+   spec string forces Swarm to roll those services onto the immutable
+   image. ⚠️ A bare Deploy SaaS webhook POST is NOT a deploy of new
+   code: unchanged `:latest` specs may keep serving the old image
+   (2026-12-02 landing; 2026-12-07 Build #189/Deploy #54 storefront).
+   Until the workflow is updated in the GitHub web UI to run this
+   script, run the script itself — do not dispatch the webhook alone.
 6. **Verify in Portainer** (endpoint 6, stack `ecomate-staging`):
-   - 13/13 services running;
-   - **task timestamps are new** for every service you changed.
-     ⚠️ Services on `:latest` whose spec is unchanged may **not** restart
-     or re-pull (proven 2026-12-02: a restyle sat undeployed for a day).
-     If a task is old, force **Update the service → Re-pull image** for
-     that service only.
+   - 14/14 services running;
+   - **task timestamps are new** for every service you changed, and
+     each changed service's image shows the deployed SHA tag.
 7. **Live-verify**: canary tenant login renders, the changed surface works
    on the real staging host, every variant checked (light/dark,
    role/package gating where relevant). "Deployed" ≠ "live" until this
@@ -437,9 +455,10 @@ Build rules:
   verification order, rollback = flip back; rehearsed and proven
   2026-11-28). `CONSOLE_AUTH_MODE` likewise for the console. Flag flips
   take effect via stack env + redeploy of the affected service.
-- **Code rollback:** fastest is `IMAGE_TAG` — set it in the stack env
-  to the previous known-good commit-SHA image tag and redeploy (whole
-  stack, no compose edit; §3.3). Otherwise redeploy the previous
+- **Code rollback:** fastest is the per-service tag vars — re-run
+  `scripts/portainer-deploy.mjs --set <service>=<previous-sha>` for
+  the affected services (the deploy log prints the previous values;
+  §3.3). Otherwise redeploy the previous
   known-good commit — point the stack git ref at that commit (or
   revert on `staging`), re-run Build Images for affected services,
   then Deploy SaaS and re-verify §5 steps 6–7 (task timestamps new,
@@ -497,7 +516,9 @@ section before merging:
 ## 10. Known fragilities
 
 - **`:latest` services may not restart** on stack redeploy if their spec
-  is unchanged — always check task timestamps (§5 step 6). (2026-12-02)
+  is unchanged — root-fixed 2026-12-07 with immutable per-service SHA
+  tags + `scripts/portainer-deploy.mjs` (§5 step 5). Still check task
+  timestamps (§5 step 6); a webhook-only redeploy remains unsafe.
 - ~~**Auth-service OAuth loader resolves config once at boot**~~ —
   fixed 2026-12-05: boot resolves with bounded retry/backoff and a
   background refresher rebuilds/swaps the Better Auth instance when

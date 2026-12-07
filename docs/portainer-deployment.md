@@ -24,11 +24,15 @@ ci.yml ──► Build Images ──► GHCR              Deploy SaaS ──► 
 - **Nothing runs on push.** Every workflow is `workflow_dispatch` (manual).
 - **CI never deploys.** `ci.yml` only gates (migration-safety, unit tests,
   `caddy validate`) and pushes `latest` + short-sha tags to GHCR.
-- **Deploy = webhook trigger.** `deploy-saas.yml` (always `ubuntu-latest`,
-  requires `confirm: true`, repo variable `SAAS_DEPLOY_ENABLED=true`, and the
-  `SAAS_PORTAINER_WEBHOOK` secret) POSTs the stack's Portainer webhook.
-  HTTP 2xx means **trigger accepted, NOT a healthy deploy** — always confirm
-  the stack in Portainer UI.
+- **Deploy = pinned SHA tags, not a bare webhook.** Each app service
+  pins its own tag variable (`BACKEND_IMAGE_TAG`, `STOREFRONT_IMAGE_TAG`,
+  ...). `scripts/portainer-deploy.mjs --tag <short-sha> --services <csv>`
+  sets the changed services' vars in the stack env and git-redeploys
+  with `RepullImageAndRedeploy`; the changed spec forces Swarm to roll
+  exactly those services onto the immutable image. The old webhook-only
+  Deploy SaaS left unchanged `:latest` specs serving the old image
+  (2026-12-07 Build #189/Deploy #54) — never treat a webhook 2xx as a
+  deploy of new code. Always confirm task timestamps in Portainer UI.
 - Images are `linux/amd64` (`platform: linux/amd64` in compose). The VPS is
   amd64; the self-hosted Mac runner builds via emulation (slow — prefer the
   `github` runner for speed).
@@ -127,8 +131,8 @@ pg_dump -Fc "$PROD_PLATFORM_DATABASE_URL" -f platform_$(date +%Y%m%d_%H%M%S).dum
 #    platform-api (4100), GHCR tags updated, §7 checklist green
 ```
 
-Rollback = redeploy the previous image tag via the Portainer UI (webhook
-re-trigger with the previous short-sha tag) — migrations here are additive,
+Rollback = `scripts/portainer-deploy.mjs --set <service>=<previous-sha>`
+(the deploy log prints previous values) — migrations here are additive,
 so rolling the images back does not need a DB rollback. Rollback is manual
 and must be tested on staging before it is ever needed in production.
 
@@ -198,10 +202,10 @@ curl -k --resolve shop1.ecomate.bd:443:127.0.0.1 https://shop1.ecomate.bd/
 | `Cannot connect to the Docker daemon` (build) | Docker Desktop stopped on the Mac → start it; enable "Start at login". Or dispatch with `runner: github`. |
 | `open /data/compose/<id>/docker-compose.yml: no such file` + `Unable to retrieve stack file` | Stack dir never populated: wrong repo URL (EcoMate-Web vs EcoMate), first deploy never green, or webhook fired before first deploy → §3. |
 | Webhook returns 204 but stack broken | 204 = trigger accepted only. Check the stack, not the workflow log. |
-| `Re-pull image` / `Force redeployment` missing | Business-Edition features (locked on CE). CE path: fix source → recreate → deploy green. |
+| `Re-pull image` / `Force redeployment` missing | UI affordance may be edition-gated; the API path (`scripts/portainer-deploy.mjs`, `RepullImageAndRedeploy`) is the supported route. |
 | Build 15–20 min on github (was ~5) | Docker layer cache miss after lockfile changes (one-time) + ~300 MB Playwright download (now cached) + `all=true` running everything. Tick only needed services. Self-hosted 1h+ is QEMU amd64 emulation — expected. |
 | `migrate deploy` P3009 (failed row) | Backend: `resolve-failed-migrations.sh` probe rule: DDL landed → `--applied`, else `--rolled-back`. Never `migrate reset` / `db push`. Platform: check `apps/platform-api/prisma/migrations` history the same way. |
-| Portainer shows old code after green deploy | `pull_policy: always` is set — check the stack actually redeployed (webhook 204 ≠ proof) and the image tag moved in GHCR. |
+| Portainer shows old code after green deploy | Classic stale-`:latest`: webhook redeploy with an unchanged spec does not roll the task. Deploy the immutable SHA tag per changed service via `scripts/portainer-deploy.mjs` and check task timestamps + image tag. |
 | Caddy fails to start: port 80/443 in use | Another stack/service binds 80/443 on the VPS → §3 step 2. Only the SaaS caddy may own those ports. |
 | No cert for a tenant host | Ask endpoint denied it: host not a TenantDomain, CUSTOM not VERIFIED, or tenant DELETED. Check `TLS_ASK_TOKEN` matches on both sides (caddy env vs platform-api env/`INTERNAL_SERVICE_SECRET` fallback). |
 | No cert for www/saas/api hosts | These use plain automatic TLS (no ask gate) — check DNS points at the VPS and ports 80/443 are reachable from the internet; read `docker compose logs caddy` for the ACME error. |

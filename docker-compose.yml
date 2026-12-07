@@ -14,12 +14,20 @@
 # Swarm ignores depends_on ordering entirely, so every service must
 # tolerate briefly-unavailable dependencies (retries + restarts).
 # (All proven live against the KVM4 Swarm endpoint, 2026-11-20.)
-# Rollback (batch2): every app service image is tagged
-# ${IMAGE_TAG:-latest}. To roll back, set IMAGE_TAG to the previous
-# known-good tag (e.g. the commit SHA tag from CI) in the stack env
-# and redeploy — no compose edit needed. NOTE: one tag for all app
-# services (per-service tags would need nested ${} defaults, which
-# Portainer mangles — see above), so rollback is whole-stack.
+# Immutable per-service image tags (root fix 2026-12-07): each app
+# service pins its OWN tag variable (BACKEND_IMAGE_TAG,
+# STOREFRONT_IMAGE_TAG, ...; worker shares BACKEND_IMAGE_TAG). CI
+# pushes an immutable commit-SHA tag next to :latest for every built
+# service. Deploy = set the CHANGED services' variables to that SHA
+# and redeploy (scripts/portainer-deploy.mjs): the spec string
+# changes, so Swarm must roll exactly those services. The old
+# whole-stack IMAGE_TAG/latest + webhook redeploy left unchanged
+# :latest specs serving the old image (proven 2026-12-02 and
+# 2026-12-07 Build #189/Deploy #54: green everywhere, old widget
+# live). Defaults stay :latest only so a fresh stack boots before
+# the first pinned deploy; never deploy :latest on purpose.
+# Rollback = set the variable(s) back to the previous SHA and
+# redeploy (the deploy script prints the previous values).
 # DEPLOYMENT_ENV (batch2): defaults to staging; the PRODUCTION stack
 # MUST set DEPLOYMENT_ENV=production or strict prod env validation
 # (required secrets, no localhost/staging hosts) stays off with a
@@ -134,7 +142,7 @@ services:
           memory: 64M
 
   backend:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${BACKEND_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -417,7 +425,7 @@ services:
     # Never runs startup.sh: migrations/seeds/role provisioning belong to
     # `backend` alone — two processes running `prisma migrate deploy`
     # concurrently would fight over the migration lock.
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${BACKEND_IMAGE_TAG:-latest}
     restart: unless-stopped
     # Self-provision the app-data dir (a fresh license-data volume is
     # root-owned; the encryption-key provisioner needs a 1001-writable dir),
@@ -469,7 +477,7 @@ services:
   # backend-migrate is removed — migrations run automatically in backend service startup.sh
 
   storefront:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-storefront:${IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-storefront:${STOREFRONT_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -521,7 +529,7 @@ services:
           memory: 256M
 
   admin:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-admin:${IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-admin:${ADMIN_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -553,7 +561,7 @@ services:
           memory: 64M
 
   pos:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-pos:${IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-pos:${POS_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -584,7 +592,7 @@ services:
   # network. For staging debugging, a temporary
   # "${PLATFORM_PORT:-4100}:4100" mapping can be enabled.
   platform-api:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-api:${IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-api:${PLATFORM_API_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -788,7 +796,7 @@ services:
   # wrong (platform-api listens on 4100 with the /api global prefix;
   # see PLATFORM_API_URL at the backend/worker env, same value).
   auth-service:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-auth-service:${IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-auth-service:${AUTH_SERVICE_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -867,7 +875,7 @@ services:
   # (console.em.commercians.com) by Caddy; no published port, no runtime env (the
   # VITE_* vars are build-time, baked in by CI).
   platform-admin:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-admin:${IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-admin:${PLATFORM_ADMIN_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -890,7 +898,7 @@ services:
   # Public SaaS front door (Next.js): landing + signup + email verify.
   # Browser /api/* calls are rewritten server-side to the platform API.
   landing:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-landing:${IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-landing:${LANDING_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -924,7 +932,7 @@ services:
   # per-client stack already binds those ports on the VPS, this service
   # fails to start (confirm before staging deploy).
   caddy:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-caddy:${IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-caddy:${CADDY_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
