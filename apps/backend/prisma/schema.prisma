@@ -6759,6 +6759,7 @@ model InboxMessage {
   @@unique([tenantId, externalMessageId])
   @@index([tenantId, conversationId, createdAt])
   @@index([tenantId, status, createdAt])
+  @@index([tenantId, conversationId, replyToMessageId])
 }
 
 model InboxTag {

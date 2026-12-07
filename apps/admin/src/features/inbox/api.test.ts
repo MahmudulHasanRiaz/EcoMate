@@ -414,6 +414,64 @@ describe('rich message normalisation', () => {
     expect(voiceMsg.attachment?.kind).toBe('voice')
   })
 
+  it('keeps sender name/role on messages and response time on conversations', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'c1',
+            channel: 'WEBSITE',
+            status: 'OPEN',
+            customerName: 'Riaz',
+            unreadCount: 0,
+            responseTime: {
+              count: 2,
+              averageMs: 180_000,
+              fastestMs: 60_000,
+              slowestMs: 300_000,
+              pendingMs: null,
+            },
+          },
+        ],
+      },
+    })
+    const [conversation] = await inboxApi.conversations()
+    expect(conversation.responseTime).toEqual({
+      count: 2,
+      averageMs: 180_000,
+      fastestMs: 60_000,
+      slowestMs: 300_000,
+      pendingMs: null,
+    })
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'm9',
+            body: 'On it',
+            direction: 'OUTBOUND',
+            senderUserId: 'u1',
+            senderName: 'Ayesha Khan',
+            senderRole: 'admin',
+            replyToMessageId: 'm8',
+            quoted: {
+              messageId: 'm8',
+              body: 'Where is my order?',
+              direction: 'INBOUND',
+              senderLabel: 'Riaz',
+            },
+          },
+        ],
+        nextCursor: null,
+      },
+    })
+    const [message] = (await inboxApi.messages('c1', {})).items
+    expect(message.senderName).toBe('Ayesha Khan')
+    expect(message.senderRole).toBe('admin')
+    expect(message.senderUserId).toBe('u1')
+    expect(message.quoted?.senderLabel).toBe('Riaz')
+  })
+
   it('normalises the glanceable customer panel from a conversation', async () => {
     mockApi.get.mockResolvedValue({
       data: {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { channelIdentityLabel } from './shared'
+import { channelIdentityLabel, formatDuration } from './shared'
 
 describe('channelIdentityLabel', () => {
   it('shows the store domain for Website, never "Website chat"', () => {
@@ -66,5 +66,15 @@ describe('channelIdentityLabel', () => {
     expect(
       channelIdentityLabel({ channel: 'MESSENGER', accountName: 'Messenger' }),
     ).toBe('Messenger')
+  })
+})
+
+describe('formatDuration', () => {
+  it('renders seconds, minutes, hours and days compactly', () => {
+    expect(formatDuration(45_000)).toBe('45s')
+    expect(formatDuration(240_000)).toBe('4m')
+    expect(formatDuration(4_320_000)).toBe('1h 12m')
+    expect(formatDuration(183_600_000)).toBe('2d 3h')
+    expect(formatDuration(null)).toBe('—')
   })
 })

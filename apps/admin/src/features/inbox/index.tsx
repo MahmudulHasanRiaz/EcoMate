@@ -26,6 +26,7 @@ import {
   InboxErrorState,
   InboxGate,
   InboxShell,
+  ResponseTimeBadge,
   relativeTime,
 } from './shared'
 import { ThreadView } from './thread-view'
@@ -601,6 +602,7 @@ function ConversationList({
                         entityPhone={conversation.salesChannelEntityPhone}
                         accountName={conversation.accountName}
                       />
+                      <ResponseTimeBadge stats={conversation.responseTime} />
                       {conversation.viewer && conversation.viewer.userId !== currentUserId && (
                         <span className='inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
                           <Eye className='size-3' aria-hidden />

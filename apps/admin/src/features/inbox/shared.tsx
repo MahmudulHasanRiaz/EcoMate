@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Bookmark, Lock, MessagesSquare, Plug, Settings, ShieldAlert, TrendingUp, Zap } from 'lucide-react'
+import { Bookmark, Lock, MessagesSquare, Plug, Settings, ShieldAlert, Timer, TrendingUp, Zap } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
 import {
   DropdownMenu,
@@ -14,7 +14,8 @@ import { Main } from '@/components/layout/main'
 import { Button } from '@/components/ui/button'
 import { classifyApiError } from '@/lib/api-error'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
-import { CHANNEL_LABELS, INBOX_FEATURE, type InboxChannel } from './api'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { CHANNEL_LABELS, INBOX_FEATURE, type InboxChannel, type ResponseTimeStats } from './api'
 
 /** Compact relative time ("5m", "3h", "2d", then a short date). */
 export function relativeTime(iso?: string): string {
@@ -105,6 +106,80 @@ export function channelIdentityLabel(input: ChannelIdentity): string {
     default:
       return pick(input.entityName, input.accountName) ?? label
   }
+}
+
+/** Short duration for response times: 45s, 4m, 1h 12m, 2d 3h. */
+export function formatDuration(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || Number.isNaN(ms)) return '—'
+  const seconds = Math.floor(ms / 1000)
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) {
+    const rest = minutes % 60
+    return rest ? `${hours}h ${rest}m` : `${hours}h`
+  }
+  const days = Math.floor(hours / 24)
+  const rest = hours % 24
+  return rest ? `${days}d ${rest}h` : `${days}d`
+}
+
+/**
+ * Response-time badge: the fastest reply (minimum delay) is the
+ * headline — best speed first — with average and slowest (max delay)
+ * in the detail. Clicking opens the compact detail: fastest, average,
+ * slowest, replies counted, and how long the latest unanswered message
+ * has been waiting. Nothing when no reply has been measured yet.
+ */
+export function ResponseTimeBadge({ stats }: { stats: ResponseTimeStats | null | undefined }) {
+  if (!stats) return null
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type='button'
+          title='Response time — fastest first, click for details'
+          aria-label={`Fastest response time ${formatDuration(stats.fastestMs)} — click for details`}
+          onClick={(e) => e.stopPropagation()}
+          className='inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted/60 px-1.5 py-px text-[10px] font-medium text-muted-foreground hover:text-foreground'
+        >
+          <Timer className='size-3' aria-hidden />
+          fastest {formatDuration(stats.fastestMs)}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align='start' className='w-56 p-3'>
+        <p className='text-xs font-semibold'>Response time</p>
+        <dl className='mt-2 flex flex-col gap-1.5 text-xs'>
+          <div className='flex items-center justify-between gap-2'>
+            <dt className='text-muted-foreground'>Fastest reply</dt>
+            <dd className='font-semibold'>{formatDuration(stats.fastestMs)}</dd>
+          </div>
+          <div className='flex items-center justify-between gap-2'>
+            <dt className='text-muted-foreground'>Average</dt>
+            <dd className='font-semibold'>{formatDuration(stats.averageMs)}</dd>
+          </div>
+          <div className='flex items-center justify-between gap-2'>
+            <dt className='text-muted-foreground'>Slowest reply</dt>
+            <dd className='font-semibold'>{formatDuration(stats.slowestMs)}</dd>
+          </div>
+          <div className='flex items-center justify-between gap-2'>
+            <dt className='text-muted-foreground'>Replies counted</dt>
+            <dd className='font-semibold'>{stats.count}</dd>
+          </div>
+          {stats.pendingMs !== null && (
+            <div className='flex items-center justify-between gap-2'>
+              <dt className='text-muted-foreground'>Waiting now</dt>
+              <dd className='font-semibold text-destructive'>{formatDuration(stats.pendingMs)}</dd>
+            </div>
+          )}
+        </dl>
+        <p className='mt-2 text-[11px] leading-snug text-muted-foreground'>
+          Customer message → first staff reply, from real message times.
+        </p>
+      </PopoverContent>
+    </Popover>
+  )
 }
 
 export function ChannelIdentityBadge(input: ChannelIdentity) {

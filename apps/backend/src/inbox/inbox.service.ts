@@ -9,7 +9,11 @@ import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import { InboxChannelsService } from './inbox-channels.service';
 import { InboxEventsService } from './inbox-events.service';
-import { realtimeMessage } from './inbox-events.service';
+import {
+  attachSenderNames,
+  realtimeMessage,
+  responseTimeStats,
+} from './inbox-events.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { requireTenantId } from '../tenancy/tenant-context';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -353,7 +357,8 @@ export class InboxService {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: Math.min(100, Math.max(1, limit || 50)),
     });
-    return { items: rows.map((row) => realtimeMessage(row as never)), nextCursor: null };
+    const named = await attachSenderNames(this.prisma as never, tenantId, rows as never);
+    return { items: named.map((row) => realtimeMessage(row as never)), nextCursor: null };
   }
 
   // ── Conversations ───────────────────────────────────────────────────
@@ -620,9 +625,32 @@ export class InboxService {
       tenantId,
       page.map((row) => row.id),
     );
+    // Response-time badge per row: one bounded query for the page's
+    // most recent messages (newest 2000 across the page, grouped in
+    // memory). Exact for ordinary threads; very long threads are
+    // measured over their recent history.
+    const statsByConversation = new Map<string, ReturnType<typeof responseTimeStats>>();
+    if (page.length) {
+      const recent = await this.prisma.inboxMessage.findMany({
+        where: { tenantId, conversationId: { in: page.map((row) => row.id) } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 2000,
+        select: { conversationId: true, direction: true, createdAt: true },
+      } as never);
+      const byConversation = new Map<string, typeof recent>();
+      for (const row of [...recent].reverse()) {
+        const list = byConversation.get(row.conversationId) ?? [];
+        list.push(row);
+        byConversation.set(row.conversationId, list);
+      }
+      for (const [conversationId, messages] of byConversation) {
+        statsByConversation.set(conversationId, responseTimeStats(messages as never));
+      }
+    }
     return {
       data: page.map((row) => ({
         ...this.conversationView(row),
+        responseTime: statsByConversation.get(row.id) ?? null,
         viewer: viewers?.get(row.id) ?? null,
       })),
       total,
@@ -729,13 +757,17 @@ export class InboxService {
       this.customerSummary(conversation),
     ]);
 
+    const named = await attachSenderNames(
+      this.prisma as never,
+      tenantId,
+      [...messagesDesc].reverse() as never,
+    );
     return {
       ...this.conversationView(conversation),
-      messages: [...messagesDesc]
-        .reverse()
-        .map((row) => realtimeMessage(row as never)),
+      messages: named.map((row) => realtimeMessage(row as never)),
       messageCount,
       customerSummary,
+      responseTime: responseTimeStats(named as never),
       viewer: this.events?.viewerFor(tenantId, id) ?? null,
     };
   }
@@ -927,8 +959,10 @@ export class InboxService {
         },
       });
     }
-    this.events?.publishMessage({ tenantId, channel: conversation.channel, message });
-    return message;
+    // The ack + realtime event must already carry the author's name.
+    const [named] = await attachSenderNames(this.prisma as never, tenantId, [message] as never);
+    this.events?.publishMessage({ tenantId, channel: conversation.channel, message: named as never });
+    return named as never;
   }
 
   /**

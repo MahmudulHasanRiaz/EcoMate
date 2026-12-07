@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
@@ -49,10 +49,96 @@ import { CreateOrderDialog } from './create-order-dialog'
 import { CustomerPanel } from './customer-panel'
 import { MessageBody } from './message-content'
 import { useAuthStore } from '@/stores/auth-store'
-import { ChannelIdentityBadge, relativeTime } from './shared'
+import { ChannelIdentityBadge, ResponseTimeBadge, relativeTime } from './shared'
 
 const selectClass =
   'h-8 min-w-0 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+
+/**
+ * Compact message detail, shown under the clicked bubble: who sent it
+ * (name + role, never just a timestamp), what it replied to and who
+ * wrote that, when it was sent, its delivery status, channel and type.
+ * A reply by one person to another is always attributable here.
+ */
+function MessageDetail({
+  message,
+  conversation,
+  replyCount,
+  onJumpToMessage,
+  onClose,
+}: {
+  message: InboxMessage
+  conversation: ConversationDetail
+  replyCount: number
+  onJumpToMessage: (messageId: string) => void
+  onClose: () => void
+}) {
+  const role =
+    message.kind === 'inbound'
+      ? 'Customer'
+      : message.senderRole
+        ? message.senderRole.charAt(0).toUpperCase() + message.senderRole.slice(1).toLowerCase()
+        : 'Staff'
+  const author =
+    message.senderName ??
+    (message.kind === 'inbound' ? conversation.customerName : 'Staff')
+  const sent = message.createdAt ? new Date(message.createdAt) : null
+  const type = message.kind === 'note'
+    ? 'Internal note'
+    : message.attachment
+      ? message.attachment.kind === 'voice'
+        ? 'Voice message'
+        : message.attachment.kind === 'video'
+          ? 'Video'
+          : 'Photo'
+      : message.catalog?.products.length
+        ? 'Catalog'
+        : 'Text message'
+  const rows: Array<[string, ReactNode]> = [
+    ['From', (
+      <span key='from' className='flex items-center gap-1.5'>
+        <span className='font-semibold'>{author}</span>
+        <span className='rounded-full bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground'>{role}</span>
+      </span>
+    )],
+    ['Sent', sent ? sent.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'],
+    ['Status', message.failed ? 'Failed' : message.pending ? 'Sending…' : message.status ?? 'Sent'],
+    ['Channel', conversation.channel],
+    ['Type', type],
+    ['Replies', String(replyCount)],
+  ]
+  return (
+    <div className='mt-1 w-full max-w-[85%] rounded-md border bg-background p-2.5 text-xs shadow-sm sm:max-w-[70%]'>
+      <div className='mb-1.5 flex items-center justify-between gap-2'>
+        <span className='font-semibold'>Message details</span>
+        <button type='button' aria-label='Close message details' onClick={onClose} className='rounded p-0.5 text-muted-foreground hover:text-foreground'>
+          <X className='size-3.5' aria-hidden />
+        </button>
+      </div>
+      <dl className='flex flex-col gap-1'>
+        {rows.map(([label, value]) => (
+          <div key={label} className='flex items-start justify-between gap-3'>
+            <dt className='shrink-0 text-muted-foreground'>{label}</dt>
+            <dd className='min-w-0 text-right font-medium break-words'>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {message.quoted && (
+        <div className='mt-2 border-t pt-1.5'>
+          <p className='text-muted-foreground'>Replied to</p>
+          <button
+            type='button'
+            onClick={() => onJumpToMessage(message.quoted!.messageId)}
+            className='mt-0.5 block w-full rounded border-l-2 border-current/40 pl-2 text-left hover:opacity-80'
+          >
+            <span className='block font-semibold'>{message.quoted.senderLabel || 'Reply'}</span>
+            <span className='line-clamp-2 block text-muted-foreground'>{message.quoted.body || 'Media message'}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
 
 function useInvalidateConversation(id: string) {
   const queryClient = useQueryClient()
@@ -76,6 +162,24 @@ export function ThreadView({
   const [tagDraft, setTagDraft] = useState('')
   const [showCustomer, setShowCustomer] = useState(false)
   const [replyTarget, setReplyTarget] = useState<InboxMessage | null>(null)
+  /** Message whose detail card is open (click a bubble to inspect it). */
+  const [detailMessageId, setDetailMessageId] = useState<string | null>(null)
+  /** Message briefly highlighted after jumping to it from a quote. */
+  const [highlightId, setHighlightId] = useState<string | null>(null)
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const jumpToMessage = (messageId: string) => {
+    setDetailMessageId(null)
+    setHighlightId(messageId)
+    if (highlightTimer.current) clearTimeout(highlightTimer.current)
+    highlightTimer.current = setTimeout(() => setHighlightId(null), 2000)
+    // The list item renders after state settles; scroll on the next frame.
+    requestAnimationFrame(() => {
+      document
+        .getElementById(`inbox-msg-${messageId}`)
+        ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    })
+  }
   /** Create-order dialog opened from a collected product (SKU) in chat. */
   const [orderDialogOpen, setOrderDialogOpen] = useState(false)
   const [orderPrefill, setOrderPrefill] = useState<{
@@ -443,6 +547,7 @@ export function ThreadView({
                 entityPhone={conversation.salesChannelEntityPhone}
                 accountName={conversation.accountName}
               />
+              <ResponseTimeBadge stats={conversation.responseTime} />
               {conversation.viewer && conversation.viewer.userId !== currentUserId && (
                 <span className='inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
                   <Eye className='size-3' aria-hidden />
@@ -684,10 +789,17 @@ export function ThreadView({
                 const next = visibleMessages[index + 1]
                 const day = message.createdAt ? new Date(message.createdAt).toDateString() : ''
                 const showDay = Boolean(day) && (!previous?.createdAt || new Date(previous.createdAt).toDateString() !== day)
-                const showMeta = !next || next.kind !== message.kind || !next.createdAt || !message.createdAt || new Date(next.createdAt).getTime() - new Date(message.createdAt).getTime() > 5 * 60_000
+                // Attribution breaks at every author change, not just at
+                // a kind/time gap — a reply by another person must show
+                // that person's name, not inherit the previous line.
+                const authorKey = (m: InboxMessage) => m.senderUserId || m.senderName || m.kind
+                const showMeta = !next || next.kind !== message.kind || authorKey(next) !== authorKey(message) || !next.createdAt || !message.createdAt || new Date(next.createdAt).getTime() - new Date(message.createdAt).getTime() > 5 * 60_000
+                const detailOpen = detailMessageId === message.id
+                const replyCount = visibleMessages.filter((m) => m.replyToMessageId === message.id).length
                 return (
                   <li
                     key={message.id}
+                    id={`inbox-msg-${message.id}`}
                     className={cn(
                       'flex flex-col',
                       inbound ? 'items-start' : 'items-end',
@@ -699,14 +811,26 @@ export function ThreadView({
                       </span>
                     )}
                     <div
+                      role='button'
+                      tabIndex={0}
+                      aria-label={`Message details for ${message.senderName ?? (inbound ? conversation.customerName : 'Staff')}`}
+                      title='Click for message details'
+                      onClick={() => setDetailMessageId(detailOpen ? null : message.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setDetailMessageId(detailOpen ? null : message.id)
+                        }
+                      }}
                       className={cn(
-                        'max-w-[85%] rounded-md px-2.5 py-1.5 text-sm whitespace-pre-wrap break-words sm:max-w-[70%]',
+                        'max-w-[85%] cursor-pointer rounded-md px-2.5 py-1.5 text-sm whitespace-pre-wrap break-words outline-none focus-visible:ring-2 focus-visible:ring-ring/50 sm:max-w-[70%]',
                         inbound && 'bg-muted text-foreground',
                         !inbound &&
                           !note &&
                           'bg-primary text-primary-foreground',
                         note &&
                           'border border-warning/40 bg-warning-soft text-foreground',
+                        highlightId === message.id && 'ring-2 ring-primary',
                       )}
                     >
                       {note && (
@@ -725,11 +849,21 @@ export function ThreadView({
                           setOrderPrefill(product)
                           setOrderDialogOpen(true)
                         }}
+                        onJumpToMessage={jumpToMessage}
                       />
                     </div>
+                    {detailOpen && (
+                      <MessageDetail
+                        message={message}
+                        conversation={conversation}
+                        replyCount={replyCount}
+                        onJumpToMessage={jumpToMessage}
+                        onClose={() => setDetailMessageId(null)}
+                      />
+                    )}
                     {showMeta && (
                       <span className='mt-0.5 px-1 text-[10px] text-muted-foreground'>
-                        {message.senderName ? `${message.senderName} · ` : ''}
+                        {`${message.senderName ?? (inbound ? conversation.customerName : 'Staff')} · `}
                         {message.failed ? 'Failed · ' : message.pending ? 'Sending… · ' : ''}
                         {relativeTime(message.createdAt)}
                         {!inbound && !note && seenByVisitor && index === visibleMessages.length - 1 ? ' · Seen' : ''}

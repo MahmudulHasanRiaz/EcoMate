@@ -66,7 +66,7 @@ import {
 } from './providers';
 import { signInboxSocketTicket, signInboxState, verifyInboxState, verifyVisitorToken, signVisitorToken } from './inbox-state';
 import { InboxEventsService } from './inbox-events.service';
-import { realtimeMessage } from './inbox-events.service';
+import { attachSenderNames, realtimeMessage } from './inbox-events.service';
 import {
   CreateInboxEntityDto,
   INBOX_CHANNELS,
@@ -92,6 +92,16 @@ export class InboxChannelsService {
     @Optional() private readonly media?: MediaService,
     @Optional() private readonly orders?: OrdersService,
   ) {}
+
+  /** Resolve the author name/role onto a message row before it goes on
+   * the wire (realtime event or REST page), so no reply is anonymous. */
+  private async named<T extends { conversationId: string; direction: string; senderUserId?: string | null }>(
+    tenantId: string,
+    message: T,
+  ): Promise<T & { senderName: string | null; senderRole: string | null }> {
+    const [named] = await attachSenderNames(this.prisma as never, tenantId, [message]);
+    return named;
+  }
 
   // ── Feature dependency ─────────────────────────────────────────────
 
@@ -814,7 +824,7 @@ export class InboxChannelsService {
           lastError: null,
         },
       });
-      this.events.publishMessage({ tenantId, channel: conversation.channel, message: sent });
+      this.events.publishMessage({ tenantId, channel: conversation.channel, message: await this.named(tenantId, sent) });
       return true;
     } catch (error) {
       const providerError =
@@ -915,7 +925,7 @@ export class InboxChannelsService {
     } catch {
       return false; // duplicate externalMessageId
     }
-    this.events.publishMessage({ tenantId, channel: input.channel, message: inbound });
+    this.events.publishMessage({ tenantId, channel: input.channel, message: await this.named(tenantId, inbound) });
     return true;
   }
 
@@ -938,7 +948,7 @@ export class InboxChannelsService {
       where: { id: message.id },
       data: { status, ...(error ? { lastError: error } : {}) },
     });
-    this.events.publishMessage({ tenantId, message: updated });
+    this.events.publishMessage({ tenantId, message: await this.named(tenantId, updated) });
   }
 
   // ── Website live chat (public visitor) ─────────────────────────────
@@ -1205,7 +1215,7 @@ export class InboxChannelsService {
         lastMessagePreview: richPreview({ body, attachment: opts?.attachment ?? null }),
       },
     });
-    this.events.publishMessage({ tenantId, channel: 'WEBSITE', message });
+    this.events.publishMessage({ tenantId, channel: 'WEBSITE', message: await this.named(tenantId, message) });
     return message;
   }
 
@@ -1401,7 +1411,7 @@ export class InboxChannelsService {
         lastMessagePreview: `Order ${displayId ?? ''} placed`,
       },
     });
-    this.events.publishMessage({ tenantId, channel: 'WEBSITE', message: orderMessage });
+    this.events.publishMessage({ tenantId, channel: 'WEBSITE', message: await this.named(tenantId, orderMessage) });
     return { orderId: order.id, displayId, total: orderTotal, duplicate: false };
   }
 
@@ -1502,8 +1512,9 @@ export class InboxChannelsService {
     });
     const items = rows.slice(0, limit);
     const last = items[items.length - 1];
+    const named = await attachSenderNames(this.prisma as never, tenantId, items as never);
     return {
-      items: items.map((row) => realtimeMessage(row as never)),
+      items: named.map((row) => realtimeMessage(row as never)),
       nextCursor:
         rows.length > limit && last
           ? `${last.createdAt.toISOString()}|${last.id}`
@@ -1558,7 +1569,7 @@ export class InboxChannelsService {
       // quoted/attachment/catalog/catalogOrder as realtime events, so
       // admin + widget never have to re-assemble metadata. (This is the
       // Go/Rust extraction contract: the wire is plain JSON, not Prisma.)
-      items: page.map((row) => realtimeMessage(row as never)),
+      items: (await attachSenderNames(this.prisma as never, tenantId, page as never)).map((row) => realtimeMessage(row as never)),
       nextCursor:
         rows.length > limit && last
           ? Buffer.from(`${last.createdAt.toISOString()}|${last.id}`).toString('base64url')

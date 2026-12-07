@@ -61,6 +61,10 @@ export interface InboxRealtimeMessage {
   body: string;
   status: string;
   senderUserId?: string | null;
+  /** Resolved display name of the author (staff name, or the customer). */
+  senderName?: string | null;
+  /** Staff role (e.g. owner/admin/employee), or 'customer' for inbound. */
+  senderRole?: string | null;
   clientMessageId?: string | null;
   replyToMessageId?: string | null;
   quoted?: {
@@ -141,6 +145,8 @@ export function realtimeMessage(row: {
   body: string;
   status: string;
   senderUserId?: string | null;
+  senderName?: string | null;
+  senderRole?: string | null;
   metadata?: unknown;
   replyToMessageId?: string | null;
   quotedBody?: string | null;
@@ -160,6 +166,8 @@ export function realtimeMessage(row: {
     body: row.body,
     status: row.status,
     senderUserId: row.senderUserId ?? null,
+    senderName: row.senderName ?? null,
+    senderRole: row.senderRole ?? null,
     clientMessageId:
       typeof metadata.clientMessageId === 'string' ? metadata.clientMessageId : null,
     replyToMessageId: row.replyToMessageId ?? null,
@@ -188,6 +196,120 @@ export function realtimeMessage(row: {
     ...(row.updatedAt
       ? { updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : String(row.updatedAt) }
       : {}),
+  };
+}
+
+/**
+ * Resolve message authors to display names, batched per page: staff
+ * (OUTBOUND / INTERNAL_NOTE) via UserProfile first+last name + role,
+ * the customer (INBOUND) via the conversation's customerName. Without
+ * this every staff reply was anonymous in the thread — only a timestamp
+ * showed. Returns new rows carrying senderName/senderRole, which
+ * realtimeMessage passes through to the wire.
+ */
+export async function attachSenderNames<T extends {
+  conversationId: string;
+  direction: string;
+  senderUserId?: string | null;
+}>(
+  prisma: {
+    userProfile: {
+      findMany: (args: unknown) => Promise<
+        Array<{ id: string; firstName: string; lastName: string; role: string }>
+      >;
+    };
+    inboxConversation: {
+      findFirst: (args: unknown) => Promise<{ customerName?: string | null } | null>;
+    };
+  },
+  tenantId: string,
+  rows: T[],
+): Promise<Array<T & { senderName: string | null; senderRole: string | null }>> {
+  if (!rows.length) return [];
+  const staffIds = [...new Set(rows.filter((r) => r.senderUserId).map((r) => r.senderUserId as string))];
+  const [staff, conversations] = await Promise.all([
+    staffIds.length
+      ? prisma.userProfile.findMany({
+          where: { tenantId, id: { in: staffIds } },
+          select: { id: true, firstName: true, lastName: true, role: true },
+        } as never)
+      : Promise.resolve([]),
+    Promise.all(
+      [...new Set(rows.map((r) => r.conversationId))].map(async (conversationId) => {
+        const c = await prisma.inboxConversation.findFirst({
+          where: { tenantId, id: conversationId },
+          select: { customerName: true },
+        } as never);
+        return [conversationId, c?.customerName ?? null] as const;
+      }),
+    ),
+  ]);
+  const staffById = new Map(
+    staff.map((u) => [u.id, { name: `${u.firstName} ${u.lastName}`.trim() || 'Staff', role: u.role }]),
+  );
+  const customerByConversation = new Map(conversations);
+  return rows.map((row) => {
+    if (row.direction === 'INBOUND') {
+      return {
+        ...row,
+        senderName: customerByConversation.get(row.conversationId) ?? 'Customer',
+        senderRole: 'customer',
+      };
+    }
+    const author = row.senderUserId ? staffById.get(row.senderUserId) : undefined;
+    return {
+      ...row,
+      senderName: author?.name ?? 'Staff',
+      senderRole: author?.role ?? null,
+    };
+  });
+}
+
+/** Response-time insight for one conversation, from real timestamps:
+ * customer message → first staff reply. A second customer message
+ * while waiting does not restart the clock; the first unanswered
+ * inbound message is what the customer has been waiting since.
+ * Internal notes never count as replies. Null when no staff reply
+ * has ever been measured yet. */
+export interface ResponseTimeStats {
+  /** Answered customer messages counted. */
+  count: number;
+  averageMs: number;
+  /** Shortest reply (fastest). */
+  fastestMs: number;
+  /** Longest reply (slowest / max delay). */
+  slowestMs: number;
+  /** Ms the latest unanswered customer message has been waiting, else null. */
+  pendingMs: number | null;
+}
+
+export function responseTimeStats(
+  messages: Array<{ direction: string; createdAt: Date | string }>,
+  now: Date = new Date(),
+): ResponseTimeStats | null {
+  const latencies: number[] = [];
+  let waitingSince: number | null = null;
+  for (const message of [...messages].sort(
+    (a, b) =>
+      new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+  )) {
+    const at = new Date(message.createdAt).getTime();
+    if (Number.isNaN(at)) continue;
+    if (message.direction === 'INBOUND') {
+      waitingSince ??= at;
+    } else if (message.direction === 'OUTBOUND' && waitingSince !== null) {
+      latencies.push(Math.max(0, at - waitingSince));
+      waitingSince = null;
+    }
+  }
+  if (!latencies.length) return null;
+  const sorted = [...latencies].sort((a, b) => a - b);
+  return {
+    count: latencies.length,
+    averageMs: Math.round(latencies.reduce((sum, v) => sum + v, 0) / latencies.length),
+    fastestMs: sorted[0],
+    slowestMs: sorted[sorted.length - 1],
+    pendingMs: waitingSince !== null ? Math.max(0, now.getTime() - waitingSince) : null,
   };
 }
 

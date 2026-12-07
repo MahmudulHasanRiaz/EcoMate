@@ -155,6 +155,20 @@ export interface ConversationSummary {
   salesChannelEntityPhone?: string | null
   waitingMinutes?: number | null
   priority?: 'urgent' | 'high' | 'normal' | string
+  /** Response-time insight: customer message → first staff reply. */
+  responseTime?: ResponseTimeStats | null
+}
+
+export interface ResponseTimeStats {
+  /** Answered customer messages counted. */
+  count: number
+  averageMs: number
+  /** Shortest reply (fastest). */
+  fastestMs: number
+  /** Longest reply (slowest / max delay). */
+  slowestMs: number
+  /** Ms the latest unanswered customer message has been waiting, else null. */
+  pendingMs: number | null
 }
 
 export interface MessageQuote {
@@ -190,6 +204,10 @@ export interface InboxMessage {
   /** reply = sent to the customer, note = internal only, inbound = from customer. */
   kind: 'reply' | 'note' | 'inbound' | string
   senderName?: string
+  /** Staff user id of the author (outbound/note), when known. */
+  senderUserId?: string | null
+  /** Staff role (owner/admin/employee) or 'customer' for inbound. */
+  senderRole?: string | null
   createdAt?: string
   status?: string
   clientMessageId?: string
@@ -383,6 +401,23 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
     waitingMinutes:
       typeof raw.waitingMinutes === 'number' ? raw.waitingMinutes : null,
     priority: asString(raw.priority),
+    responseTime: (() => {
+      const stats = asRecord(raw.responseTime)
+      if (!Object.keys(stats).length) return null
+      const count = asNumber(stats.count)
+      const averageMs = asNumber(stats.averageMs)
+      const fastestMs = asNumber(stats.fastestMs)
+      const slowestMs = asNumber(stats.slowestMs)
+      if (count === undefined || averageMs === undefined || fastestMs === undefined || slowestMs === undefined) return null
+      return {
+        count,
+        averageMs,
+        fastestMs,
+        slowestMs,
+        pendingMs:
+          typeof stats.pendingMs === 'number' ? stats.pendingMs : null,
+      }
+    })(),
   }
 }
 
@@ -410,6 +445,10 @@ function normalizeMessage(rawInput: unknown): InboxMessage {
     kind,
     senderName:
       asString(pick(raw, ['senderName', 'authorName'])) ?? asString(sender.name),
+    senderUserId:
+      asString(pick(raw, ['senderUserId', 'authorId'])) ?? asString(sender.id) ?? null,
+    senderRole:
+      asString(pick(raw, ['senderRole', 'authorRole'])) ?? asString(sender.role) ?? null,
     createdAt: asString(pick(raw, ['createdAt', 'sentAt'])),
     status: asString(raw.status),
     clientMessageId:

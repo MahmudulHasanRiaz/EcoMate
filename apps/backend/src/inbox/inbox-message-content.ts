@@ -158,6 +158,15 @@ export async function resolveQuote(
         senderUserId?: string | null;
       } | null>;
     };
+    userProfile?: {
+      findFirst: (args: unknown) => Promise<{
+        firstName: string;
+        lastName: string;
+      } | null>;
+    };
+    inboxConversation?: {
+      findFirst: (args: unknown) => Promise<{ customerName?: string | null } | null>;
+    };
   },
   opts: {
     tenantId: string;
@@ -178,13 +187,34 @@ export async function resolveQuote(
   if (opts.publicMessage && target.direction === 'INTERNAL_NOTE') {
     throw new BadRequestException('Internal notes cannot be quoted in a reply');
   }
+  // The quoted author must be a real name, not the generic 'Store':
+  // staff replies quote their colleague by name, customer messages by
+  // the customer's name. This is what the thread's quote header shows.
+  let quotedSenderLabel = opts.senderLabel ?? null;
+  if (!quotedSenderLabel) {
+    if (target.direction === 'INBOUND') {
+      const conversation = await prisma.inboxConversation?.findFirst({
+        where: { tenantId: opts.tenantId, id: opts.conversationId },
+        select: { customerName: true },
+      } as never);
+      quotedSenderLabel = conversation?.customerName ?? 'Customer';
+    } else if (target.senderUserId) {
+      const author = await prisma.userProfile?.findFirst({
+        where: { tenantId: opts.tenantId, id: target.senderUserId },
+        select: { firstName: true, lastName: true },
+      } as never);
+      quotedSenderLabel = author
+        ? `${author.firstName} ${author.lastName}`.trim() || 'Staff'
+        : 'Staff';
+    } else {
+      quotedSenderLabel = 'Store';
+    }
+  }
   return {
     replyToMessageId: target.id,
     quotedBody: target.body.slice(0, 2000),
     quotedDirection: target.direction,
-    quotedSenderLabel:
-      opts.senderLabel ??
-      (target.direction === 'INBOUND' ? 'Customer' : 'Store'),
+    quotedSenderLabel,
   };
 }
 

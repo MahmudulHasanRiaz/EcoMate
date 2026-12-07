@@ -18,7 +18,13 @@ function AttachmentView({ message }: { message: InboxMessage }) {
   if (!attachment?.url) return null
   if (attachment.kind === 'image') {
     return (
-      <a href={attachment.url} target='_blank' rel='noreferrer' className='block'>
+      <a
+        href={attachment.url}
+        target='_blank'
+        rel='noreferrer'
+        className='block'
+        onClick={(e) => e.stopPropagation()}
+      >
         <img
           src={attachment.url}
           alt={attachment.name ?? 'Photo'}
@@ -282,14 +288,41 @@ function MessageText({
   )
 }
 
-function QuoteView({ message }: { message: InboxMessage }) {
+function QuoteView({
+  message,
+  onJumpToMessage,
+}: {
+  message: InboxMessage
+  onJumpToMessage?: (messageId: string) => void
+}) {
   if (!message.quoted) return null
-  return (
-    <span className='mb-1 block rounded border-l-2 border-current/40 pl-2 text-xs opacity-80'>
+  const quotedId = message.quoted.messageId
+  const inner = (
+    <>
       <span className='block font-semibold'>
         {message.quoted.senderLabel || 'Reply'}
       </span>
       <span className='line-clamp-2 block'>{message.quoted.body}</span>
+    </>
+  )
+  // Tap the quote to jump to the original message in the thread.
+  if (onJumpToMessage && quotedId) {
+    return (
+      <button
+        type='button'
+        onClick={(e) => {
+          e.stopPropagation()
+          onJumpToMessage(quotedId)
+        }}
+        className='mb-1 block w-full rounded border-l-2 border-current/40 pl-2 text-left text-xs opacity-80 hover:opacity-100'
+      >
+        {inner}
+      </button>
+    )
+  }
+  return (
+    <span className='mb-1 block rounded border-l-2 border-current/40 pl-2 text-xs opacity-80'>
+      {inner}
     </span>
   )
 }
@@ -326,7 +359,10 @@ export function CatalogCard({
     variants.find((v) => v.variantId === variantId) ?? variants[0]
   const price = selected?.price ?? item.price
   return (
-    <span className='flex w-56 shrink-0 flex-col overflow-hidden rounded-md border bg-background text-foreground'>
+    <span
+      className='flex w-56 shrink-0 flex-col overflow-hidden rounded-md border bg-background text-foreground'
+      onClick={(e) => e.stopPropagation()}
+    >
       {item.imageUrl ? (
         <img src={item.imageUrl} alt='' className='h-28 w-full object-cover' loading='lazy' />
       ) : (
@@ -412,6 +448,7 @@ export function MessageBody({
   customer,
   onCollected,
   onAddProduct,
+  onJumpToMessage,
 }: {
   message: InboxMessage
   onReply?: (message: InboxMessage) => void
@@ -427,11 +464,12 @@ export function MessageBody({
   customer?: CustomerPanelData | null
   onCollected?: () => void
   onAddProduct?: (product: { productId: string; name: string; price: number }) => void
+  onJumpToMessage?: (messageId: string) => void
 }) {
   const isCatalog = Boolean(message.catalog?.products.length)
   return (
     <span className='group relative block'>
-      <QuoteView message={message} />
+      <QuoteView message={message} onJumpToMessage={onJumpToMessage} />
       {message.attachment && <AttachmentView message={message} />}
       {isCatalog && (
         <span className='-mx-0.5 flex gap-2 overflow-x-auto py-0.5'>
@@ -469,7 +507,10 @@ export function MessageBody({
             'absolute -top-2 right-0 hidden rounded-full border bg-background p-1 text-muted-foreground shadow-sm hover:text-foreground',
             'group-hover:block',
           )}
-          onClick={() => onReply(message)}
+          onClick={(e) => {
+            e.stopPropagation()
+            onReply(message)
+          }}
         >
           <CornerUpLeft className='size-3.5' aria-hidden />
         </button>

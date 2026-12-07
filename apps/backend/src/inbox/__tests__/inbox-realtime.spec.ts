@@ -1,4 +1,10 @@
-import { InboxEventsService, realtimeMessage } from '../inbox-events.service';
+import {
+  attachSenderNames,
+  InboxEventsService,
+  realtimeMessage,
+  responseTimeStats,
+} from '../inbox-events.service';
+import { resolveQuote } from '../inbox-message-content';
 import { InboxRealtimeGateway } from '../inbox-realtime.gateway';
 import {
   signInboxSocketTicket,
@@ -66,6 +72,137 @@ describe('inbox realtime event routing', () => {
     ).toEqual(
       expect.objectContaining({ clientMessageId: 'client-123', body: 'hi' }),
     );
+  });
+});
+
+describe('message author attribution', () => {
+  const prisma: any = {
+    userProfile: { findMany: jest.fn(), findFirst: jest.fn() },
+    inboxConversation: { findFirst: jest.fn() },
+    inboxMessage: { findFirst: jest.fn() },
+  };
+  beforeEach(() => jest.clearAllMocks());
+
+  it('names staff replies and the customer by their real names', async () => {
+    prisma.userProfile.findMany.mockResolvedValue([
+      { id: 'u1', firstName: 'Ayesha', lastName: 'Khan', role: 'admin' },
+    ]);
+    prisma.inboxConversation.findFirst.mockResolvedValue({ customerName: 'Riaz' });
+    const named = await attachSenderNames(prisma, TENANT, [
+      { id: 'm1', conversationId: 'c1', direction: 'OUTBOUND', senderUserId: 'u1' },
+      { id: 'm2', conversationId: 'c1', direction: 'INBOUND', senderUserId: null },
+      { id: 'm3', conversationId: 'c1', direction: 'INTERNAL_NOTE', senderUserId: 'u1' },
+    ] as never);
+    expect(named[0]).toMatchObject({ senderName: 'Ayesha Khan', senderRole: 'admin' });
+    expect(named[1]).toMatchObject({ senderName: 'Riaz', senderRole: 'customer' });
+    expect(named[2].senderName).toBe('Ayesha Khan');
+  });
+
+  it('falls back to Staff / Customer when the author is unknown', async () => {
+    prisma.userProfile.findMany.mockResolvedValue([]);
+    prisma.inboxConversation.findFirst.mockResolvedValue(null);
+    const named = await attachSenderNames(prisma, TENANT, [
+      { id: 'm1', conversationId: 'c1', direction: 'OUTBOUND', senderUserId: 'gone' },
+      { id: 'm2', conversationId: 'c1', direction: 'INBOUND', senderUserId: null },
+    ] as never);
+    expect(named[0].senderName).toBe('Staff');
+    expect(named[1].senderName).toBe('Customer');
+  });
+
+  it('realtimeMessage passes sender name and role through to the wire', () => {
+    expect(
+      realtimeMessage({
+        id: 'm1',
+        conversationId: 'c1',
+        direction: 'OUTBOUND',
+        body: 'hi',
+        status: 'SENT',
+        senderUserId: 'u1',
+        senderName: 'Ayesha Khan',
+        senderRole: 'admin',
+        createdAt: new Date(),
+      }),
+    ).toEqual(
+      expect.objectContaining({ senderName: 'Ayesha Khan', senderRole: 'admin' }),
+    );
+  });
+
+  it('resolveQuote labels a quoted staff reply with the staff name', async () => {
+    prisma.inboxMessage.findFirst.mockResolvedValue({
+      id: 'q1',
+      body: 'old reply',
+      direction: 'OUTBOUND',
+      senderUserId: 'u1',
+    });
+    prisma.userProfile.findFirst.mockResolvedValue({ firstName: 'Ayesha', lastName: 'Khan' });
+    const quote = await resolveQuote(prisma, {
+      tenantId: TENANT,
+      conversationId: 'c1',
+      replyToMessageId: 'q1',
+      publicMessage: true,
+    });
+    expect(quote.quotedSenderLabel).toBe('Ayesha Khan');
+  });
+
+  it('resolveQuote labels a quoted customer message with the customer name', async () => {
+    prisma.inboxMessage.findFirst.mockResolvedValue({
+      id: 'q2',
+      body: 'hello',
+      direction: 'INBOUND',
+      senderUserId: null,
+    });
+    prisma.inboxConversation.findFirst.mockResolvedValue({ customerName: 'Riaz' });
+    const quote = await resolveQuote(prisma, {
+      tenantId: TENANT,
+      conversationId: 'c1',
+      replyToMessageId: 'q2',
+      publicMessage: true,
+    });
+    expect(quote.quotedSenderLabel).toBe('Riaz');
+  });
+});
+
+describe('responseTimeStats', () => {
+  const at = (iso: string) => new Date(iso);
+  it('measures customer message to first staff reply; notes never count', () => {
+    expect(
+      responseTimeStats([
+        { direction: 'INBOUND', createdAt: at('2026-12-07T10:00:00Z') },
+        { direction: 'INBOUND', createdAt: at('2026-12-07T10:02:00Z') },
+        { direction: 'INTERNAL_NOTE', createdAt: at('2026-12-07T10:03:00Z') },
+        { direction: 'OUTBOUND', createdAt: at('2026-12-07T10:05:00Z') },
+        { direction: 'INBOUND', createdAt: at('2026-12-07T11:00:00Z') },
+        { direction: 'OUTBOUND', createdAt: at('2026-12-07T11:01:00Z') },
+      ]),
+    ).toEqual({
+      count: 2,
+      averageMs: 180_000,
+      fastestMs: 60_000,
+      slowestMs: 300_000,
+      pendingMs: null,
+    });
+  });
+
+  it('reports the pending wait when the latest message is unanswered', () => {
+    expect(
+      responseTimeStats(
+        [
+          { direction: 'INBOUND', createdAt: at('2026-12-07T10:00:00Z') },
+          { direction: 'OUTBOUND', createdAt: at('2026-12-07T10:01:00Z') },
+          { direction: 'INBOUND', createdAt: at('2026-12-07T10:10:00Z') },
+        ],
+        at('2026-12-07T10:20:00Z'),
+      ),
+    ).toEqual(
+      expect.objectContaining({ count: 1, pendingMs: 600_000 }),
+    );
+  });
+
+  it('returns null when no staff reply has ever been measured', () => {
+    expect(
+      responseTimeStats([{ direction: 'INBOUND', createdAt: at('2026-12-07T10:00:00Z') }]),
+    ).toBeNull();
+    expect(responseTimeStats([])).toBeNull();
   });
 });
 
