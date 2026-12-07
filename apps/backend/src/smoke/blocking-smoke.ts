@@ -92,13 +92,11 @@ const testIp = `203.0.113.${Math.floor(Math.random() * 100) + 1}`;
     const customerA = await prisma.userProfile.create({
       data: {
         phoneNumber: phoneA,
-        role: 'customer',
         status: 'active',
         firstName: 'Block Target',
         lastName: 'Smoke',
         username: `btsmoke-${phoneA}`,
         email: `btsmoke${phoneA}@example.com`,
-        password: 'smoke-pass',
       },
     });
     cleanup.push(async () => {
@@ -107,13 +105,11 @@ const testIp = `203.0.113.${Math.floor(Math.random() * 100) + 1}`;
     const customerB = await prisma.userProfile.create({
       data: {
         phoneNumber: phoneB,
-        role: 'customer',
         status: 'active',
         firstName: 'Untouched',
         lastName: 'Smoke',
         username: `btsmoke-${phoneB}`,
         email: `btsmoke${phoneB}@example.com`,
-        password: 'smoke-pass',
       },
     });
     cleanup.push(async () => {
@@ -142,7 +138,7 @@ const testIp = `203.0.113.${Math.floor(Math.random() * 100) + 1}`;
     );
 
 const countSuspended = await prisma.userProfile.count({
-      where: { phoneNumber: { in: [phoneA, phoneB] }, role: 'customer', status: 'suspended' },
+      where: { phoneNumber: { in: [phoneA, phoneB] }, status: 'suspended' },
     });
     assert(
       'B2. exactly one customer suspended (identity cross-mix-up)',
@@ -165,7 +161,7 @@ const countSuspended = await prisma.userProfile.count({
     );
 
     const blockedCount = await prisma.userProfile.count({
-      where: { phoneNumber: { in: [phoneA, phoneB] }, role: 'customer', status: 'suspended' },
+      where: { phoneNumber: { in: [phoneA, phoneB] }, status: 'suspended' },
     });
     assert(
       'B4. no residual suspended customers',

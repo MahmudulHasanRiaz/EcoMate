@@ -584,26 +584,17 @@ export class SyncOpsController {
       const actorIds = [...new Set(parsed.map((x) => x.actorId).filter(Boolean))] as string[];
       const actorNames = new Map<string, string>();
       if (actorIds.length) {
-        const [profiles, authUsers] = await Promise.all([
-          this.prisma.userProfile?.findMany
-            ? this.prisma.userProfile.findMany({
-                where: { OR: [{ id: { in: actorIds } }, { betterAuthUserId: { in: actorIds } }] },
-                select: { id: true, betterAuthUserId: true, firstName: true, lastName: true, email: true },
-              }).catch(() => [])
-            : [],
-          this.prisma.betterAuthUser?.findMany
-            ? this.prisma.betterAuthUser.findMany({
-                where: { id: { in: actorIds } }, select: { id: true, name: true, email: true },
-              }).catch(() => [])
-            : [],
-        ]);
+        // Actor names resolve from UserProfile alone now (tenant BA
+        // row deleted) — profiles already cover both id shapes.
+        const profiles = await this.prisma.userProfile
+          .findMany({
+            where: { OR: [{ id: { in: actorIds } }, { betterAuthUserId: { in: actorIds } }] },
+            select: { id: true, betterAuthUserId: true, firstName: true, lastName: true, email: true },
+          })
+          .catch(() => []);
         for (const u of profiles as any[]) {
           const name = [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.email;
           if (name) { actorNames.set(u.id, name); if (u.betterAuthUserId) actorNames.set(u.betterAuthUserId, name); }
-        }
-        for (const u of authUsers as any[]) {
-          const name = u.name || u.email;
-          if (name && !actorNames.has(u.id)) actorNames.set(u.id, name);
         }
       }
       const seen = new Map<string, any>();
