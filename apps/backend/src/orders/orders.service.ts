@@ -6701,6 +6701,14 @@ export class OrdersService {
   }
 
   async bulkAssign(ids: string[], assignedToId: string | null) {
+    // Slice C (2026-12-07): defence in depth for the DTO cap — an unbounded
+    // id list here used to mean an unbounded findMany plus up to 5 queries
+    // per order for the staff-event ledger (see recordStaffEventsBulk).
+    if (ids.length > 500) {
+      throw new BadRequestException(
+        'At most 500 orders can be assigned at once.',
+      );
+    }
     const orders = await this.prisma.order.findMany({
       where: { id: { in: ids }, trashedAt: null },
       select: { id: true },
@@ -6718,13 +6726,26 @@ export class OrdersService {
         : { count: 0 };
 
     if (this.staffPerformance && assignedToId && foundIds.length > 0) {
-      for (const orderId of foundIds) {
-        await this.staffPerformance.recordStaffEvent({
-          orderId,
+      // Slice C: one batched ledger write (actor resolved once) instead of
+      // up to 5 queries per order. Falls back to the per-order path only if
+      // the injected service predates the bulk method (stale test doubles).
+      const bulk = (this.staffPerformance as any).recordStaffEventsBulk;
+      if (typeof bulk === 'function') {
+        await bulk.call(this.staffPerformance, {
           userId: assignedToId,
+          orderIds: foundIds,
           action: 'assigned',
           note: 'Assigned to staff',
         });
+      } else {
+        for (const orderId of foundIds) {
+          await this.staffPerformance.recordStaffEvent({
+            orderId,
+            userId: assignedToId,
+            action: 'assigned',
+            note: 'Assigned to staff',
+          });
+        }
       }
     }
 
@@ -7172,19 +7193,39 @@ export class OrdersService {
   }
 
   async backfillViewTokens() {
-    const orders = await this.prisma.order.findMany({
-      where: { viewToken: null },
-      select: { id: true },
-    });
+    // Slice C (2026-12-07): the old code loaded EVERY token-less order into
+    // memory and updated it with one query per row — an unbounded read plus
+    // N+1 writes on a table that grows daily. The backfill now walks the set
+    // in bounded id-ordered batches of 500 (the `viewToken IS NULL` leg can
+    // use the existing unique btree on viewToken). Each row still needs its
+    // own update — every row mints a distinct random token, so a single
+    // updateMany cannot do this — but memory is O(batch) and the endpoint
+    // can no longer snapshot the whole table. Same { updated, total } shape.
+    const BATCH = 500;
     let updated = 0;
-    for (const o of orders) {
-      await this.prisma.order.update({
-        where: { id: o.id },
-        data: { viewToken: randomUUID() },
+    let cursor: string | undefined;
+    for (;;) {
+      const batch = await this.prisma.order.findMany({
+        where: {
+          viewToken: null,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: BATCH,
       });
-      updated += 1;
+      if (batch.length === 0) break;
+      for (const o of batch) {
+        await this.prisma.order.update({
+          where: { id: o.id },
+          data: { viewToken: randomUUID() },
+        });
+        updated += 1;
+      }
+      if (batch.length < BATCH) break;
+      cursor = batch[batch.length - 1].id;
     }
-    return { updated, total: orders.length };
+    return { updated, total: updated };
   }
 
   async transitionOrderStatus(

@@ -149,6 +149,50 @@ describe('OrderStaffPerformanceService', () => {
     });
   });
 
+  describe('recordStaffEventsBulk (Slice C)', () => {
+    it('resolves the actor once and writes all rows in one createMany', async () => {
+      prisma.employee.findFirst.mockResolvedValue({ id: 'emp-1' });
+      prisma.orderStaffEvent.createMany.mockResolvedValue({ count: 3 });
+
+      const count = await service.recordStaffEventsBulk({
+        userId: 'profile-1',
+        orderIds: ['o1', 'o2', 'o3'],
+        action: 'assigned',
+        note: 'Assigned to staff',
+      });
+
+      expect(count).toBe(3);
+      expect(prisma.employee.findFirst).toHaveBeenCalledTimes(1);
+      expect(prisma.orderStaffEvent.createMany).toHaveBeenCalledTimes(1);
+      expect(prisma.orderStaffEvent.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: [
+            expect.objectContaining({ orderId: 'o1', employeeId: 'emp-1', action: 'assigned' }),
+            expect.objectContaining({ orderId: 'o2', employeeId: 'emp-1', action: 'assigned' }),
+            expect.objectContaining({ orderId: 'o3', employeeId: 'emp-1', action: 'assigned' }),
+          ],
+        }),
+      );
+      expect(prisma.orderStaffEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('does nothing for an empty order list', async () => {
+      await expect(
+        service.recordStaffEventsBulk({ userId: 'u1', orderIds: [], action: 'assigned' }),
+      ).resolves.toBe(0);
+      expect(prisma.orderStaffEvent.createMany).not.toHaveBeenCalled();
+    });
+
+    it('swallows a write failure like the single-row path', async () => {
+      prisma.employee.findFirst.mockResolvedValue({ id: 'emp-1' });
+      prisma.orderStaffEvent.createMany.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        service.recordStaffEventsBulk({ userId: 'u1', orderIds: ['o1'], action: 'assigned' }),
+      ).resolves.toBe(0);
+    });
+  });
+
   describe('getStaffPerformance — funnel metrics', () => {
     /**
      * Deterministic cohort required by the spec:

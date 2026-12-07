@@ -32,7 +32,8 @@
     "platform-admin:test": "npm run test --workspace=platform-admin",
     "platform:migrate": "npm run prisma:deploy --workspace=platform-api",
     "platform:generate": "npm run prisma:generate --workspace=platform-api",
-    "platform:seed": "npm run prisma:seed --workspace=platform-api"
+    "platform:seed": "npm run prisma:seed --workspace=platform-api",
+    "guard:tenancy": "node scripts/saas/ci-guards.mjs"
   },
   "overrides": {
     "exceljs": {

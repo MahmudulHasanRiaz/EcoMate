@@ -26,18 +26,62 @@ describe('showroomReport gaps', () => {
     ]);
     const prisma: any = {
       warehouse: { findFirst: jest.fn(async () => ({ id: 'w1' })) },
-      order: { findMany: orderFind },
+      order: {
+        findMany: orderFind,
+        aggregate: jest.fn(async () => ({ _count: 2, _sum: { total: 150 } })),
+        groupBy: jest.fn(async () => [
+          { posSessionId: 's1', _count: 1, _sum: { total: 100 } },
+          { posSessionId: null, _count: 1, _sum: { total: 50 } },
+        ]),
+      },
+      posSession: { findMany: jest.fn(async () => [{ id: 's1', cashierId: 'u1' }]) },
+      $queryRaw: jest.fn(async () => [
+        { date: '2026-12-01', orders: '1', sales: '100' },
+        { date: '2026-12-02', orders: '1', sales: '50' },
+      ]),
       refund: { aggregate: jest.fn(async () => ({ _count: 1, _sum: { amount: 20 } })) },
     };
     const svc = new ChannelEntitiesService(prisma);
     const r: any = await svc.showroomReport('w1', undefined, undefined, undefined, 'cash');
     expect(orderFind.mock.calls[0][0].where.payments).toEqual({ some: { gatewayCode: 'cash', status: 'PAID' } });
     expect(r.refunds).toBe(20); expect(r.refundCount).toBe(1);
+    expect(r.orders).toBe(2); expect(r.sales).toBe(150); expect(r.avgOrder).toBe(75);
+    expect(r.truncated).toBe(false);
+    expect(r.byStaff).toEqual([
+      { staffId: 'u1', orders: 1, sales: 100 },
+      { staffId: 'unknown', orders: 1, sales: 50 },
+    ]);
     expect(r.byDay).toEqual([
       { date: '2026-12-01', orders: 1, sales: 100 },
       { date: '2026-12-02', orders: 1, sales: 50 },
     ]);
     expect(r.rows[0].paymentMethods).toEqual(['cash']);
+  });
+
+  it('Slice C: totals stay exact when the row window truncates at 500', async () => {
+    const rows = Array.from({ length: 500 }, (_, i) => ({
+      id: `o${i}`, displayId: `${i}`, total: 10,
+      createdAt: new Date('2026-12-01T10:00:00Z'),
+      posSession: { cashierId: 'u1' }, payments: [{ gatewayCode: 'cash', amount: 10 }],
+    }));
+    const prisma: any = {
+      warehouse: { findFirst: jest.fn(async () => ({ id: 'w1' })) },
+      order: {
+        findMany: jest.fn(async () => rows),
+        // 600 orders / 6000 sales in range; the 500 returned rows only sum to 5000.
+        aggregate: jest.fn(async () => ({ _count: 600, _sum: { total: 6000 } })),
+        groupBy: jest.fn(async () => [{ posSessionId: 's1', _count: 600, _sum: { total: 6000 } }]),
+      },
+      posSession: { findMany: jest.fn(async () => [{ id: 's1', cashierId: 'u1' }]) },
+      $queryRaw: jest.fn(async () => [{ date: '2026-12-01', orders: '600', sales: '6000' }]),
+      refund: { aggregate: jest.fn(async () => ({ _count: 0, _sum: { amount: null } })) },
+    };
+    const svc = new ChannelEntitiesService(prisma);
+    const r: any = await svc.showroomReport('w1');
+    expect(r.orders).toBe(600); expect(r.sales).toBe(6000); expect(r.avgOrder).toBe(10);
+    expect(r.rows).toHaveLength(500); expect(r.truncated).toBe(true);
+    expect(r.byDay).toEqual([{ date: '2026-12-01', orders: 600, sales: 6000 }]);
+    expect(r.byStaff).toEqual([{ staffId: 'u1', orders: 600, sales: 6000 }]);
   });
 });
 

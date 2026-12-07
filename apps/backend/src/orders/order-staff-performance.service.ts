@@ -208,6 +208,54 @@ export class OrderStaffPerformanceService {
   }
 
   /**
+   * Slice C (2026-12-07): batched version of recordStaffEvent for bulk
+   * operations (OrdersService.bulkAssign). The per-order path resolves the
+   * actor's employee once per call (up to 4 lookups) and then creates one
+   * row — N orders cost up to 5N queries. The bulk path resolves the actor
+   * once and writes all rows with a single createMany: 2 queries total.
+   * Same swallow-and-warn failure behaviour as the single-row path, so a
+   * ledger write failure never fails the bulk operation it annotates.
+   */
+  async recordStaffEventsBulk(
+    data: {
+      userId: string;
+      orderIds: string[];
+      action: string;
+      fromStatus?: string | null;
+      toStatus?: string | null;
+      note?: string | null;
+      metadata?: any;
+    },
+    tx?: Prisma.TransactionClient,
+  ): Promise<number> {
+    if (data.orderIds.length === 0) return 0;
+    const client = tx || this.prisma;
+    try {
+      const employeeId = await this.resolveEmployeeByUserId(data.userId);
+      const now = new Date();
+      const res = await client.orderStaffEvent.createMany({
+        data: data.orderIds.map((orderId) => ({
+          orderId,
+          userId: data.userId,
+          employeeId: employeeId ?? null,
+          action: data.action,
+          fromStatus: data.fromStatus ?? null,
+          toStatus: data.toStatus ?? null,
+          note: data.note ?? null,
+          metadata: data.metadata ?? {},
+          createdAt: now,
+        })),
+      });
+      return res.count;
+    } catch (err: any) {
+      this.logger.warn(
+        `Failed to record bulk OrderStaffEvents: ${err.message}`,
+      );
+      return 0;
+    }
+  }
+
+  /**
    * Aggregates staff performance metrics for a specified date range.
    * Enforces strict cohort semantics:
    * - Orders Handled: distinct orders where staff took operational action in date range.

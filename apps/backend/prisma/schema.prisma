@@ -202,8 +202,13 @@ model UserProfile {
   orderEditLocks OrderEditLock[]
 
   @@index([tenantId, role])
+  // Slice C (2026-12-07): customers list filters role='customer' and sorts by createdAt.
+  @@index([tenantId, role, createdAt], map: "User_tenant_id_role_createdAt_idx")
   @@index([tenantId, status])
   @@index([tenantId, phoneNumber])
+  @@index([firstName(ops: raw("gin_trgm_ops"))], type: Gin, map: "UserProfile_firstName_trgm_idx")
+  @@index([lastName(ops: raw("gin_trgm_ops"))], type: Gin, map: "UserProfile_lastName_trgm_idx")
+  @@index([email(ops: raw("gin_trgm_ops"))], type: Gin, map: "UserProfile_email_trgm_idx")
   @@map("User")
   @@unique([tenantId, username])
   @@unique([tenantId, email])
@@ -229,6 +234,10 @@ model betterAuthUser {
   @@map("better_auth_users")
   @@unique([tenantId, email])
   @@index([tenantId])
+  // Slice C (2026-12-07): employee-list search via the linked auth user
+  // (name / email `contains`) had no trigram cover.
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "betterAuthUser_name_trgm_idx")
+  @@index([email(ops: raw("gin_trgm_ops"))], type: Gin, map: "betterAuthUser_email_trgm_idx")
 }
 
 model betterAuthSession {
@@ -384,6 +393,10 @@ model CustomerProfile {
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "CustomerProfile_name_trgm_idx")
   @@unique([tenantId, externalId])
   @@unique([tenantId, phone])
+  // Slice C (2026-12-07): order-search partial-phone fallback does
+  // `phone contains <digits>` — the unique btree cannot serve a leading
+  // wildcard, so every half-typed number was a sequential scan.
+  @@index([phone(ops: raw("gin_trgm_ops"))], type: Gin, map: "CustomerProfile_phone_trgm_idx")
 }
 
 // One row per phone number linked to a customer. The primary number mirrors
@@ -747,6 +760,10 @@ model Product {
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "Product_name_trgm_idx")
   @@index([slug(ops: raw("gin_trgm_ops"))], type: Gin, map: "Product_slug_trgm_idx")
   @@unique([tenantId, slug])
+  // Slice C (2026-12-07): product list filters status (previously
+  // unindexed entirely) / categoryId and sorts by createdAt.
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, categoryId, createdAt])
 }
 
 model ProductVariant {
@@ -831,6 +848,9 @@ model Combo {
 
   @@index([tenantId, isActive])
   @@unique([tenantId, slug])
+  // Slice C (2026-12-07): combos list is keyset-paginated on createdAt —
+  // the model had no createdAt index at all.
+  @@index([tenantId, createdAt])
 }
 
 model ComboItem {
@@ -1212,6 +1232,20 @@ model Order {
   @@index([guestName(ops: raw("gin_trgm_ops"))], type: Gin, map: "Order_guestName_trgm_idx")
   @@unique([tenantId, displayId])
   @@unique([tenantId, idempotencyKey])
+  // Slice C (2026-12-07): list filters + createdAt sort. The list filters
+  // statusId / paymentStatus / customerId / kind / assignedToId and sorts by
+  // createdAt; single-column indexes forced a sort or a heap-filtered scan
+  // on every page AND on the count(*) that backs the same filters.
+  @@index([tenantId, statusId, createdAt])
+  @@index([tenantId, paymentStatus, createdAt])
+  @@index([tenantId, customerId, createdAt])
+  @@index([tenantId, kind, createdAt])
+  @@index([tenantId, assignedToId, createdAt])
+  // Slice C: order-search `contains` branches with no trigram cover —
+  // courier ids and guest phone (partial-typing fallback) were seq scans.
+  @@index([courierConsignmentId(ops: raw("gin_trgm_ops"))], type: Gin, map: "Order_courierConsignmentId_trgm_idx")
+  @@index([courierTrackingCode(ops: raw("gin_trgm_ops"))], type: Gin, map: "Order_courierTrackingCode_trgm_idx")
+  @@index([guestPhone(ops: raw("gin_trgm_ops"))], type: Gin, map: "Order_guestPhone_trgm_idx")
 }
 
 model OrderItem {
@@ -1328,6 +1362,10 @@ model Payment {
   @@index([tenantId, sourceOrderId])
   @@index([tenantId, sourcePaymentId])
   @@unique([tenantId, providerPaymentId])
+  // Slice C (2026-12-07): Payment had NO createdAt index at all. The
+  // revenue-trend query (status='PAID' + createdAt range + GROUP BY date)
+  // and the payments list (status filter + createdAt sort) both scanned.
+  @@index([tenantId, status, createdAt])
 }
 
 model CodMismatchAlert {
@@ -1407,6 +1445,10 @@ model CheckoutLead {
   @@index([tenantId, fingerprint])
   @@index([tenantId, ctxId])
   @@unique([tenantId, displayId])
+  // Slice C (2026-12-07): leads list filters status / assignedToId and
+  // sorts by lastSeenAt — only single-column indexes existed.
+  @@index([tenantId, status, lastSeenAt])
+  @@index([tenantId, assignedToId, lastSeenAt])
 }
 
 model Shipment {
@@ -1955,6 +1997,12 @@ model Dispatch {
   @@index([tenantId, trackingCode])
   // Task 8: booking-set lookups (webhook consignment → record → set).
   @@index([tenantId, credentialSetId])
+  // Slice C (2026-12-07): dispatch list filters status / courier and
+  // sorts by createdAt; search `contains` on consignment/tracking ids.
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, courier, createdAt])
+  @@index([consignmentId(ops: raw("gin_trgm_ops"))], type: Gin, map: "Dispatch_consignmentId_trgm_idx")
+  @@index([trackingCode(ops: raw("gin_trgm_ops"))], type: Gin, map: "Dispatch_trackingCode_trgm_idx")
 }
 
 enum WebhookAttemptOutcome {
@@ -2249,6 +2297,10 @@ model PhysicalInventoryLedger {
 
   @@index([tenantId, productId, warehouseId, createdAt])
   @@index([tenantId, variantId])
+  // Slice C (2026-12-07): movement-history list filters type (tabs) /
+  // warehouseId and sorts by createdAt — only product-led indexes existed.
+  @@index([tenantId, type, createdAt])
+  @@index([tenantId, warehouseId, createdAt])
 }
 
 model PhysicalReservation {
@@ -3221,6 +3273,10 @@ model Employee {
   @@index([tenantId, status])
   @@index([tenantId, status, departmentId])
   @@unique([tenantId, employeeId])
+  // Slice C (2026-12-07): employee list's default sort is createdAt desc
+  // with an optional status filter — neither had a serving composite.
+  @@index([tenantId, createdAt])
+  @@index([tenantId, status, createdAt])
 }
 
 enum PayslipStatus {
@@ -6728,6 +6784,18 @@ model InboxConversation {
   @@index([tenantId, status, unreadCount, lastMessageAt], map: "InboxConv_tenant_status_unread_last_idx")
   @@index([tenantId, lastMessageAt])
   @@index([tenantId, unreadCount, updatedAt])
+  // Slice C (2026-12-07): the list's default sorts are updatedAt desc/asc
+  // (newest/waiting) and createdAt asc (oldest) — no index served
+  // updatedAt or createdAt at all, so every page sorted the tenant's
+  // whole thread set; status tabs needed the status-led composite.
+  @@index([tenantId, updatedAt])
+  @@index([tenantId, status, updatedAt])
+  @@index([tenantId, createdAt])
+  // Slice C: inbox search `contains` on customer name/phone and the last-
+  // message preview had no trigram cover — sequential scan per keystroke.
+  @@index([customerName(ops: raw("gin_trgm_ops"))], type: Gin, map: "InboxConversation_customerName_trgm_idx")
+  @@index([customerPhone(ops: raw("gin_trgm_ops"))], type: Gin, map: "InboxConversation_customerPhone_trgm_idx")
+  @@index([lastMessagePreview(ops: raw("gin_trgm_ops"))], type: Gin, map: "InboxConversation_lastMessagePreview_trgm_idx")
 }
 
 model InboxMessage {

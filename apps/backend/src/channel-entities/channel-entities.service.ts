@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AssignStaffDto, CreateEntityDto, CreateShowroomDto, DayCloseDto, TerminalDto, TerminalHeartbeatDto, UpdateEntityDto, UpdateShowroomDto, UpdateTerminalDto } from './channel-entities.dto';
 import { MESSAGING_PLATFORMS } from './channel-entities.dto';
@@ -207,37 +208,59 @@ export class ChannelEntitiesService {
     const where: any = { showroomId, ...(Object.keys(createdAt).length ? { createdAt } : {}) };
     if (staffId) where.posSession = { cashierId: staffId };
     if (payment) where.payments = { some: { gatewayCode: payment, status: 'PAID' } };
-    // No row cap: orders/sales/byStaff/byDay are rollups over this set
-    // (and rows feed the CSV export) — a 500 cap silently under-reported
-    // busy showrooms. The date range bounds the set.
-    const orders = await this.prisma.order.findMany({
-      where, orderBy: { createdAt: 'desc' },
-      select: { id: true, displayId: true, total: true, createdAt: true, posSession: { select: { cashierId: true } }, payments: { where: { status: 'PAID' }, select: { gatewayCode: true, amount: true } } },
-    });
-    const sales = orders.reduce((a, o) => a + Number(o.total), 0);
-    const byStaff = new Map<string, { staffId: string; orders: number; sales: number }>();
-    for (const o of orders) {
-      const k = o.posSession?.cashierId ?? 'unknown';
-      const r = byStaff.get(k) ?? { staffId: k, orders: 0, sales: 0 };
-      r.orders++; r.sales += Number(o.total); byStaff.set(k, r);
-    }
-    const byDay = new Map<string, { date: string; orders: number; sales: number }>();
-    for (const o of orders) {
-      const k = o.createdAt.toISOString().slice(0, 10);
-      const r = byDay.get(k) ?? { date: k, orders: 0, sales: 0 };
-      r.orders++; r.sales += Number(o.total); byDay.set(k, r);
-    }
-    const refundAgg = await this.prisma.refund.aggregate({
-      where: { status: 'completed', order: { showroomId, ...(staffId ? { posSession: { cashierId: staffId } } : {}) },
-        ...(Object.keys(createdAt).length ? { createdAt } : {}) },
-      _count: true, _sum: { amount: true },
-    });
-    return { orders: orders.length, sales, avgOrder: orders.length ? sales / orders.length : 0,
+    // Slice C (2026-12-07): sales / byStaff / byDay used to be reduced from
+    // a take:500 row window, so any showroom with >500 orders in range
+    // reported WRONG totals. Totals now come from exact aggregates over the
+    // full `where` (aggregate + groupBy + one date-bucketed raw query, all
+    // RLS-scoped on the same tenant connection as the analytics raw SQL);
+    // only the display rows stay capped, with a `truncated` flag so the UI
+    // can say the row list — not the KPIs — is a window.
+    const [totals, bySession, byDayRows, refundAgg, orders] = await Promise.all([
+      this.prisma.order.aggregate({ where, _count: true, _sum: { total: true } }),
+      this.prisma.order.groupBy({ by: ['posSessionId'], where, _count: true, _sum: { total: true } }),
+      this.prisma.$queryRaw<{ date: string; orders: string; sales: string }[]>(Prisma.sql`
+        SELECT DATE(o."createdAt" AT TIME ZONE 'UTC')::text AS date,
+               COUNT(*)::text AS orders, SUM(o.total)::text AS sales
+        FROM "Order" o
+        WHERE o."showroomId" = ${showroomId}
+          ${from ? Prisma.sql`AND o."createdAt" >= ${new Date(from)}` : Prisma.empty}
+          ${to ? Prisma.sql`AND o."createdAt" <= ${new Date(to)}` : Prisma.empty}
+          ${staffId ? Prisma.sql`AND EXISTS (SELECT 1 FROM "PosSession" ps WHERE ps.id = o."posSessionId" AND ps."cashierId" = ${staffId})` : Prisma.empty}
+          ${payment ? Prisma.sql`AND EXISTS (SELECT 1 FROM "Payment" p WHERE p."orderId" = o.id AND p."gatewayCode" = ${payment} AND p.status = 'PAID')` : Prisma.empty}
+        GROUP BY DATE(o."createdAt" AT TIME ZONE 'UTC')
+        ORDER BY date ASC`),
+      this.prisma.refund.aggregate({
+        where: { status: 'completed', order: { showroomId, ...(staffId ? { posSession: { cashierId: staffId } } : {}) },
+          ...(Object.keys(createdAt).length ? { createdAt } : {}) },
+        _count: true, _sum: { amount: true },
+      }),
+      this.prisma.order.findMany({
+        where, orderBy: { createdAt: 'desc' }, take: 500,
+        select: { id: true, displayId: true, total: true, createdAt: true, posSession: { select: { cashierId: true } }, payments: { where: { status: 'PAID' }, select: { gatewayCode: true, amount: true } } },
+      }),
+    ]);
+    const sales = Number(totals._sum.total ?? 0);
+    const orderCount = totals._count;
+    // groupBy is on the session id; one batched lookup maps sessions to the
+    // cashier who ran them (null session = counter sale, 'unknown' as before).
+    const sessionIds = bySession.map((g) => g.posSessionId).filter(Boolean) as string[];
+    const sessions = sessionIds.length > 0
+      ? await this.prisma.posSession.findMany({ where: { id: { in: sessionIds } }, select: { id: true, cashierId: true } })
+      : [];
+    const cashierBySession = new Map(sessions.map((s) => [s.id, s.cashierId]));
+    const byStaff = bySession.map((g) => ({
+      staffId: g.posSessionId ? (cashierBySession.get(g.posSessionId) ?? 'unknown') : 'unknown',
+      orders: g._count,
+      sales: Number(g._sum.total ?? 0),
+    }));
+    const byDay = byDayRows.map((r) => ({ date: r.date, orders: Number(r.orders), sales: Number(r.sales ?? 0) }));
+    return { orders: orderCount, sales, avgOrder: orderCount ? sales / orderCount : 0,
       refunds: Number(refundAgg._sum.amount ?? 0), refundCount: refundAgg._count,
+      truncated: orders.length === 500,
       rows: orders.map(o => ({ id: o.id, displayId: o.displayId, total: Number(o.total), createdAt: o.createdAt,
         staffId: o.posSession?.cashierId ?? null,
         paymentMethods: [...new Set(o.payments.map(pay => pay.gatewayCode))] })),
-      byStaff: [...byStaff.values()], byDay: [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date)) };
+      byStaff, byDay };
   }
   async terminalHeartbeat(showroomId: string, id: string, dto: TerminalHeartbeatDto) {
     const t = await this.prisma.posTerminal.findFirst({ where: { id, showroomId } });
