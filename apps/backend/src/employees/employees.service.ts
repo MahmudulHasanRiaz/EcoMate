@@ -13,14 +13,17 @@ import {
   EmployeeStatus,
   Prisma,
   EmploymentHistoryField,
+  UserPermissionOverride,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { baPrisma } from '../better-auth/prisma';
 import {
   CentralAuthClient,
+  mapOrgRoleToUserRole,
   mapUserRoleToOrgRole,
 } from '../auth/central-auth.client';
-import { isCentralAuthMode } from '../common/tenant-auth-mode';
+import {
+  loadProfileDisplays,
+} from '../common/identity/profile-display';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { CreateBankAccountDto } from './dto/create-bank-account.dto';
@@ -146,17 +149,7 @@ const EMPLOYEE_DETAIL_INCLUDE: Prisma.EmployeeInclude = {
     select: {
       id: true,
       employeeId: true,
-      betterAuthUser: { select: { name: true } },
-    },
-  },
-  betterAuthUser: {
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      role: true,
-      override_permissions: true,
-      denied_permissions: true,
+      betterAuthUserId: true,
     },
   },
   bankAccounts: {
@@ -166,6 +159,14 @@ const EMPLOYEE_DETAIL_INCLUDE: Prisma.EmployeeInclude = {
     orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
   },
 };
+
+// The `betterAuthUser` key in employee responses is a COMPATIBILITY shape
+// (the admin HR dialog / my-profile / commissions read .name/.email/.role
+// and .override_permissions/.denied_permissions off it). Identity collapse
+// (2026-12-07): the tenant Better Auth row is deleted, so the key is now
+// assembled from the thin UserProfile (name/email) + UserPermissionOverride
+// (custom access) + central org membership (role). `image` is gone —
+// callers use Employee.profilePictureUrl for avatars.
 
 /**
  * Id of the seeded system preset assigned to a hire when HR does not pick one.
@@ -193,6 +194,121 @@ export class EmployeesService {
       );
     }
     return this.centralAuth;
+  }
+
+  /**
+   * Bulk member roles (central user id → org role), fail-SOFT for display
+   * purposes: a list/detail read must not 500 when the auth service is
+   * briefly unreachable — the role degrades to the fallback below and
+   * the guard (which fails closed) has already admitted the caller.
+   * Access DECISIONS (hire demotion, removal) use the fail-closed
+   * single-row lookup instead.
+   */
+  private async listMemberRolesSafe(): Promise<Map<string, string>> {
+    try {
+      const client = this.requireCentralAuth();
+      const members = await client.listOrganizationMembersInternal(
+        client.resolveTenantIdForOrg(),
+      );
+      return new Map(members.map((m) => [m.userId, m.role] as const));
+    } catch {
+      return new Map();
+    }
+  }
+
+  /** One employee's identity parts, batched where the caller has many. */
+  private async loadIdentityParts(centralIds: string[]) {
+    const [profiles, overrides, memberRoles] = await Promise.all([
+      loadProfileDisplays(this.prisma, centralIds),
+      centralIds.length
+        ? this.prisma.userPermissionOverride.findMany({
+            where: { betterAuthUserId: { in: centralIds } },
+          })
+        : Promise.resolve([] as UserPermissionOverride[]),
+      this.listMemberRolesSafe(),
+    ]);
+    return {
+      profiles,
+      overrideById: new Map(overrides.map((o) => [o.betterAuthUserId, o])),
+      memberRoles,
+    };
+  }
+
+  private identityShape(
+    centralId: string,
+    parts: Awaited<ReturnType<EmployeesService['loadIdentityParts']>>,
+    fallback?: { name?: string; email?: string },
+  ) {
+    const profile = parts.profiles.get(centralId);
+    const overrides = parts.overrideById.get(centralId);
+    const orgRole = parts.memberRoles.get(centralId);
+    return {
+      id: centralId,
+      name: profile?.name || fallback?.name || '',
+      email: profile?.email || fallback?.email || '',
+      // An Employee row proves employment; when the membership is
+      // missing (revoked) the role degrades to 'employee', not
+      // 'customer' — the row, not the membership, is the employment fact.
+      role: (orgRole ? mapOrgRoleToUserRole(orgRole) : null) ?? 'employee',
+      override_permissions: overrides?.overridePermissions ?? [],
+      denied_permissions: overrides?.deniedPermissions ?? [],
+    };
+  }
+
+  /** Attach the `betterAuthUser` compatibility shape to one employee row. */
+  private async attachIdentity<T extends { betterAuthUserId: string }>(
+    employee: T,
+    fallback?: { name?: string; email?: string },
+  ) {
+    const parts = await this.loadIdentityParts([employee.betterAuthUserId]);
+    const reportingTo: any = (employee as any).reportingTo;
+    const reportingName = reportingTo
+      ? (parts.profiles.get(reportingTo.betterAuthUserId)?.name ?? '')
+      : '';
+    return {
+      ...employee,
+      ...(reportingTo
+        ? {
+            reportingTo: {
+              ...reportingTo,
+              betterAuthUser: { name: reportingName },
+            },
+          }
+        : {}),
+      betterAuthUser: this.identityShape(
+        employee.betterAuthUserId,
+        parts,
+        fallback,
+      ),
+    };
+  }
+
+  /** Attach the `betterAuthUser` compatibility shape to a page of rows. */
+  private async attachIdentities<T extends { betterAuthUserId: string }>(
+    employees: T[],
+  ) {
+    if (employees.length === 0) return employees as any[];
+    const parts = await this.loadIdentityParts(
+      employees.map((e) => e.betterAuthUserId),
+    );
+    return employees.map((employee) => {
+      const reportingTo: any = (employee as any).reportingTo;
+      const reportingName = reportingTo
+        ? (parts.profiles.get(reportingTo.betterAuthUserId)?.name ?? '')
+        : '';
+      return {
+        ...employee,
+        ...(reportingTo
+          ? {
+              reportingTo: {
+                ...reportingTo,
+                betterAuthUser: { name: reportingName },
+              },
+            }
+          : {}),
+        betterAuthUser: this.identityShape(employee.betterAuthUserId, parts),
+      };
+    });
   }
 
   /**
@@ -229,16 +345,33 @@ export class EmployeesService {
     if (query.reportingToId) where.reportingToId = query.reportingToId;
     if (query.attendanceMethod) where.attendanceMethod = query.attendanceMethod;
     if (query.search) {
+      // Names/emails live on UserProfile now — resolve the matching
+      // central ids among THIS tenant's employees first (staff-bounded),
+      // then filter on the scalar. The old query filtered through the
+      // deleted betterAuthUser relation.
+      const staffIds = await this.prisma.employee.findMany({
+        select: { betterAuthUserId: true },
+      });
+      const matching = await this.prisma.userProfile.findMany({
+        where: {
+          betterAuthUserId: {
+            in: staffIds.map((e) => e.betterAuthUserId),
+          },
+          OR: [
+            { firstName: { contains: query.search, mode: 'insensitive' } },
+            { lastName: { contains: query.search, mode: 'insensitive' } },
+            { email: { contains: query.search, mode: 'insensitive' } },
+          ],
+        },
+        select: { betterAuthUserId: true },
+      });
       where.OR = [
         { employeeId: { contains: query.search, mode: 'insensitive' } },
         {
-          betterAuthUser: {
-            is: {
-              OR: [
-                { name: { contains: query.search, mode: 'insensitive' } },
-                { email: { contains: query.search, mode: 'insensitive' } },
-              ],
-            },
+          betterAuthUserId: {
+            in: matching
+              .map((m) => m.betterAuthUserId)
+              .filter((v): v is string => !!v),
           },
         },
       ];
@@ -253,9 +386,10 @@ export class EmployeesService {
       case 'employeeId':
         orderBy = { employeeId: sortDir };
         break;
+      // NOTE (identity collapse): name lives on UserProfile, not on the
+      // Employee row — a DB sort by name is no longer possible. Fall
+      // back to createdAt; the page still carries the resolved names.
       case 'name':
-        orderBy = { betterAuthUser: { name: sortDir } };
-        break;
       default:
         orderBy = { createdAt: sortDir };
         break;
@@ -280,11 +414,8 @@ export class EmployeesService {
             select: {
               id: true,
               employeeId: true,
-              betterAuthUser: { select: { name: true } },
+              betterAuthUserId: true,
             },
-          },
-          betterAuthUser: {
-            select: { id: true, name: true, email: true, role: true },
           },
         },
       }),
@@ -292,7 +423,7 @@ export class EmployeesService {
     ]);
 
     return {
-      data,
+      data: await this.attachIdentities(data),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
   }
@@ -303,7 +434,7 @@ export class EmployeesService {
       include: EMPLOYEE_DETAIL_INCLUDE,
     });
     if (!employee) throw new NotFoundException('Employee not found');
-    return employee;
+    return this.attachIdentity(employee);
   }
 
   // AttendanceSettings (id='global') declares which attendanceMethod values
@@ -338,26 +469,16 @@ export class EmployeesService {
   }
 
   async create(dto: CreateEmployeeDto, actorId?: string, actorPermissions?: string[]) {
-    // Phase 3: the BA-user existence check runs against the central
-    // service in central-ba mode (never the tenant BA rows). The user's
-    // name is kept for the bank-account default below (it used to come
-    // from the BA row).
-    let baUserName = '';
-    if (isCentralAuthMode()) {
-      const centralUser = await this.requireCentralAuth().getCentralUserById(
-        dto.betterAuthUserId,
-      );
-      if (!centralUser) {
-        throw new BadRequestException('Better Auth user not found');
-      }
-      baUserName = centralUser.name;
-    } else {
-      const baUser = await baPrisma.betterAuthUser.findFirst({
-        where: { id: dto.betterAuthUserId },
-      });
-      if (!baUser) throw new BadRequestException('Better Auth user not found');
-      baUserName = baUser.name;
+    // The central-user existence check runs against the central service
+    // (never the tenant BA rows — they are deleted). The user's name is
+    // kept for the bank-account default below.
+    const centralUser = await this.requireCentralAuth().getCentralUserById(
+      dto.betterAuthUserId,
+    );
+    if (!centralUser) {
+      throw new BadRequestException('Better Auth user not found');
     }
+    const baUserName = centralUser.name;
 
     const existing = await this.prisma.employee.findFirst({
       where: { betterAuthUserId: dto.betterAuthUserId },
@@ -404,38 +525,48 @@ export class EmployeesService {
     const accessPresetId =
       dto.accessPresetId || (await this.resolveDefaultPresetId());
 
-    // Phase 3: in central-ba mode the hire demotion (a cashier /
-    // packing_assistant hired as an employee becomes `employee` so the
-    // preset governs them; admin/superadmin are exempt) is applied to
-    // the CENTRAL member row BEFORE the tx, fail-closed — the tx then
-    // only moves the tenant profile role. The legacy tenant-BA role
-    // update inside the tx is skipped in central mode.
-    if (isCentralAuthMode()) {
-      const hireProfile = await this.prisma.userProfile.findFirst({
-        where: { betterAuthUserId: dto.betterAuthUserId },
-        select: { role: true },
-      });
-      if (hireProfile) {
-        const ROLE_EXEMPT_FROM_HIRE_DEMOTION = new Set([
-          'admin',
-          'superadmin',
-        ]);
-        const demote =
-          hireProfile.role !== 'employee' &&
-          !ROLE_EXEMPT_FROM_HIRE_DEMOTION.has(hireProfile.role);
-        const newRole = demote ? 'employee' : hireProfile.role;
-        const orgRole = mapUserRoleToOrgRole(newRole);
-        if (orgRole) {
-          const client = this.requireCentralAuth();
-          await client.updateCentralUser(dto.betterAuthUserId, {
-            organizationId: client.resolveTenantIdForOrg(),
-            orgRole,
-          });
-        }
+    // Hire demotion, resolved from the CURRENT org membership BEFORE
+    // the tx, fail-closed: a cashier / packing_assistant hired as an
+    // employee becomes `employee` so the preset governs them;
+    // admin/superadmin are exempt (they hold their rights by role, not
+    // by preset). A customer being hired has NO membership yet — the
+    // hire itself adds it as `employee`. (The old code read the stored
+    // profile role, which no longer exists, and skipped the demotion
+    // entirely when the profile did not exist yet.)
+    {
+      const client = this.requireCentralAuth();
+      const orgId = client.resolveTenantIdForOrg();
+      const currentOrgRole = await client.getMemberRoleInternal(
+        orgId,
+        dto.betterAuthUserId,
+      );
+      const ROLE_EXEMPT_FROM_HIRE_DEMOTION = new Set([
+        'admin',
+        'superadmin',
+      ]);
+      const currentRole = currentOrgRole
+        ? mapOrgRoleToUserRole(currentOrgRole)
+        : null;
+      if (currentOrgRole && !currentRole) {
+        throw new BadRequestException(
+          'Unknown organization role for this tenant',
+        );
+      }
+      const demote =
+        currentRole === null ||
+        (currentRole !== 'employee' &&
+          !ROLE_EXEMPT_FROM_HIRE_DEMOTION.has(currentRole));
+      const newRole = demote ? 'employee' : currentRole;
+      const orgRole = mapUserRoleToOrgRole(newRole);
+      if (orgRole) {
+        await client.updateCentralUser(dto.betterAuthUserId, {
+          organizationId: orgId,
+          orgRole,
+        });
       }
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const created = await this.prisma.$transaction(async (tx) => {
       const counter = await tx.orderCounter.upsert({
         where: { tenantId_date_family: tenantCompound({   date: this.dateStr(), family: 'EMP'   }) },
         create: { date: this.dateStr(), family: 'EMP', seq: 1 },
@@ -487,9 +618,6 @@ export class EmployeesService {
   // render the effective access (preset + adds - removes) without a second
   // fetch. Custom access is HR-only data; this include serves findOne only.
   accessPreset: { select: { id: true, name: true, permissions: true } },
-            betterAuthUser: {
-              select: { id: true, name: true, email: true, role: true },
-            },
           },
         });
       } catch (err) {
@@ -651,51 +779,19 @@ export class EmployeesService {
         }
       }
 
-      // Better Auth keeps its own free-form `role` string on
-      // better_auth_users, and the session path (better-auth/auth.config.ts
-      // customSession) reads that column — so both copies must move together.
-      //
-      // Hiring through HR puts a person under the access preset, so a role
-      // that carried its own implicit rights (cashier, packing_assistant)
-      // must become `employee` or the preset would not actually govern them.
-      // admin/superadmin are exempt: they hold their rights by role, not by
-      // preset. The previous code flipped only when the role was exactly
-      // 'customer', which left a cashier hired as an employee still gated by
-      // the cashier role instead of the preset HR chose.
-      const profile = await tx.userProfile.findFirst({
-        where: { betterAuthUserId: dto.betterAuthUserId },
-        select: { id: true, role: true },
-      });
-
-      const ROLE_EXEMPT_FROM_HIRE_DEMOTION = new Set(['admin', 'superadmin']);
-      const shouldDemoteToEmployee =
-        !!profile &&
-        profile.role !== 'employee' &&
-        !ROLE_EXEMPT_FROM_HIRE_DEMOTION.has(profile.role);
-
-      if (shouldDemoteToEmployee) {
-        await tx.userProfile.update({
-          where: { id: profile!.id },
-          data: { role: 'employee' },
-        });
-      }
-
-      // BA copy: keep it in step, and never leave it claiming a role the
-      // UserProfile no longer has. Legacy only — central mode moved the
-      // member role before the tx (see above).
-      const baRole = shouldDemoteToEmployee ? 'employee' : profile?.role;
-      if (!isCentralAuthMode() && baRole) {
-        await baPrisma.betterAuthUser.update({
-          where: { id: dto.betterAuthUserId },
-          data: { role: baRole },
-        });
-      }
-
       return {
         ...employee,
         bankAccounts: dto.bankAccount ? [createdBank] : [],
         salaryStructures: dto.salaryStructure ? [createdStructure] : [],
       } as any;
+    });
+
+    // Attach the `betterAuthUser` compatibility shape. The central
+    // user is the name/email fallback: a hire before first sign-in has
+    // no UserProfile yet, and the HR dialog still needs a name.
+    return this.attachIdentity(created, {
+      name: baUserName,
+      email: centralUser.email,
     });
   }
 
@@ -734,7 +830,7 @@ export class EmployeesService {
           select: {
             id: true,
             employeeId: true,
-            betterAuthUser: { select: { name: true } },
+            betterAuthUserId: true,
           },
         },
       },
@@ -769,7 +865,7 @@ export class EmployeesService {
     let newManager: {
       id: string;
       employeeId: string;
-      betterAuthUser: { name: string | null } | null;
+      betterAuthUserId: string;
     } | null = null;
     if (dto.reportingToId !== undefined && dto.reportingToId !== current.reportingToId) {
       if (dto.reportingToId === current.id) {
@@ -780,11 +876,18 @@ export class EmployeesService {
         select: {
           id: true,
           employeeId: true,
-          betterAuthUser: { select: { name: true } },
+          betterAuthUserId: true,
         },
       });
       if (!newManager) throw new NotFoundException('Employee not found');
     }
+
+    // Manager display names live on UserProfile now — resolve them in
+    // one batch for the history rows below.
+    const managerProfiles = await loadProfileDisplays(this.prisma, [
+      current.reportingTo?.betterAuthUserId,
+      newManager?.betterAuthUserId,
+    ].filter((v): v is string => !!v));
 
     // G-08: rehire = a terminal employee returning to active with a NEW
     // employment start. Requires joiningDate and clears the previous exit data.
@@ -876,10 +979,12 @@ export class EmployeesService {
     ) {
       const reporterLabel = (emp: {
         employeeId: string;
-        betterAuthUser: { name: string | null } | null;
+        betterAuthUserId: string | null;
       } | null, fallback: string | null): string | null => {
         if (!emp) return fallback;
-        const name = emp.betterAuthUser?.name;
+        const name = emp.betterAuthUserId
+          ? (managerProfiles.get(emp.betterAuthUserId)?.name ?? '')
+          : '';
         return name ? `${emp.employeeId} · ${name}` : emp.employeeId;
       };
       historyRows.push({
@@ -941,9 +1046,6 @@ export class EmployeesService {
   // render the effective access (preset + adds - removes) without a second
   // fetch. Custom access is HR-only data; this include serves findOne only.
   accessPreset: { select: { id: true, name: true, permissions: true } },
-          betterAuthUser: {
-            select: { id: true, name: true, email: true, role: true },
-          },
           bankAccounts: {
             orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
           },
@@ -1096,9 +1198,12 @@ export class EmployeesService {
     });
 
     // HR-only custom access (owner Q3): additions widen the preset,
-    // removals narrow it. Written to the login row; empty array clears,
-    // undefined leaves unchanged. Additions are bounded by the actor's own
-    // access, so HR staff cannot mint access they do not hold.
+    // removals narrow it. Written to the tenant-local
+    // UserPermissionOverride row keyed by the central user id (Phase 5
+    // identity collapse); empty array clears, undefined leaves
+    // unchanged. Additions are bounded by the actor's own access, so HR
+    // staff cannot mint access they do not hold. Failure propagates,
+    // exactly as the legacy update did.
     if (dto.customAccessAdds !== undefined || dto.customAccessRemoves !== undefined) {
       // Sanitize first (unknown keys strip silently, as before), then bound
       // the known remainder by the actor's own access.
@@ -1109,63 +1214,51 @@ export class EmployeesService {
           : sanitizePermissions(dto.customAccessAdds),
         'custom access',
       );
-      const baData: any = {};
+      const overrideData: {
+        overridePermissions?: string[];
+        deniedPermissions?: string[];
+      } = {};
       if (dto.customAccessAdds !== undefined) {
-        baData.override_permissions = sanitizePermissions(dto.customAccessAdds);
+        overrideData.overridePermissions = sanitizePermissions(
+          dto.customAccessAdds,
+        );
       }
       if (dto.customAccessRemoves !== undefined) {
-        baData.denied_permissions = sanitizePermissions(dto.customAccessRemoves);
+        overrideData.deniedPermissions = sanitizePermissions(
+          dto.customAccessRemoves,
+        );
       }
-      if (isCentralAuthMode()) {
-        // Phase 3: overrides/denied have NO home on the central BA user,
-        // so they stay on the tenant-DB betterAuthUser row (the loader
-        // reads them from there) until Phase 5 moves them to a
-        // tenant-local table. The row is created from the linked profile
-        // when it is missing — post-cutover users have no tenant BA row.
-        // Failure propagates, exactly as the legacy update did.
-        const profile = await this.prisma.userProfile.findFirst({
-          where: { betterAuthUserId: current.betterAuthUserId },
-          select: { firstName: true, lastName: true, email: true, role: true },
-        });
-        if (!profile) {
-          throw new NotFoundException('User profile not found');
-        }
-        await this.prisma.betterAuthUser.upsert({
-          where: { id: current.betterAuthUserId },
-          create: {
-            id: current.betterAuthUserId,
-            name: `${profile.firstName} ${profile.lastName}`.trim(),
-            email: profile.email,
-            emailVerified: false,
-            role: profile.role,
-            override_permissions: baData.override_permissions ?? [],
-            denied_permissions: baData.denied_permissions ?? [],
+      await this.prisma.userPermissionOverride.upsert({
+        where: {
+          tenantId_betterAuthUserId: {
+            tenantId: tenantCompound({}).tenantId,
+            betterAuthUserId: current.betterAuthUserId,
           },
-          update: baData,
-        });
-      } else {
-        await baPrisma.betterAuthUser.update({
-          where: { id: current.betterAuthUserId },
-          data: baData,
-        });
-      }
+        },
+        create: {
+          tenantId: tenantCompound({}).tenantId,
+          betterAuthUserId: current.betterAuthUserId,
+          overridePermissions: overrideData.overridePermissions ?? [],
+          deniedPermissions: overrideData.deniedPermissions ?? [],
+        },
+        update: overrideData,
+      });
     }
 
-    return employee;
+    return this.attachIdentity(employee);
   }
 
   async remove(id: string, actorId?: string) {
     void actorId; // reserved: employee deletion is not audited in G-19
     const emp = await this.findOne(id);
 
-    // Phase 3: in central-ba mode the member row is removed (or
-    // re-pointed at the restored staff role) BEFORE the tx, fail-closed
-    // — the tx then only moves the tenant profile role and deletes the
+    // The member row is removed (or re-pointed at the restored staff
+    // role) BEFORE the tx, fail-closed — the tx then only deletes the
     // Employee row. Mirrors the create() demotion sync. The delete
     // guard is pre-checked first (same models as the in-tx guard, which
     // still re-checks for races) so a refused delete never strands a
     // removed membership behind a surviving Employee row.
-    if (isCentralAuthMode()) {
+    {
       const guardFlags = await Promise.all(
         DELETE_GUARD_MODELS.map(async (model) => {
           const count = await (this.prisma as any)[model].count({
@@ -1179,15 +1272,20 @@ export class EmployeesService {
           'Employee has financial/history records — archive instead of deleting.',
         );
       }
-      const removeProfile = await this.prisma.userProfile.findFirst({
-        where: { betterAuthUserId: emp.betterAuthUserId },
-        select: { role: true },
-      });
-      const restoredRole =
-        removeProfile?.role === 'employee'
-          ? 'customer'
-          : removeProfile?.role;
+      // Restored role = the CURRENT org membership role (the profile
+      // stores no role any more). An `employee` member loses the
+      // membership and returns to customer; a holder of a role with its
+      // own rights (admin, cashier, …) keeps it.
       const client = this.requireCentralAuth();
+      const currentOrgRole = await client.getMemberRoleInternal(
+        client.resolveTenantIdForOrg(),
+        emp.betterAuthUserId,
+      );
+      const currentRole = currentOrgRole
+        ? mapOrgRoleToUserRole(currentOrgRole)
+        : null;
+      const restoredRole =
+        currentRole === 'employee' ? null : currentRole;
       await client.updateCentralUser(emp.betterAuthUserId, {
         organizationId: client.resolveTenantIdForOrg(),
         orgRole: restoredRole ? mapUserRoleToOrgRole(restoredRole) : null,
@@ -1212,30 +1310,10 @@ export class EmployeesService {
           'Employee has financial/history records — archive instead of deleting.',
         );
       }
-      const profile = await tx.userProfile.findFirst({
-        where: { betterAuthUserId: emp.betterAuthUserId },
-        select: { id: true, role: true },
-      });
-
-      // Symmetric with create(): employment is being undone, so the account
-      // stops being a staff member. It previously only restored the Better
-      // Auth copy and left UserProfile.role at 'employee', so a re-created
-      // employee kept stale staff access with no Employee row behind it.
-      const restoredRole = profile?.role === 'employee' ? 'customer' : profile?.role;
-
-      if (profile && profile.role === 'employee') {
-        await tx.userProfile.update({
-          where: { id: profile.id },
-          data: { role: 'customer' },
-        });
-      }
-
-      if (!isCentralAuthMode()) {
-        await baPrisma.betterAuthUser.update({
-          where: { id: emp.betterAuthUserId },
-          data: { role: restoredRole ?? 'customer' },
-        });
-      }
+      // Symmetric with create(): employment is being undone, so the
+      // account stops being a staff member — the membership move above
+      // is the whole of it now (the tenant profile stores no role, and
+      // the tenant BA row is deleted).
       try {
         return await tx.employee.delete({ where: { id } });
       } catch (err) {
@@ -1443,51 +1521,31 @@ export class EmployeesService {
   }
 
   async searchBaUsers(query: string) {
-    // Phase 3: in central-ba mode the picker searches the central
-    // service, then excludes ids that already have an Employee row in
-    // this tenant (the legacy query filtered `employee: null` on the
-    // tenant BA rows) and fills the role from the tenant profile.
-    if (isCentralAuthMode()) {
-      const found = await this.requireCentralAuth().searchCentralUsers(query);
-      const ids = found.map((u) => u.id);
-      const [employed, profiles] = await Promise.all([
-        this.prisma.employee.findMany({
-          where: { betterAuthUserId: { in: ids } },
-          select: { betterAuthUserId: true },
-        }),
-        this.prisma.userProfile.findMany({
-          where: { betterAuthUserId: { in: ids } },
-          select: { betterAuthUserId: true, role: true },
-        }),
-      ]);
-      const employedIds = new Set(
-        employed.map((e) => e.betterAuthUserId),
-      );
-      const roleById = new Map(
-        profiles.map((p) => [p.betterAuthUserId, p.role] as const),
-      );
-      return {
-        data: found
-          .filter((u) => !employedIds.has(u.id))
-          .map((u) => ({
+    // The HR picker searches the central service, then excludes ids
+    // that already have an Employee row in this tenant, and fills the
+    // role from the org membership (the tenant profile stores no role
+    // any more; a non-member is a customer).
+    const found = await this.requireCentralAuth().searchCentralUsers(query);
+    const ids = found.map((u) => u.id);
+    const [employed, memberRoles] = await Promise.all([
+      this.prisma.employee.findMany({
+        where: { betterAuthUserId: { in: ids } },
+        select: { betterAuthUserId: true },
+      }),
+      this.listMemberRolesSafe(),
+    ]);
+    const employedIds = new Set(employed.map((e) => e.betterAuthUserId));
+    return {
+      data: found
+        .filter((u) => !employedIds.has(u.id))
+        .map((u) => {
+          const orgRole = memberRoles.get(u.id);
+          return {
             ...u,
-            role: roleById.get(u.id) ?? 'customer',
-          })),
-      };
-    }
-    const users = await baPrisma.betterAuthUser.findMany({
-      where: {
-        OR: [
-          { name: { contains: query, mode: 'insensitive' } },
-          { email: { contains: query, mode: 'insensitive' } },
-        ],
-        employee: null,
-      },
-      take: 20,
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true, email: true, role: true },
-    });
-    return { data: users };
+            role: (orgRole ? mapOrgRoleToUserRole(orgRole) : null) ?? 'customer',
+          };
+        }),
+    };
   }
 
   private dateStr() {

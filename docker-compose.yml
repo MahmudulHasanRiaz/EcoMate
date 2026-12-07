@@ -236,12 +236,11 @@ services:
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
       BETTER_AUTH_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
       # Central auth (Phase 3 tenant cutover): the backend guard calls the
-      # auth service at AUTH_INTERNAL_URL and selects the guard via
-      # TENANT_AUTH_MODE (legacy-jwt = current behaviour, central-ba =
-      # central Better Auth). Both MUST be present here — without them the
-      # canary flag flip silently does nothing (code defaults apply).
+      # auth service at AUTH_INTERNAL_URL. The TENANT_AUTH_MODE flag and
+      # the legacy DualModeAuthGuard are deleted — central-ba is the only
+      # mode; there is no legacy-jwt rollback. AUTH_INTERNAL_URL must be
+      # present — without it the guard has no auth service to call.
       AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth-service:4200}
-      TENANT_AUTH_MODE: ${TENANT_AUTH_MODE:-legacy-jwt}
       # Social providers (login round 3): the backend reports which of
       # Google / GitHub / Facebook are actually configured, from the
       # SAME stack env vars the auth service reads (empty = disabled —

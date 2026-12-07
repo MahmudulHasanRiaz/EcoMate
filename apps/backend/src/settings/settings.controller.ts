@@ -6,8 +6,10 @@ import { UpdateAppearanceDto } from './dto/update-appearance.dto';
 import { UpdateNotificationsDto } from './dto/update-notifications.dto';
 import { UpdateDisplayDto } from './dto/update-display.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 
 @Controller('settings')
+@OwnScoped()
 export class SettingsController {
   constructor(private readonly settingsService: SettingsService) {}
 

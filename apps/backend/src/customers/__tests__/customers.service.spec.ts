@@ -119,8 +119,11 @@ describe('CustomersService.findOrCreateCustomer — email identity rules (spec �
 
     const createdUser = prisma.userProfile.create.mock.calls[0][0].data;
     expect(createdUser.email).toMatch(/^cust_\d+@myeco\.store$/);
-    // Real guest email is preferred over the synthetic one.
-    expect(createdUser.role).toBe('customer');
+    // Identity collapse (2026-12-07): the profile stores no role and
+    // no password — customer-ness is the absence of an org membership,
+    // not a `role: 'customer'` write.
+    expect(createdUser.role).toBeUndefined();
+    expect(createdUser.password).toBeUndefined();
   });
 
   it('uses the provided real email for brand-new customers (no synthetic)', async () => {
@@ -298,7 +301,10 @@ describe('CustomersService — linked phone numbers (CustomerPhone)', () => {
 
     const result = await service.findOne('cust-1');
 
-    expect(result?.ips).toHaveLength(3); // 2 order IPs + lastIp telemetry
+    expect(result?.ips).toHaveLength(2); // order IPs only — the old
+    // third `lastIp` telemetry source was deleted with the UserProfile
+    // lastIp column (identity collapse 2026-12-07); lastOrderIp is null
+    // in this fixture, so no third entry exists.
     const blocked = result?.ips.find((i: any) => i.ip === '2.2.2.2');
     expect(blocked).toMatchObject({ blocked: true, blockId: 'b1', orderCount: 1 });
     const own = result?.ips.find((i: any) => i.ip === '1.1.1.1');

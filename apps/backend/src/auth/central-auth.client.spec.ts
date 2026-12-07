@@ -475,4 +475,140 @@ describe('CentralAuthClient', () => {
     expect(b?.user.id).toBe('user-1');
     expect(requests).toHaveLength(1);
   });
+
+  describe('identity collapse — bulk membership + linked accounts', () => {
+    it('listOrganizationMembersInternal returns the member list and caches it', async () => {
+      process.env['INTERNAL_SERVICE_SECRET'] = 'test-secret';
+      handler = (_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            members: [
+              { userId: 'user-1', role: 'owner' },
+              { userId: 'user-2', role: 'employee' },
+            ],
+          }),
+        );
+      };
+      const client = new CentralAuthClient();
+      const members = await client.listOrganizationMembersInternal('org-1');
+      expect(members).toEqual([
+        { userId: 'user-1', role: 'owner' },
+        { userId: 'user-2', role: 'employee' },
+      ]);
+      expect(requests[0]?.url).toContain(
+        '/internal/memberships?organizationId=org-1',
+      );
+      expect(requests[0]?.token).toBe('test-secret');
+      // Cached (45 s): a second call makes no upstream request.
+      await client.listOrganizationMembersInternal('org-1');
+      expect(requests).toHaveLength(1);
+      delete process.env['INTERNAL_SERVICE_SECRET'];
+    });
+
+    it('listOrganizationMembersInternal fails closed on 404 (auth-service predates the endpoint)', async () => {
+      process.env['INTERNAL_SERVICE_SECRET'] = 'test-secret';
+      handler = (_req, res) => {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not_found' }));
+      };
+      const client = new CentralAuthClient();
+      await expect(
+        client.listOrganizationMembersInternal('org-1'),
+      ).rejects.toThrow(/predates \/internal\/memberships/);
+      delete process.env['INTERNAL_SERVICE_SECRET'];
+    });
+
+    it('getMemberRoleInternal returns the role, null for non-members, and 503s without a secret', async () => {
+      process.env['INTERNAL_SERVICE_SECRET'] = 'test-secret';
+      const client = new CentralAuthClient();
+      // The default fake serves /internal/membership (singular).
+      expect(await client.getMemberRoleInternal('org-1', 'user-1')).toBe(
+        'owner',
+      );
+      expect(await client.getMemberRoleInternal('org-1', 'user-2')).toBeNull();
+      delete process.env['INTERNAL_SERVICE_SECRET'];
+      const noSecret = new CentralAuthClient();
+      await expect(
+        noSecret.getMemberRoleInternal('org-1', 'user-1'),
+      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it('getCentralLinkedAccount returns the account id, null on 404, and caches both', async () => {
+      process.env['INTERNAL_SERVICE_SECRET'] = 'test-secret';
+      handler = (req, res) => {
+        const url = req.url ?? '';
+        if (url.includes('/accounts?providerId=facebook')) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ accountId: 'fb-123' }));
+          return;
+        }
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not_found' }));
+      };
+      const client = new CentralAuthClient();
+      expect(
+        await client.getCentralLinkedAccount('user-1', 'facebook'),
+      ).toBe('fb-123');
+      expect(
+        await client.getCentralLinkedAccount('user-1', 'google'),
+      ).toBeNull();
+      expect(requests).toHaveLength(2);
+      // Both answers are cached (60 s): repeats make no upstream request.
+      expect(
+        await client.getCentralLinkedAccount('user-1', 'facebook'),
+      ).toBe('fb-123');
+      expect(
+        await client.getCentralLinkedAccount('user-1', 'google'),
+      ).toBeNull();
+      expect(requests).toHaveLength(2);
+      delete process.env['INTERNAL_SERVICE_SECRET'];
+    });
+
+    it('requestCentralPasswordReset posts to forget-password with the tenant host, 404 is a silent success', async () => {
+      handler = (req, res) => {
+        if ((req.url ?? '').startsWith('/api/better-auth/forget-password')) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ status: true }));
+          return;
+        }
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not_found' }));
+      };
+      const client = new CentralAuthClient();
+      await expect(
+        client.requestCentralPasswordReset(
+          'owner@example.com',
+          'tenant1.faah.net',
+        ),
+      ).resolves.toBeUndefined();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.url).toContain('/api/better-auth/forget-password');
+      expect(requests[0]?.method).toBe('POST');
+      expect(requests[0]?.host).toBe('tenant1.faah.net');
+      expect(requests[0]?.origin).toBe('https://tenant1.faah.net');
+      expect(requests[0]?.body).toContain('owner@example.com');
+      // Unknown email (404) is a silent success — anti-enumeration.
+      await expect(
+        client.requestCentralPasswordReset(
+          'nobody@example.com',
+          'tenant1.faah.net',
+        ),
+      ).resolves.toBeUndefined();
+    });
+
+    it('requestCentralPasswordReset fails closed on 5xx', async () => {
+      handler = (_req, res) => {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'boom' }));
+      };
+      const client = new CentralAuthClient();
+      await expect(
+        client.requestCentralPasswordReset(
+          'owner@example.com',
+          'tenant1.faah.net',
+        ),
+      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+  });
 });

@@ -30,6 +30,9 @@ import {
   resolveGatewayAccountId,
 } from '../payments/payment-account';
 import { PaymentJournalService } from '../accounting/payment-journal.service';
+import {
+  CentralAuthClient,
+} from '../auth/central-auth.client';
 
 @Injectable()
 export class PosOrdersService {
@@ -57,6 +60,11 @@ export class PosOrdersService {
     // unit tests that build PosOrdersService without it keep working.
     @Optional()
     private readonly paymentJournal?: PaymentJournalService,
+    // Identity collapse (2026-12-07): customers are profiles with NO org
+    // membership — findCustomerByPhone excludes members via the bulk
+    // list. @Optional so unit specs keep working.
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
   ) {}
 
   private mediaUrls(value: unknown): string[] {
@@ -729,20 +737,35 @@ export class PosOrdersService {
   }
 
   async findCustomerByPhone(phone: string) {
-    return this.prisma.userProfile.findFirst({
-      where: { phoneNumber: phone, role: 'customer' },
-      select: { id: true, firstName: true, lastName: true, phoneNumber: true },
+    // Identity collapse (2026-12-07): the profile stores no role —
+    // a "customer" is a profile with NO org membership. A staff member
+    // sharing the phone must not match as the customer.
+    const candidates = await this.prisma.userProfile.findMany({
+      where: { phoneNumber: phone },
+      select: { id: true, firstName: true, lastName: true, phoneNumber: true, betterAuthUserId: true },
     });
+    if (candidates.length === 0) return null;
+    if (!this.centralAuth) return candidates[0] ?? null;
+    const members = await this.centralAuth.listOrganizationMembersInternal(
+      this.centralAuth.resolveTenantIdForOrg(),
+    );
+    const memberIds = new Set(members.map((m) => m.userId));
+    return (
+      candidates.find(
+        (c) => !c.betterAuthUserId || !memberIds.has(c.betterAuthUserId),
+      ) ?? null
+    );
   }
 
   async quickCreateCustomer(phone: string, name?: string) {
-    const existing = await this.prisma.userProfile.findFirst({
-      where: { phoneNumber: phone, role: 'customer' },
-    });
+    const existing = await this.findCustomerByPhone(phone);
     if (existing) return existing;
 
     const domain = this.getEmailDomain();
 
+    // Identity collapse (2026-12-07): the profile stores no password
+    // and no role — a walk-in customer is a thin profile with no org
+    // membership (their central account, if any, is linked on sign-in).
     return this.prisma.userProfile.create({
       data: {
         firstName: name || phone,
@@ -750,13 +773,12 @@ export class PosOrdersService {
         username: `cust_${phone.replace(/[^0-9]/g, '')}`,
         email: `${phone.replace(/[^0-9]/g, '')}@${domain}`,
         phoneNumber: phone,
-        password: '',
-        role: 'customer',
         status: 'active',
       },
       select: { id: true, firstName: true, lastName: true, phoneNumber: true },
     });
   }
+
 
   /**
  * Canonical attribution for a POS sale.

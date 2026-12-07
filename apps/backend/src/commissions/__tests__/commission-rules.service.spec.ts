@@ -49,7 +49,10 @@ describe('CommissionRulesService', () => {
         id: EMPLOYEE,
         employeeId: 'EMP-001',
         department: { name: 'Ops' },
-        betterAuthUser: { name: 'Rahim Khan', image: null },
+        // Identity collapse: the name lives on UserProfile (keyed by the
+        // central id); the avatar is Employee.profilePictureUrl.
+        betterAuthUserId: 'auth-1',
+        profilePictureUrl: null,
       },
       ...overrides,
     };
@@ -85,6 +88,16 @@ describe('CommissionRulesService', () => {
         findFirst: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn(),
+      },
+      userProfile: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            betterAuthUserId: 'auth-1',
+            firstName: 'Rahim',
+            lastName: 'Khan',
+            email: 'rahim@example.com',
+          },
+        ]),
       },
     };
 
@@ -292,6 +305,8 @@ describe('CommissionRulesService', () => {
       const out = await service.get('rule-1');
 
       expect(out.effectiveFrom).toBe('2026-11-01');
+      // Identity collapse: the employee name resolves from UserProfile.
+      expect(out.employeeName).toBe('Rahim Khan');
     });
 
     it('emits effectiveTo as the same day, not the previous one', async () => {

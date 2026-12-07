@@ -82,6 +82,16 @@ describe('AttendanceDevicesService', () => {
         delete: jest.fn(),
       },
       employee: { findFirst: jest.fn() },
+      userProfile: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            betterAuthUserId: 'auth-1',
+            firstName: 'Riaz',
+            lastName: 'Ahmed',
+            email: 'riaz@example.com',
+          },
+        ]),
+      },
       deviceEmployeeMapping: {
         findFirst: jest.fn(),
         findMany: jest.fn(),
@@ -358,9 +368,11 @@ describe('AttendanceDevicesService', () => {
           deviceId: 'dev-1',
           employeeId: 'emp-1',
           deviceEmployeeId: 'DE-1',
+          // Identity collapse: the name resolves from UserProfile by this
+          // central id (the tenant BA row is deleted).
           employee: {
             employeeId: 'EMP-001',
-            betterAuthUser: { name: 'Riaz Ahmed' },
+            betterAuthUserId: 'auth-1',
           },
         },
       ]);

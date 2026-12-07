@@ -1,8 +1,6 @@
 import { Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { baPrisma } from '../better-auth/prisma';
 import { CentralAuthClient } from '../auth/central-auth.client';
-import { isCentralAuthMode } from '../common/tenant-auth-mode';
 
 @Injectable()
 export class CustomerLinkingService {
@@ -17,22 +15,16 @@ export class CustomerLinkingService {
   async linkByEmail(customerProfileId: string, email: string) {
     if (!email) return;
 
-    // Phase 3: in central-ba mode the email lookup runs against the
-    // central service (never the tenant BA rows). linkByPhone is
-    // unchanged — it never touched BA.
-    let baUserId: string | undefined;
-    if (isCentralAuthMode()) {
-      if (!this.centralAuth) {
-        throw new ServiceUnavailableException(
-          'Central auth client is not configured',
-        );
-      }
-      baUserId = (await this.centralAuth.getCentralUserByEmail(email))?.id;
-    } else {
-      baUserId = (
-        await baPrisma.betterAuthUser.findFirst({ where: { email } })
-      )?.id;
+    // The email lookup runs against the central service (never the
+    // tenant BA rows — they are deleted). linkByPhone is unchanged —
+    // it never touched BA.
+    if (!this.centralAuth) {
+      throw new ServiceUnavailableException(
+        'Central auth client is not configured',
+      );
     }
+    const baUserId = (await this.centralAuth.getCentralUserByEmail(email))
+      ?.id;
     if (!baUserId) return;
 
     const profile = await this.prisma.customerProfile.findFirst({

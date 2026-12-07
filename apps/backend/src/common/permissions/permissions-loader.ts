@@ -7,16 +7,12 @@ import { getAllPermissions } from './registry';
 /**
  * Phase 3 central-auth cutover — the ONE permission loader (plan §5 R-8).
  *
- * The three call sites (tenant BA `customSession`, `DualModeAuthGuard`,
- * `AuthService.computePermissionsForUser`) already called the shared
- * `computeEffectivePermissions` helper; the drift was in the INPUTS and
- * error handling, not the computation:
- *
- * - customSession read overrides via `baPrisma` (ALS Proxy) from the BA
- *   session user object (possibly stale within the request) and
- *   fail-closed to `customer / []` on any error;
- * - guard + auth.service re-read overrides from the DB via the injected
- *   tenant `PrismaService` and let DB errors propagate (500 the request).
+ * The call sites (the old tenant BA `customSession`, the central
+ * session guard, `AuthService.computePermissionsForUser`) already
+ * called the shared `computeEffectivePermissions` helper; the drift
+ * was in the INPUTS and error handling, not the computation. The
+ * tenant BA session path and the legacy DualModeAuthGuard are deleted
+ * (identity collapse 2026-12-07).
  *
  * This loader unifies them: one DB re-read per call (never the
  * session object — the central BA session carries no tenant permission
@@ -29,18 +25,19 @@ import { getAllPermissions } from './registry';
  * - the `role !== 'admin'` judgement call inside
  *   `computeEffectivePermissions` (effective-permissions.ts:131-133) is
  *   load-bearing for legacy admin override rows — do not "fix" it here;
- * - `override_permissions` / `denied_permissions` are read from the
- *   tenant-DB `betterAuthUser` row. They have NO home on the central BA
- *   user (the central user model carries no override fields), so the
- *   tenant row remains their store until Phase 5 moves them to a
- *   tenant-local table. See `employees.service.ts` (HR custom-access
- *   writes) and BUILD-SUMMARY.
+ * - `overridePermissions` / `deniedPermissions` are read from the
+ *   tenant-local `user_permission_overrides` table, keyed by the CENTRAL
+ *   user id. They have NO home on the central BA user (the central user
+ *   model carries no override fields). Identity collapse (2026-12-07):
+ *   the old store — the deleted tenant-local `betterAuthUser` row — is
+ *   gone; the loader reads the new table instead. See
+ *   `employees.service.ts` (HR custom-access writes).
  *
  * The employee link is read DIRECTLY from the `Employee` table (by
- * `betterAuthUserId`) instead of through the `betterAuthUser` relation:
- * users created after the cutover have no tenant-DB `betterAuthUser` row
- * at all, but they do have an `Employee` row — reading through the BA
- * row would silently drop their preset.
+ * `betterAuthUserId`) instead of through any identity row: users created
+ * after the cutover have no tenant-DB identity row at all, but they do
+ * have an `Employee` row — reading through an identity row would
+ * silently drop their preset.
  */
 export interface PermissionsLoaderInput {
   role?: string | null;
@@ -50,10 +47,10 @@ export interface PermissionsLoaderInput {
 }
 
 export interface PermissionsLoaderClient {
-  betterAuthUser: {
+  userPermissionOverride: {
     findFirst(args: unknown): Promise<{
-      override_permissions?: unknown;
-      denied_permissions?: unknown;
+      overridePermissions?: unknown;
+      deniedPermissions?: unknown;
     } | null>;
   };
   employee: {
@@ -94,12 +91,12 @@ export async function loadEffectivePermissions(
   if (!user.betterAuthUserId) {
     return getRoleDefaultPermissions(role);
   }
-  const [baUser, employee, profile] = await Promise.all([
-    prisma.betterAuthUser.findFirst({
-      where: { id: user.betterAuthUserId },
+  const [overrides, employee, profile] = await Promise.all([
+    prisma.userPermissionOverride.findFirst({
+      where: { betterAuthUserId: user.betterAuthUserId },
       select: {
-        override_permissions: true,
-        denied_permissions: true,
+        overridePermissions: true,
+        deniedPermissions: true,
       },
     }),
     prisma.employee.findFirst({
@@ -109,9 +106,9 @@ export async function loadEffectivePermissions(
         accessPreset: { select: { permissions: true } },
       },
     }),
-    // Module-access marks live on the staff row. Read by BA id like the
-    // Employee row, for the same reason: post-cutover users may have no
-    // tenant betterAuthUser row but always have a UserProfile.
+    // Module-access marks live on the staff row. Read by central id like
+    // the Employee row, for the same reason: post-cutover users may have no
+    // tenant identity row but always have a UserProfile.
     user.moduleAccess !== undefined
       ? Promise.resolve({ moduleAccess: user.moduleAccess })
       : prisma.userProfile
@@ -124,8 +121,8 @@ export async function loadEffectivePermissions(
   return computeEffectivePermissions({
     role,
     employeeLink: employee ?? null,
-    overridePermissions: baUser?.override_permissions,
-    deniedPermissions: baUser?.denied_permissions,
+    overridePermissions: overrides?.overridePermissions,
+    deniedPermissions: overrides?.deniedPermissions,
     moduleAccess: profile?.moduleAccess,
   });
 }

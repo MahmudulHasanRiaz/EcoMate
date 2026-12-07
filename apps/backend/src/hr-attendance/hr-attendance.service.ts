@@ -16,6 +16,7 @@ import {
   dhakaStartOfDay,
   dhakaRangeForToday,
 } from './attendance-date';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 
 const DAY_INCLUDE = {
   sessions: { include: { breaks: true }, orderBy: { checkInAt: 'asc' as const } },
@@ -39,7 +40,9 @@ const EMPLOYEE_SELECT = {
   status: true,
   department: { select: { name: true } },
   designation: { select: { name: true } },
-  betterAuthUser: { select: { name: true } },
+  // Name is re-attached from UserProfile by withEmployeeNames() —
+  // the tenant BA row is deleted.
+  betterAuthUserId: true,
 } satisfies Prisma.EmployeeSelect;
 
 @Injectable()
@@ -48,6 +51,35 @@ export class HrAttendanceService {
     private prisma: PrismaService,
     private shifts: ShiftService,
   ) {}
+
+  /**
+   * The admin attendance lists read `employee.betterAuthUser.name`.
+   * Names live on UserProfile now — re-attach that compatibility
+   * shape (tenant BA row deleted) for a page of rows carrying an
+   * employee selected with `betterAuthUserId`.
+   */
+  private async withEmployeeNames<
+    T extends { employee?: { betterAuthUserId: string } | null },
+  >(rows: T[]): Promise<T[]> {
+    if (rows.length === 0) return rows;
+    const ids = rows
+      .map((r) => r.employee?.betterAuthUserId)
+      .filter(Boolean) as string[];
+    const displays = await loadProfileDisplays(this.prisma, ids);
+    return rows.map((row) => {
+      const emp: any = row.employee;
+      if (!emp) return row;
+      return {
+        ...row,
+        employee: {
+          ...emp,
+          betterAuthUser: {
+            name: displays.get(emp.betterAuthUserId)?.name ?? '',
+          },
+        },
+      };
+    });
+  }
 
   /**
    * Resolve a user-supplied local date string to the stored UTC-midnight
@@ -830,7 +862,7 @@ export class HrAttendanceService {
           employee: {
             select: {
               employeeId: true,
-              betterAuthUser: { select: { name: true } },
+              betterAuthUserId: true,
             },
           },
         },
@@ -838,7 +870,7 @@ export class HrAttendanceService {
       this.prisma.attendanceAdjustment.count({ where }),
     ]);
     return {
-      data,
+      data: await this.withEmployeeNames(data),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
   }
@@ -891,7 +923,7 @@ export class HrAttendanceService {
       this.prisma.attendanceDay.count({ where }),
     ]);
     return {
-      data: data.map((row) => ({
+      data: (await this.withEmployeeNames(data)).map((row) => ({
         ...row,
         missingCheckout: this.missingCheckoutOf(row.sessions),
       })),

@@ -87,13 +87,17 @@ describe('CentralSessionAuthGuard', () => {
     prisma = {
       userProfile: { findFirst: jest.fn(), create: jest.fn() },
       userSettings: { create: jest.fn() },
-      customerProfile: { upsert: jest.fn() },
-      betterAuthUser: { findFirst: jest.fn() },
+      customerProfile: {
+        upsert: jest.fn().mockResolvedValue({ id: 'customer-profile-1' }),
+      },
+      // Identity collapse: overrides live on user_permission_overrides,
+      // keyed by the central user id (tenant betterAuthUser row deleted).
+      userPermissionOverride: { findFirst: jest.fn() },
       employee: { findFirst: jest.fn() },
     };
-    prisma.betterAuthUser.findFirst.mockResolvedValue({
-      override_permissions: [],
-      denied_permissions: [],
+    prisma.userPermissionOverride.findFirst.mockResolvedValue({
+      overridePermissions: [],
+      deniedPermissions: [],
     });
     prisma.employee.findFirst.mockResolvedValue(null);
     guard = new CentralSessionAuthGuard(
@@ -184,11 +188,24 @@ describe('CentralSessionAuthGuard', () => {
     centralAuth.getSession.mockResolvedValue(sessionFor() as any);
     prisma.userProfile.findFirst.mockResolvedValue(profileFor('admin'));
     centralAuth.getOrganizationMember.mockResolvedValue(null);
+    // Identity collapse: the profile stores no role, so the revoked-staff
+    // signal is an Employee row (or moduleAccess marks) — a bare profile
+    // with neither is a genuine customer, not a revoked staff member.
+    prisma.employee.findFirst.mockResolvedValue({ id: 'emp-1' });
 
-    await expect(run({ cookie })).rejects.toBeInstanceOf(ForbiddenException);
-    await expect(run({ cookie })).rejects.toThrow(
-      'You are not a member of this organization',
-    );
+    try {
+      await run({ cookie });
+      throw new Error('should have thrown');
+    } catch (err) {
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect((err as ForbiddenException).getResponse()).toEqual(
+        expect.objectContaining({
+          code: 'ORG_NOT_MEMBER',
+          message: 'You are not a member of this organization',
+        }),
+      );
+    }
+    expect(prisma.customerProfile.upsert).not.toHaveBeenCalled();
   });
 
   it('no profile + host org in list → staff auto-create with the mapped role', async () => {
@@ -209,17 +226,26 @@ describe('CentralSessionAuthGuard', () => {
 
     const { result, request } = await run({ cookie });
     expect(result).toBe(true);
+    // Identity collapse: the profile stores NO role — the role lives in
+    // org membership and is resolved on every request. The create only
+    // links the central id.
     expect(prisma.userProfile.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          role: 'superadmin',
           betterAuthUserId: CENTRAL_USER_ID,
+          firstName: 'Owner',
+          lastName: 'One',
         }),
       }),
     );
+    expect(
+      (prisma.userProfile.create as jest.Mock).mock.calls[0][0].data,
+    ).not.toHaveProperty('role');
     expect(prisma.userSettings.create).toHaveBeenCalledWith({
       data: { userId: 'profile-new' },
     });
+    // Staff auto-create does NOT create a CustomerProfile.
+    expect(prisma.customerProfile.upsert).not.toHaveBeenCalled();
     expect(request.user.role).toBe('superadmin');
   });
 
@@ -249,11 +275,20 @@ describe('CentralSessionAuthGuard', () => {
 
     const { result, request } = await run({ cookie });
     expect(result).toBe(true);
+    // Identity collapse: the profile stores NO role — a customer is
+    // simply a profile with no org membership.
     expect(prisma.userProfile.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ role: 'customer' }),
+        data: expect.objectContaining({
+          betterAuthUserId: CENTRAL_USER_ID,
+          firstName: 'Owner',
+          lastName: 'One',
+        }),
       }),
     );
+    expect(
+      (prisma.userProfile.create as jest.Mock).mock.calls[0][0].data,
+    ).not.toHaveProperty('role');
     expect(prisma.customerProfile.upsert).toHaveBeenCalled();
     expect(request.user.role).toBe('customer');
   });
@@ -331,12 +366,12 @@ describe('CentralSessionAuthGuard', () => {
     centralAuth.getSession.mockResolvedValue(sessionFor() as any);
     prisma.userProfile.findFirst.mockResolvedValue(profileFor('admin'));
     centralAuth.getOrganizationMember.mockResolvedValue('admin');
-    prisma.betterAuthUser.findFirst.mockRejectedValue(new Error('db down'));
+    prisma.userPermissionOverride.findFirst.mockRejectedValue(new Error('db down'));
 
     await expect(run({ cookie })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
-  it('inactive or locked-out profile → 401', async () => {
+  it('inactive profile → 401', async () => {
     centralAuth.getSession.mockResolvedValue(sessionFor() as any);
     centralAuth.getOrganizationMember.mockResolvedValue('admin');
 
@@ -344,11 +379,20 @@ describe('CentralSessionAuthGuard', () => {
       profileFor('admin', { status: 'suspended' }),
     );
     await expect(run({ cookie })).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('lockout is NOT enforced any more (identity collapse: no password, no failed-login tracking)', async () => {
+    // The old lockoutUntil column is deleted with the password. A
+    // profile carrying a stale lockout value (e.g. a hand-built mock)
+    // must not 401 — the field no longer exists on the row.
+    centralAuth.getSession.mockResolvedValue(sessionFor() as any);
+    centralAuth.getOrganizationMember.mockResolvedValue('admin');
 
     prisma.userProfile.findFirst.mockResolvedValue(
       profileFor('admin', { lockoutUntil: new Date(Date.now() + 600_000) }),
     );
-    await expect(run({ cookie })).rejects.toBeInstanceOf(UnauthorizedException);
+    const { result } = await run({ cookie });
+    expect(result).toBe(true);
   });
 
   it('public route with a valid session still attaches the user', async () => {

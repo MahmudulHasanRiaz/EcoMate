@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TrackingSettingsService } from './tracking-settings.service';
 import { TrackingNormalizer } from './tracking.normalizer';
+import { CentralAuthClient } from '../auth/central-auth.client';
 
 /** Settings/env gate (Wave-2.1, Candidate B). Default OFF → zero behavior change. */
 const EXTERNAL_ID_SETTING = 'tracking_customer_external_id';
@@ -36,6 +37,11 @@ export class IdentityResolutionService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly settings: TrackingSettingsService,
+    // Central auth client (global module). @Optional so unit tests that
+    // construct the service by hand keep working; without it the
+    // facebook lookup degrades to null (never fabricated).
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
   ) {}
 
   async isEnabled(): Promise<boolean> {
@@ -224,15 +230,20 @@ export class IdentityResolutionService {
     return (await this.resolveFbAccountId(profile.betterAuthUserId)) ?? undefined;
   }
 
-  /** Shared lookup: the Better Auth facebook account id for a shopper user. */
+  /**
+   * Shared lookup: the Better Auth facebook account id for a shopper
+   * user. Identity collapse: linked accounts live ONLY in central
+   * auth now (the tenant betterAuthAccount table is deleted), so this
+   * reads the central `/internal/users/:id/accounts` endpoint. Without
+   * the client the lookup degrades to null — never fabricated.
+   */
   private async resolveFbAccountId(
     betterAuthUserId: string,
   ): Promise<string | null> {
-    if (!betterAuthUserId) return null;
-    const account = await this.prisma.betterAuthAccount.findFirst({
-      where: { userId: betterAuthUserId, providerId: 'facebook' },
-      select: { accountId: true },
-    });
-    return account?.accountId ?? null;
+    if (!betterAuthUserId || !this.centralAuth) return null;
+    return this.centralAuth.getCentralLinkedAccount(
+      betterAuthUserId,
+      'facebook',
+    );
   }
 }

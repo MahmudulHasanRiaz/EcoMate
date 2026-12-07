@@ -10,6 +10,7 @@ import { CreateLeaveTypeDto } from './dto/create-leave-type.dto';
 import { UpdateLeaveTypeDto } from './dto/update-leave-type.dto';
 import { CreateLeaveRequestDto } from './dto/create-leave-request.dto';
 import { DecideLeaveRequestDto } from './dto/decide-leave-request.dto';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 
 @Injectable()
 export class HrLeaveService {
@@ -220,15 +221,32 @@ export class HrLeaveService {
             select: {
               id: true,
               employeeId: true,
-              betterAuthUser: { select: { name: true } },
+              betterAuthUserId: true,
             },
           },
         },
       }),
       this.prisma.leaveRequest.count({ where }),
     ]);
+    // Names live on UserProfile now — re-attach the
+    // `employee.betterAuthUser.name` shape the admin leave list reads
+    // (tenant BA row deleted).
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      data.map((r: any) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
+    );
     return {
-      data,
+      data: data.map((r: any) => ({
+        ...r,
+        employee: r.employee
+          ? {
+              ...r.employee,
+              betterAuthUser: {
+                name: displays.get(r.employee.betterAuthUserId)?.name ?? '',
+              },
+            }
+          : r.employee,
+      })),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
   }

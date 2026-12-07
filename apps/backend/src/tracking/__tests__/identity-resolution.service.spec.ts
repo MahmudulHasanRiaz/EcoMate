@@ -5,13 +5,16 @@ import { TrackingNormalizer } from '../tracking.normalizer';
 describe('IdentityResolutionService (Wave-2.1 — customer external_id, Candidate B)', () => {
   const findFirst = jest.fn();
   const update = jest.fn();
-  const accountFindFirst = jest.fn();
+  // Identity collapse (2026-12-07): the facebook link lives on the
+  // central user — resolveFbAccountId calls CentralAuthClient, never
+  // the deleted tenant betterAuthAccount table.
+  const getCentralLinkedAccount = jest.fn();
+  const centralAuth = { getCentralLinkedAccount } as any;
   const prisma = {
     customerProfile: { findFirst, update },
-    betterAuthAccount: { findFirst: accountFindFirst },
   } as any;
   const settings = { isEnabledOrDefault: jest.fn() } as unknown as TrackingSettingsService;
-  const service = new IdentityResolutionService(prisma, settings);
+  const service = new IdentityResolutionService(prisma, settings, centralAuth);
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -174,23 +177,20 @@ describe('IdentityResolutionService (Wave-2.1 — customer external_id, Candidat
 
   describe('resolveFbLoginIdForShopper (Facebook login id for the browser pipeline)', () => {
     it('returns null when the shopper has no facebook account (any other provider ignored)', async () => {
-      accountFindFirst.mockResolvedValue(null);
+      getCentralLinkedAccount.mockResolvedValue(null);
       await expect(service.resolveFbLoginIdForShopper('ba-1')).resolves.toBeNull();
-      expect(accountFindFirst).toHaveBeenCalledWith({
-        where: { userId: 'ba-1', providerId: 'facebook' },
-        select: { accountId: true },
-      });
+      expect(getCentralLinkedAccount).toHaveBeenCalledWith('ba-1', 'facebook');
     });
 
     it('returns the facebook accountId for a linked shopper (raw, never hashed)', async () => {
-      accountFindFirst.mockResolvedValue({ accountId: '9876543210' });
+      getCentralLinkedAccount.mockResolvedValue('9876543210');
       await expect(service.resolveFbLoginIdForShopper('ba-1')).resolves.toBe(
         '9876543210',
       );
     });
 
     it('returns null when the shopper is not found at all', async () => {
-      accountFindFirst.mockResolvedValue(null);
+      getCentralLinkedAccount.mockResolvedValue(null);
       await expect(service.resolveFbLoginIdForShopper('ghost')).resolves.toBeNull();
     });
   });
@@ -204,12 +204,12 @@ describe('IdentityResolutionService (Wave-2.1 — customer external_id, Candidat
     it('returns undefined when the customer has no Better Auth link', async () => {
       findFirst.mockResolvedValue({ betterAuthUserId: null });
       await expect(service.resolveFbLoginIdForCustomer('cust-1')).resolves.toBeUndefined();
-      expect(accountFindFirst).not.toHaveBeenCalled();
+      expect(getCentralLinkedAccount).not.toHaveBeenCalled();
     });
 
-    it('resolves the facebook accountId via the profile → Better Auth link', async () => {
+    it('resolves the facebook accountId via the profile → central link', async () => {
       findFirst.mockResolvedValue({ betterAuthUserId: 'ba-7' });
-      accountFindFirst.mockResolvedValue({ accountId: 'fb-4242' });
+      getCentralLinkedAccount.mockResolvedValue('fb-4242');
       await expect(service.resolveFbLoginIdForCustomer('cust-1')).resolves.toBe(
         'fb-4242',
       );
@@ -217,10 +217,7 @@ describe('IdentityResolutionService (Wave-2.1 — customer external_id, Candidat
         where: { id: 'cust-1' },
         select: { betterAuthUserId: true },
       });
-      expect(accountFindFirst).toHaveBeenCalledWith({
-        where: { userId: 'ba-7', providerId: 'facebook' },
-        select: { accountId: true },
-      });
+      expect(getCentralLinkedAccount).toHaveBeenCalledWith('ba-7', 'facebook');
     });
   });
 

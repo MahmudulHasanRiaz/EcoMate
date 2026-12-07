@@ -23,16 +23,12 @@ import { initSentry } from './observability/sentry';
 import { registerBullBoard } from './observability/bull-board.setup';
 import { CacheService } from './cache/cache.service';
 import { PrismaService } from './prisma/prisma.service';
-import { TenantPrismaManager } from './tenancy/tenant-prisma.manager';
-import { tenantStorage } from './tenancy/tenant-context';
 import { TenantRegistryService } from './tenancy/tenant-registry.service';
 import {
   resolveUploadsTenantId,
   uploadsAccessDenied,
 } from './tenancy/uploads-access';
 import { isInternalRequest } from './common/rate-limit/internal-request';
-import { setBaPrismaResolver } from './better-auth/prisma';
-import { getTenantAuthMode } from './common/tenant-auth-mode';
 import { randomUUID } from 'crypto';
 import { parseWorkerMode } from './common/worker-mode';
 import { assertProdEnv } from './common/prod-env';
@@ -63,21 +59,21 @@ async function bootstrap() {
   // or Sentry is unset. See common/prod-env.ts.
   assertProdEnv();
 
-  if (!process.env['JWT_SECRET'] || !process.env['JWT_REFRESH_SECRET']) {
+  // JWT_SECRET is still the HMAC key for email-verification tokens
+  // (and a signing-secret fallback). JWT_REFRESH_SECRET is gone with
+  // the legacy/refresh JWTs (identity collapse 2026-12-07).
+  if (!process.env['JWT_SECRET']) {
     if (process.env.NODE_ENV === 'production') {
       throw new Error(
-        'JWT_SECRET and JWT_REFRESH_SECRET are required in production. Set them via environment variables.',
+        'JWT_SECRET is required in production. Set it via environment variables.',
       );
     }
     console.warn(
-      '[bootstrap] JWT_SECRET/JWT_REFRESH_SECRET not set — using dev defaults',
+      '[bootstrap] JWT_SECRET not set — using dev default',
     );
     process.env['JWT_SECRET'] =
       process.env['JWT_SECRET'] ||
       'eco-mate-jwt-secret-change-in-production-2026';
-    process.env['JWT_REFRESH_SECRET'] =
-      process.env['JWT_REFRESH_SECRET'] ||
-      'eco-mate-refresh-secret-change-in-production-2026';
   }
 
   const app = await NestFactory.create<NestFastifyApplication>(
@@ -104,7 +100,6 @@ async function bootstrap() {
   app.enableShutdownHooks();
   const cacheService = app.get(CacheService);
   const prismaService = app.get(PrismaService);
-  const tenantManager = app.get(TenantPrismaManager);
   // For the /uploads cross-tenant guard below. Best-effort: if the
   // registry cannot be resolved, sensitive prefixes still block and
   // legacy public media is preserved (uploads-access.ts).
@@ -114,33 +109,10 @@ async function bootstrap() {
   } catch {
     tenantRegistry = null;
   }
-  // The hardcoded fallback tenant is TEST-ONLY (same gating as
-  // tenant-job.ts): in production a Better Auth call without tenant
-  // context fails closed instead of silently scoping to the fallback
-  // tenant. An explicitly configured DEFAULT_TENANT_ID remains the
-  // operator's maintenance bridge in every environment.
-  const defaultTenantId =
-    process.env.DEFAULT_TENANT_ID ||
-    (process.env.NODE_ENV === 'test'
-      ? '00000000-0000-4000-8000-000000000000'
-      : undefined);
-  // Phase 3: the tenant Better Auth instance (baPrisma + this resolver)
-  // is LEGACY-JWT ONLY. In central-ba mode no code path touches the
-  // tenant BA instance — sessions are verified over HTTP by
-  // CentralSessionAuthGuard and BA rows are written by the central
-  // service — so the resolver install is skipped and a stray baPrisma
-  // use fails loudly instead of silently scoping to the wrong tenant.
-  if (getTenantAuthMode() === 'legacy-jwt') {
-    setBaPrismaResolver(() => {
-      const tenantId = tenantStorage.getStore()?.tenantId || defaultTenantId;
-      if (!tenantId) {
-        throw new Error(
-          'Better Auth requires a tenant context (no tenant in context and no DEFAULT_TENANT_ID configured)',
-        );
-      }
-      return tenantManager.getClient(tenantId);
-    });
-  }
+  // Identity collapse (2026-12-07): the tenant Better Auth instance
+  // is deleted — sessions are verified over HTTP by
+  // CentralSessionAuthGuard — so there is no baPrisma resolver to
+  // install here any more.
   let durableMaintenanceMemo: {
     expiresAt: number;
     value?: { mode: 'full_backup' | 'restore' };

@@ -1,4 +1,5 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
+import { CentralAuthClient } from '../auth/central-auth.client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomersService } from '../customers/customers.service';
 import { normalizePhone } from '../common/utils/phone-utils';
@@ -37,6 +38,10 @@ export class OrderImportService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly customersService: CustomersService,
+    // Identity collapse (2026-12-07): customers are profiles with NO
+    // org membership — the phone lookup excludes members.
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
   ) {}
 
   async importFromCsv(
@@ -196,13 +201,10 @@ export class OrderImportService {
         : [],
       phoneList.length > 0
         ? this.prisma.userProfile.findMany({
-            where: {
-              role: 'customer',
-              phoneNumber: { in: phoneList },
-            },
-            select: { id: true, phoneNumber: true },
+            where: { phoneNumber: { in: phoneList } },
+            select: { id: true, phoneNumber: true, betterAuthUserId: true },
           })
-        : [],
+        : [] as { id: string; phoneNumber: string | null; betterAuthUserId: string | null }[],
     ]);
 
     const variantSkuMap = new Map<string, { id: string; productId: string }>();
@@ -224,8 +226,22 @@ export class OrderImportService {
       productNameMap.set(p.name.trim().toLowerCase(), p.id);
     }
 
+    // Identity collapse (2026-12-07): a "customer" is a profile with NO
+    // org membership — a staff member sharing the phone must not be
+    // matched as the order's customer.
+    let dbCustomersForMap = dbCustomers;
+    if (this.centralAuth && dbCustomers.length > 0) {
+      const members = await this.centralAuth.listOrganizationMembersInternal(
+        this.centralAuth.resolveTenantIdForOrg(),
+      );
+      const memberIds = new Set(members.map((m) => m.userId));
+      dbCustomersForMap = dbCustomers.filter(
+        (c) => !c.betterAuthUserId || !memberIds.has(c.betterAuthUserId),
+      );
+    }
+
     const customerPhoneMap = new Map<string, string>();
-    for (const c of dbCustomers) {
+    for (const c of dbCustomersForMap) {
       if (c.phoneNumber) {
         customerPhoneMap.set(c.phoneNumber, c.id);
       }

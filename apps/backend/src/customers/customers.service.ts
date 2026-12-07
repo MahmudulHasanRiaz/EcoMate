@@ -4,19 +4,59 @@ import {
   BadRequestException,
   ConflictException,
   Inject,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone } from '../common/utils/phone-utils';
-import * as bcrypt from 'bcryptjs';
-import { randomUUID } from 'crypto';
+import { CentralAuthClient } from '../auth/central-auth.client';
 
 @Injectable()
 export class CustomersService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ConfigService) private config: ConfigService,
+    // Central auth client (global module). @Optional so unit tests that
+    // construct the service by hand keep working.
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
   ) {}
+
+  /**
+   * True when the central user id holds an org membership in this
+   * tenant — i.e. the profile is STAFF, not a customer. Customer
+   * identity is membership exclusion now (the profile stores no role).
+   * Fail-soft: on a central lookup failure the profile reads as a
+   * customer (the guard already fails closed for staff requests, and
+   * the customers surface is admin-only).
+   */
+  private async isOrgMember(
+    centralId: string | null | undefined,
+  ): Promise<boolean> {
+    if (!centralId || !this.centralAuth) return false;
+    try {
+      const role = await this.centralAuth.getMemberRoleInternal(
+        this.centralAuth.resolveTenantIdForOrg(),
+        centralId,
+      );
+      return role !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Org-member central ids (bulk, for list exclusion). Fail-soft: []. */
+  private async orgMemberIds(): Promise<string[]> {
+    if (!this.centralAuth) return [];
+    try {
+      const members = await this.centralAuth.listOrganizationMembersInternal(
+        this.centralAuth.resolveTenantIdForOrg(),
+      );
+      return members.map((m) => m.userId);
+    } catch {
+      return [];
+    }
+  }
 
   private getEmailDomain(): string {
     const appUrl = this.config.get<string>('APP_URL') || '';
@@ -54,17 +94,30 @@ export class CustomersService {
       Number.isFinite(query.perPage) && query.perPage! > 0
         ? Math.min(query.perPage!, 100)
         : 20;
-    const where: any = { role: 'customer' };
+    // Customer = profile minus org members. Staff profiles are excluded
+    // by membership (the profile stores no role any more); profile rows
+    // with no central id (guest checkouts) are customers by definition.
+    const memberIds = await this.orgMemberIds();
+    const where: any = {
+      AND: [
+        {
+          OR: [
+            { betterAuthUserId: null },
+            { betterAuthUserId: { notIn: memberIds } },
+          ],
+        },
+      ],
+    };
 
     if (query.search) {
       const normalizedPhone = normalizePhone(query.search);
-      where.OR = [
+      const searchOr: any[] = [
         { firstName: { contains: query.search, mode: 'insensitive' } },
         { lastName: { contains: query.search, mode: 'insensitive' } },
         { email: { contains: query.search, mode: 'insensitive' } },
       ];
       if (normalizedPhone) {
-        where.OR.push({ phoneNumber: normalizedPhone });
+        searchOr.push({ phoneNumber: normalizedPhone });
         // Typing ANY linked number (primary or secondary) must surface the
         // same customer: link-table ids join the OR. userProfile.id and
         // customerProfile.id share the same value by construction.
@@ -73,9 +126,10 @@ export class CustomersService {
           select: { customerProfileId: true },
         });
         if (linked.length > 0) {
-          where.OR.push({ id: { in: linked.map((l) => l.customerProfileId) } });
+          searchOr.push({ id: { in: linked.map((l) => l.customerProfileId) } });
         }
       }
+      where.AND.push({ OR: searchOr });
     }
 
     const [data, total] = await Promise.all([
@@ -149,14 +203,14 @@ export class CustomersService {
         username: true,
         email: true,
         phoneNumber: true,
-        lastIp: true,
+        betterAuthUserId: true,
         status: true,
-        role: true,
         createdAt: true,
         updatedAt: true,
       },
     });
-    if (!user || user.role !== 'customer') return null;
+    if (!user) return null;
+    if (await this.isOrgMember(user.betterAuthUserId)) return null;
 
     const [aggregation, recentOrders] = await Promise.all([
       this.prisma.order.aggregate({
@@ -237,7 +291,6 @@ export class CustomersService {
       where: { id: user.id },
       select: { lastOrderIp: true },
     }).catch(() => null);
-    touchIp(user.lastIp, user.updatedAt, null);
     if (profileIps?.lastOrderIp) touchIp(profileIps.lastOrderIp, user.updatedAt, null);
     const ipList = [...ipMap.keys()];
     const ipBlockRows = ipList.length
@@ -290,7 +343,10 @@ export class CustomersService {
     const totalSpent = Number(aggregation._sum.total || 0);
 
     return {
-      customer: user,
+      // `role: 'customer'` is a compatibility literal — the profile
+      // stores no role any more; reaching this line already means the
+      // profile is not an org member.
+      customer: { ...user, role: 'customer' },
       summary: {
         totalOrders,
         totalSpent,
@@ -316,10 +372,12 @@ export class CustomersService {
     const normalized = normalizePhone(phone);
     if (!normalized) return false;
     const user = await this.prisma.userProfile.findFirst({
-      where: { phoneNumber: normalized, role: 'customer', status: 'suspended' },
-      select: { id: true },
+      where: { phoneNumber: normalized, status: 'suspended' },
+      select: { id: true, betterAuthUserId: true },
     });
-    return !!user;
+    if (!user) return false;
+    // A suspended STAFF profile must not block orders on its phone.
+    return !(await this.isOrgMember(user.betterAuthUserId));
   }
 
   /**
@@ -425,9 +483,9 @@ export class CustomersService {
   async blockPhone(id: string): Promise<void> {
     const user = await this.prisma.userProfile.findFirst({
       where: { id },
-      select: { id: true, role: true },
+      select: { id: true, betterAuthUserId: true },
     });
-    if (!user || user.role !== 'customer')
+    if (!user || (await this.isOrgMember(user.betterAuthUserId)))
       throw new NotFoundException('Customer not found');
 
     await this.prisma.userProfile.update({
@@ -439,9 +497,9 @@ export class CustomersService {
   async unblockPhone(id: string): Promise<void> {
     const user = await this.prisma.userProfile.findFirst({
       where: { id },
-      select: { id: true, role: true },
+      select: { id: true, betterAuthUserId: true },
     });
-    if (!user || user.role !== 'customer')
+    if (!user || (await this.isOrgMember(user.betterAuthUserId)))
       throw new NotFoundException('Customer not found');
 
     await this.prisma.userProfile.update({
@@ -520,12 +578,14 @@ export class CustomersService {
       return { id: existingProfile.id };
     }
 
-    // Check UserProfile by phone (legacy)
+    // Check UserProfile by phone (legacy). A STAFF profile matching
+    // this phone is NOT the customer — fall through to creating a
+    // customer-owned profile (the old role filter did the same).
     const existingUser = await this.prisma.userProfile.findFirst({
-      where: { phoneNumber: normalized, role: 'customer' },
+      where: { phoneNumber: normalized },
     });
 
-    if (existingUser) {
+    if (existingUser && !(await this.isOrgMember(existingUser.betterAuthUserId))) {
       // Same rule as above: a legacy UserProfile keeps its own name/email.
       // Only the missing CustomerProfile is created.
       await this.prisma.customerProfile.upsert({
@@ -539,8 +599,12 @@ export class CustomersService {
 
     const phoneKey = normalized.replace(/[^\d]/g, '');
     const domain = this.getEmailDomain();
-    const hashedPassword =
-      '$2a$12$5K1R68iJb0Z2kYf.p0jOeuZ/XmS9M0d.6oZc1p9e6p9z1a2b3c4d5';
+    // Identity collapse: no dummy password hash, no stored role, no
+    // lastIp — the profile is a thin local record keyed by phone;
+    // identity lives centrally. clientIp is kept in the signature for
+    // callers but no longer stored here (lastOrderIp is maintained by
+    // the order path).
+    void clientIp;
 
     const user = await this.prisma.userProfile.create({
       data: {
@@ -549,9 +613,6 @@ export class CustomersService {
         username: `cust_${phoneKey}`,
         email: email || `cust_${phoneKey}@${domain}`,
         phoneNumber: normalized,
-        password: hashedPassword,
-        role: 'customer',
-        lastIp: clientIp || null,
       },
     });
 
@@ -594,11 +655,18 @@ export class CustomersService {
     if (!normalized) return null;
 
     const user = await this.prisma.userProfile.findFirst({
-      where: { phoneNumber: normalized, role: 'customer' },
-      select: { id: true, firstName: true, lastName: true, phoneNumber: true },
+      where: { phoneNumber: normalized },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        phoneNumber: true,
+        betterAuthUserId: true,
+      },
     });
 
     if (!user) return null;
+    if (await this.isOrgMember(user.betterAuthUserId)) return null;
 
     const statuses = await this.prisma.orderStatus.findMany({
       select: { id: true, name: true },

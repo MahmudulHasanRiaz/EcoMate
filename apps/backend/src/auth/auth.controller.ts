@@ -4,155 +4,45 @@ import {
   Get,
   Put,
   Body,
-  Res,
   Req,
-  UseGuards,
   HttpCode,
   HttpStatus,
-  ForbiddenException,
 } from '@nestjs/common';
-import type { FastifyReply } from 'fastify';
 import { AuthService } from './auth.service';
-import { LoginDto } from './dto/login.dto';
-import { RegisterDto } from './dto/register.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
-import { ForgotPasswordDto } from './dto/forgot-password.dto';
-import { VerifyOtpDto } from './dto/verify-otp.dto';
-import { ResetPasswordDto } from './dto/reset-password.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
-import { RefreshJwtGuard } from './refresh-jwt.guard';
 import { Public } from '../common/decorators/public.decorator';
+import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
-import { SecurityService } from '../security/security.service';
 import { SkipSubscription } from '../tenancy/skip-subscription.decorator';
 import { assertNotImpersonated } from '../common/utils/impersonation';
 
+/**
+ * Identity collapse (2026-12-07): registration, login, admin-login,
+ * token refresh, logout and the OTP password reset are deleted — they
+ * live on the central auth service (they answered 410 in central-ba
+ * mode since Phase 3) and the tenant DB no longer holds the password /
+ * role columns they needed. This controller keeps the thin-profile
+ * surface: me / updateProfile / changePassword (central) and the
+ * email-verification OTP flow.
+ */
 @SkipSubscription()
 @Controller('auth')
 export class AuthController {
-  constructor(
-    private readonly authService: AuthService,
-    private readonly security: SecurityService,
-  ) {}
-
-  @Public()
-  @RateLimitPolicy('auth')
-  @Post('register')
-  async register(
-    @Body() dto: RegisterDto,
-    @Res({ passthrough: true }) res: FastifyReply,
-  ) {
-    const result = await this.authService.register(dto);
-    res.cookie('refreshToken', result.refreshToken, {
-      httpOnly: true,
-      secure: process.env['NODE_ENV'] === 'production',
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/api/auth/',
-    });
-    return { accessToken: result.accessToken, user: result.user };
-  }
-
-  @Public()
-  @RateLimitPolicy('auth')
-  @Post('login')
-  @HttpCode(HttpStatus.OK)
-  async login(
-    @Body() dto: LoginDto,
-    @Res({ passthrough: true }) res: FastifyReply,
-    @Req() req: any,
-  ) {
-    try {
-      const result = await this.authService.login(dto);
-      res.cookie('refreshToken', result.refreshToken, {
-        httpOnly: true,
-        secure: process.env['NODE_ENV'] === 'production',
-        sameSite: 'lax',
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-        path: '/api/auth/',
-      });
-      return { accessToken: result.accessToken, user: result.user };
-    } catch (error) {
-      const ip = req?.ip || '';
-      if (ip) this.security.recordFailedLogin(ip);
-      throw error;
-    }
-  }
+  constructor(private readonly authService: AuthService) {}
 
   @RateLimitPolicy('auth')
-  @Public()
-  @Post('admin-login')
-  @HttpCode(HttpStatus.OK)
-  async adminLogin(
-    @Body() dto: LoginDto,
-    @Res({ passthrough: true }) res: FastifyReply,
-    @Req() req: any,
-  ) {
-    try {
-      const result = await this.authService.adminLogin(dto);
-      res.cookie('refreshToken', result.refreshToken, {
-        httpOnly: true,
-        secure: process.env['NODE_ENV'] === 'production',
-        sameSite: 'lax',
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-        path: '/api/auth/',
-      });
-      return { accessToken: result.accessToken, user: result.user };
-    } catch (error) {
-      const ip = req?.ip || '';
-      if (ip && !(error instanceof ForbiddenException)) {
-        this.security.recordFailedLogin(ip);
-      }
-      throw error;
-    }
-  }
-
-  @RateLimitPolicy('auth')
-  @Public()
-  @UseGuards(RefreshJwtGuard)
-  @Post('refresh')
-  @HttpCode(HttpStatus.OK)
-  async refresh(
-    @CurrentUser() user: { userId: string; refreshToken: string },
-    @Res({ passthrough: true }) res: FastifyReply,
-  ) {
-    const result = await this.authService.refresh(
-      user.userId,
-      user.refreshToken,
-    );
-    res.cookie('refreshToken', result.refreshToken, {
-      httpOnly: true,
-      secure: process.env['NODE_ENV'] === 'production',
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/api/auth/',
-    });
-    return { accessToken: result.accessToken, user: result.user };
-  }
-
-  @RateLimitPolicy('auth')
-  @Post('logout')
-  @HttpCode(HttpStatus.OK)
-  async logout(
-    @CurrentUser() user: { userId: string },
-    @Res({ passthrough: true }) res: FastifyReply,
-    @Req() req: any,
-    @Body() body?: { logoutAllDevices?: boolean },
-  ) {
-    const refreshToken = req.cookies?.['refreshToken'];
-    await this.authService.logout(user.userId, refreshToken, body?.logoutAllDevices);
-    res.clearCookie('refreshToken', { path: '/api/auth/', sameSite: 'lax' });
-    return { message: 'Logged out successfully' };
-  }
-
-  @RateLimitPolicy('auth')
+  @OwnScoped()
   @Get('me')
   async me(@CurrentUser() user: any) {
-    const profile = await this.authService.me(user.userId);
-    // Include permissions from BA customSession (available on BA path)
-    // or compute for the JWT path. Shared computation lives in AuthService.
+    // The role is the guard-resolved org role on the request user —
+    // the profile stores none anymore.
+    const profile = await this.authService.me(user.userId, user.role);
+    // Include permissions from the guard when present, else compute
+    // them with the shared loader. Shared computation lives in
+    // AuthService.
     let permissions = user.permissions;
     if (!permissions || !Array.isArray(permissions)) {
       permissions = await this.authService.computePermissionsForUser(user);
@@ -161,6 +51,7 @@ export class AuthController {
   }
 
   @RateLimitPolicy('auth')
+  @OwnScoped()
   @Put('me')
   @HttpCode(HttpStatus.OK)
   async updateProfile(
@@ -171,6 +62,7 @@ export class AuthController {
   }
 
   @RateLimitPolicy('auth')
+  @OwnScoped()
   @Post('change-password')
   @HttpCode(HttpStatus.OK)
   async changePassword(
@@ -191,30 +83,6 @@ export class AuthController {
       cookie: typeof cookie === 'string' ? cookie : undefined,
       host: typeof host === 'string' ? host : undefined,
     });
-  }
-
-  @Public()
-  @RateLimitPolicy('auth')
-  @Post('forgot-password')
-  @HttpCode(HttpStatus.OK)
-  async forgotPassword(@Body() dto: ForgotPasswordDto) {
-    return this.authService.forgotPassword(dto.email);
-  }
-
-  @Public()
-  @RateLimitPolicy('auth')
-  @Post('verify-otp')
-  @HttpCode(HttpStatus.OK)
-  async verifyOtp(@Body() dto: VerifyOtpDto) {
-    return this.authService.verifyOtp(dto.email, dto.otp);
-  }
-
-  @Public()
-  @RateLimitPolicy('auth')
-  @Post('reset-password')
-  @HttpCode(HttpStatus.OK)
-  async resetPassword(@Body() dto: ResetPasswordDto) {
-    return this.authService.resetPassword(dto.token, dto.password);
   }
 
   @Public()

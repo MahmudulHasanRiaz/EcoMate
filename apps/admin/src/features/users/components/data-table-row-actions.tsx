@@ -49,7 +49,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           {isInactive ? (
-            <DropdownMenuItem onClick={() => reactivateUser.mutate(user.id)}>
+            <DropdownMenuItem
+              onClick={() =>
+                reactivateUser.mutate({ id: user.id, role: user.role })
+              }
+            >
               Reactivate
               <DropdownMenuShortcut>
                 <UserCheck size={16} />

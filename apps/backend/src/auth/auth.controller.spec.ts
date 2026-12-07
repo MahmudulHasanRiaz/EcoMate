@@ -2,7 +2,6 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ForbiddenException } from '@nestjs/common';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
-import { SecurityService } from '../security/security.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { getAllPermissions } from '../common/permissions/registry';
 import { loadEffectivePermissions } from '../common/permissions/permissions-loader';
@@ -17,7 +16,6 @@ describe('AuthController — me() permission fallback', () => {
   // implement itself stays under test.
   const mockAuthService = {
     me: jest.fn(),
-    adminLogin: jest.fn(),
     changePassword: jest.fn().mockResolvedValue({ message: 'ok' }),
     computePermissionsForUser: jest.fn(async (user: any) => {
       return loadEffectivePermissions(prisma!, {
@@ -26,7 +24,6 @@ describe('AuthController — me() permission fallback', () => {
       });
     }),
   };
-  const mockSecurity = { recordFailedLogin: jest.fn() };
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -39,12 +36,12 @@ describe('AuthController — me() permission fallback', () => {
       controllers: [AuthController],
       providers: [
         { provide: AuthService, useValue: mockAuthService },
-        { provide: SecurityService, useValue: mockSecurity },
         {
           provide: PrismaService,
           useValue: {
-            betterAuthUser: { findFirst: jest.fn() },
+            userPermissionOverride: { findFirst: jest.fn() },
             employee: { findFirst: jest.fn() },
+            userProfile: { findFirst: jest.fn() },
           },
         },
       ],
@@ -60,7 +57,7 @@ describe('AuthController — me() permission fallback', () => {
       permissions: ['view_orders'],
     });
     expect(result.permissions).toEqual(['view_orders']);
-    expect(prisma.betterAuthUser.findFirst).not.toHaveBeenCalled();
+    expect(prisma.userPermissionOverride.findFirst).not.toHaveBeenCalled();
   });
 
   it('superadmin without permissions → ALL registered keys, no BA query', async () => {
@@ -70,13 +67,13 @@ describe('AuthController — me() permission fallback', () => {
       betterAuthUserId: 'ba-1',
     });
     expect(result.permissions).toEqual(getAllPermissions());
-    expect(prisma.betterAuthUser.findFirst).not.toHaveBeenCalled();
+    expect(prisma.userPermissionOverride.findFirst).not.toHaveBeenCalled();
   });
 
   it('admin without permissions → ALL registered keys (loader re-reads: no preset, no overrides)', async () => {
-    (prisma.betterAuthUser.findFirst as jest.Mock).mockResolvedValue({
-      override_permissions: [],
-      denied_permissions: [],
+    (prisma.userPermissionOverride.findFirst as jest.Mock).mockResolvedValue({
+      overridePermissions: [],
+      deniedPermissions: [],
     });
     (prisma.employee.findFirst as jest.Mock).mockResolvedValue(null);
     const result = await controller.me({
@@ -88,11 +85,11 @@ describe('AuthController — me() permission fallback', () => {
     // Phase 3 R-8: the ONE loader re-reads overrides + the employee
     // link on every call for a linked admin (the old mirror short-
     // circuited admin → all without a DB read).
-    expect(prisma.betterAuthUser.findFirst).toHaveBeenCalledWith({
-      where: { id: 'ba-1' },
+    expect(prisma.userPermissionOverride.findFirst).toHaveBeenCalledWith({
+      where: { betterAuthUserId: 'ba-1' },
       select: {
-        override_permissions: true,
-        denied_permissions: true,
+        overridePermissions: true,
+        deniedPermissions: true,
       },
     });
     expect(prisma.employee.findFirst).toHaveBeenCalledWith({
@@ -105,9 +102,9 @@ describe('AuthController — me() permission fallback', () => {
   });
 
   it('employee without permissions + BA row with preset & override → union', async () => {
-    (prisma.betterAuthUser.findFirst as jest.Mock).mockResolvedValue({
-      override_permissions: ['view_orders'],
-      denied_permissions: [],
+    (prisma.userPermissionOverride.findFirst as jest.Mock).mockResolvedValue({
+      overridePermissions: ['view_orders'],
+      deniedPermissions: [],
     });
     (prisma.employee.findFirst as jest.Mock).mockResolvedValue({
       accessPreset: { permissions: ['view_customers'] },
@@ -118,11 +115,11 @@ describe('AuthController — me() permission fallback', () => {
       betterAuthUserId: 'ba-1',
     });
     expect(result.permissions).toEqual(['view_customers', 'view_orders']);
-    expect(prisma.betterAuthUser.findFirst).toHaveBeenCalledWith({
-      where: { id: 'ba-1' },
+    expect(prisma.userPermissionOverride.findFirst).toHaveBeenCalledWith({
+      where: { betterAuthUserId: 'ba-1' },
       select: {
-        override_permissions: true,
-        denied_permissions: true,
+        overridePermissions: true,
+        deniedPermissions: true,
       },
     });
     expect(prisma.employee.findFirst).toHaveBeenCalledWith({
@@ -135,9 +132,9 @@ describe('AuthController — me() permission fallback', () => {
   });
 
   it('employee with BA row but no employee link → employee role defaults (no preset in use)', async () => {
-    (prisma.betterAuthUser.findFirst as jest.Mock).mockResolvedValue({
-      override_permissions: [],
-      denied_permissions: [],
+    (prisma.userPermissionOverride.findFirst as jest.Mock).mockResolvedValue({
+      overridePermissions: [],
+      deniedPermissions: [],
     });
     (prisma.employee.findFirst as jest.Mock).mockResolvedValue(null);
     const result = await controller.me({
@@ -162,7 +159,7 @@ describe('AuthController — me() permission fallback', () => {
       betterAuthUserId: 'ba-1',
     });
     expect(result.permissions).toEqual([]);
-    expect(prisma.betterAuthUser.findFirst).not.toHaveBeenCalled();
+    expect(prisma.userPermissionOverride.findFirst).not.toHaveBeenCalled();
   });
 
   it('non-admin with null betterAuthUserId → employee role defaults without BA query (no throw)', async () => {
@@ -179,7 +176,7 @@ describe('AuthController — me() permission fallback', () => {
       'approve_customer_reviews',
       'view_cod_mismatch',
     ]);
-    expect(prisma.betterAuthUser.findFirst).not.toHaveBeenCalled();
+    expect(prisma.userPermissionOverride.findFirst).not.toHaveBeenCalled();
   });
 
   it('profile data preserved alongside permissions', async () => {
@@ -194,41 +191,12 @@ describe('AuthController — me() permission fallback', () => {
     });
   });
 
-  it('admin-login delegates to authService.adminLogin and sets the refresh cookie', async () => {
-    mockAuthService.adminLogin.mockResolvedValue({
-      accessToken: 'at',
-      refreshToken: 'rt',
-      user: { id: 'user-1', role: 'admin', permissions: [] },
-    });
-    const mockRes = { cookie: jest.fn() } as any;
-    const mockReq = { ip: '203.0.113.9' };
-
-    const result = await controller.adminLogin(
-      { email: 'admin@x.com', password: 'secret123' },
-      mockRes,
-      mockReq,
-    );
-
-    expect(mockAuthService.adminLogin).toHaveBeenCalledWith({
-      email: 'admin@x.com',
-      password: 'secret123',
-    });
-    expect(mockRes.cookie).toHaveBeenCalledWith(
-      'refreshToken',
-      'rt',
-      expect.objectContaining({ httpOnly: true }),
-    );
-    expect(result).toEqual({
-      accessToken: 'at',
-      user: { id: 'user-1', role: 'admin', permissions: [] },
-    });
-  });
-
   it('blocks password changes during an impersonated session', async () => {
     await expect(
       controller.changePassword(
         { userId: 'user-1', impersonated: true } as any,
         { currentPassword: 'old', newPassword: 'new-password-123' } as any,
+        { headers: {} } as any,
       ),
     ).rejects.toThrow(ForbiddenException);
     expect(mockAuthService.changePassword).not.toHaveBeenCalled();

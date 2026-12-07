@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { dhakaStartOfDay } from '../hr-attendance/attendance-date';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 
 /**
  * Read models over the commission ledger.
@@ -54,11 +55,17 @@ export class CommissionReportsService {
       select: {
         id: true,
         employeeId: true,
-        betterAuthUser: { select: { name: true, image: true } },
+        betterAuthUserId: true,
+        profilePictureUrl: true,
         department: { select: { name: true } },
       },
     });
     const byId = new Map(employees.map((e) => [e.id, e]));
+    // Names live on UserProfile now (tenant BA row deleted).
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      employees.map((e) => e.betterAuthUserId),
+    );
 
     // Paid vs unpaid: a ledger row claimed by a payslip has been paid.
     const paidAgg = await this.prisma.commissionLedgerV2.groupBy({
@@ -85,8 +92,8 @@ export class CommissionReportsService {
       return {
         employeeId: r.employeeId,
         employeeCode: emp?.employeeId ?? null,
-        name: emp?.betterAuthUser?.name ?? 'Unknown',
-        avatar: emp?.betterAuthUser?.image ?? null,
+        name: displays.get(emp?.betterAuthUserId ?? '')?.name ?? 'Unknown',
+        avatar: emp?.profilePictureUrl ?? null,
         department: emp?.department?.name ?? null,
         totalEarned: total,
         paid,
@@ -134,10 +141,14 @@ export class CommissionReportsService {
         employeeId: true,
         amountType: true,
         amount: true,
-        employee: { select: { betterAuthUser: { select: { name: true } } } },
+        employee: { select: { betterAuthUserId: true } },
       },
     });
     const ruleMap = new Map(rules.map((r) => [r.id, r]));
+    const ruleDisplays = await loadProfileDisplays(
+      this.prisma,
+      rules.map((r) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
+    );
 
     const data = grouped.map((g) => {
       const rule = ruleMap.get(g.ruleId);
@@ -145,7 +156,9 @@ export class CommissionReportsService {
         ruleId: g.ruleId,
         ruleName: rule?.name ?? null,
         employeeId: rule?.employeeId ?? null,
-        employeeName: rule?.employee?.betterAuthUser?.name ?? 'Unknown',
+        employeeName:
+          ruleDisplays.get(rule?.employee?.betterAuthUserId ?? '')?.name ??
+          'Unknown',
         purpose: g.purpose,
         ruleAmount: rule ? Number(rule.amount) : null,
         amountType: rule?.amountType ?? null,
@@ -177,7 +190,7 @@ export class CommissionReportsService {
           select: {
             id: true,
             employeeId: true,
-            betterAuthUser: { select: { name: true } },
+            betterAuthUserId: true,
             department: { select: { name: true } },
           },
         },
@@ -215,12 +228,17 @@ export class CommissionReportsService {
 
     const reversed = round2(row.reversals.reduce((s, r) => s + Number(r.amount), 0));
 
+    // Name lives on UserProfile now (tenant BA row deleted).
+    const displays = await loadProfileDisplays(this.prisma, [
+      row.employee.betterAuthUserId,
+    ]);
+
     return {
       id: row.id,
       employee: {
         id: row.employee.id,
         employeeCode: row.employee.employeeId,
-        name: row.employee.betterAuthUser?.name ?? 'Unknown',
+        name: displays.get(row.employee.betterAuthUserId)?.name ?? 'Unknown',
         department: row.employee.department?.name ?? null,
       },
       order: {

@@ -37,6 +37,7 @@ import { Public } from '../common/decorators/public.decorator';
 import { Observable } from 'rxjs';
 import { Roles } from '../common/decorators/roles.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
+import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { RevenueWrite } from '../tenancy/revenue-write.decorator';
 
@@ -99,26 +100,28 @@ export class OrdersController {
     });
   }
 
+  @OwnScoped()
   @Get('my')
   findMyOrders(
-    @CurrentUser() user: { userId: string },
+    @CurrentUser() user: { userId: string; customerProfileId?: string },
     @Query('page') page?: string,
     @Query('perPage') perPage?: string,
     @Query('status') status?: string,
   ) {
-    return this.svc.findMyOrders(user.userId, {
+    return this.svc.findMyOrders(user.customerProfileId, {
       page: page ? parseInt(page) : undefined,
       perPage: perPage ? parseInt(perPage) : undefined,
       status,
     });
   }
 
+  @OwnScoped()
   @Get('my/:id')
   findMyOrderById(
-    @CurrentUser() user: { userId: string },
+    @CurrentUser() user: { userId: string; customerProfileId?: string },
     @Param('id') id: string,
   ) {
-    return this.svc.findMyOrderById(user.userId, id);
+    return this.svc.findMyOrderById(user.customerProfileId, id);
   }
 
   // R-14 / C2c: storefront checkout is a revenue write — it is NEVER

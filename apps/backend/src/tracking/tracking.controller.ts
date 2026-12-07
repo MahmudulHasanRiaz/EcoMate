@@ -15,6 +15,7 @@ import { TrackingContextService } from './tracking-context.service';
 import { TrackingSettingsService } from './tracking-settings.service';
 import { IdentityResolutionService } from './identity-resolution.service';
 import { Public } from '../common/decorators/public.decorator';
+import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { TrackEventDto } from './dto/track-event.dto';
 import { SaveContextDto } from './dto/save-context.dto';
@@ -276,6 +277,7 @@ export class TrackingController {
    * /auth/me (which is the admin UserProfile). Null is returned whether the flag
    * is off or the shopper has no profile, so the storefront call is always safe.
    */
+  @OwnScoped()
   @Get('identity')
   @RateLimitPolicy('storefront')
   async identity(@CurrentUser() user: any) {

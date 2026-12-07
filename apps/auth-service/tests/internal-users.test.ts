@@ -307,3 +307,139 @@ test('internal users: search by name/email substring, limit clamp, q required', 
   assert.equal(noQ.status, 400);
   assert.equal(noQ.json?.error, 'q_required');
 });
+
+// Identity collapse (2026-12-07): bulk membership list + linked-account
+// lookup — the tenant backend resolves roles and fb_login_id from these
+// instead of its deleted better_auth tables.
+test('internal memberships: bulk list returns every member, secret-checked, org required', async () => {
+  // Owner user + org (provision route, same as the lifecycle test above).
+  const owner = await createUser({
+    email: `iu-ml-owner-${RUN}@example.com`,
+    name: 'ML Owner',
+    password: TEST_PASSWORD,
+  });
+  assert.equal(owner.status, 201, owner.text);
+  const ownerId = owner.json?.id as string;
+  createdUserIds.push(ownerId);
+  const provisioned = await api(srv.baseUrl, '/internal/organizations/provision', {
+    method: 'POST',
+    body: { userId: ownerId, name: `IU ML Org ${RUN}`, slug: `iu-ml-org-${RUN}` },
+    headers: SECRET_HEADERS,
+  });
+  assert.equal(provisioned.status, 201, provisioned.text);
+  const orgId = provisioned.json?.id as string;
+
+  // Two members with different roles.
+  const staff = await createUser({
+    email: `iu-ml-staff-${RUN}@example.com`,
+    name: 'ML Staff',
+    organizationId: orgId,
+    orgRole: 'cashier',
+  });
+  assert.equal(staff.status, 201, staff.text);
+  const staffId = staff.json?.id as string;
+  createdUserIds.push(staffId);
+
+  const list = await api(
+    srv.baseUrl,
+    `/internal/memberships?organizationId=${orgId}`,
+    { headers: SECRET_HEADERS },
+  );
+  assert.equal(list.status, 200, list.text);
+  const members = list.json?.members as Array<{ userId: string; role: string }>;
+  assert.ok(Array.isArray(members));
+  assert.deepEqual(
+    members.map((m) => [m.userId, m.role]).sort(),
+    [[ownerId, 'owner'], [staffId, 'cashier']].sort(),
+  );
+
+  // A non-member user is absent from the list (customers are "not members").
+  const outsider = await createUser({
+    email: `iu-ml-out-${RUN}@example.com`,
+    name: 'ML Outsider',
+  });
+  assert.equal(outsider.status, 201, outsider.text);
+  createdUserIds.push(outsider.json?.id as string);
+  const list2 = await api(
+    srv.baseUrl,
+    `/internal/memberships?organizationId=${orgId}`,
+    { headers: SECRET_HEADERS },
+  );
+  assert.equal(
+    (list2.json?.members as Array<{ userId: string }>).some(
+      (m) => m.userId === outsider.json?.id,
+    ),
+    false,
+  );
+
+  // Missing secret → 401; missing organizationId → 400.
+  const noSecret = await api(
+    srv.baseUrl,
+    `/internal/memberships?organizationId=${orgId}`,
+    {},
+  );
+  assert.equal(noSecret.status, 401);
+  const noOrg = await api(srv.baseUrl, '/internal/memberships', {
+    headers: SECRET_HEADERS,
+  });
+  assert.equal(noOrg.status, 400);
+  assert.equal(noOrg.json?.error, 'organizationId_required');
+});
+
+test('internal users accounts: linked-account lookup by provider, 404 when none', async () => {
+  const user = await createUser({
+    email: `iu-acct-${RUN}@example.com`,
+    name: 'Acct User',
+  });
+  assert.equal(user.status, 201, user.text);
+  const userId = user.json?.id as string;
+  createdUserIds.push(userId);
+
+  // No linked account yet → 404 (not an error — most users have none).
+  const missing = await api(
+    srv.baseUrl,
+    `/internal/users/${userId}/accounts?providerId=facebook`,
+    { headers: SECRET_HEADERS },
+  );
+  assert.equal(missing.status, 404);
+  assert.equal(missing.json?.error, 'account_not_found');
+
+  // Seed a facebook link directly, then it resolves.
+  await srv.prisma.account.create({
+    data: {
+      id: randomUUID(),
+      accountId: 'fb-987654321',
+      providerId: 'facebook',
+      userId,
+    },
+  });
+  const found = await api(
+    srv.baseUrl,
+    `/internal/users/${userId}/accounts?providerId=facebook`,
+    { headers: SECRET_HEADERS },
+  );
+  assert.equal(found.status, 200, found.text);
+  assert.equal(found.json?.accountId, 'fb-987654321');
+
+  // A different provider still 404s.
+  const other = await api(
+    srv.baseUrl,
+    `/internal/users/${userId}/accounts?providerId=google`,
+    { headers: SECRET_HEADERS },
+  );
+  assert.equal(other.status, 404);
+
+  // Missing providerId → 400; missing secret → 401.
+  const noProvider = await api(
+    srv.baseUrl,
+    `/internal/users/${userId}/accounts`,
+    { headers: SECRET_HEADERS },
+  );
+  assert.equal(noProvider.status, 400);
+  const noSecret = await api(
+    srv.baseUrl,
+    `/internal/users/${userId}/accounts?providerId=facebook`,
+    {},
+  );
+  assert.equal(noSecret.status, 401);
+});

@@ -15,6 +15,7 @@ import {
   responseTimeStats,
 } from './inbox-events.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { CentralAuthClient, mapOrgRoleToUserRole } from '../auth/central-auth.client';
 import { requireTenantId } from '../tenancy/tenant-context';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
 import { addressFingerprint } from '../customers/customer-address.util';
@@ -97,6 +98,10 @@ export class InboxService {
     @Optional()
     @InjectQueue('inbox-send')
     private readonly sendQueue?: Queue,
+    // Identity collapse (2026-12-07): UserProfile stores no role —
+    // staff candidates come from org membership.
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
   ) {}
 
   // ── Overview ────────────────────────────────────────────────────────
@@ -1272,19 +1277,30 @@ export class InboxService {
   async staffCandidates() {
     const tenantId = requireTenantId();
     const users = await this.prisma.userProfile.findMany({
-      where: {
-        tenantId,
-        role: { in: ['superadmin', 'admin', 'employee'] },
-        status: 'active',
-      },
-      select: { id: true, firstName: true, lastName: true, role: true },
+      where: { tenantId, status: 'active' },
+      select: { id: true, firstName: true, lastName: true, betterAuthUserId: true },
       orderBy: { firstName: 'asc' },
     });
-    return users.map((u) => ({
-      id: u.id,
-      name: `${u.firstName} ${u.lastName}`.trim(),
-      role: u.role,
-    }));
+    // Identity collapse (2026-12-07): role comes from org membership —
+    // only superadmin/admin/employee members are staff candidates.
+    if (!this.centralAuth) return [];
+    const members = await this.centralAuth.listOrganizationMembersInternal(
+      this.centralAuth.resolveTenantIdForOrg(),
+    );
+    const staffRoles = new Map<string, string>();
+    for (const m of members) {
+      const role = mapOrgRoleToUserRole(m.role);
+      if (role === 'superadmin' || role === 'admin' || role === 'employee') {
+        staffRoles.set(m.userId, role);
+      }
+    }
+    return users
+      .filter((u) => u.betterAuthUserId && staffRoles.has(u.betterAuthUserId))
+      .map((u) => ({
+        id: u.id,
+        name: `${u.firstName} ${u.lastName}`.trim(),
+        role: staffRoles.get(u.betterAuthUserId as string),
+      }));
   }
 
   async staffPerformance() {

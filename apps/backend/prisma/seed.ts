@@ -2,9 +2,8 @@ import * as dotenv from 'dotenv';
 import * as path from 'path';
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
-import { PrismaClient, UserRole, UserStatus, PaymentOptionType, PaymentStatus } from '@prisma/client';
+import { PrismaClient, PaymentOptionType, PaymentStatus } from '@prisma/client';
 import { ORDER_TRANSITIONS } from '../src/orders/order-transitions';
-import * as bcrypt from 'bcryptjs';
 import { writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join, extname } from 'path';
@@ -35,38 +34,18 @@ async function main() {
   console.log(`Seeding database... (Dummy Data: ${seedDummyData})`);
 
   // ── Super Admin ──
-  // Create-only for the password: a redeploy/reseed must never reset a live
-  // admin password back to the publicly-known default.
+  // Identity collapse: the owner is provisioned via central auth, never
+  // by a tenant-local profile — creating an unlinked profile here would
+  // break the owner's first sign-in (email unique) and leave a
+  // password-bearing row with no central user behind it. The seed only
+  // reports whether a profile for the admin email already exists.
   const email = process.env.ADMIN_EMAIL || 'admin@ecomate.com';
-  const explicitPassword = process.env.ADMIN_PASSWORD || process.env.ADMIN_PASS;
-  let admin = await prisma.userProfile.findFirst({ where: { email } });
+  const admin = await prisma.userProfile.findFirst({ where: { email } });
   if (admin) {
-    console.log(`  ✓ Super admin already exists — password left unchanged: ${email}`);
+    console.log(`  ✓ Super admin profile already exists: ${email}`);
   } else {
-    if (!explicitPassword && process.env.NODE_ENV === 'production') {
-      throw new Error(
-        'ADMIN_PASSWORD must be set when seeding a new admin user in production ' +
-          '(refusing to create an account with the public default password).',
-      );
-    }
-    const plainPassword = explicitPassword || 'Admin@123';
-    const adminPassword = await bcrypt.hash(plainPassword, 12);
-    admin = await prisma.userProfile.create({
-      data: {
-        firstName: 'Super',
-        lastName: 'Admin',
-        username: 'superadmin',
-        email,
-        phoneNumber: '+8801700000000',
-        password: adminPassword,
-        role: UserRole.superadmin,
-        status: UserStatus.active,
-      },
-    });
     console.log(
-      explicitPassword
-        ? `  ✓ Super admin created: ${email}`
-        : `  ⚠ Super admin created with the DEFAULT password (set ADMIN_PASSWORD to override): ${email}`,
+      `  ℹ No tenant profile for ${email} — provision the owner in central auth (auth-service) before first sign-in; the seed no longer creates one.`,
     );
   }
 
@@ -87,34 +66,20 @@ async function main() {
 
   let customer: any = null;
   if (seedDummyData) {
-    // ── Customer User ──
-    const customerPassword = await bcrypt.hash('Customer@123', 12);
-    customer = await prisma.userProfile.upsert({
-      where: { email: 'customer@example.com' },
-      update: {},
-      create: {
-        firstName: 'Md.',
-        lastName: 'Rahim',
-        username: 'rahim_customer',
-        email: 'customer@example.com',
-        phoneNumber: '+8801711111111',
-        password: customerPassword,
-        role: UserRole.customer,
-        status: UserStatus.active,
-      },
-    });
-
-    await prisma.customerProfile.upsert({
+    // ── Demo Customer (CustomerProfile-only) ──
+    // Identity collapse: no UserProfile with a dummy password/role — a
+    // demo shopper is a CustomerProfile; sign-in identity (if any)
+    // comes from central auth.
+    customer = await prisma.customerProfile.upsert({
       where: { phone: '+8801711111111' },
       update: {},
       create: {
-        id: customer.id,
         name: 'Md. Rahim',
         phone: '+8801711111111',
         email: 'customer@example.com',
       },
     });
-    console.log(`  ✓ Customer created: customer@example.com / Customer@123`);
+    console.log(`  ✓ Demo customer created: customer@example.com`);
   }
 
   // ── Order Statuses ──
@@ -880,7 +845,7 @@ async function main() {
         amount: order.total,
         status: order.status === 'Delivered' ? PaymentStatus.PAID : order.status === 'Pending' ? PaymentStatus.PENDING : PaymentStatus.PAID,
         transactionId: order.status !== 'Pending' ? `TXN${Date.now()}${Math.random().toString(36).substring(2, 6).toUpperCase()}` : null,
-        verifiedBy: order.status === 'Delivered' ? admin.id : null,
+        verifiedBy: order.status === 'Delivered' ? (admin?.id ?? null) : null,
         verifiedAt: order.status === 'Delivered' ? new Date() : null,
       },
     });
@@ -1120,9 +1085,9 @@ async function main() {
   }
 
   console.log('\n✅ Database seeded successfully!');
-  console.log(`   Super Admin: ${email}`);
+  console.log(`   Super Admin: ${email} (provisioned via central auth)`);
   if (seedDummyData) {
-    console.log('   Customer:    customer@example.com / Customer@123');
+    console.log('   Customer:    customer@example.com (CustomerProfile-only, no login)');
   }
 }
 

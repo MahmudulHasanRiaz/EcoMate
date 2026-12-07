@@ -17,7 +17,7 @@ export interface ComputeEffectivePermissionsParams {
    * as a custom preset (owner Q2).
    *
    * Typed `unknown` on purpose: these values come from Prisma Json columns
-   * (`better_auth_users.override_permissions` / `denied_permissions`,
+   * (`user_permission_overrides.override_permissions` / `denied_permissions`,
    * `access_presets.permissions`). A legacy or hand-edited row can hold a
    * non-array JSON value, and this computation runs on EVERY authenticated
    * request — spreading/iterating a non-array threw a TypeError and 500'd
@@ -78,7 +78,7 @@ export const EMPLOYEE_DEFAULT_PERMISSIONS: readonly string[] = [
 
 /**
  * Single shared role-default function. The login response (auth.service),
- * the request guard (dual-mode-auth.guard) and the preset computation all
+ * the request guard (central-session-auth.guard) and the preset computation all
  * used to carry their own inline copy of this ternary — and those copies
  * drifted. Use this everywhere a "no preset in use" fallback is needed.
  */

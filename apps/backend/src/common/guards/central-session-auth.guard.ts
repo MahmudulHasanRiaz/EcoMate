@@ -1,11 +1,12 @@
 // Phase 3 central-auth cutover — the central session guard.
 //
 // Verifies the Better Auth session against the CENTRAL auth service over
-// HTTP (never the tenant BA instance, never the auth DB directly). The
-// old DualModeAuthGuard stays behind the `tenant-auth-mode` flag for
-// legacy-jwt mode; this guard is the gate in central-ba mode.
+// HTTP (never the tenant BA instance, never the auth DB directly). This
+// is the ONLY auth guard since the identity collapse (2026-12-07): the
+// legacy DualModeAuthGuard and the TENANT_AUTH_MODE flag are deleted,
+// and the tenant DB stores no password or role.
 //
-// Contract (Phase 1 §6 + survey §16):
+// Contract (Phase 1 §6 + survey §16, as amended by the collapse):
 // - Forward BOTH cookies (session token + session_data) AND the tenant
 //   Host header on the server-to-server call. Without the tenant Host
 //   the service fails closed with 500 `auth_handler_error` (unknown
@@ -25,10 +26,16 @@
 //   `impActor` = the CENTRAL user id (Phase 1 §6). This FLIPS the old
 //   bridge, which preferred the operator email — recorded in the
 //   evidence (BUILD-SUMMARY.md).
-// - Staff (UserProfile role != customer) must be a member of the host
-//   tenant's org; a staff user of ANOTHER tenant gets 403. Customers
-//   prove the tenant relationship through their UserProfile +
-//   CustomerProfile link, never through org membership (D4).
+// - Role comes from org membership, resolved on EVERY request — the
+//   profile stores no role. A member of the host org is staff with the
+//   mapped org role; anyone else is a customer. Staff markers without
+//   membership (an Employee row or module-access marks) fail closed
+//   with 403 ORG_NOT_MEMBER instead of silently landing as a customer:
+//   that is a revoked staff account, not a shopper.
+// - Customers prove the tenant relationship through their CustomerProfile
+//   link, never through org membership (D4). The resolved
+//   `customerProfileId` is stamped on `request.user` — order/customer
+//   endpoints match on it, never on a user id.
 // - `activeOrganizationId` is NOT a gate: membership in the host org is.
 //   A multi-org owner visiting tenant B with active org A is allowed.
 // - Permissions come from the ONE loader (loadEffectivePermissions) —
@@ -114,32 +121,45 @@ export class CentralSessionAuthGuard {
       throw new UnauthorizedException('Failed to create user profile');
     }
 
-    // Account status — same gates as the legacy guard.
+    // Account status — same gate as the legacy guard.
     if (profile.status !== 'active') {
       throw new UnauthorizedException('Account is not active');
     }
-    if (profile.lockoutUntil && profile.lockoutUntil > new Date()) {
-      throw new UnauthorizedException('Account is temporarily locked');
-    }
 
-    // Org membership for staff; CustomerProfile link for customers.
-    if (profile.role !== 'customer') {
-      const memberResult = await memberPromise;
-      if (memberResult && typeof memberResult === 'object') {
-        throw memberResult.__error;
+    // Role is org membership, resolved on EVERY request — the profile
+    // stores no role (identity collapse 2026-12-07). A member of the
+    // host org is staff with the mapped org role; anyone else is a
+    // customer whose CustomerProfile link is resolved below.
+    const memberResult = await memberPromise;
+    if (memberResult && typeof memberResult === 'object') {
+      throw memberResult.__error;
+    }
+    const orgRole = memberResult as string | null;
+    let role: UserRole = 'customer';
+    let customerProfileId: string | undefined;
+    if (orgRole) {
+      const mapped = mapOrgRoleToUserRole(orgRole);
+      if (!mapped) {
+        throw new UnauthorizedException(
+          'Unknown organization role for this tenant',
+        );
       }
-      const orgRole = memberResult;
-      if (!orgRole) {
+      role = mapped;
+    } else {
+      // No membership: staff markers without membership are a REVOKED
+      // staff account, not a shopper — fail closed (see the contract
+      // above). Genuine customers carry neither marker.
+      const staffMarker = await this.prisma.employee.findFirst({
+        where: { betterAuthUserId: centralUserId },
+        select: { id: true },
+      });
+      if (staffMarker || (profile.moduleAccess?.length ?? 0) > 0) {
         throw forbidden(
           'ORG_NOT_MEMBER',
           'You are not a member of this organization',
         );
       }
-      // The org role is the membership gate only — the profile role
-      // (kept in sync by the users/employees services) stays the
-      // permissions input, exactly as the legacy guard used it.
-    } else {
-      await this.prisma.customerProfile.upsert({
+      const customerProfile = await this.prisma.customerProfile.upsert({
         where: { betterAuthUserId: centralUserId },
         create: {
           id: profile.id,
@@ -150,12 +170,13 @@ export class CentralSessionAuthGuard {
         },
         update: {},
       });
+      customerProfileId = customerProfile.id;
     }
 
     let permissions: string[];
     try {
       permissions = await loadEffectivePermissions(this.prisma, {
-        role: profile.role,
+        role,
         betterAuthUserId: centralUserId,
         moduleAccess: profile.moduleAccess,
       });
@@ -167,6 +188,8 @@ export class CentralSessionAuthGuard {
     request.user = {
       ...profile,
       userId: profile.id,
+      role,
+      ...(customerProfileId ? { customerProfileId } : {}),
       permissions,
       impersonated,
       ...(impersonationActor ? { impersonationActor } : {}),
@@ -187,8 +210,9 @@ export class CentralSessionAuthGuard {
   /**
    * No UserProfile for this central user yet: decide staff vs customer
    * from the session's org list (the host org is the tenant id).
-   * - Host org in the list → staff: fetch the member role and create
-   *   the profile with the mapped UserRole (unknown org role → 401).
+   * - Host org in the list → staff: fetch the member role (unknown org
+   *   role → 401). The role is NOT stored — the guard resolves it from
+   *   membership on every request.
    * - List non-empty but host org absent → 403 (staff of another tenant).
    * - List empty → plain user → customer profile (+ CustomerProfile).
    */
@@ -200,7 +224,7 @@ export class CentralSessionAuthGuard {
   ): Promise<any> {
     const sessionUser = session.user;
     const orgs = await this.centralAuth.listOrganizations(cookie, host);
-    let role: UserRole = 'customer';
+    let isStaff = false;
     if (orgs.some((o) => o.id === tenantId)) {
       const orgRole = await this.centralAuth.getOrganizationMember(
         cookie,
@@ -214,7 +238,7 @@ export class CentralSessionAuthGuard {
           'Unknown organization role for this tenant',
         );
       }
-      role = mapped;
+      isStaff = true;
     } else if (orgs.length > 0) {
       throw forbidden(
         'ORG_NOT_MEMBER',
@@ -243,8 +267,6 @@ export class CentralSessionAuthGuard {
           username,
           email: sessionUser.email || '',
           phoneNumber: '',
-          password: '',
-          role,
           emailVerified: sessionUser.emailVerified || false,
           betterAuthUserId: sessionUser.id,
         },
@@ -252,7 +274,7 @@ export class CentralSessionAuthGuard {
       await this.prisma.userSettings.create({
         data: { userId: newProfile.id },
       });
-      if (role === 'customer') {
+      if (!isStaff) {
         await this.prisma.customerProfile.upsert({
           where: { betterAuthUserId: sessionUser.id },
           create: {

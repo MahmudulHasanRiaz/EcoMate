@@ -8,6 +8,7 @@ import {
   StopTaskTimerDto,
 } from './dto/time-entry.dto';
 import { TaskStatus, TaskLabel, TaskPriority } from '@prisma/client';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 import { dhakaStartOfDay } from '../hr-attendance/attendance-date';
 
 const TASK_INCLUDE = {
@@ -18,7 +19,10 @@ const TASK_INCLUDE = {
     select: {
       id: true,
       employeeId: true,
-      betterAuthUser: { select: { name: true, email: true, image: true } },
+      // Name/email are re-attached from UserProfile by
+      // attachTaskIdentity() — the tenant BA row is deleted.
+      betterAuthUserId: true,
+      profilePictureUrl: true,
     },
   },
 } as const;
@@ -26,6 +30,57 @@ const TASK_INCLUDE = {
 @Injectable()
 export class TasksService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * The admin tasks UI reads
+   * `assignedEmployee.betterAuthUser.{name,email,image}` (and
+   * `timeEntries[].employee.betterAuthUser.name`). Names live on
+   * UserProfile now — re-attach that compatibility shape (tenant BA
+   * row deleted). `image` is null: the employee's own photo is
+   * `profilePictureUrl`.
+   */
+  private async attachTaskIdentities<T extends { assignedEmployee?: any; timeEntries?: any[] }>(
+    tasks: T[],
+  ): Promise<T[]> {
+    if (tasks.length === 0) return tasks;
+    const ids = new Set<string>();
+    for (const t of tasks) {
+      if (t.assignedEmployee?.betterAuthUserId) ids.add(t.assignedEmployee.betterAuthUserId);
+      for (const te of t.timeEntries ?? []) {
+        if (te.employee?.betterAuthUserId) ids.add(te.employee.betterAuthUserId);
+      }
+    }
+    const displays = await loadProfileDisplays(this.prisma, [...ids]);
+    const shape = (emp: any) =>
+      emp
+        ? {
+            ...emp,
+            betterAuthUser: {
+              name: displays.get(emp.betterAuthUserId)?.name ?? '',
+              email: displays.get(emp.betterAuthUserId)?.email ?? '',
+              image: null,
+            },
+          }
+        : emp;
+    return tasks.map((t: any) => ({
+      ...t,
+      assignedEmployee: shape(t.assignedEmployee),
+      ...(t.timeEntries
+        ? {
+            timeEntries: t.timeEntries.map((te: any) => ({
+              ...te,
+              employee: shape(te.employee),
+            })),
+          }
+        : {}),
+    }));
+  }
+
+  private async attachTaskIdentity<T extends { assignedEmployee?: any; timeEntries?: any[] }>(
+    task: T,
+  ): Promise<T> {
+    return (await this.attachTaskIdentities([task]))[0];
+  }
 
   private async generateDisplayId(): Promise<string> {
     const today = new Date();
@@ -106,7 +161,7 @@ export class TasksService {
     ]);
 
     return {
-      data: tasks,
+      data: await this.attachTaskIdentities(tasks),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
   }
@@ -124,7 +179,7 @@ export class TasksService {
               select: {
                 id: true,
                 employeeId: true,
-                betterAuthUser: { select: { name: true } },
+                betterAuthUserId: true,
               },
             },
           },
@@ -133,12 +188,12 @@ export class TasksService {
     });
 
     if (!task) throw new NotFoundException('Task not found');
-    return task;
+    return this.attachTaskIdentity(task);
   }
 
   async create(dto: CreateTaskDto, userId: string) {
     const displayId = await this.generateDisplayId();
-    return this.prisma.task.create({
+    const task = await this.prisma.task.create({
       data: {
         displayId,
         title: dto.title,
@@ -154,6 +209,7 @@ export class TasksService {
       },
       include: TASK_INCLUDE,
     });
+    return this.attachTaskIdentity(task);
   }
 
   async update(id: string, dto: UpdateTaskDto) {
@@ -171,7 +227,8 @@ export class TasksService {
     if (dto.description !== undefined) data.description = dto.description;
     if (dto.dueDate !== undefined) data.dueDate = new Date(dto.dueDate);
 
-    return this.prisma.task.update({ where: { id }, data, include: TASK_INCLUDE });
+    const updated = await this.prisma.task.update({ where: { id }, data, include: TASK_INCLUDE });
+    return this.attachTaskIdentity(updated);
   }
 
   async remove(id: string) {
@@ -380,7 +437,7 @@ export class TasksService {
             select: {
               id: true,
               employeeId: true,
-              betterAuthUser: { select: { name: true, image: true } },
+              betterAuthUserId: true,
             },
           },
         },
@@ -388,7 +445,24 @@ export class TasksService {
       this.prisma.taskTimeEntry.count({ where: { taskId } }),
     ]);
 
-    return { data: entries, meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) } };
+    // Names live on UserProfile now (tenant BA row deleted).
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      entries.map((e: any) => e.employee?.betterAuthUserId).filter(Boolean) as string[],
+    );
+    const data = entries.map((e: any) => ({
+      ...e,
+      employee: e.employee
+        ? {
+            ...e.employee,
+            betterAuthUser: {
+              name: displays.get(e.employee.betterAuthUserId)?.name ?? '',
+              image: null,
+            },
+          }
+        : e.employee,
+    }));
+    return { data, meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) } };
   }
 
   // ── Productivity reporting ────────────────────────────────────────────────────
@@ -427,7 +501,7 @@ export class TasksService {
         include: {
           department: { select: { id: true, name: true } },
           designation: { select: { id: true, name: true } },
-          betterAuthUser: { select: { name: true, email: true, image: true } },
+          // Names/emails live on UserProfile now (tenant BA row deleted).
         },
         orderBy: { createdAt: 'asc' },
         skip: (page - 1) * perPage,
@@ -435,6 +509,11 @@ export class TasksService {
       }),
       this.prisma.employee.count({ where: empWhere }),
     ]);
+
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      employees.map((e) => e.betterAuthUserId),
+    );
 
     const empIds = employees.map((e) => e.id);
 
@@ -502,9 +581,9 @@ export class TasksService {
       return {
         employeeId: emp.id,
         employeeCode: emp.employeeId,
-        name: emp.betterAuthUser?.name || 'Unknown',
-        email: emp.betterAuthUser?.email || '',
-        avatar: emp.betterAuthUser?.image ?? emp.profilePictureUrl ?? null,
+        name: displays.get(emp.betterAuthUserId)?.name || 'Unknown',
+        email: displays.get(emp.betterAuthUserId)?.email || '',
+        avatar: emp.profilePictureUrl ?? null,
         department: emp.department?.name ?? null,
         designation: emp.designation?.name ?? null,
         assigned,
@@ -571,7 +650,7 @@ export class TasksService {
       this.prisma.task.count({ where }),
     ]);
 
-    return { data: tasks, meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) } };
+    return { data: await this.attachTaskIdentities(tasks), meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) } };
   }
 }
 

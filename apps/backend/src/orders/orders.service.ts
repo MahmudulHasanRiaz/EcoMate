@@ -7,6 +7,7 @@ import {
   ConflictException,
   Logger,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
@@ -75,6 +76,10 @@ import { resolveChannels } from './channels/channel-resolver';
 import { newSalesChannelModelEnabled } from './channels/channel-flags';
 import { BlockedEntriesService } from '../blocked-entries/blocked-entries.service';
 import { SecurityService } from '../security/security.service';
+import {
+  CentralAuthClient,
+  mapOrgRoleToUserRole,
+} from '../auth/central-auth.client';
 import { OrderEditLockService } from './order-edit-lock.service';
 import { MarketingAttributionService } from '../marketing/marketing-attribution.service';
 import { CommissionsService } from '../commissions/commissions.service';
@@ -437,6 +442,12 @@ export class OrdersService {
     // working; every call is guarded and non-propagating (R-2).
     @Optional()
     private readonly storeOrderPush?: StoreOrderPushService,
+    // Identity collapse (2026-12-07): staff roles live in central org
+    // membership, so getStaff() resolves them here. @Optional so unit
+    // specs that build OrdersService without it keep working — the
+    // staff list fails closed without the client.
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
   ) {}
 
   /**
@@ -1226,8 +1237,13 @@ export class OrdersService {
     };
   }
 
+  // Identity collapse: scoped on the explicit CustomerProfile link
+  // (guard-stamped `request.user.customerProfileId`), NOT on userId —
+  // the central id is not a tenant profile id, and the profile id is
+  // not the customer id. No profile → empty list (never leak another
+  // tenant's orders, and never match on the wrong id).
   async findMyOrders(
-    userId: string,
+    customerProfileId: string | undefined,
     query: { page?: number; perPage?: number; status?: string },
   ) {
     const rawPage = query.page || 1;
@@ -1236,7 +1252,13 @@ export class OrdersService {
     const perPage = Number.isFinite(rawPerPage) && rawPerPage > 0
       ? Math.min(Math.floor(rawPerPage), 1000)
       : 10;
-    const where: any = { customerId: userId, trashedAt: null, kind: 'SALE' };
+    if (!customerProfileId) {
+      return {
+        data: [],
+        meta: { total: 0, page, perPage, totalPages: 0 },
+      };
+    }
+    const where: any = { customerId: customerProfileId, trashedAt: null, kind: 'SALE' };
     if (query.status) {
       where.status = { name: { equals: query.status, mode: 'insensitive' } };
     }
@@ -1267,9 +1289,12 @@ export class OrdersService {
     };
   }
 
-  async findMyOrderById(userId: string, id: string) {
+  async findMyOrderById(customerProfileId: string | undefined, id: string) {
+    if (!customerProfileId) {
+      throw new NotFoundException('Order not found');
+    }
     const order = await this.prisma.order.findFirst({
-      where: { id, customerId: userId, kind: 'SALE' },
+      where: { id, customerId: customerProfileId, kind: 'SALE' },
       include: {
         status: true,
         shipment: true,
@@ -6753,13 +6778,38 @@ export class OrdersService {
   }
 
   async getStaff() {
-    return this.prisma.userProfile.findMany({
-      where: {
-        role: { in: ['admin', 'employee', 'cashier', 'superadmin'] },
-        status: 'active',
-      },
-      select: { id: true, firstName: true, lastName: true, role: true },
-      orderBy: { firstName: 'asc' },
+    // Identity collapse (2026-12-07): the profile stores no role — staff
+    // are the active profiles that hold a staff org membership (one bulk
+    // internal call). Customers (non-members) never appear here.
+    if (!this.centralAuth) {
+      throw new ServiceUnavailableException(
+        'Central auth client is not configured',
+      );
+    }
+    const client = this.centralAuth;
+    const [profiles, members] = await Promise.all([
+      this.prisma.userProfile.findMany({
+        where: { status: 'active' },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          betterAuthUserId: true,
+        },
+        orderBy: { firstName: 'asc' },
+      }),
+      client.listOrganizationMembersInternal(client.resolveTenantIdForOrg()),
+    ]);
+    const roleByCentralId = new Map(
+      members.map((m) => [m.userId, mapOrgRoleToUserRole(m.role)] as const),
+    );
+    return profiles.flatMap((p) => {
+      const role = p.betterAuthUserId
+        ? roleByCentralId.get(p.betterAuthUserId)
+        : undefined;
+      // Unknown org roles map to null — never surface them as staff.
+      if (!role) return [];
+      return [{ id: p.id, firstName: p.firstName, lastName: p.lastName, role }];
     });
   }
 

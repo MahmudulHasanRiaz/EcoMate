@@ -1,13 +1,12 @@
-// Phase 3 central-auth cutover — parity: the legacy flows are 410 Gone
-// in central-ba mode, the central branches work, and the
-// assertNotImpersonated gates fire for BA-mapped impersonated users.
+// Identity collapse (2026-12-07) — parity: the legacy flows are DELETED
+// (they answered 410 Gone in central-ba mode since Phase 3), the central
+// branches work, and the assertNotImpersonated gates fire for
+// BA-mapped impersonated users.
 //
-// NOTE on scope: the OTP *password-reset* flow dies in central mode
-// (D7=B). The EMAIL_VERIFICATION OTP flow is a SEPARATE flow the plan
-// never decides — it stays live in both modes (open Boss decision); the
-// verifyEmail central branch below proves it.
+// NOTE on scope: the OTP *password-reset* flow is deleted with the legacy
+// methods. The EMAIL_VERIFICATION OTP flow is a SEPARATE flow that stays
+// live (open Boss decision); the verifyEmail central branch below proves it.
 import { Test, TestingModule } from '@nestjs/testing';
-import { JwtService } from '@nestjs/jwt';
 import {
   ForbiddenException,
   UnauthorizedException,
@@ -20,20 +19,10 @@ import { CentralAuthClient } from './central-auth.client';
 import { PosAnalyticsController } from '../pos-analytics/pos-analytics.controller';
 import { assertNotImpersonated } from '../common/utils/impersonation';
 
-jest.mock('better-auth/crypto', () => ({
-  hashPassword: jest.fn().mockResolvedValue('$2a$12$hashedpassword'),
-}));
-
-jest.mock('bcryptjs', () => ({
-  hash: jest.fn().mockResolvedValue('$2a$12$hashedpassword'),
-  compare: jest.fn().mockResolvedValue(true),
-}));
-
-describe('central-auth parity (TENANT_AUTH_MODE=central-ba)', () => {
+describe('central-auth parity (identity collapse)', () => {
   let service: AuthService;
   let prisma: any;
   let centralAuth: jest.Mocked<CentralAuthClient>;
-  const ORIGINAL_MODE = process.env['TENANT_AUTH_MODE'];
 
   const mockUser = {
     id: 'user-1',
@@ -52,7 +41,6 @@ describe('central-auth parity (TENANT_AUTH_MODE=central-ba)', () => {
   };
 
   beforeEach(async () => {
-    process.env['TENANT_AUTH_MODE'] = 'central-ba';
     centralAuth = {
       changeCentralPassword: jest.fn().mockResolvedValue(undefined),
       updateCentralUser: jest.fn().mockResolvedValue({}),
@@ -77,10 +65,6 @@ describe('central-auth parity (TENANT_AUTH_MODE=central-ba)', () => {
               findFirst: jest.fn(),
               update: jest.fn(),
             },
-            refreshToken: {
-              delete: jest.fn(),
-              deleteMany: jest.fn(),
-            },
             verificationToken: {
               create: jest.fn(),
               findFirst: jest.fn(),
@@ -90,10 +74,8 @@ describe('central-auth parity (TENANT_AUTH_MODE=central-ba)', () => {
             customerProfile: { upsert: jest.fn() },
             userSettings: { create: jest.fn() },
             employee: { findFirst: jest.fn() },
-            betterAuthUser: { findFirst: jest.fn() },
           },
         },
-        { provide: JwtService, useValue: { sign: jest.fn(), verify: jest.fn() } },
         {
           provide: EmailService,
           useValue: {
@@ -111,34 +93,24 @@ describe('central-auth parity (TENANT_AUTH_MODE=central-ba)', () => {
 
   afterEach(() => {
     jest.clearAllMocks();
-    if (ORIGINAL_MODE === undefined) delete process.env['TENANT_AUTH_MODE'];
-    else process.env['TENANT_AUTH_MODE'] = ORIGINAL_MODE;
   });
 
-  it.each([
-    ['register', () => service.register({} as any)],
-    ['login', () => service.login({ email: 'a@b.c', password: 'x' } as any)],
-    ['token refresh', () => service.refresh('user-1', 'tok')],
-    ['logout', () => service.logout('user-1', 'tok')],
-    ['forgot-password', () => service.forgotPassword('a@b.c')],
-    ['verify-otp', () => service.verifyOtp('a@b.c', '123456')],
-    ['reset-password', () => service.resetPassword('tok', 'new-password-1')],
-  ])('legacy flow %s → 410 Gone in central-ba mode', async (_name, call) => {
-    await expect(call()).rejects.toMatchObject({ status: 410 });
-  });
-
-  it('legacy flows work again when the flag flips back to legacy-jwt', async () => {
-    process.env['TENANT_AUTH_MODE'] = 'legacy-jwt';
-    // forgotPassword with no matching user returns the generic message
-    // (no OTP sent) — proving the legacy branch runs again.
-    prisma.userProfile.findFirst.mockResolvedValue(null);
-    await expect(service.forgotPassword('nobody@example.com')).resolves.toEqual({
-      message: 'If the email exists, a reset code has been sent',
-    });
+  it('legacy flows are deleted, not 410 (register/login/refresh/logout/forgot-password/verify-otp/reset-password)', () => {
+    for (const m of [
+      'register',
+      'login',
+      'refresh',
+      'logout',
+      'forgotPassword',
+      'verifyOtp',
+      'resetPassword',
+    ]) {
+      expect((service as any)[m]).toBeUndefined();
+    }
   });
 
   describe('changePassword (central branch, H9/H10)', () => {
-    it('calls the central service with the forwarded session, syncs the legacy bcrypt row, deletes refresh tokens', async () => {
+    it('calls the central service with the forwarded session and writes nothing locally', async () => {
       prisma.userProfile.findFirst.mockResolvedValue(mockUser);
       prisma.userProfile.update.mockResolvedValue({ ...mockUser });
       const result = await service.changePassword(
@@ -153,13 +125,9 @@ describe('central-auth parity (TENANT_AUTH_MODE=central-ba)', () => {
         'old-pass',
         'new-pass-1',
       );
-      expect(prisma.userProfile.update).toHaveBeenCalledWith({
-        where: { id: 'user-1' },
-        data: { password: '$2a$12$hashedpassword' },
-      });
-      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
-        where: { userId: 'user-1' },
-      });
+      // Identity collapse: no tenant-local bcrypt write, no
+      // refresh-token purge — sessions live centrally.
+      expect(prisma.userProfile.update).not.toHaveBeenCalled();
     });
 
     it('same-password is rejected before any central call', async () => {
@@ -269,7 +237,6 @@ describe('central-auth parity (TENANT_AUTH_MODE=central-ba)', () => {
       const authServiceMock = { changePassword: jest.fn() };
       const controller = new AuthController(
         authServiceMock as unknown as AuthService,
-        {} as any,
       );
       await expect(
         controller.changePassword(

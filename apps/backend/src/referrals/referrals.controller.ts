@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Body, Param, Query } from '@nestjs/common';
 import { Roles } from '../common/decorators/roles.decorator';
+import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 import { Public } from '../common/decorators/public.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -23,6 +24,7 @@ export class ReferralsController {
     );
   }
 
+  @OwnScoped()
   @Get('my')
   async getMyReferral(@CurrentUser() user: { userId: string }) {
     return this.referralsService.getOrCreateReferral(user.userId);

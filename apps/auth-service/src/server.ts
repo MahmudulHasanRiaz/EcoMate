@@ -48,6 +48,8 @@ import {
   handleRevokeAllUserSessions,
   handleRevokeUserSession,
   handleGetMembership,
+  handleGetUserAccount,
+  handleListMemberships,
   handleRoleSync,
   handleSearchInternalUsers,
   handleUpdateInternalUser,
@@ -306,6 +308,25 @@ export function createServer(deps: ServerDeps): http.Server {
         const internalReq = { body: jsonBody, headers, ip, requestId, query };
         if (pathname === '/internal/membership' && method === 'GET') {
           const result = await handleGetMembership({ prisma, config }, internalReq);
+          sendJson(result.status, result.json);
+          return;
+        }
+        if (pathname === '/internal/memberships' && method === 'GET') {
+          const result = await handleListMemberships({ prisma, config }, internalReq);
+          sendJson(result.status, result.json);
+          return;
+        }
+        const userAccountMatch = pathname.match(
+          /^\/internal\/users\/([^/]+)\/accounts$/,
+        );
+        if (userAccountMatch && method === 'GET') {
+          const result = await handleGetUserAccount(
+            { prisma, config },
+            {
+              ...internalReq,
+              params: { userId: decodeURIComponent(userAccountMatch[1]) },
+            },
+          );
           sendJson(result.status, result.json);
           return;
         }

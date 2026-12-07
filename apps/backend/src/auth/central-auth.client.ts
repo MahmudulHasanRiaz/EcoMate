@@ -148,6 +148,30 @@ export class CentralAuthClient {
     string,
     Promise<Array<{ id: string; slug?: string; name?: string }>>
   >();
+  /**
+   * Bulk org-member cache (identity collapse 2026-12-07): the users /
+   * customers list endpoints resolve every row's role from ONE
+   * /internal/memberships call instead of N single-row lookups. Same
+   * TTL shape as the org list (45 s positive, 5 s empty, 5 min stale
+   * on upstream failure) — a demotion takes effect within 45 s normally.
+   */
+  private readonly memberListCache = new Map<
+    string,
+    {
+      members: Array<{ userId: string; role: string }>;
+      expiresAt: number;
+      staleUntil: number;
+    }
+  >();
+  private readonly memberListInflight = new Map<
+    string,
+    Promise<Array<{ userId: string; role: string }>>
+  >();
+  /** Linked-account id cache (facebook etc.): stable data, 60 s TTL. */
+  private readonly linkedAccountCache = new Map<
+    string,
+    { accountId: string | null; expiresAt: number }
+  >();
   private readonly logger = new Logger(CentralAuthClient.name);
   // Reuse upstream sockets: node:http's default agent opens a fresh TCP
   // connection per call, adding handshake latency to every cold-cache
@@ -478,6 +502,137 @@ export class CentralAuthClient {
     throw new ServiceUnavailableException({ statusCode: 503, code: 'AUTH_UPSTREAM_UNAVAILABLE', message: 'Central auth service unavailable' });
   }
 
+  /**
+   * Single member role via the internal endpoint (no session cookie
+   * needed — service-to-service). Identity collapse (2026-12-07): the
+   * tenant DB stores no role, so staff-role checks in service code
+   * (deactivate/reactivate/remove, customer-vs-staff) resolve the role
+   * here. Fail-closed: no secret, 404 (older auth-service) or any
+   * upstream failure throws ServiceUnavailable — a role check must
+   * never be treated as "not a member".
+   */
+  async getMemberRoleInternal(
+    orgId: string,
+    userId: string,
+  ): Promise<string | null> {
+    const role = await this.fetchOrganizationMemberInternal(orgId, userId);
+    if (role === undefined) {
+      throw new ServiceUnavailableException(
+        'Central auth service cannot resolve org membership (missing INTERNAL_SERVICE_SECRET or auth-service predates /internal/membership)',
+      );
+    }
+    return role;
+  }
+
+  /**
+   * Every member row of one org (userId + org role) via the internal
+   * bulk endpoint. Identity collapse (2026-12-07): list endpoints
+   * resolve roles from this ONE call instead of a lookup per profile.
+   * Cached + in-flight deduped like the org list. A 404 means the
+   * auth-service predates the endpoint — fail closed with a clear
+   * deploy-order message (deploy auth-service first); never silently
+   * return [] or a list would show every staff member as a customer.
+   */
+  async listOrganizationMembersInternal(
+    orgId: string,
+  ): Promise<Array<{ userId: string; role: string }>> {
+    const cached = this.memberListCache.get(orgId);
+    if (cached && cached.expiresAt > Date.now()) return cached.members;
+    const inflight = this.memberListInflight.get(orgId);
+    if (inflight) return inflight;
+    const promise = this.fetchOrganizationMembersInternal(orgId)
+      .then((members) => {
+        this.memberListCache.set(orgId, {
+          members,
+          expiresAt: Date.now() + (members.length ? 45_000 : 5_000),
+          staleUntil: Date.now() + 300_000,
+        });
+        return members;
+      })
+      .catch((err) => {
+        if (cached && cached.members.length && cached.staleUntil > Date.now()) {
+          return cached.members;
+        }
+        throw err;
+      })
+      .finally(() => this.memberListInflight.delete(orgId));
+    this.memberListInflight.set(orgId, promise);
+    return promise;
+  }
+
+  private async fetchOrganizationMembersInternal(
+    orgId: string,
+  ): Promise<Array<{ userId: string; role: string }>> {
+    if (!this.internalSecret()) {
+      throw new ServiceUnavailableException(
+        'Central auth service cannot list org members (INTERNAL_SERVICE_SECRET is not configured)',
+      );
+    }
+    let result: HttpResult;
+    try {
+      result = await this.request(
+        `/internal/memberships?organizationId=${encodeURIComponent(orgId)}`,
+        { internal: true },
+      );
+    } catch (err) {
+      throw new ServiceUnavailableException(
+        `Central auth service unavailable: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (result.status === 404) {
+      throw new ServiceUnavailableException(
+        'Central auth service predates /internal/memberships — deploy the auth-service before the backend',
+      );
+    }
+    if (result.status !== 200 || !Array.isArray(result.json?.members)) {
+      this.logger.warn(
+        `internal/memberships upstream HTTP ${result.status}`,
+      );
+      throw new ServiceUnavailableException({ statusCode: 503, code: 'AUTH_UPSTREAM_UNAVAILABLE', message: 'Central auth service unavailable' });
+    }
+    return (result.json.members as Array<{ userId: string; role: string }>)
+      .filter((m) => typeof m?.userId === 'string' && typeof m?.role === 'string');
+  }
+
+  /**
+   * Linked-account id for one provider (e.g. facebook → Meta fb_login_id).
+   * Identity collapse (2026-12-07): the tenant DB dropped its Better Auth
+   * account table, so the tracking identity resolver reads the central
+   * linked account here. 404 → null (most users have no such account).
+   * Cached 60 s — linked accounts are stable data.
+   */
+  async getCentralLinkedAccount(
+    userId: string,
+    providerId: string,
+  ): Promise<string | null> {
+    const key = `${userId}:${providerId}`;
+    const cached = this.linkedAccountCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.accountId;
+    let result: HttpResult;
+    try {
+      result = await this.request(
+        `/internal/users/${encodeURIComponent(userId)}/accounts?providerId=${encodeURIComponent(providerId)}`,
+        { internal: true },
+      );
+    } catch (err) {
+      throw new ServiceUnavailableException(
+        `Central auth service unavailable: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (result.status === 404) {
+      this.linkedAccountCache.set(key, { accountId: null, expiresAt: Date.now() + 60_000 });
+      return null;
+    }
+    if (result.status !== 200 || typeof result.json?.accountId !== 'string') {
+      throw new ServiceUnavailableException(
+        `Central auth service error while trying to fetch linked account (HTTP ${result.status})`,
+      );
+    }
+    const accountId = result.json.accountId as string;
+    this.linkedAccountCache.set(key, { accountId, expiresAt: Date.now() + 60_000 });
+    return accountId;
+  }
+
   private async fetchOrganizationMember(
     cookie: string | undefined,
     host: string | undefined,
@@ -552,6 +707,43 @@ export class CentralAuthClient {
     if (result.status === 400) {
       throw new BadRequestException(
         result.json?.message ?? 'Password change failed',
+      );
+    }
+    throw new ServiceUnavailableException(
+      `Central auth service error (HTTP ${result.status})`,
+    );
+  }
+
+  /**
+   * Password-reset email via the central Better Auth forget-password
+   * endpoint (identity collapse 2026-12-07: the tenant AuthService
+   * forgot-password/OTP flow is deleted — resets go through central
+   * auth, which owns the password). Anti-enumeration: an unknown email
+   * is a silent success (BA returns 200 for unknown emails; a 404 here
+   * is treated the same, never leaked). The tenant host is forwarded so
+   * the reset link points at the tenant, not the internal service URL.
+   */
+  async requestCentralPasswordReset(
+    email: string,
+    host?: string,
+  ): Promise<void> {
+    let result: HttpResult;
+    try {
+      result = await this.request('/api/better-auth/forget-password', {
+        method: 'POST',
+        host,
+        body: { email },
+      });
+    } catch (err) {
+      throw new ServiceUnavailableException(
+        `Central auth service unavailable: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (result.status === 200 || result.status === 204) return;
+    if (result.status === 404) return; // unknown email: silent success
+    if (result.status === 400) {
+      throw new BadRequestException(
+        result.json?.message ?? 'Password reset request failed',
       );
     }
     throw new ServiceUnavailableException(

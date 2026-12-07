@@ -12,6 +12,7 @@ import {
   toDhakaDateOnly,
 } from '../common/utils/dhaka-time';
 import { LedgerStatus, PayslipStatus } from '@prisma/client';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 
 @Injectable()
 export class PayrollService {
@@ -459,7 +460,7 @@ export class PayrollService {
             select: {
               id: true,
               employeeId: true,
-              betterAuthUser: { select: { name: true, email: true } },
+              betterAuthUserId: true,
             },
           },
         },
@@ -468,8 +469,28 @@ export class PayrollService {
       this.buildPayslipSummary(where),
     ]);
 
+    // Names/emails live on UserProfile now — re-attach the
+    // `employee.betterAuthUser.{name,email}` shape the admin payslip
+    // list reads (tenant BA row deleted).
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      data.map((r: any) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
+    );
+    const rows = data.map((r: any) => ({
+      ...r,
+      employee: r.employee
+        ? {
+            ...r.employee,
+            betterAuthUser: {
+              name: displays.get(r.employee.betterAuthUserId)?.name ?? '',
+              email: displays.get(r.employee.betterAuthUserId)?.email ?? '',
+            },
+          }
+        : r.employee,
+    }));
+
     return {
-      data,
+      data: rows,
       meta: {
         total,
         page,

@@ -1,5 +1,6 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, Optional } from '@nestjs/common';
 import { CmsPagesService } from '../cms-pages/cms-pages.service';
+import { CentralAuthClient } from '../auth/central-auth.client';
 import { EMPLOYEE_DEFAULT_PERMISSIONS } from '../common/permissions/effective-permissions';
 import { MODULE_PERMISSION_KEYS } from '../common/permissions/module-access';
 import { getAllPermissions } from '../common/permissions/registry';
@@ -50,6 +51,12 @@ export class TenantBootstrapService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cmsPages: CmsPagesService,
+    // Identity collapse (2026-12-07): the owner profile stores no
+    // password and no role — the central user (created by the platform
+    // signup) is linked by email below. @Optional so unit specs that
+    // build the service by hand keep working.
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
   ) {}
 
   async bootstrap(dto: ProvisionTenantDto) {
@@ -214,6 +221,20 @@ export class TenantBootstrapService {
       username = `${baseUsername}-${suffix++}`;
     }
 
+    // Identity collapse (2026-12-07): the profile stores no password
+    // and no role — both live on the central user / org membership.
+    // Link the central user created by the platform signup (by email);
+    // when it is not found yet the profile stays unlinked and the
+    // guard links it on the owner's first sign-in.
+    let betterAuthUserId: string | null = null;
+    try {
+      const central = await this.centralAuth?.getCentralUserByEmail(
+        dto.ownerEmail,
+      );
+      betterAuthUserId = central?.id ?? null;
+    } catch {
+      betterAuthUserId = null;
+    }
     const owner = await this.prisma.userProfile.create({
       data: {
         firstName,
@@ -221,8 +242,7 @@ export class TenantBootstrapService {
         username,
         email: dto.ownerEmail,
         phoneNumber: dto.ownerPhone || '',
-        password: dto.passwordHash,
-        role: 'superadmin',
+        betterAuthUserId,
         status: 'active',
         emailVerified: true,
       },

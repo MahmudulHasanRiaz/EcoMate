@@ -67,8 +67,14 @@ export const usersApi = {
   deactivate: (id: string) =>
     apiClient.post<UserResponse>(`/users/${id}/deactivate`),
 
-  reactivate: (id: string) =>
-    apiClient.post<UserResponse>(`/users/${id}/reactivate`),
+  // Identity collapse: reactivate restores the org membership, and the
+  // role is unrecoverable from the tenant DB after deactivation deleted
+  // it — the admin passes the role it displays for the row.
+  reactivate: (id: string, role?: string) =>
+    apiClient.post<UserResponse>(
+      `/users/${id}/reactivate`,
+      role ? { role } : {},
+    ),
 
   delete: (id: string) =>
     apiClient.delete(`/users/${id}`),
@@ -76,8 +82,12 @@ export const usersApi = {
   bulkDelete: (ids: string[]) =>
     apiClient.post('/users/bulk-delete', { ids }),
 
-  bulkUpdate: (ids: string[], status: string) =>
-    apiClient.post('/users/bulk-update', { ids, status }),
+  bulkUpdate: (ids: string[], status: string, roles?: Record<string, string>) =>
+    apiClient.post('/users/bulk-update', {
+      ids,
+      status,
+      ...(roles ? { roles } : {}),
+    }),
 
   invite: (email: string, role: string, desc?: string) =>
     apiClient.post('/users/invite', { email, role, desc }),

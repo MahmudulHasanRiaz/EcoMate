@@ -13,6 +13,7 @@ import {
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Permissions } from '../common/decorators/permissions.decorator';
+import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { assertCanAssignRole } from '../common/permissions/no-escalation';
 import { getAllPermissions } from '../common/permissions/registry';
@@ -20,6 +21,7 @@ import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { InviteUserDto } from './dto/invite-user.dto';
+import { ReactivateUserDto } from './dto/reactivate-user.dto';
 import { BulkDeleteUsersDto, BulkUpdateUsersDto } from './dto/bulk-user.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { RequiresLimit } from '../entitlements/requires-limit.decorator';
@@ -92,8 +94,8 @@ export class UsersController {
 
   @Permissions('edit_users')
   @Post(':id/reactivate')
-  async reactivate(@Param('id') id: string) {
-    return this.usersService.reactivate(id);
+  async reactivate(@Param('id') id: string, @Body() dto?: ReactivateUserDto) {
+    return this.usersService.reactivate(id, dto?.role);
   }
 
   @Permissions('delete_users')
@@ -111,10 +113,15 @@ export class UsersController {
   @Permissions('edit_users')
   @Post('bulk-update')
   async bulkUpdate(@Body() dto: BulkUpdateUsersDto, @CurrentUser() user?: any) {
-    return this.usersService.bulkUpdateStatus(dto.ids, dto.status, {
-      userId: user?.userId,
-      role: user?.role,
-    });
+    return this.usersService.bulkUpdateStatus(
+      dto.ids,
+      dto.status,
+      {
+        userId: user?.userId,
+        role: user?.role,
+      },
+      dto.roles,
+    );
   }
 
   @Permissions('create_users')
@@ -128,12 +135,14 @@ export class UsersController {
   }
 
   @RateLimitPolicy('api')
+  @OwnScoped()
   @Get('settings')
   async getSettings(@CurrentUser() user: { userId: string }) {
     return this.usersService.getSettings(user.userId);
   }
 
   @RateLimitPolicy('api')
+  @OwnScoped()
   @Put('settings')
   @HttpCode(HttpStatus.OK)
   async updateSettings(

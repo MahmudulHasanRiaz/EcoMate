@@ -157,6 +157,15 @@ enum AcquisitionType {
   UNKNOWN
 }
 
+/// Thin tenant-local profile. Identity collapse (2026-12-07, H3+M1+M3+M2):
+/// this row holds NO credential and NO role authority — passwords live on
+/// the central auth service, the role comes from central org membership on
+/// every request (CentralSessionAuthGuard), and permissions come from the
+/// Employee access preset + UserPermissionOverride rows. `betterAuthUserId`
+/// is the CENTRAL user id (same value as Employee/CustomerProfile
+/// .betterAuthUserId); it deliberately carries NO @relation/FK — the tenant
+/// DB holds no Better Auth user row anymore (see CustomerProfile, whose FK
+/// was dropped 2026-11-26 for the same reason).
 model UserProfile {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
   id        String     @id @default(uuid())
@@ -165,14 +174,11 @@ model UserProfile {
   username  String
   email     String
   phoneNumber String
-  password  String
   emailVerified Boolean    @default(false)
-  failedLoginAttempts Int        @default(0)
-  lockoutUntil DateTime?
-  lastIp    String?
+  /// Central user id (see the model doc above). NULL only for legacy rows
+  /// created before the central cutover that never linked.
   betterAuthUserId String?    @unique
   status    UserStatus @default(active)
-  role      UserRole   @default(admin)
   /// Module-access marks from normal User Management toggles (tenants
   /// without HR/employee management): 'packing' | 'pos' | 'orders'.
   /// Any mark restricts an employee to only the marked module(s).
@@ -182,7 +188,6 @@ model UserProfile {
 
   tasks     Task[]
   settings  UserSettings?
-  refreshTokens RefreshToken[]
   addresses Address[]
   assignedOrders Order[]             @relation("OrderAssignee")
   receivedReturns Return[]            @relation("ReturnReceivedBy")
@@ -201,9 +206,6 @@ model UserProfile {
   packingEvents PackingEvent[]
   orderEditLocks OrderEditLock[]
 
-  @@index([tenantId, role])
-  // Slice C (2026-12-07): customers list filters role='customer' and sorts by createdAt.
-  @@index([tenantId, role, createdAt], map: "User_tenant_id_role_createdAt_idx")
   @@index([tenantId, status])
   @@index([tenantId, phoneNumber])
   @@index([firstName(ops: raw("gin_trgm_ops"))], type: Gin, map: "UserProfile_firstName_trgm_idx")
@@ -214,79 +216,25 @@ model UserProfile {
   @@unique([tenantId, email])
 }
 
-model betterAuthUser {
+/// HR-only custom permission deltas (owner Q2/Q3): additions widen the
+/// Employee access preset, removals narrow it. Identity collapse
+/// (2026-12-07): moved here from the deleted tenant-local
+/// `better_auth_users.override_permissions` / `denied_permissions` columns
+/// — the central user carries no override fields, so the tenant-local table
+/// is their only home. `betterAuthUserId` is the CENTRAL user id (same value
+/// as UserProfile/Employee/CustomerProfile.betterAuthUserId); no FK — the
+/// central identity lives outside the tenant DB.
+model UserPermissionOverride {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
-  id        String   @id @default(cuid())
-  name      String
-  email     String
-  emailVerified Boolean  @default(false)
-  image     String?
-  role      String?  @default("customer")
-  override_permissions String[]
-  denied_permissions String[]
+  id        String   @id @default(uuid())
+  betterAuthUserId String
+  overridePermissions String[] @default([]) @map("override_permissions")
+  deniedPermissions String[] @default([]) @map("denied_permissions")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  accounts  betterAuthAccount[]
-  sessions  betterAuthSession[]
-  employee  Employee?
-
-  @@map("better_auth_users")
-  @@unique([tenantId, email])
-  @@index([tenantId])
-  // Slice C (2026-12-07): employee-list search via the linked auth user
-  // (name / email `contains`) had no trigram cover.
-  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "betterAuthUser_name_trgm_idx")
-  @@index([email(ops: raw("gin_trgm_ops"))], type: Gin, map: "betterAuthUser_email_trgm_idx")
-}
-
-model betterAuthSession {
-  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
-  id        String         @id @default(cuid())
-  token     String         @unique
-  userId    String
-  expiresAt DateTime
-  ipAddress String?
-  userAgent String?
-  createdAt DateTime       @default(now())
-  updatedAt DateTime       @updatedAt
-  user      betterAuthUser @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@map("session")
-  @@index([tenantId])
-}
-
-model betterAuthAccount {
-  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
-  id        String         @id @default(cuid())
-  userId    String
-  accountId String
-  providerId String
-  accessToken String?
-  refreshToken String?
-  accessTokenExpiresAt DateTime?
-  refreshTokenExpiresAt DateTime?
-  scope     String?
-  idToken   String?
-  password  String?
-  createdAt DateTime       @default(now())
-  updatedAt DateTime       @updatedAt
-  user      betterAuthUser @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@map("account")
-  @@index([tenantId])
-}
-
-model betterAuthVerification {
-  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
-  id        String   @id @default(cuid())
-  identifier String
-  value     String
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@map("verification")
+  @@map("user_permission_overrides")
+  @@unique([tenantId, betterAuthUserId])
   @@index([tenantId])
 }
 
@@ -578,19 +526,6 @@ model CustomerAddress {
   @@unique([customerProfileId, type, normalizedHash])
   @@index([tenantId, customerProfileId, type])
   @@index([tenantId, customerProfileId, isDefault])
-}
-
-model RefreshToken {
-  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
-  id        String   @id @default(uuid())
-  token     String   @unique
-  userId    String
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-
-  user      UserProfile @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([tenantId, userId])
 }
 
 model Category {
@@ -3205,6 +3140,11 @@ model Designation {
 model Employee {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
   id        String           @id @default(uuid())
+  /// Central user id (same value as UserProfile/CustomerProfile
+  /// .betterAuthUserId). NO @relation/FK: the tenant DB holds no Better
+  /// Auth user row anymore — the FK dropped here is the same one
+  /// CustomerProfile dropped 2026-11-26 (it P2003'd the first link-back
+  /// write). Lookups are by the scalar id only.
   betterAuthUserId String           @unique
   employeeId String
   departmentId String?
@@ -3238,7 +3178,6 @@ model Employee {
   department Department?             @relation(fields: [departmentId], references: [id], onDelete: SetNull)
   designation Designation?            @relation(fields: [designationId], references: [id], onDelete: SetNull)
   accessPreset AccessPreset?           @relation(fields: [accessPresetId], references: [id], onDelete: SetNull)
-  betterAuthUser betterAuthUser          @relation(fields: [betterAuthUserId], references: [id], onDelete: Cascade)
   reportingTo Employee?               @relation("EmployeeReports", fields: [reportingToId], references: [id], onDelete: SetNull)
   reports   Employee[]              @relation("EmployeeReports")
   salaryStructures SalaryStructure[]

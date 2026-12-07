@@ -649,8 +649,8 @@ describe('HrAttendanceService', () => {
         workedMinutes: 180,
         breakMinutes: 0,
       });
-      expect(res.checkInAt).toEqual(new Date('2026-08-28T09:00:00.000Z'));
-      expect(res.checkOutAt).toBeUndefined();
+      expect((res as any).checkInAt).toEqual(new Date('2026-08-28T09:00:00.000Z'));
+      expect((res as any).checkOutAt).toBeUndefined();
     });
 
     it('returns on_break with the running break counted to now', async () => {
@@ -955,7 +955,9 @@ describe('HrAttendanceService', () => {
       expect(call.include._count).toEqual({ select: { sessions: true } });
       expect(call.include.sessions).toEqual({ include: { breaks: true } });
       expect(res).toEqual({
-        data: [{ id: 'd-1', employee: {}, _count: { sessions: 2 }, missingCheckout: false }],
+        // Identity collapse: findAll re-attaches the `betterAuthUser`
+        // name shape from UserProfile (no name on the row itself).
+        data: [{ id: 'd-1', employee: { betterAuthUser: { name: '' } }, _count: { sessions: 2 }, missingCheckout: false }],
         meta: { total: 3, page: 2, perPage: 10, totalPages: 1 },
       });
     });
@@ -1158,7 +1160,7 @@ describe('HrAttendanceService', () => {
       const closeArg = tx.attendanceSession.update.mock.calls[0][0];
       expect(closeArg.where).toEqual({ id: 's-new' });
       expect(closeArg.data).toEqual({ checkOutAt: occurred('2026-08-28T17:30:00.000Z') });
-      const dayUpdate = tx.attendanceDay.update.mock.calls.at(-1)[0];
+      const dayUpdate = tx.attendanceDay.update.mock.calls.at(-1)![0];
       expect(dayUpdate.data).toMatchObject({ workedMinutes: 570, breakMinutes: 0 });
       expect(tx.attendanceSession.create).toHaveBeenCalledTimes(1);
     });
@@ -1326,7 +1328,7 @@ describe('HrAttendanceService', () => {
     it('creates an absence day + a status audit adjustment', async () => {
       prismaMock.attendanceDay.findFirst.mockResolvedValue(null);
       const tx = makeStateTx(null);
-      tx.attendanceDay.create.mockImplementation(async (args: any) => {
+      tx.attendanceDay.create.mockImplementation((async (args: any) => {
         const row = {
           id: 'day-new',
           employeeId: args.data.employeeId,
@@ -1336,7 +1338,7 @@ describe('HrAttendanceService', () => {
           note: args.data.note ?? null,
         };
         return row;
-      });
+      }) as any);
       prismaMock.$transaction.mockImplementation(async (cb: any) => cb(tx));
 
       const res = await service.createDay(

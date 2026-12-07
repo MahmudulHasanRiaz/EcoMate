@@ -1,22 +1,27 @@
-// Phase 3 central-auth cutover — the ONE permission loader (plan §5 R-8).
-// The loader unifies the three former call sites: one DB re-read per
-// call via the injected tenant PrismaService (never the session object),
-// DB errors PROPAGATE (callers decide the failure policy).
+// Identity collapse (2026-12-07) — the ONE permission loader (plan §5 R-8).
+// The loader unifies the former call sites: one DB re-read per call via
+// the injected tenant PrismaService (never the session object), DB errors
+// PROPAGATE (callers decide the failure policy). Overrides live on the
+// tenant-local `user_permission_overrides` table keyed by the CENTRAL
+// user id (the tenant `betterAuthUser` row is deleted).
 import { loadEffectivePermissions } from './permissions-loader';
 import { getAllPermissions } from './registry';
 
 function makePrisma(overrides: {
-  baUser?: { override_permissions?: unknown; denied_permissions?: unknown } | null;
+  overrideRow?: {
+    overridePermissions?: unknown;
+    deniedPermissions?: unknown;
+  } | null;
   employee?: { accessPresetId?: string | null; accessPreset?: { permissions: unknown } | null } | null;
-  baError?: Error;
+  overrideError?: Error;
   employeeError?: Error;
   profile?: { moduleAccess?: unknown } | null;
 } = {}) {
   return {
-    betterAuthUser: {
+    userPermissionOverride: {
       findFirst: jest.fn(async () => {
-        if (overrides.baError) throw overrides.baError;
-        return overrides.baUser ?? null;
+        if (overrides.overrideError) throw overrides.overrideError;
+        return overrides.overrideRow ?? null;
       }),
     },
     employee: {
@@ -39,7 +44,7 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
       betterAuthUserId: 'ba-1',
     });
     expect(perms).toEqual(getAllPermissions());
-    expect(prisma.betterAuthUser.findFirst).not.toHaveBeenCalled();
+    expect(prisma.userPermissionOverride.findFirst).not.toHaveBeenCalled();
     expect(prisma.employee.findFirst).not.toHaveBeenCalled();
   });
 
@@ -50,7 +55,7 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
       betterAuthUserId: 'ba-1',
     });
     expect(perms).toEqual([]);
-    expect(prisma.betterAuthUser.findFirst).not.toHaveBeenCalled();
+    expect(prisma.userPermissionOverride.findFirst).not.toHaveBeenCalled();
     expect(prisma.employee.findFirst).not.toHaveBeenCalled();
   });
 
@@ -66,13 +71,13 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
       'approve_customer_reviews',
       'view_cod_mismatch',
     ]);
-    expect(prisma.betterAuthUser.findFirst).not.toHaveBeenCalled();
+    expect(prisma.userPermissionOverride.findFirst).not.toHaveBeenCalled();
     expect(prisma.employee.findFirst).not.toHaveBeenCalled();
   });
 
-  it('reads overrides from the BA row and the preset DIRECTLY from the Employee table (not through the BA relation)', async () => {
+  it('reads overrides from user_permission_overrides and the preset DIRECTLY from the Employee table (not through any identity row)', async () => {
     const prisma = makePrisma({
-      baUser: { override_permissions: ['view_orders'], denied_permissions: [] },
+      overrideRow: { overridePermissions: ['view_orders'], deniedPermissions: [] },
       employee: {
         accessPresetId: 'preset-1',
         accessPreset: { permissions: ['view_customers'] },
@@ -82,11 +87,11 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
       role: 'employee',
       betterAuthUserId: 'ba-1',
     });
-    expect(prisma.betterAuthUser.findFirst).toHaveBeenCalledWith({
-      where: { id: 'ba-1' },
+    expect(prisma.userPermissionOverride.findFirst).toHaveBeenCalledWith({
+      where: { betterAuthUserId: 'ba-1' },
       select: {
-        override_permissions: true,
-        denied_permissions: true,
+        overridePermissions: true,
+        deniedPermissions: true,
       },
     });
     expect(prisma.employee.findFirst).toHaveBeenCalledWith({
@@ -101,9 +106,9 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
 
   it('denied permissions are removed from the granted set', async () => {
     const prisma = makePrisma({
-      baUser: {
-        override_permissions: ['view_orders'],
-        denied_permissions: ['view_customers'],
+      overrideRow: {
+        overridePermissions: ['view_orders'],
+        deniedPermissions: ['view_customers'],
       },
       employee: {
         accessPresetId: 'preset-1',
@@ -122,9 +127,9 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
     // them as no-op extras). Treating override-alone as a preset would
     // silently strip such an admin down to that list on deploy.
     const prisma = makePrisma({
-      baUser: {
-        override_permissions: ['view_orders'],
-        denied_permissions: [],
+      overrideRow: {
+        overridePermissions: ['view_orders'],
+        deniedPermissions: [],
       },
       employee: null,
     });
@@ -137,7 +142,7 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
 
   it('an admin WITH a linked preset gets exactly the preset (preset supremacy)', async () => {
     const prisma = makePrisma({
-      baUser: { override_permissions: [], denied_permissions: [] },
+      overrideRow: { overridePermissions: [], deniedPermissions: [] },
       employee: {
         accessPresetId: 'preset-1',
         accessPreset: { permissions: ['view_orders'] },
@@ -150,9 +155,9 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
     expect(perms).toEqual(['view_orders']);
   });
 
-  it('an employee preset applies even when the BA row is missing (post-cutover users have no tenant BA row)', async () => {
+  it('an employee preset applies even when the override row is missing', async () => {
     const prisma = makePrisma({
-      baUser: null,
+      overrideRow: null,
       employee: {
         accessPresetId: 'preset-1',
         accessPreset: { permissions: ['view_orders'] },
@@ -166,7 +171,7 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
   });
 
   it('DB errors PROPAGATE (callers decide the failure policy)', async () => {
-    const prisma = makePrisma({ baError: new Error('db down') });
+    const prisma = makePrisma({ overrideError: new Error('db down') });
     await expect(
       loadEffectivePermissions(prisma, {
         role: 'employee',
@@ -175,7 +180,6 @@ describe('loadEffectivePermissions (the ONE loader)', () => {
     ).rejects.toThrow('db down');
   });
 });
-
 
 describe('loadEffectivePermissions module-access marks (Boss rule 2026-12-02)', () => {
   it('non-listed employee with a packing mark gets only packing keys', async () => {

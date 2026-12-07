@@ -24,8 +24,11 @@ export function DataTableBulkActions<TData>({
 
   const handleBulkStatusChange = (status: 'active' | 'inactive') => {
     const selectedUsers = selectedRows.map((row) => row.original as User)
+    // Reactivation restores the org membership per user — the role
+    // comes from the rows the admin selected (identity collapse).
+    const roles = Object.fromEntries(selectedUsers.map((u) => [u.id, u.role]))
     bulkUpdateUsers.mutate(
-      { ids: selectedUsers.map((u) => u.id), status },
+      { ids: selectedUsers.map((u) => u.id), status, roles },
       { onSuccess: () => table.resetRowSelection() }
     )
   }

@@ -59,8 +59,15 @@ export function useUserMutations() {
   })
 
   const bulkUpdateUsers = useMutation({
-    mutationFn: ({ ids, status }: { ids: string[]; status: string }) =>
-      usersApi.bulkUpdate(ids, status),
+    mutationFn: ({
+      ids,
+      status,
+      roles,
+    }: {
+      ids: string[]
+      status: string
+      roles?: Record<string, string>
+    }) => usersApi.bulkUpdate(ids, status, roles),
     onSuccess: () => {
       toast.success('Users updated successfully')
       queryClient.invalidateQueries({ queryKey: ['users'] })
@@ -82,7 +89,8 @@ export function useUserMutations() {
   })
 
   const reactivateUser = useMutation({
-    mutationFn: (id: string) => usersApi.reactivate(id),
+    mutationFn: ({ id, role }: { id: string; role?: string }) =>
+      usersApi.reactivate(id, role),
     onSuccess: () => {
       toast.success('User reactivated')
       queryClient.invalidateQueries({ queryKey: ['users'] })

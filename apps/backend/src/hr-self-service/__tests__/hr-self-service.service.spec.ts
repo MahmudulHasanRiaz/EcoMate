@@ -29,7 +29,9 @@ describe('HrSelfServiceService', () => {
 
   const prismaMock = {
     employee: { findFirst: jest.fn() },
-    userProfile: { findFirst: jest.fn() },
+    // Identity collapse: resolveEmployee re-attaches names via
+    // loadProfileDisplays (userProfile.findMany); default empty.
+    userProfile: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     order: { findMany: jest.fn() },
     checkoutLead: { count: jest.fn() },
     task: { findMany: jest.fn() },
@@ -116,7 +118,13 @@ describe('HrSelfServiceService', () => {
           where: { betterAuthUserId: 'ba-1' },
         }),
       );
-      expect(result).toEqual({ ...RESOLVED_EMP, userProfile: undefined });
+      expect(result).toEqual({
+        ...RESOLVED_EMP,
+        betterAuthUser: { name: '', email: '', image: null },
+        reportingTo: undefined,
+        reports: [],
+        userProfile: undefined,
+      });
     });
   });
 
@@ -134,7 +142,13 @@ describe('HrSelfServiceService', () => {
       expect(prismaMock.employee.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({ where: { betterAuthUserId: 'ba-mgr' } }),
       );
-      expect(result).toEqual({ ...managerEmp, userProfile: undefined });
+      expect(result).toEqual({
+        ...managerEmp,
+        betterAuthUser: { name: '', email: '', image: null },
+        reportingTo: undefined,
+        reports: [],
+        userProfile: undefined,
+      });
     });
 
     it('staff with no Employee record get 404 on self-service (resolveEmployee) — not their data', async () => {

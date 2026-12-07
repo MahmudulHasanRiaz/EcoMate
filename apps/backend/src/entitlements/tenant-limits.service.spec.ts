@@ -1,7 +1,10 @@
 import { ForbiddenException } from '@nestjs/common';
 import { TenantLimitsService } from './tenant-limits.service';
 
-function mockService(limits: Record<string, unknown> = {}) {
+function mockService(
+  limits: Record<string, unknown> = {},
+  centralAuth?: unknown,
+) {
   const entitlements = {
     getLimits: jest.fn().mockReturnValue(limits),
     getPlanName: jest.fn().mockReturnValue('Growth'),
@@ -52,6 +55,7 @@ function mockService(limits: Record<string, unknown> = {}) {
       prisma as any,
       meter as any,
       storageGauge as any,
+      centralAuth as any,
     ),
   };
 }
@@ -86,12 +90,40 @@ describe('TenantLimitsService', () => {
       });
     });
 
-    it('counts staff users only', async () => {
+    it('counts staff users only (linked active profiles without a central client)', async () => {
       const { service, prisma } = mockService({ staff_users: 5 });
       await service.getUsage('staff_users');
       expect(prisma.userProfile.count).toHaveBeenCalledWith({
-        where: { role: { not: 'customer' } },
+        where: { status: 'active', betterAuthUserId: { not: null } },
       });
+    });
+
+    it('counts staff users by org membership when the central client is present', async () => {
+      const centralAuth = {
+        listOrganizationMembersInternal: jest.fn().mockResolvedValue([
+          { userId: 'u-1', role: 'owner' },
+          { userId: 'u-2', role: 'employee' },
+        ]),
+        resolveTenantIdForOrg: jest.fn().mockReturnValue('tenant-1'),
+      };
+      const { service, prisma } = mockService({ staff_users: 5 }, centralAuth);
+      await service.getUsage('staff_users');
+      expect(
+        centralAuth.listOrganizationMembersInternal,
+      ).toHaveBeenCalledWith('tenant-1');
+      expect(prisma.userProfile.count).toHaveBeenCalledWith({
+        where: { betterAuthUserId: { in: ['u-1', 'u-2'] } },
+      });
+    });
+
+    it('counts zero staff users when the org has no members', async () => {
+      const centralAuth = {
+        listOrganizationMembersInternal: jest.fn().mockResolvedValue([]),
+        resolveTenantIdForOrg: jest.fn().mockReturnValue('tenant-1'),
+      };
+      const { service, prisma } = mockService({ staff_users: 5 }, centralAuth);
+      expect(await service.getUsage('staff_users')).toBe(0);
+      expect(prisma.userProfile.count).not.toHaveBeenCalled();
     });
 
     it('counts non-trashed orders created in the current Dhaka month', async () => {

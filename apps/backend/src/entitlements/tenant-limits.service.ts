@@ -1,4 +1,5 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable, Optional } from '@nestjs/common';
+import { CentralAuthClient } from '../auth/central-auth.client';
 import { PrismaService } from '../prisma/prisma.service';
 import { startOfDhakaMonth } from '../common/utils/dhaka-time';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
@@ -147,6 +148,10 @@ export class TenantLimitsService {
     private readonly prisma: PrismaService,
     private readonly meter: StorefrontMeterService,
     private readonly storageGauge: StorageGaugeService,
+    // Identity collapse (2026-12-07): staff users are profiles that
+    // hold an org membership — counted via the bulk member list.
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
   ) {}
 
   getLimit(key: string): number | null {
@@ -163,8 +168,21 @@ export class TenantLimitsService {
         });
       }
       case 'staff_users': {
+        // Identity collapse (2026-12-07): a staff user is a profile
+        // holding an org membership. Without the central client (unit
+        // specs) fall back to linked active profiles.
+        if (!this.centralAuth) {
+          return this.prisma.userProfile.count({
+            where: { status: 'active', betterAuthUserId: { not: null } },
+          });
+        }
+        const members = await this.centralAuth.listOrganizationMembersInternal(
+          this.centralAuth.resolveTenantIdForOrg(),
+        );
+        const memberIds = members.map((m) => m.userId);
+        if (memberIds.length === 0) return 0;
         return this.prisma.userProfile.count({
-          where: { role: { not: 'customer' } },
+          where: { betterAuthUserId: { in: memberIds } },
         });
       }
       case 'orders_per_month': {

@@ -474,6 +474,69 @@ export function buildAuthOptions(deps: {
           },
         },
       },
+      account: {
+        delete: {
+          // H4 — email-OTP sign-in must NEVER delete a password account.
+          // `signInEmailOTP` (dist/plugins/email-otp/routes.mjs) calls
+          // BA's `revokeUnprovenAccountAccess` when the user row has
+          // `emailVerified: false`: it DELETES every account row
+          // (including the credential/password account) and ALL
+          // sessions, then flips `emailVerified: true`. A user who
+          // never verified their email would LOSE their password on
+          // first OTP login. The migration backfill (script 01 marks
+          // migrated users verified; POST /internal/users defaults new
+          // users to verified) narrows the blast radius but cannot
+          // cover rows created outside those paths — so this hook is
+          // the enforcement seam: `deleteAccount` routes through
+          // `deleteWithHooks` (dist/db/internal-adapter.mjs:578 ->
+          // dist/db/with-hooks.mjs:deleteWithHooks), and a throw here
+          // aborts the revocation BEFORE any account row, session, or
+          // the emailVerified flip is written.
+          //
+          // Scope is deliberately narrow: ONLY the email-OTP sign-in
+          // endpoint (ctx.path === '/sign-in/email-otp', the sole
+          // caller of revoke in this service — the magic-link plugin
+          // is not enabled; extend the path list if it ever is), ONLY
+          // for a user who is unverified AND holds a credential
+          // account. Any account row of such a user is blocked, not
+          // just the credential row: revoke deletes in list order, so
+          // letting an OAuth row through first would partially wipe
+          // the user before the credential row throws. An unverified
+          // user with NO credential account is untouched (deleting
+          // unproven access is the correct BA behaviour there), and
+          // every other account deletion — unlink, admin delete-user —
+          // has a different ctx.path and passes through. No endpoint
+          // context (an in-process call from trusted server code)
+          // also passes: revoke is only ever entered from an endpoint
+          // dispatch, which always carries ctx.path.
+          //
+          // Effect: OTP sign-in for such a user answers 403
+          // EMAIL_NOT_VERIFIED with an explicit message instead of
+          // silently destroying the password account. The OTP itself
+          // is already consumed by then (atomicVerifyOTP runs first),
+          // so the user requests a fresh code after verifying — via
+          // password sign-in + verification link, or the OTP password
+          // reset, which does NOT call revoke and flips verified on
+          // success.
+          before: async (account, ctx) => {
+            if (ctx?.path !== '/sign-in/email-otp') return;
+            const user = await ctx.context.internalAdapter.findUserById(
+              account.userId,
+            );
+            if (!user || user.emailVerified) return;
+            const credential =
+              await ctx.context.internalAdapter.findCredentialAccount(
+                user.id,
+              );
+            if (!credential) return;
+            throw APIError.from('FORBIDDEN', {
+              code: 'EMAIL_NOT_VERIFIED',
+              message:
+                'Email not verified. OTP sign-in is disabled until the email is verified — sign in with your password or reset it first; your password account is unchanged.',
+            });
+          },
+        },
+      },
     },
     // --- Root after-hooks -------------------------------------------------
     // Email-OTP sign-in TOTP gate for CONSOLE OPERATORS (2026-11-30).
@@ -787,15 +850,16 @@ export function buildAuthOptions(deps: {
       // the credential/password account) and ALL sessions, then flips
       // `emailVerified: true`. A migrated tenant user who never verified
       // their email would LOSE their password on first OTP login. The
-      // fix is at migration time, not here: script 01 marks every
+      // fix is TWO layers: (1) migration time — script 01 marks every
       // migrated tenant user `emailVerified: true` (existing trusted
       // users who have been logging in — legacy login never gated on
       // emailVerified — see scripts/01-migrate-tenant-users.ts header),
       // and `POST /internal/users` defaults new centrally-created users
-      // to `emailVerified: true` for the same reason. With every central
-      // user verified, the revocation path can never fire for a real
-      // user; it can only fire for a row created outside those paths,
-      // where deleting unproven access is the correct BA behaviour.
+      // to `emailVerified: true` for the same reason; (2) enforcement
+      // in-code — the `databaseHooks.account.delete.before` guard above
+      // (H4) throws 403 EMAIL_NOT_VERIFIED instead of letting the
+      // revocation delete a credential account, so even a row created
+      // outside those paths can never lose its password to OTP sign-in.
       // The reset-password OTP endpoint does NOT call that helper (it
       // only flips emailVerified after a successful reset), so a reset
       // never removes a password by itself.

@@ -1,5 +1,10 @@
 // Service-owned internal routes (plain HTTP, NOT Better Auth endpoints):
 //   GET /internal/membership?organizationId=&userId= (single-row role)
+//   GET /internal/memberships?organizationId= (all member rows — identity
+//     collapse 2026-12-07: the tenant backend resolves list roles from this
+//     one call instead of N single-row lookups)
+//   GET /internal/users/:id/accounts?providerId= (linked-account id — the
+//     tenant backend's fb_login_id lookup after its BA account table drop)
 //   POST /internal/users/role-sync
 //   POST /internal/organizations/provision
 //   POST /internal/users, GET /internal/users/:id,
@@ -879,4 +884,59 @@ export async function handleGetMembership(
     select: { role: true },
   });
   return { status: 200, json: { role: member?.role ?? null } };
+}
+
+/**
+ * GET /internal/memberships — every member row of one organization.
+ * Identity collapse (2026-12-07): the tenant backend no longer stores
+ * roles, so list endpoints (users list, customers list exclusion, owner
+ * counting) resolve roles from this single call instead of one
+ * /internal/membership lookup per profile. Returns [] for an unknown org
+ * (an org id that never existed has no members — not an error).
+ */
+export async function handleListMemberships(
+  deps: { prisma: PrismaClient; config: AuthServiceConfig },
+  req: InternalRouteRequest,
+): Promise<InternalRouteResult> {
+  const denied = checkInternalSecret(deps.config, req.headers);
+  if (denied) return denied;
+  const organizationId = req.query?.['organizationId'];
+  if (!organizationId) {
+    return { status: 400, json: { error: 'organizationId_required' } };
+  }
+  const members = await deps.prisma.member.findMany({
+    where: { organizationId },
+    select: { userId: true, role: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  return { status: 200, json: { members } };
+}
+
+/**
+ * GET /internal/users/:id/accounts — the linked-account id for one
+ * provider (e.g. providerId=facebook → the Meta fb_login_id).
+ * Identity collapse (2026-12-07): the tenant backend dropped its
+ * better_auth account table, so the tracking identity resolver reads the
+ * central linked account here instead. 404 when the user has no account
+ * for that provider (not an error — most users have none).
+ */
+export async function handleGetUserAccount(
+  deps: { prisma: PrismaClient; config: AuthServiceConfig },
+  req: InternalRouteRequest,
+): Promise<InternalRouteResult> {
+  const denied = checkInternalSecret(deps.config, req.headers);
+  if (denied) return denied;
+  const userId = req.params?.['userId'];
+  const providerId = req.query?.['providerId'];
+  if (!userId || !providerId) {
+    return { status: 400, json: { error: 'userId_and_providerId_required' } };
+  }
+  const account = await deps.prisma.account.findFirst({
+    where: { userId, providerId },
+    select: { accountId: true },
+  });
+  if (!account) {
+    return { status: 404, json: { error: 'account_not_found' } };
+  }
+  return { status: 200, json: { accountId: account.accountId } };
 }

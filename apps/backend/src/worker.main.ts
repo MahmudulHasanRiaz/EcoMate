@@ -31,10 +31,6 @@ import { Logger as PinoLoggerService } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import { join } from 'path';
 import { initSentry } from './observability/sentry';
-import { TenantPrismaManager } from './tenancy/tenant-prisma.manager';
-import { tenantStorage } from './tenancy/tenant-context';
-import { setBaPrismaResolver } from './better-auth/prisma';
-import { getTenantAuthMode } from './common/tenant-auth-mode';
 import { parseWorkerMode } from './common/worker-mode';
 import { assertProdEnv } from './common/prod-env';
 
@@ -48,21 +44,21 @@ async function bootstrap() {
   // Fail closed on missing/default secrets (see common/prod-env.ts).
   assertProdEnv();
 
-  if (!process.env['JWT_SECRET'] || !process.env['JWT_REFRESH_SECRET']) {
+  // JWT_SECRET is still the HMAC key for email-verification tokens
+  // (and a signing-secret fallback). JWT_REFRESH_SECRET is gone with
+  // the legacy/refresh JWTs (identity collapse 2026-12-07).
+  if (!process.env['JWT_SECRET']) {
     if (process.env.NODE_ENV === 'production') {
       throw new Error(
-        'JWT_SECRET and JWT_REFRESH_SECRET are required in production. Set them via environment variables.',
+        'JWT_SECRET is required in production. Set it via environment variables.',
       );
     }
     console.warn(
-      '[bootstrap] JWT_SECRET/JWT_REFRESH_SECRET not set — using dev defaults',
+      '[bootstrap] JWT_SECRET not set — using dev default',
     );
     process.env['JWT_SECRET'] =
       process.env['JWT_SECRET'] ||
       'eco-mate-jwt-secret-change-in-production-2026';
-    process.env['JWT_REFRESH_SECRET'] =
-      process.env['JWT_REFRESH_SECRET'] ||
-      'eco-mate-refresh-secret-change-in-production-2026';
   }
 
   const workerMode = parseWorkerMode();
@@ -82,36 +78,14 @@ async function bootstrap() {
   initSentry('backend-worker');
   app.enableShutdownHooks();
 
-  // Better Auth tenant resolution for queue paths that touch baPrisma
-  // (users/customers/employees services). Same resolver as main.ts: the
-  // per-job tenant comes from ALS (TenantWorkerHost sets it); the hardcoded
-  // fallback tenant is TEST-ONLY, exactly as in main.ts.
-  // Phase 3: legacy-jwt only — in central-ba mode queue paths use the
-  // central service over HTTP (same flag-gated services as the HTTP
-  // entrypoint), so the resolver install is skipped here too.
-  const tenantManager = app.get(TenantPrismaManager);
-  const defaultTenantId =
-    process.env.DEFAULT_TENANT_ID ||
-    (process.env.NODE_ENV === 'test'
-      ? '00000000-0000-4000-8000-000000000000'
-      : undefined);
-  if (getTenantAuthMode() === 'legacy-jwt') {
-    setBaPrismaResolver(() => {
-      const tenantId = tenantStorage.getStore()?.tenantId || defaultTenantId;
-      if (!tenantId) {
-        throw new Error(
-          'Better Auth requires a tenant context (no tenant in context and no DEFAULT_TENANT_ID configured)',
-        );
-      }
-      return tenantManager.getClient(tenantId);
-    });
-  }
+  // Identity collapse (2026-12-07): the tenant Better Auth instance
+  // is deleted — queue paths use the central service over HTTP — so
+  // there is no baPrisma resolver to install here any more.
 
   console.log(
     `[worker] WORKER_MODE=${workerMode} — queue processors active, ` +
       `schedulers ${workerMode === 'worker' ? 'disabled' : 'enabled'}, ` +
-      `no HTTP server (application context only), ` +
-      `tenant-auth-mode=${getTenantAuthMode()}`,
+      `no HTTP server (application context only)`,
   );
 }
 // Worker split (WORKER_MODE): a failed bootstrap (including the

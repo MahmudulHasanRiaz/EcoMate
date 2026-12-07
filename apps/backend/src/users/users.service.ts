@@ -1,6 +1,5 @@
 import {
   Injectable,
-  Logger,
   NotFoundException,
   ConflictException,
   BadRequestException,
@@ -13,17 +12,14 @@ import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { normalizePhone } from '../common/utils/phone-utils';
-import * as bcrypt from 'bcryptjs';
-import { randomUUID } from 'crypto';
-import { baPrisma } from '../better-auth/prisma';
-import { hashPassword } from 'better-auth/crypto';
 import {
   CentralAuthClient,
+  mapOrgRoleToUserRole,
   mapUserRoleToOrgRole,
 } from '../auth/central-auth.client';
-import { isCentralAuthMode } from '../common/tenant-auth-mode';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { sanitizeModuleAccess } from '../common/permissions/module-access';
+import type { UserRole } from '@prisma/client';
 
 function emptyHandover() {
   return {
@@ -33,13 +29,22 @@ function emptyHandover() {
   };
 }
 
+/**
+ * Identity collapse (2026-12-07, H3+M1+M3+M2): the tenant DB stores no
+ * password and no role. The role is an INPUT to create/update (mapped to
+ * central org membership) and is READ back from the central service —
+ * never from the profile. The API contract is unchanged (the admin UI
+ * still sends/receives `role` and `password`); only the source of truth
+ * moved: passwords live on the central user, roles in org membership.
+ */
 @Injectable()
 export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
     // Central auth client (global module). @Optional so unit tests that
-    // construct the service by hand keep working; in central-ba mode it
-    // MUST be present (Nest injects it from CentralAuthModule).
+    // construct the service by hand keep working; in practice it MUST
+    // be present (Nest injects it from CentralAuthModule) — every
+    // write here creates/updates a central user first.
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
     // Global feature-flags token (tenant entitlement snapshot).
@@ -84,6 +89,28 @@ export class UsersService {
     return this.centralAuth;
   }
 
+  /** All org members (central user id → org role), one cached call. */
+  private async resolveMemberRoles(): Promise<Map<string, string>> {
+    const client = this.requireCentralAuth();
+    const members = await client.listOrganizationMembersInternal(
+      client.resolveTenantIdForOrg(),
+    );
+    return new Map(members.map((m) => [m.userId, m.role] as const));
+  }
+
+  /** One user's role from org membership; 'customer' when not a member. */
+  private async resolveRoleForProfile(profile: {
+    betterAuthUserId: string | null;
+  }): Promise<UserRole> {
+    if (!profile.betterAuthUserId) return 'customer';
+    const client = this.requireCentralAuth();
+    const orgRole = await client.getMemberRoleInternal(
+      client.resolveTenantIdForOrg(),
+      profile.betterAuthUserId,
+    );
+    return (orgRole ? mapOrgRoleToUserRole(orgRole) : null) ?? 'customer';
+  }
+
   private readonly ALLOWED_SORT_FIELDS = [
     'createdAt',
     'updatedAt',
@@ -91,7 +118,8 @@ export class UsersService {
     'lastName',
     'email',
     'username',
-    'role',
+    // NOTE (identity collapse): 'role' is no longer a DB column — a
+    // sort=role request falls back to createdAt below.
     'status',
   ];
 
@@ -120,11 +148,22 @@ export class UsersService {
     if (query.status) {
       where.status = query.status;
     }
-    if (query.role) {
+    // Role is not a column anymore: filter by the member-id set from
+    // ONE bulk membership call. Customers are the profiles that are NOT
+    // members (unlinked profiles have NULL betterAuthUserId and are
+    // never in the member set, so they stay customers under both
+    // filters — `in: []` matches nothing, `notIn` never matches NULL).
+    if (query.role && query.role !== 'all') {
+      const memberRoles = await this.resolveMemberRoles();
       if (query.role === 'all_except_customer') {
-        where.role = { not: 'customer' };
-      } else if (query.role !== 'all') {
-        where.role = query.role;
+        where.betterAuthUserId = { in: [...memberRoles.keys()] };
+      } else if (query.role === 'customer') {
+        where.betterAuthUserId = { notIn: [...memberRoles.keys()] };
+      } else {
+        const ids = [...memberRoles.entries()]
+          .filter(([, orgRole]) => mapOrgRoleToUserRole(orgRole) === query.role)
+          .map(([id]) => id);
+        where.betterAuthUserId = { in: ids };
       }
     }
 
@@ -150,7 +189,7 @@ export class UsersService {
           email: true,
           phoneNumber: true,
           status: true,
-          role: true,
+          betterAuthUserId: true,
           moduleAccess: true,
           createdAt: true,
           updatedAt: true,
@@ -159,8 +198,22 @@ export class UsersService {
       this.prisma.userProfile.count({ where }),
     ]);
 
+    // Roles for the page, from the same bulk call shape as the filter
+    // (cached 45 s in the client, so a filtered list costs one call).
+    const memberRoles = await this.resolveMemberRoles();
+    const data = users.map((u) => {
+      const { betterAuthUserId, ...rest } = u as any;
+      const orgRole = betterAuthUserId
+        ? memberRoles.get(betterAuthUserId)
+        : undefined;
+      return {
+        ...rest,
+        role: (orgRole ? mapOrgRoleToUserRole(orgRole) : null) ?? 'customer',
+      };
+    });
+
     return {
-      data: users,
+      data,
       meta: {
         total,
         page,
@@ -181,7 +234,7 @@ export class UsersService {
         email: true,
         phoneNumber: true,
         status: true,
-        role: true,
+        betterAuthUserId: true,
         moduleAccess: true,
         createdAt: true,
         updatedAt: true,
@@ -192,7 +245,9 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
 
-    return user;
+    const role = await this.resolveRoleForProfile(user);
+    const { betterAuthUserId: _centralId, ...rest } = user as any;
+    return { ...rest, role };
   }
 
   async findOne(id: string) {
@@ -206,7 +261,7 @@ export class UsersService {
         email: true,
         phoneNumber: true,
         status: true,
-        role: true,
+        betterAuthUserId: true,
         moduleAccess: true,
         createdAt: true,
         updatedAt: true,
@@ -217,7 +272,9 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
 
-    return user;
+    const role = await this.resolveRoleForProfile(user);
+    const { betterAuthUserId: _centralId, ...rest } = user as any;
+    return { ...rest, role };
   }
 
   async create(dto: CreateUserDto) {
@@ -238,43 +295,36 @@ export class UsersService {
 
     const moduleAccess = this.resolveModuleAccess(dto.role, dto.moduleAccess);
 
-    const hashedPassword = await bcrypt.hash(dto.password, 12);
-
-    // Phase 3: in central-ba mode the central user is created FIRST (the
-    // service's internal endpoint — never baPrisma), then the profile is
-    // linked to it inside the tx. A tx failure deletes the central user
-    // again (saga, mirroring AuthService.register). The legacy bcrypt
-    // row keeps being written in both modes (dual-write stays on until
-    // Phase 5). Central emails are globally unique: an email that
-    // belongs to another tenant's user surfaces as a 409 here.
-    let centralUserId: string | undefined;
-    if (isCentralAuthMode()) {
-      const client = this.requireCentralAuth();
-      const orgRole = mapUserRoleToOrgRole(dto.role);
-      try {
-        const central = await client.createCentralUser({
-          email: dto.email,
-          name: `${dto.firstName} ${dto.lastName}`,
-          password: dto.password,
-          ...(orgRole
-            ? {
-                organizationId: client.resolveTenantIdForOrg(),
-                orgRole,
-              }
-            : {}),
-        });
-        centralUserId = central.id;
-      } catch (err) {
-        if (
-          err instanceof Error &&
-          err.message.includes('email_exists')
-        ) {
-          throw new ConflictException(
-            'User with this email already exists on the central auth service',
-          );
-        }
-        throw err;
+    // The central user is created FIRST (the service's internal
+    // endpoint — never a tenant-local row), then the profile is linked
+    // to it inside the tx. A tx failure deletes the central user again
+    // (saga, mirroring the old AuthService.register). No password hash
+    // is stored on the tenant row anymore — the password lives on the
+    // central user only. Central emails are globally unique: an email
+    // that belongs to another tenant's user surfaces as a 409 here.
+    const client = this.requireCentralAuth();
+    const orgRole = mapUserRoleToOrgRole(dto.role);
+    let centralUserId: string;
+    try {
+      const central = await client.createCentralUser({
+        email: dto.email,
+        name: `${dto.firstName} ${dto.lastName}`,
+        password: dto.password,
+        ...(orgRole
+          ? {
+              organizationId: client.resolveTenantIdForOrg(),
+              orgRole,
+            }
+          : {}),
+      });
+      centralUserId = central.id;
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('email_exists')) {
+        throw new ConflictException(
+          'User with this email already exists on the central auth service',
+        );
       }
+      throw err;
     }
 
     try {
@@ -286,8 +336,7 @@ export class UsersService {
             username: dto.username,
             email: dto.email,
             phoneNumber: normalizedPhone,
-            password: hashedPassword,
-            role: dto.role,
+            betterAuthUserId: centralUserId,
             moduleAccess,
           },
           select: {
@@ -298,7 +347,6 @@ export class UsersService {
             email: true,
             phoneNumber: true,
             status: true,
-            role: true,
             moduleAccess: true,
             createdAt: true,
             updatedAt: true,
@@ -309,57 +357,21 @@ export class UsersService {
           data: { userId: user.id },
         });
 
-        if (isCentralAuthMode()) {
-          await tx.userProfile.update({
-            where: { id: user.id },
-            data: { betterAuthUserId: centralUserId },
-          });
-        } else {
-          try {
-            const baHashedPassword = await hashPassword(dto.password);
-            const baUserData: any = {
-              id: randomUUID(),
-              name: `${dto.firstName} ${dto.lastName}`,
-              email: dto.email,
-              emailVerified: false,
-              role: dto.role,
-            };
-            const baUser = await baPrisma.betterAuthUser.create({
-              data: baUserData,
-            });
-            await baPrisma.betterAuthAccount.create({
-              data: {
-                id: randomUUID(),
-                userId: baUser.id,
-                accountId: dto.email,
-                providerId: 'email',
-                password: baHashedPassword,
-              },
-            });
-            await tx.userProfile.update({
-              where: { id: user.id },
-              data: { betterAuthUserId: baUser.id },
-            });
-          } catch (err) {
-            console.warn(`Failed to create BA user for ${dto.email}`, err);
-          }
-        }
-
-        return user;
+        // The role in the response is the membership just granted
+        // (dto.role), not a stored column.
+        return { ...user, role: dto.role };
       });
     } catch (err) {
       // Saga rollback: the profile tx failed after the central user was
       // created — delete the central user so no orphan remains.
-      if (centralUserId) {
-        await this.centralAuth
-          ?.deleteCentralUser(centralUserId)
-          .catch((rollbackErr) =>
-            console.warn(
-              `Failed to rollback central user ${centralUserId} after user creation failure`,
-              rollbackErr,
-            ),
-          );
-      }
+      await this.centralAuth
+        ?.deleteCentralUser(centralUserId)
+        .catch((rollbackErr) =>
+          console.warn(
+            `Failed to rollback central user ${centralUserId} after user creation failure`,
+            rollbackErr,
+          ),
+        );
       throw err;
     }
   }
@@ -391,6 +403,15 @@ export class UsersService {
       }
     }
 
+    // The current role comes from membership, resolved only when a
+    // decision below needs it (status guard / module-access default /
+    // response). One single-row internal call at most.
+    let currentRole: UserRole | undefined;
+    const getCurrentRole = async (): Promise<UserRole> => {
+      if (!currentRole) currentRole = await this.resolveRoleForProfile(existingUser);
+      return currentRole;
+    };
+
     const data: any = {};
     if (dto.firstName !== undefined) data.firstName = dto.firstName;
     if (dto.lastName !== undefined) data.lastName = dto.lastName;
@@ -405,7 +426,7 @@ export class UsersService {
     if (
       dto.status !== undefined &&
       dto.status !== existingUser.status &&
-      existingUser.role !== 'customer' &&
+      (await getCurrentRole()) !== 'customer' &&
       (dto.status === 'inactive' || dto.status === 'active')
     ) {
       // Staff access changes must go through deactivate/reactivate so
@@ -415,18 +436,14 @@ export class UsersService {
       );
     }
     if (dto.status !== undefined) data.status = dto.status;
-    if (dto.role !== undefined) data.role = dto.role;
     if (dto.moduleAccess !== undefined) {
       data.moduleAccess = this.resolveModuleAccess(
-        dto.role ?? existingUser.role,
+        dto.role ?? (await getCurrentRole()),
         dto.moduleAccess,
       );
     } else if (dto.role !== undefined && dto.role !== 'employee') {
       // Role change away from employee clears any existing marks.
       data.moduleAccess = [];
-    }
-    if (dto.password) {
-      data.password = await bcrypt.hash(dto.password, 12);
     }
 
     const updated = await this.prisma.userProfile.update({
@@ -440,92 +457,64 @@ export class UsersService {
         email: true,
         phoneNumber: true,
         status: true,
-        role: true,
         moduleAccess: true,
         createdAt: true,
         updatedAt: true,
       },
     });
 
-    // Sync to BA (legacy) or the central service (central-ba).
-    // Warn-and-swallow in both modes (H13): the tenant row is saved.
+    // Sync to the central service (the only user record now).
+    // Warn-and-swallow (H13): the tenant row is saved. No password
+    // hash is written on the tenant row anymore.
     if (existingUser.betterAuthUserId) {
-      if (isCentralAuthMode()) {
-        try {
-          const centralData: {
-            name?: string;
-            email?: string;
-            password?: string;
-            organizationId?: string;
-            orgRole?: string | null;
-          } = {};
-          if (dto.firstName !== undefined || dto.lastName !== undefined) {
-            centralData.name = `${updated.firstName} ${updated.lastName}`;
-          }
-          if (dto.email !== undefined) centralData.email = dto.email;
-          if (dto.password) centralData.password = dto.password;
-          if (dto.role !== undefined) {
-            // Role → customer removes the org membership (customers are
-            // never members, D4); any staff role upserts it.
-            centralData.organizationId =
-              this.requireCentralAuth().resolveTenantIdForOrg();
-            centralData.orgRole = mapUserRoleToOrgRole(dto.role);
-          }
-          if (Object.keys(centralData).length > 0) {
-            await this.requireCentralAuth().updateCentralUser(
-              existingUser.betterAuthUserId,
-              centralData,
-            );
-          }
-        } catch (err) {
-          console.warn(`Failed to sync central user for ${id}`, err);
+      try {
+        const centralData: {
+          name?: string;
+          email?: string;
+          password?: string;
+          organizationId?: string;
+          orgRole?: string | null;
+        } = {};
+        if (dto.firstName !== undefined || dto.lastName !== undefined) {
+          centralData.name = `${updated.firstName} ${updated.lastName}`;
         }
-      } else {
-        try {
-          const baUserData: any = {};
-          if (dto.firstName !== undefined || dto.lastName !== undefined) {
-            baUserData.name = `${updated.firstName} ${updated.lastName}`;
-          }
-          if (dto.email !== undefined) baUserData.email = dto.email;
-          if (dto.role !== undefined) baUserData.role = dto.role;
-          if (Object.keys(baUserData).length > 0) {
-            await baPrisma.betterAuthUser.update({
-              where: { id: existingUser.betterAuthUserId },
-              data: baUserData,
-            });
-          }
-          if (dto.password) {
-            const baHashedPassword = await hashPassword(dto.password);
-            await baPrisma.betterAuthAccount.updateMany({
-              where: {
-                userId: existingUser.betterAuthUserId,
-                providerId: 'email',
-              },
-              data: { password: baHashedPassword },
-            });
-          }
-        } catch (err) {
-          console.warn(`Failed to sync BA user for ${id}`, err);
+        if (dto.email !== undefined) centralData.email = dto.email;
+        if (dto.password) centralData.password = dto.password;
+        if (dto.role !== undefined) {
+          // Role → customer removes the org membership (customers are
+          // never members, D4); any staff role upserts it.
+          centralData.organizationId =
+            this.requireCentralAuth().resolveTenantIdForOrg();
+          centralData.orgRole = mapUserRoleToOrgRole(dto.role);
         }
+        if (Object.keys(centralData).length > 0) {
+          await this.requireCentralAuth().updateCentralUser(
+            existingUser.betterAuthUserId,
+            centralData,
+          );
+        }
+      } catch (err) {
+        console.warn(`Failed to sync central user for ${id}`, err);
       }
     }
 
-    return updated;
+    return { ...updated, role: dto.role ?? (await getCurrentRole()) };
   }
 
   /**
    * Deactivate a staff member for THIS store (multi-app plan §4, Boss
-   * decision 2026-12-02). The profile row, role and moduleAccess are
-   * kept untouched so past work history still shows the person and
-   * reactivate restores exactly the previous access.
+   * decision 2026-12-02). The profile row and moduleAccess are kept
+   * untouched so past work history still shows the person; the ROLE is
+   * not stored anywhere tenant-local anymore, so reactivate() must be
+   * told which role to restore (the admin sends the role it displays).
    *
    * Access is revoked at every layer that is store-scoped: profile
-   * status `inactive` (both auth guards reject non-active profiles on
-   * every request), central org membership for this tenant removed,
-   * and legacy BA sessions deleted. The central login session itself
-   * is global across stores, so it is deliberately NOT killed — the
-   * person may still work in another store; this store's guard +
-   * membership gate block them here immediately.
+   * status `inactive` (the guard rejects non-active profiles on every
+   * request) and central org membership for this tenant removed. The
+   * central login session itself is global across stores, so it is
+   * deliberately NOT killed — the person may still work in another
+   * store; this store's guard + membership gate block them here
+   * immediately.
    *
    * Handover: packing locks and order edit locks are released and
    * non-final assigned orders are unassigned. An open POS session
@@ -540,7 +529,8 @@ export class UsersService {
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    if (user.role === 'customer') {
+    const role = await this.resolveRoleForProfile(user);
+    if (role === 'customer') {
       throw new BadRequestException(
         'Customers are not staff and cannot be deactivated here',
       );
@@ -548,7 +538,7 @@ export class UsersService {
     if (actor?.userId && actor.userId === id) {
       throw new BadRequestException('You cannot deactivate yourself');
     }
-    if (user.role === 'superadmin') {
+    if (role === 'superadmin') {
       // Owner protection: only another owner may deactivate an owner,
       // and the last active owner can never be deactivated.
       if (actor?.role !== 'superadmin') {
@@ -556,8 +546,12 @@ export class UsersService {
           'Only an owner can deactivate another owner',
         );
       }
+      const memberRoles = await this.resolveMemberRoles();
+      const ownerIds = [...memberRoles.entries()]
+        .filter(([, orgRole]) => mapOrgRoleToUserRole(orgRole) === 'superadmin')
+        .map(([centralId]) => centralId);
       const activeOwners = await this.prisma.userProfile.count({
-        where: { role: 'superadmin', status: 'active' },
+        where: { betterAuthUserId: { in: ownerIds }, status: 'active' },
       });
       if (user.status === 'active' && activeOwners <= 1) {
         throw new BadRequestException(
@@ -566,7 +560,7 @@ export class UsersService {
       }
     }
     if (user.status === 'inactive') {
-      return { ...this.publicUser(user), handover: emptyHandover() };
+      return { ...this.publicUser(user, role), handover: emptyHandover() };
     }
 
     const openPosSessions = await this.prisma.posSession.count({
@@ -604,29 +598,30 @@ export class UsersService {
     const updated = await this.prisma.userProfile.findFirst({
       where: { id },
     });
-    return { ...this.publicUser(updated ?? user), handover };
+    return { ...this.publicUser(updated ?? user, role), handover };
   }
 
   /**
-   * Reactivate a deactivated staff member: previous role and
-   * moduleAccess were never touched, so access returns exactly as it
-   * was. Central membership is restored first — if that fails the
-   * profile stays inactive rather than active-but-locked-out.
+   * Reactivate a deactivated staff member: previous moduleAccess was
+   * never touched, so access returns exactly as it was. Central
+   * membership is restored first — if that fails the profile stays
+   * inactive rather than active-but-locked-out.
    * A fresh login is required (old sessions were revoked / the
    * membership gate re-checks on every request).
+   *
+   * The role to restore comes from the caller (`role` — the admin sends
+   * the role it displays) or, when omitted, from a membership that is
+   * still present. It CANNOT be recovered from the tenant DB: deactivation
+   * deletes the membership and the profile stores no role. Without a
+   * role the reactivation fails closed with a clear error.
    */
-  async reactivate(id: string) {
+  async reactivate(id: string, role?: UserRole | null) {
     const user = await this.prisma.userProfile.findFirst({ where: { id } });
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    if (user.role === 'customer') {
-      throw new BadRequestException(
-        'Customers are not staff and cannot be reactivated here',
-      );
-    }
     if (user.status === 'active') {
-      return this.publicUser(user);
+      return this.publicUser(user, role ?? (await this.resolveRoleForProfile(user)));
     }
     if (user.status !== 'inactive') {
       throw new BadRequestException(
@@ -634,8 +629,23 @@ export class UsersService {
       );
     }
 
-    if (user.betterAuthUserId && isCentralAuthMode()) {
-      const orgRole = mapUserRoleToOrgRole(user.role);
+    let restoreRole: UserRole | null = role ?? null;
+    if (!restoreRole && user.betterAuthUserId) {
+      restoreRole = await this.resolveRoleForProfile(user);
+    }
+    if (!restoreRole || restoreRole === 'customer') {
+      if (restoreRole === 'customer') {
+        throw new BadRequestException(
+          'Customers are not staff and cannot be reactivated here',
+        );
+      }
+      throw new BadRequestException(
+        'A role is required to reactivate this user — the previous role is no longer stored after deactivation',
+      );
+    }
+
+    if (user.betterAuthUserId) {
+      const orgRole = mapUserRoleToOrgRole(restoreRole);
       if (orgRole) {
         await this.requireCentralAuth().updateCentralUser(
           user.betterAuthUserId,
@@ -652,7 +662,7 @@ export class UsersService {
       where: { id },
       data: { status: 'active' },
     });
-    return this.publicUser(updated);
+    return this.publicUser(updated, restoreRole);
   }
 
   /** Store-scoped session/membership revocation for deactivate(). */
@@ -661,40 +671,27 @@ export class UsersService {
     betterAuthUserId: string | null;
   }) {
     if (!user.betterAuthUserId) return;
-    if (isCentralAuthMode()) {
-      try {
-        await this.requireCentralAuth().updateCentralUser(
-          user.betterAuthUserId,
-          {
-            organizationId:
-              this.requireCentralAuth().resolveTenantIdForOrg(),
-            orgRole: null,
-          },
-        );
-      } catch (err) {
-        // The inactive status already blocks every request at the
-        // guard; membership removal is the second layer. Warn, do not
-        // roll back the deactivation.
-        console.warn(
-          `Failed to remove central membership for ${user.id}`,
-          err,
-        );
-      }
-    } else {
-      try {
-        await baPrisma.betterAuthSession.deleteMany({
-          where: { userId: user.betterAuthUserId },
-        });
-      } catch (err) {
-        console.warn(
-          `Failed to revoke BA sessions for ${user.id}`,
-          err,
-        );
-      }
+    try {
+      await this.requireCentralAuth().updateCentralUser(
+        user.betterAuthUserId,
+        {
+          organizationId:
+            this.requireCentralAuth().resolveTenantIdForOrg(),
+          orgRole: null,
+        },
+      );
+    } catch (err) {
+      // The inactive status already blocks every request at the
+      // guard; membership removal is the second layer. Warn, do not
+      // roll back the deactivation.
+      console.warn(
+        `Failed to remove central membership for ${user.id}`,
+        err,
+      );
     }
   }
 
-  private publicUser(user: any) {
+  private publicUser(user: any, role: UserRole) {
     const {
       id,
       firstName,
@@ -703,7 +700,6 @@ export class UsersService {
       email,
       phoneNumber,
       status,
-      role,
       moduleAccess,
       createdAt,
       updatedAt,
@@ -728,7 +724,8 @@ export class UsersService {
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    if (user.role !== 'customer') {
+    const role = await this.resolveRoleForProfile(user);
+    if (role !== 'customer') {
       // Staff rows back work history/audit — never hard-delete them.
       throw new BadRequestException(
         'Staff users cannot be deleted. Deactivate them instead so their work history is preserved.',
@@ -736,25 +733,15 @@ export class UsersService {
     }
 
     if (user.betterAuthUserId) {
-      if (isCentralAuthMode()) {
-        try {
-          await this.requireCentralAuth().deleteCentralUser(
-            user.betterAuthUserId,
-          );
-        } catch (err) {
-          console.warn(
-            `Failed to delete central user ${user.betterAuthUserId}`,
-            err,
-          );
-        }
-      } else {
-        try {
-          await baPrisma.betterAuthUser.delete({
-            where: { id: user.betterAuthUserId },
-          });
-        } catch (err) {
-          console.warn(`Failed to delete BA user ${user.betterAuthUserId}`, err);
-        }
+      try {
+        await this.requireCentralAuth().deleteCentralUser(
+          user.betterAuthUserId,
+        );
+      } catch (err) {
+        console.warn(
+          `Failed to delete central user ${user.betterAuthUserId}`,
+          err,
+        );
       }
     }
 
@@ -765,9 +752,12 @@ export class UsersService {
   async bulkDelete(ids: string[]) {
     const users = await this.prisma.userProfile.findMany({
       where: { id: { in: ids } },
-      select: { id: true, betterAuthUserId: true, role: true },
+      select: { id: true, betterAuthUserId: true },
     });
-    if (users.some((u) => u.role !== 'customer')) {
+    const memberRoles = await this.resolveMemberRoles();
+    const isStaff = (u: { betterAuthUserId: string | null }) =>
+      !!u.betterAuthUserId && memberRoles.has(u.betterAuthUserId);
+    if (users.some(isStaff)) {
       throw new BadRequestException(
         'Staff users cannot be deleted. Deactivate them instead so their work history is preserved.',
       );
@@ -775,28 +765,15 @@ export class UsersService {
 
     for (const user of users) {
       if (user.betterAuthUserId) {
-        if (isCentralAuthMode()) {
-          try {
-            await this.requireCentralAuth().deleteCentralUser(
-              user.betterAuthUserId,
-            );
-          } catch (err) {
-            console.warn(
-              `Failed to delete central user ${user.betterAuthUserId}`,
-              err,
-            );
-          }
-        } else {
-          try {
-            await baPrisma.betterAuthUser.delete({
-              where: { id: user.betterAuthUserId },
-            });
-          } catch (err) {
-            console.warn(
-              `Failed to delete BA user ${user.betterAuthUserId}`,
-              err,
-            );
-          }
+        try {
+          await this.requireCentralAuth().deleteCentralUser(
+            user.betterAuthUserId,
+          );
+        } catch (err) {
+          console.warn(
+            `Failed to delete central user ${user.betterAuthUserId}`,
+            err,
+          );
         }
       }
     }
@@ -811,6 +788,7 @@ export class UsersService {
     ids: string[],
     status: string,
     actor?: { userId?: string; role?: string },
+    roles?: Record<string, UserRole>,
   ) {
     // Bulk activate/deactivate runs the same per-user flow as the
     // single actions (owner protection, handover, membership
@@ -828,7 +806,7 @@ export class UsersService {
         if (status === 'inactive') {
           await this.deactivate(id, actor);
         } else {
-          await this.reactivate(id);
+          await this.reactivate(id, roles?.[id]);
         }
         updated++;
       } catch (err) {

@@ -38,7 +38,9 @@ let srv: TestServer;
 // User A: verified, used for the sign-in success + rotate + expiry + reset
 // flows (sign-in and forget-password OTPs live under different identifiers,
 // so the flows do not interfere). User B: verified, wrong-attempts target.
-// User C: UNVERIFIED (plain BA sign-up) — the password-removal gotcha probe.
+// User C: UNVERIFIED (plain BA sign-up) — the H4 regression probe: OTP
+// sign-in must be blocked with 403 EMAIL_NOT_VERIFIED and the password
+// account must survive.
 let userA: { email: string; userId: string };
 let userB: { email: string; userId: string };
 let userC: { email: string; userId: string };
@@ -306,14 +308,15 @@ test('stored OTPs are encrypted, never plaintext in the DB', async () => {
   assert.equal(live?.otp, otp);
 });
 
-test('GOTCHA (live proof): OTP sign-in on an UNVERIFIED user deletes the password account', async () => {
+test('H4 REGRESSION: OTP sign-in on an UNVERIFIED password user is blocked and the credential account survives', async () => {
   // User C signed up via BA and never verified — exactly the state script
   // 01 used to copy (canonical.emailVerified, usually false). BA 1.7.28
-  // revokeUnprovenAccountAccess deletes every account row + all sessions
-  // for such a user on OTP sign-in. This test pins the behaviour so the
-  // migration fix (force emailVerified=true) can never silently regress:
-  // if this test ever passes with the account intact, the BA behaviour
-  // changed and the migration forcing can be revisited.
+  // revokeUnprovenAccountAccess would delete every account row + all
+  // sessions for such a user on OTP sign-in; the
+  // databaseHooks.account.delete.before guard in auth-options.ts (H4)
+  // must stop it with an explicit 403 instead. In-process call: no HTTP
+  // rate-limit cost, and it runs through the same dispatch pipeline
+  // (hooks + endpoint) as the HTTP route.
   const before = await srv.prisma.account.findMany({
     where: { userId: userC.userId },
   });
@@ -322,24 +325,38 @@ test('GOTCHA (live proof): OTP sign-in on an UNVERIFIED user deletes the passwor
     'precondition: unverified user has a credential account',
   );
   const otp = await issueOtp(userC.email, 'sign-in');
-  const res = await (srv.auth.api as any).signInEmailOTP({
-    body: { email: userC.email, otp },
-    headers: apiHeaders(),
-  });
-  const signedInUser = res?.user ?? res?.response?.user;
-  assert.ok(signedInUser?.id === userC.userId, 'OTP sign-in itself succeeds');
+  await assert.rejects(
+    (srv.auth.api as any).signInEmailOTP({
+      body: { email: userC.email, otp },
+      headers: apiHeaders(),
+    }),
+    (e: any) => {
+      assert.equal(e?.statusCode ?? e?.status, 403);
+      assert.equal(e?.body?.code, 'EMAIL_NOT_VERIFIED');
+      return true;
+    },
+  );
   const after = await srv.prisma.account.findMany({
     where: { userId: userC.userId },
   });
+  assert.ok(
+    after.some((a) => a.providerId === 'credential'),
+    'credential account survives the blocked OTP sign-in',
+  );
   assert.equal(
     after.length,
-    0,
-    'unverified user: OTP sign-in deleted all account rows (incl. credential)',
+    before.length,
+    'no account row is deleted by the blocked sign-in',
   );
   const user = await srv.prisma.user.findUnique({ where: { id: userC.userId } });
-  assert.equal(user?.emailVerified, true, 'user is flipped verified after the wipe');
+  assert.equal(
+    user?.emailVerified,
+    false,
+    'user stays unverified — the revocation flip never runs',
+  );
+  // The password still works: the account was not just kept, it is usable.
   const pwSignIn = await api(srv.baseUrl, '/api/better-auth/sign-in/email', {
     body: { email: userC.email, password: TEST_PASSWORD },
   });
-  assert.equal(pwSignIn.status, 401, 'password login is dead after the wipe');
+  assert.equal(pwSignIn.status, 200, pwSignIn.text);
 });

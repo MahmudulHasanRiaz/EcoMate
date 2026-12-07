@@ -100,7 +100,7 @@ export class DashboardService {
           // order so a non-sale order's payments can never count either.
           where: { ...dateFilter, status: 'PAID', order: { kind: SALE_ORDER_KIND } },
         }),
-        this.prisma.userProfile.count({ where: { role: 'customer' } }),
+        this.prisma.customerProfile.count(),
         this.prisma.product.count({ where: { isActive: true } }),
         this.prisma.order.findMany({
           where: { ...dateFilter, trashedAt: null, ...saleOrderOnlyWhere() },
@@ -371,17 +371,29 @@ export class DashboardService {
 
   async getNewCustomers(startDate?: string, endDate?: string) {
     try {
-      return this.prisma.userProfile.findMany({
-        where: { ...this.dateFilter(startDate, endDate), role: 'customer' },
+      // Identity collapse: customers are CustomerProfile rows (the
+      // UserProfile stores no role any more). Name is a single field
+      // there, split for the legacy firstName/lastName shape.
+      const rows = await this.prisma.customerProfile.findMany({
+        where: { ...this.dateFilter(startDate, endDate) },
         orderBy: { createdAt: 'desc' },
         take: 10,
         select: {
           id: true,
-          firstName: true,
-          lastName: true,
+          name: true,
           email: true,
           createdAt: true,
         },
+      });
+      return rows.map((r) => {
+        const [firstName, ...rest] = (r.name || '').trim().split(/\s+/);
+        return {
+          id: r.id,
+          firstName: firstName || '',
+          lastName: rest.join(' '),
+          email: r.email,
+          createdAt: r.createdAt,
+        };
       });
     } catch (error) {
       this.logger.error(

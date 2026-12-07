@@ -10,17 +10,22 @@ import {
   PERMISSIONS_KEY,
   PERMISSIONS_ANY_KEY,
 } from '../common/decorators/permissions.decorator';
+import { OWN_SCOPED_KEY } from '../common/decorators/own-scoped.decorator';
 import { IS_PUBLIC_KEY } from '../common/decorators/public.decorator';
 
 /**
  * Authorization coverage: fails when any non-public handler carries neither
- * @Roles() nor @Permissions()/@PermissionsAny().
+ * @Roles() nor @Permissions()/@PermissionsAny() nor @OwnScoped().
  *
- * Both guards default-allow when no metadata exists (RolesGuard and
- * PermissionsGuard return true), so a handler without either decorator is
- * reachable by ANY authenticated tenant user — including customers. The
- * only way a handler escapes the requirement is an explicit entry in the
- * allowlists below, with a reason.
+ * RolesGuard and PermissionsGuard are default-deny, so a handler without
+ * any of those declarations is unreachable at runtime — and the boot-time
+ * AuthorizationCoverageService refuses to start with one. This spec is
+ * the test-time mirror of that gate: it fails in CI before the code ever
+ * reaches a boot. There is deliberately NO allowlist here: a handler
+ * that is legitimately open to any authenticated user must carry an
+ * explicit @OwnScoped() (and scope every read/write to
+ * @CurrentUser().userId) instead of living in a list nobody sees at
+ * runtime.
  *
  * This spec DISCOVERS controllers by scanning src/ for *.controller.ts, so
  * a new controller is checked automatically — there is no list to forget
@@ -29,45 +34,6 @@ import { IS_PUBLIC_KEY } from '../common/decorators/public.decorator';
 
 const SRC_DIR = path.resolve(__dirname, '..');
 
-/**
- * Whole controllers whose every handler is intentionally open to any
- * authenticated tenant user. Each entry names the reason.
- */
-const PUBLIC_CONTROLLERS: Record<string, string> = {
-  // Every handler is scoped to @CurrentUser().userId — a user can only read
-  // or change their own settings.
-  SettingsController: 'own settings, scoped to the current user',
-  // Every handler passes @CurrentUser().userId into the service, which
-  // scopes every query by userId — a user can only manage their own
-  // addresses.
-  AddressesController: 'own addresses, scoped to the current user',
-};
-
-/**
- * Handlers that intentionally carry no @Roles()/@Permissions(): each entry
- * names the reason. Prefer fixing the handler (adding a decorator) over
- * adding an entry here.
- */
-const HANDLERS_WITHOUT_AUTHORIZATION: Record<string, string> = {
-  // Own user settings, scoped to @CurrentUser().userId.
-  'UsersController.getSettings': 'own settings',
-  'UsersController.updateSettings': 'own settings',
-  // Returns only the caller's own shopper identity, resolved from their own
-  // session (Better Auth user id). No way to ask for another shopper.
-  'TrackingController.identity': 'own shopper identity from own session',
-  // Own referral, scoped to @CurrentUser().userId.
-  'ReferralsController.getMyReferral': 'own referral',
-  // Own orders, scoped to @CurrentUser().userId.
-  'OrdersController.findMyOrders': 'own orders',
-  'OrdersController.findMyOrderById': 'own orders',
-  // Own profile / session actions (logout, me, update profile, change
-  // password) — any authenticated user manages their own account.
-  'AuthController.logout': 'own session',
-  'AuthController.me': 'own profile',
-  'AuthController.updateProfile': 'own profile',
-  'AuthController.changePassword': 'own password',
-};
-
 interface HandlerInfo {
   controller: string;
   method: string;
@@ -75,6 +41,7 @@ interface HandlerInfo {
   path: string;
   roles: string[];
   permissions: string[];
+  ownScoped: boolean;
   isPublic: boolean;
 }
 
@@ -103,6 +70,8 @@ function discoverControllers(): HandlerInfo[] {
       ];
       const classPublic =
         Reflect.getMetadata(IS_PUBLIC_KEY, Controller) === true;
+      const classOwnScoped =
+        Reflect.getMetadata(OWN_SCOPED_KEY, Controller) === true;
       for (const name of Object.getOwnPropertyNames(Controller.prototype)) {
         if (name === 'constructor') continue;
         const fn = Controller.prototype[name];
@@ -122,6 +91,8 @@ function discoverControllers(): HandlerInfo[] {
         ];
         const isPublic =
           Reflect.getMetadata(IS_PUBLIC_KEY, fn) === true || classPublic;
+        const ownScoped =
+          Reflect.getMetadata(OWN_SCOPED_KEY, fn) === true || classOwnScoped;
         handlers.push({
           controller: Controller.name,
           method: name,
@@ -129,6 +100,7 @@ function discoverControllers(): HandlerInfo[] {
           path: `/${prefix}/${subPath}`.replace(/\/+/g, '/'),
           roles: [...roles],
           permissions: [...permissions],
+          ownScoped,
           isPublic,
         });
       }
@@ -149,14 +121,11 @@ describe('authorization coverage', () => {
     expect(handlers.length).toBeGreaterThan(500);
   });
 
-  it('every non-public handler carries @Roles() or @Permissions()', () => {
+  it('every non-public handler carries @Roles(), @Permissions(), or @OwnScoped()', () => {
     const missing: string[] = [];
     for (const h of handlers) {
       if (h.isPublic) continue;
-      if (PUBLIC_CONTROLLERS[h.controller]) continue;
-      if (HANDLERS_WITHOUT_AUTHORIZATION[`${h.controller}.${h.method}`])
-        continue;
-      if (h.roles.length === 0 && h.permissions.length === 0) {
+      if (h.roles.length === 0 && h.permissions.length === 0 && !h.ownScoped) {
         missing.push(`${h.controller}.${h.method} (${h.path})`);
       }
     }

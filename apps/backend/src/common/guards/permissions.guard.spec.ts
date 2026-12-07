@@ -13,6 +13,11 @@ import {
   PERMISSIONS_KEY,
   PERMISSIONS_ANY_KEY,
 } from '../decorators/permissions.decorator';
+import { Roles } from '../decorators/roles.decorator';
+import {
+  OwnScoped,
+  OWN_SCOPED_KEY,
+} from '../decorators/own-scoped.decorator';
 import {
   Public,
   IS_PUBLIC_KEY,
@@ -41,6 +46,18 @@ class DemoPermissionsController {
 
   @Get('none')
   none() {
+    return 'ok';
+  }
+
+  @Get('roles-only')
+  @Roles('superadmin', 'admin', 'employee')
+  rolesOnly() {
+    return 'ok';
+  }
+
+  @Get('own')
+  @OwnScoped()
+  own() {
     return 'ok';
   }
 }
@@ -92,10 +109,11 @@ describe('PermissionsGuard', () => {
   /** Anonymous request — `request.user` is absent, as it is for storefront traffic. */
   const createAnonymousContext = (
     handler: (...args: any[]) => any,
+    controller: any = DemoPublicController,
   ): ExecutionContext =>
     ({
       getHandler: () => handler,
-      getClass: () => DemoPublicController,
+      getClass: () => controller,
       switchToHttp: () => ({
         getRequest: () => ({}),
       }),
@@ -113,18 +131,65 @@ describe('PermissionsGuard', () => {
       }),
     }) as any;
 
-  it('passes when no permission metadata present', () => {
-    const result = guard.canActivate(
-      createContext(['view_orders'], DemoPermissionsController.prototype.none),
-    );
-    expect(result).toBe(true);
-  });
+  describe('default-deny: no authorization declaration', () => {
+    it('denies when no permission metadata present', () => {
+      expect(() =>
+        guard.canActivate(
+          createContext(['view_orders'], DemoPermissionsController.prototype.none),
+        ),
+      ).toThrow(ForbiddenException);
+    });
 
-  it('passes when no permission metadata and user has no permissions at all', () => {
-    const result = guard.canActivate(
-      createContext(undefined, DemoPermissionsController.prototype.none),
-    );
-    expect(result).toBe(true);
+    it('denies when no permission metadata and user has no permissions at all', () => {
+      expect(() =>
+        guard.canActivate(
+          createContext(undefined, DemoPermissionsController.prototype.none),
+        ),
+      ).toThrow(ForbiddenException);
+    });
+
+    it('denies with the AUTHORIZATION_MISSING code', () => {
+      let err: unknown;
+      try {
+        guard.canActivate(
+          createContext(['view_orders'], DemoPermissionsController.prototype.none),
+        );
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect((err as ForbiddenException).getResponse()).toEqual({
+        statusCode: 403,
+        code: 'AUTHORIZATION_MISSING',
+        message:
+          'This route has no @Roles(), @Permissions(), or @OwnScoped() declaration',
+      });
+    });
+
+    it('passes a roles-only handler (RolesGuard enforces it)', () => {
+      const result = guard.canActivate(
+        createContext([], DemoPermissionsController.prototype.rolesOnly),
+      );
+      expect(result).toBe(true);
+    });
+
+    it('passes an @OwnScoped() handler for an authenticated user', () => {
+      const result = guard.canActivate(
+        createContext([], DemoPermissionsController.prototype.own),
+      );
+      expect(result).toBe(true);
+    });
+
+    it('denies an @OwnScoped() handler with no request.user', () => {
+      expect(() =>
+        guard.canActivate(
+          createAnonymousContext(
+            DemoPermissionsController.prototype.own,
+            DemoPermissionsController,
+          ),
+        ),
+      ).toThrow(ForbiddenException);
+    });
   });
 
   describe('@Public() short-circuit', () => {
@@ -295,6 +360,21 @@ describe('PermissionsGuard', () => {
       );
       expect(all).toEqual(['view_orders', 'view_products']);
       expect(any).toEqual(['manage_stock', 'refund_orders']);
+    });
+
+    it('@OwnScoped stores under OWN_SCOPED_KEY', () => {
+      expect(
+        Reflect.getMetadata(
+          OWN_SCOPED_KEY,
+          DemoPermissionsController.prototype.own,
+        ),
+      ).toBe(true);
+      expect(
+        Reflect.getMetadata(
+          OWN_SCOPED_KEY,
+          DemoPermissionsController.prototype.none,
+        ),
+      ).toBeUndefined();
     });
   });
 });

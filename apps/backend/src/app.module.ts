@@ -1,8 +1,7 @@
 import { Module, MiddlewareConsumer, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR, APP_PIPE, DiscoveryModule } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
-import { JwtModule } from '@nestjs/jwt';
 import { FeatureGuard } from '@ecomate/feature-flags';
 import { NoStoreMiddleware } from './common/middleware/no-store.middleware';
 import { ObservabilityModule } from './observability/observability.module';
@@ -60,12 +59,10 @@ import { AddressesModule } from './addresses/addresses.module';
 import { CacheModule } from './cache/cache.module';
 import { CachePurgeModule } from './cache-purge/cache-purge.module';
 import { RolesGuard } from './auth/roles.guard';
-import { DualModeAuthGuard } from './common/guards/dual-mode-auth.guard';
+import { AuthorizationCoverageService } from './auth/authorization-coverage.service';
 import { CentralSessionAuthGuard } from './common/guards/central-session-auth.guard';
-import { TenantAuthModeGuard } from './common/guards/tenant-auth-mode.guard';
 import { CentralAuthModule } from './auth/central-auth.module';
 import { PermissionsGuard } from './common/guards/permissions.guard';
-import { BetterAuthModule } from './better-auth/better-auth.module';
 import { CorrelationIdMiddleware } from './common/middleware/correlation-id.middleware';
 import { IpBlockMiddleware } from './common/middleware/ip-block.middleware';
 import { BlockedEntriesModule } from './blocked-entries/blocked-entries.module';
@@ -137,7 +134,6 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     SecurityDashboardModule,
     PrismaModule,
     FeatureFlagsModule,
-    JwtModule.register({}),
     AuthModule,
     UsersModule,
     TasksModule,
@@ -234,7 +230,6 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     WarehousesModule,
     PosModule,
     PosAnalyticsModule,
-    BetterAuthModule,
     CentralAuthModule,
     BackupModule,
     AuthSettingsModule,
@@ -244,6 +239,10 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     TenantBillingModule,
     ProvisioningModule,
     StoresModule,
+    // AuthorizationCoverageService injects DiscoveryService (@nestjs/core),
+    // which is provided by DiscoveryModule — without this import the
+    // backend cannot boot (same pattern as HealthModule).
+    DiscoveryModule,
   ],
 
   providers: [
@@ -257,16 +256,19 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     { provide: APP_GUARD, useClass: TenantGuard },
     { provide: APP_GUARD, useClass: TenantSubscriptionGuard },
     { provide: APP_GUARD, useClass: TenantLimitGuard },
-    // Phase 3: ONE auth gate that delegates per TENANT_AUTH_MODE —
-    // DualModeAuthGuard (legacy-jwt, default) or CentralSessionAuthGuard
-    // (central-ba). Both guards are plain providers below so the
-    // delegating guard can inject them.
-    { provide: APP_GUARD, useClass: TenantAuthModeGuard },
-    DualModeAuthGuard,
-    CentralSessionAuthGuard,
+    // Identity collapse (2026-12-07): ONE auth gate —
+    // CentralSessionAuthGuard verifies the central session over HTTP.
+    // The legacy DualModeAuthGuard / TenantAuthModeGuard and the
+    // TENANT_AUTH_MODE flag are deleted.
+    { provide: APP_GUARD, useClass: CentralSessionAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
     { provide: APP_GUARD, useClass: FeatureGuard },
     { provide: APP_GUARD, useClass: PermissionsGuard },
+    // Boot-time fail-closed gate: refuses to start when any non-@Public()
+    // handler lacks @Roles()/@Permissions()/@OwnScoped() (mirrors the
+    // RLS coverage gate in TenancyModule). Runs on module init, before
+    // the HTTP server listens.
+    AuthorizationCoverageService,
   ],
 })
 export class AppModule implements NestModule {

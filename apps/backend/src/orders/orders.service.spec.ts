@@ -4874,7 +4874,7 @@ describe('OrdersService', () => {
         statusId: 'status-confirmed',
         status: mockConfirmedStatus,
       });
-      (prisma.cancelReturnStock as any) = undefined;
+      (prisma as any).cancelReturnStock = undefined;
       (prisma.orderItem as any).findMany = jest.fn().mockResolvedValue([]);
       (prisma.orderItem as any).update = jest.fn().mockResolvedValue({});
 
@@ -8292,5 +8292,136 @@ describe('order lifecycle custom events (OrderPlaced/OrderConfirmed/OrderCancell
       );
       expect(result.statusId).toBe('status-returned');
     });
+  });
+});
+
+describe('OrdersService — findMyOrders (identity collapse)', () => {
+  // NOTE: this describe reuses the OrdersService module from the outer
+  // describe's beforeEach? No — jest runs describes independently, so
+  // this block builds its own minimal service below.
+  let service: OrdersService;
+  let prisma: any;
+
+  const myOrder = {
+    id: 'order-id-1',
+    displayId: 'ORD-250115-0001',
+    customerId: 'customer-id-1',
+    statusId: 'status-pending',
+    subtotal: 2000,
+    shippingCharge: 100,
+    discount: 50,
+    discountType: 'flat',
+    total: 2050,
+    viewToken: 'mock-view-token',
+    shippingAddress: { address: '123 Test St', city: 'Test City', zone: '' },
+    customerNotes: null,
+    officeNotes: null,
+    timeline: [],
+    createdAt: new Date('2025-01-15'),
+    updatedAt: new Date('2025-01-15'),
+    editLock: null,
+    trackingUrl: null,
+    trashedAt: null,
+    status: { id: 'status-pending', name: 'Pending', slug: 'pending' },
+    customer: { id: 'customer-id-1', name: 'John Doe', email: 'john@example.com', phone: '+1234567890' },
+    items: [],
+    payments: [],
+    shipment: null,
+  };
+
+  beforeEach(async () => {
+    prisma = {
+      order: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
+        count: jest.fn().mockResolvedValue(0),
+      },
+    };
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        OrdersService,
+        { provide: PrismaService, useValue: prisma },
+        { provide: OrdersEventService, useValue: {} },
+        { provide: TrackingCaptureService, useValue: {} },
+        { provide: TrackingSettingsService, useValue: {} },
+        { provide: TrackingContextService, useValue: {} },
+        { provide: CustomersService, useValue: {} },
+        { provide: CustomerAddressService, useValue: {} },
+        { provide: SalesChannelService, useValue: {} },
+        { provide: StockService, useValue: {} },
+        { provide: StockRouterService, useValue: {} },
+        { provide: BlockedEntriesService, useValue: {} },
+        { provide: SecurityService, useValue: {} },
+        { provide: CouponsService, useValue: {} },
+        { provide: ManagedStockLedgerService, useValue: {} },
+        { provide: CostingLotService, useValue: {} },
+        { provide: CancelReturnStockService, useValue: {} },
+        { provide: CustomizationService, useValue: {} },
+        { provide: OrderStockDeductService, useValue: {} },
+        { provide: OrderEditLockService, useValue: {} },
+        { provide: CommissionsService, useValue: {} },
+        { provide: DiscountsService, useValue: {} },
+        { provide: TrackingEligibilityGate, useValue: {} },
+        { provide: CacheService, useValue: {} },
+      ],
+    }).compile();
+    service = module.get<OrdersService>(OrdersService);
+  });
+
+  it('returns only the caller\'s own orders, scoped by customerProfileId', async () => {
+    prisma.order.findMany.mockResolvedValue([myOrder]);
+    prisma.order.count.mockResolvedValue(1);
+
+    const result = await service.findMyOrders('customer-id-1', {});
+
+    expect(prisma.order.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ customerId: 'customer-id-1' }),
+      }),
+    );
+    expect(result.data).toHaveLength(1);
+    expect(result.meta.total).toBe(1);
+  });
+
+  it('returns an empty list when the caller has no customer profile (guest / staff)', async () => {
+    const result = await service.findMyOrders(undefined, {});
+
+    expect(result.data).toEqual([]);
+    expect(result.meta.total).toBe(0);
+    expect(prisma.order.findMany).not.toHaveBeenCalled();
+    expect(prisma.order.count).not.toHaveBeenCalled();
+  });
+
+  it('findMyOrderById returns the caller\'s own order', async () => {
+    prisma.order.findFirst.mockResolvedValue(myOrder);
+
+    const result = await service.findMyOrderById('customer-id-1', 'order-id-1');
+
+    expect(prisma.order.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'order-id-1', customerId: 'customer-id-1', kind: 'SALE' },
+      }),
+    );
+    expect(result.id).toBe('order-id-1');
+  });
+
+  it('findMyOrderById 404s for another customer\'s profile id', async () => {
+    prisma.order.findFirst.mockResolvedValue(null);
+
+    await expect(
+      service.findMyOrderById('customer-id-2', 'order-id-1'),
+    ).rejects.toThrow(NotFoundException);
+    expect(prisma.order.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'order-id-1', customerId: 'customer-id-2', kind: 'SALE' },
+      }),
+    );
+  });
+
+  it('findMyOrderById 404s without a customer profile', async () => {
+    await expect(
+      service.findMyOrderById(undefined, 'order-id-1'),
+    ).rejects.toThrow(NotFoundException);
+    expect(prisma.order.findFirst).not.toHaveBeenCalled();
   });
 });

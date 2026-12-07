@@ -1,12 +1,13 @@
 import { getQueueToken } from '@nestjs/bullmq';
 import { INestApplication, Logger } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
 import { createBullBoard } from '@bull-board/api';
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
 import { FastifyAdapter } from '@bull-board/fastify';
 import type { FastifyRequest } from 'fastify';
 import type { Queue } from 'bullmq';
 import { OBSERVED_QUEUES } from './queues';
+import { CentralAuthClient } from '../auth/central-auth.client';
+import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 
 export const BULL_BOARD_BASE_PATH = '/api/admin/queues';
 
@@ -19,11 +20,13 @@ const logger = new Logger('BullBoard');
  *
  * Auth: Bull Board registers raw Fastify routes, so Nest guards never see
  * them. The plugin is mounted inside an encapsulated Fastify context with
- * an onRequest hook that verifies the tenant access JWT (same secret and
- * `role` claim the JwtStrategy/RolesGuard use) and requires
- * role === 'superadmin'. No token or a non-superadmin role gets 403.
- * Impersonated tokens (imp: true) are NOT accepted: queue ops must come
- * from a real operator session, not an impersonation.
+ * an onRequest hook that verifies the CENTRAL session (the same cookie +
+ * Host forwarding CentralSessionAuthGuard uses) and requires OWNER
+ * membership of the host tenant's org. No session, a non-owner role, or
+ * an impersonated session gets 403. Identity collapse (2026-12-07):
+ * legacy JWTs are gone — no new ones can be minted — so the old
+ * JWT_SECRET check is deleted; the hook is the central-session check
+ * below.
  *
  * Returns true when the board mounted, false when disabled or when no
  * queue could be resolved (boot continues — the board is observability,
@@ -58,12 +61,15 @@ export async function registerBullBoard(
     logger.warn(`Bull Board mounted without queues: ${missing.join(', ')}`);
   }
 
-  let jwt: JwtService;
+  let centralAuth: CentralAuthClient;
+  let registry: TenantRegistryService;
   try {
-    jwt = app.get(JwtService);
+    centralAuth = app.get(CentralAuthClient, { strict: false });
+    registry = app.get(TenantRegistryService, { strict: false });
+    if (!centralAuth || !registry) throw new Error('unavailable');
   } catch {
     logger.error(
-      'Bull Board NOT mounted: JwtService is unavailable, so the superadmin guard cannot verify tokens',
+      'Bull Board NOT mounted: CentralAuthClient/TenantRegistryService are unavailable, so the owner guard cannot verify sessions',
     );
     return false;
   }
@@ -80,7 +86,7 @@ export async function registerBullBoard(
   const fastify = app.getHttpAdapter().getInstance();
   await fastify.register(async (instance) => {
     instance.addHook('onRequest', async (request, reply) => {
-      if (!(await isSuperadminRequest(request, jwt))) {
+      if (!(await isOwnerRequest(request, centralAuth, registry))) {
         return reply
           .code(403)
           .send({ statusCode: 403, message: 'Forbidden' });
@@ -95,27 +101,40 @@ export async function registerBullBoard(
     });
   });
   logger.log(
-    `Bull Board mounted at ${BULL_BOARD_BASE_PATH} (${queues.length} queues, superadmin-only)`,
+    `Bull Board mounted at ${BULL_BOARD_BASE_PATH} (${queues.length} queues, owner-only)`,
   );
   return true;
 }
 
-/** Verify a Bearer tenant JWT and require role superadmin (never impersonated). */
-export async function isSuperadminRequest(
+/**
+ * Verify the central session (cookies + Host, exactly like
+ * CentralSessionAuthGuard) and require OWNER membership of the host
+ * tenant's org. Impersonated sessions are NOT accepted: queue ops must
+ * come from a real operator session, not an impersonation. Any failure
+ * — no session, unknown host, non-owner, central outage — is a 403
+ * (fail closed).
+ */
+export async function isOwnerRequest(
   request: FastifyRequest,
-  jwt: JwtService,
+  centralAuth: CentralAuthClient,
+  registry: TenantRegistryService,
 ): Promise<boolean> {
-  const header = request.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) return false;
-  const secret = process.env.JWT_SECRET;
-  if (!secret) return false;
+  const cookie: string | undefined = request.headers.cookie;
+  const host = request.headers.host as string | undefined;
+  if (!cookie || !host) return false;
   try {
-    const payload = await jwt.verifyAsync<{
-      role?: string;
-      imp?: boolean;
-    }>(header.slice('Bearer '.length), { secret });
-    if (payload?.imp === true) return false;
-    return payload?.role === 'superadmin';
+    const session = await centralAuth.getSession(cookie, host);
+    if (!session?.user?.id) return false;
+    if (session.session?.impersonatedBy != null) return false;
+    const tenant = registry.resolveByHost(host);
+    if (!tenant) return false;
+    const orgRole = await centralAuth.getOrganizationMember(
+      cookie,
+      host,
+      tenant.id,
+      session.user.id,
+    );
+    return orgRole === 'owner';
   } catch {
     return false;
   }

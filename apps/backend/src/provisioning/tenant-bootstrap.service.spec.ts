@@ -105,17 +105,24 @@ describe('TenantBootstrapService', () => {
 
     const result = await service.bootstrap(dto as any);
 
+    // Identity collapse (2026-12-07): the owner profile stores no
+    // password and no role — both live on the central user / org
+    // membership. Without a central client the profile stays unlinked.
     expect(prisma.userProfile.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         email: 'owner@example.com',
         username: 'owner',
-        role: 'superadmin',
+        betterAuthUserId: null,
         status: 'active',
         emailVerified: true,
-        password: dto.passwordHash,
       }),
       select: { id: true },
     });
+    expect(prisma.userProfile.create).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ password: expect.anything() }),
+      }),
+    );
 
     expect(prisma.accessPreset.create).toHaveBeenCalledTimes(5);
     // Module presets are seeded editable (not system) for HR tenants.

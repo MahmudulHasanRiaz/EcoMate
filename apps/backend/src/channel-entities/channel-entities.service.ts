@@ -1,5 +1,7 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { CentralAuthClient, mapOrgRoleToUserRole } from '../auth/central-auth.client';
+import type { UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AssignStaffDto, CreateEntityDto, CreateShowroomDto, DayCloseDto, TerminalDto, TerminalHeartbeatDto, UpdateEntityDto, UpdateShowroomDto, UpdateTerminalDto } from './channel-entities.dto';
 import { MESSAGING_PLATFORMS } from './channel-entities.dto';
@@ -57,7 +59,31 @@ export function isOpenNowHours(hours?: string | null, now: Date = new Date()): b
 }
 @Injectable()
 export class ChannelEntitiesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // Identity collapse (2026-12-07): UserProfile stores no role —
+    // display roles come from one bulk org-membership call.
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
+  ) {}
+
+  /**
+   * Central-id → display role for the current org, from one bulk
+   * membership call. Fail-soft: without the client (unit specs) the
+   * map is empty and callers fall back to 'employee'/'customer'.
+   */
+  private async memberRoles(): Promise<Map<string, UserRole>> {
+    const roles = new Map<string, UserRole>();
+    if (!this.centralAuth) return roles;
+    const members = await this.centralAuth.listOrganizationMembersInternal(
+      this.centralAuth.resolveTenantIdForOrg(),
+    );
+    for (const m of members) {
+      const role = mapOrgRoleToUserRole(m.role);
+      if (role) roles.set(m.userId, role);
+    }
+    return roles;
+  }
 
   // ── Messaging / Phone entities ──
   listEntities(channel?: string) {
@@ -103,18 +129,35 @@ export class ChannelEntitiesService {
       where: { type: 'showroom' },
       orderBy: { createdAt: 'asc' },
       include: {
-        posStaff: { include: { user: { select: { id: true, firstName: true, lastName: true, email: true, role: true } } } },
+        posStaff: { include: { user: { select: { id: true, firstName: true, lastName: true, email: true, betterAuthUserId: true } } } },
         posTerminals: { orderBy: { createdAt: 'asc' } },
         posSessions: { where: { status: 'open' }, select: { id: true, cashierId: true, openedAt: true, terminalId: true } },
       },
     });
+    const roles = await this.memberRoles();
     const start = startOfDhakaDay();
     return Promise.all(rows.map(async (w) => {
       const agg = await this.prisma.order.aggregate({
         where: { showroomId: w.id, createdAt: { gte: start } },
         _count: true, _sum: { total: true },
       });
-      return { ...w, isOpenNow: w.isActive && isOpenNowHours(w.hours), ordersToday: agg._count, salesToday: Number(agg._sum.total ?? 0) };
+      return {
+        ...w,
+        // Identity collapse: role comes from org membership, not the
+        // profile row. Assigned POS staff fall back to 'employee'.
+        posStaff: w.posStaff.map((s) => ({
+          ...s,
+          user: s.user
+            ? {
+                ...s.user,
+                role: s.user.betterAuthUserId
+                  ? (roles.get(s.user.betterAuthUserId) ?? 'employee')
+                  : 'employee',
+              }
+            : s.user,
+        })),
+        isOpenNow: w.isActive && isOpenNowHours(w.hours), ordersToday: agg._count, salesToday: Number(agg._sum.total ?? 0),
+      };
     }));
   }
   listWarehouses() {
@@ -157,24 +200,45 @@ export class ChannelEntitiesService {
   }
 
   // ── Staff multi-role ──
-  staffCandidates() {
-    return this.prisma.userProfile.findMany({
+  async staffCandidates() {
+    const users = await this.prisma.userProfile.findMany({
       where: { status: 'active' },
       orderBy: [{ firstName: 'asc' }],
-      select: { id: true, firstName: true, lastName: true, email: true, role: true },
+      select: { id: true, firstName: true, lastName: true, email: true, betterAuthUserId: true },
     });
+    const roles = await this.memberRoles();
+    // Identity collapse: role comes from org membership; a profile
+    // with no membership is a customer.
+    return users.map((u) => ({
+      ...u,
+      role: u.betterAuthUserId
+        ? (roles.get(u.betterAuthUserId) ?? 'customer')
+        : 'customer',
+    }));
   }
   async assignStaff(showroomId: string, dto: AssignStaffDto) {
     await this.mustShowroom(showroomId);
     const user = await this.prisma.userProfile.findFirst({ where: { id: dto.userId } });
     if (!user) throw new NotFoundException('User not found');
     const roles = [...new Set(dto.roles)];
-    return this.prisma.posShowroomStaff.upsert({
+    const assigned = await this.prisma.posShowroomStaff.upsert({
       where: { showroomId_userId: { showroomId, userId: dto.userId } },
       create: { showroomId, userId: dto.userId, roles },
       update: { roles },
-      include: { user: { select: { id: true, firstName: true, lastName: true, email: true, role: true } } },
+      include: { user: { select: { id: true, firstName: true, lastName: true, email: true, betterAuthUserId: true } } },
     });
+    const memberRoles = await this.memberRoles();
+    return {
+      ...assigned,
+      user: assigned.user
+        ? {
+            ...assigned.user,
+            role: assigned.user.betterAuthUserId
+              ? (memberRoles.get(assigned.user.betterAuthUserId) ?? 'employee')
+              : 'employee',
+          }
+        : assigned.user,
+    };
   }
   async removeStaff(showroomId: string, userId: string) {
     await this.mustShowroom(showroomId);
@@ -334,8 +398,8 @@ export class ChannelEntitiesService {
       // (and disagreed with any uncapped surface). Only the dedupe
       // identity columns are selected, so the full open set is cheap.
       this.prisma.storeSyncIssue.findMany({ where: { status: 'OPEN' },
-        orderBy: { lastSeenAt: 'desc' },
         select: { storeId: true, code: true, message: true, productId: true, field: true, status: true },
+        orderBy: { lastSeenAt: 'desc' },
       }).catch(() => []),
     ]);
     const issueMap = dedupedIssueCountsByStore(openIssues as any[]);
