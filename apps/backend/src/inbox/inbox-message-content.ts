@@ -1,4 +1,15 @@
 import { BadRequestException } from '@nestjs/common';
+import {
+  CHAT_UNSUPPORTED_TYPE_MESSAGE,
+  CHAT_VIDEO_MAX_SECONDS,
+  CHAT_VIDEO_TOO_LARGE_MESSAGE,
+  CHAT_VIDEO_TOO_LONG_MESSAGE,
+  CHAT_VOICE_MAX_SECONDS,
+  CHAT_VOICE_TOO_LARGE_MESSAGE,
+  CHAT_VOICE_TOO_LONG_MESSAGE,
+  chatMediaMaxBytes,
+  isAllowedChatMime,
+} from './chat-media';
 
 /**
  * Rich Inbox message content: reply quotes, media attachments and product
@@ -25,6 +36,14 @@ export interface InboxAttachment {
   sizeBytes?: number | null;
   durationSeconds?: number | null;
   name?: string | null;
+  /** Media library row the bytes came from. Lets readers tell an
+   * expired/deleted file from a live one instead of rendering a
+   * broken link. Absent on legacy / provider-supplied attachments. */
+  mediaId?: string | null;
+  /** 'ok' (or absent) = render normally; 'expired' = the Media row
+   * is gone; 'blocked' = staff removed the media. Clients render a
+   * clean placeholder for anything but 'ok', never the raw URL. */
+  status?: 'ok' | 'expired' | 'blocked' | null;
 }
 
 export interface CatalogProductItem {
@@ -72,7 +91,12 @@ function cleanUrl(value: unknown): string | null {
   return url || null;
 }
 
-/** Validate a client-supplied attachment; returns null when absent. */
+/** Validate a client-supplied attachment; returns null when absent.
+ * Chat guardrails (Slice 1): per-kind MIME allow-list, per-kind size
+ * caps (image 5 MB, video 10 MB, voice 5 MB) and duration caps
+ * (video 60 s, voice 120 s). A client can only attach a URL the
+ * server issued (upload) or a provider URL — it cannot smuggle an
+ * oversized / wrong-type file past the upload endpoint. */
 export function parseAttachment(raw: unknown): InboxAttachment | null {
   const v = asRecord(raw);
   if (!v.kind && !v.url) return null;
@@ -81,25 +105,74 @@ export function parseAttachment(raw: unknown): InboxAttachment | null {
   }
   const url = cleanUrl(v.url);
   if (!url) throw new BadRequestException('attachment.url is required');
+  const mimeType =
+    typeof v.mimeType === 'string' ? v.mimeType.slice(0, 120) : null;
+  if (mimeType && !isAllowedChatMime(v.kind, mimeType)) {
+    throw new BadRequestException(CHAT_UNSUPPORTED_TYPE_MESSAGE);
+  }
   const sizeBytes =
     typeof v.sizeBytes === 'number' && v.sizeBytes > 0
       ? Math.floor(v.sizeBytes)
       : null;
-  if (sizeBytes !== null && sizeBytes > 25 * 1024 * 1024) {
-    throw new BadRequestException('Attachment is too large (max 25 MB)');
+  if (sizeBytes !== null && sizeBytes > chatMediaMaxBytes(v.kind)) {
+    throw new BadRequestException(
+      v.kind === 'video'
+        ? CHAT_VIDEO_TOO_LARGE_MESSAGE
+        : v.kind === 'voice'
+          ? CHAT_VOICE_TOO_LARGE_MESSAGE
+          : 'Photo is too large for live chat (max 5 MB)',
+    );
   }
+  const maxSeconds =
+    v.kind === 'video'
+      ? CHAT_VIDEO_MAX_SECONDS
+      : v.kind === 'voice'
+        ? CHAT_VOICE_MAX_SECONDS
+        : null;
   const durationSeconds =
     typeof v.durationSeconds === 'number' && v.durationSeconds > 0
-      ? Math.min(3600, Math.floor(v.durationSeconds))
+      ? Math.floor(v.durationSeconds)
+      : null;
+  if (durationSeconds !== null && maxSeconds !== null && durationSeconds > maxSeconds) {
+    throw new BadRequestException(
+      v.kind === 'video' ? CHAT_VIDEO_TOO_LONG_MESSAGE : CHAT_VOICE_TOO_LONG_MESSAGE,
+    );
+  }
+  const status =
+    v.status === 'expired' || v.status === 'blocked' || v.status === 'ok'
+      ? (v.status as 'ok' | 'expired' | 'blocked')
       : null;
   return {
     kind: v.kind,
     url,
-    mimeType: typeof v.mimeType === 'string' ? v.mimeType.slice(0, 120) : null,
+    mimeType,
     sizeBytes,
     durationSeconds,
     name: typeof v.name === 'string' ? v.name.slice(0, 160) : null,
+    mediaId:
+      typeof v.mediaId === 'string' && v.mediaId.trim()
+        ? v.mediaId.trim().slice(0, 100)
+        : null,
+    status,
   };
+}
+
+/**
+ * Stamp availability onto a wire attachment: when the attachment
+ * references a Media row that no longer exists, mark it expired so
+ * clients render the placeholder instead of a broken link. Attachments
+ * without a mediaId (legacy / provider URLs) are left untouched.
+ */
+export function withAttachmentStatus(
+  attachment: InboxAttachment | null | undefined,
+  existingMediaIds: ReadonlySet<string>,
+): InboxAttachment | null {
+  if (!attachment) return null;
+  if (attachment.status === 'blocked') return attachment;
+  if (attachment.mediaId && !existingMediaIds.has(attachment.mediaId)) {
+    return { ...attachment, status: 'expired' };
+  }
+  return attachment;
 }
 
 export function parseCatalog(raw: unknown): { products: CatalogProductItem[] } | null {

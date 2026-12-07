@@ -3,7 +3,9 @@ import { createWriteStream, existsSync } from 'fs';
 import { mkdir, rename, unlink, writeFile } from 'fs/promises';
 import { pipeline } from 'stream/promises';
 import { Upload } from '@aws-sdk/lib-storage';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { StorageService } from './storage.service';
+import { verifyLocalMediaSignature } from './storage-keys';
 
 const mockUploadDone = jest.fn();
 const mockUploadAbort = jest.fn();
@@ -15,6 +17,10 @@ jest.mock('@aws-sdk/lib-storage', () => ({
     done: mockUploadDone,
     abort: mockUploadAbort,
   })),
+}));
+
+jest.mock('@aws-sdk/s3-request-presigner', () => ({
+  getSignedUrl: jest.fn(),
 }));
 
 jest.mock('fs', () => {
@@ -145,7 +151,9 @@ describe('StorageService streaming writes', () => {
 
     await expect(
       service.store('backups/job/archive.tar.gz', body, 'application/gzip'),
-    ).resolves.toBe('/uploads/backups/job/archive.tar.gz');
+    ).resolves.toBe(
+      `/api/files?key=${encodeURIComponent('backups/job/archive.tar.gz')}`,
+    );
 
     const finalPath = `${process.cwd()}/uploads/backups/job/archive.tar.gz`;
     const tmpPath = `${process.cwd()}/uploads/backups/job/.archive.tar.gz.temp-id.tmp`;
@@ -212,7 +220,9 @@ describe('StorageService streaming writes', () => {
         source,
         'application/gzip',
       ),
-    ).resolves.toBe('https://cdn.example.test/backups/job/archive.tar.gz');
+    ).resolves.toBe(
+      `/api/files?key=${encodeURIComponent('backups/job/archive.tar.gz')}`,
+    );
 
     expect(mockedUpload).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -239,5 +249,82 @@ describe('StorageService streaming writes', () => {
       ),
     ).rejects.toThrow('R2 failed');
     expect(mockUploadAbort).toHaveBeenCalledTimes(1);
+  });
+
+  it('no longer requires an R2 public URL (legacy only) and accepts provider s3', async () => {
+    const noPublicUrl = new StorageService({
+      systemSetting: {
+        findMany: jest.fn().mockResolvedValue([
+          { key: 'storage_provider', value: 'r2' },
+          { key: 'storage_r2_endpoint', value: 'https://r2.example.test' },
+          { key: 'storage_r2_access_key', value: 'access' },
+          { key: 'storage_r2_secret_key', value: 'secret' },
+          { key: 'storage_r2_bucket', value: 'bucket' },
+        ]),
+      },
+    } as any);
+    await expect(noPublicUrl.getConfig()).resolves.toMatchObject({
+      provider: 'r2',
+      r2PublicUrl: undefined,
+    });
+
+    const s3 = new StorageService({
+      systemSetting: {
+        findMany: jest.fn().mockResolvedValue([
+          { key: 'storage_provider', value: 's3' },
+          { key: 'storage_r2_endpoint', value: 'http://127.0.0.1:9000' },
+          { key: 'storage_r2_access_key', value: 'minio' },
+          { key: 'storage_r2_secret_key', value: 'minio-secret' },
+          { key: 'storage_r2_bucket', value: 'media' },
+        ]),
+      },
+    } as any);
+    await expect(s3.getConfig()).resolves.toMatchObject({ provider: 's3' });
+  });
+
+  it('mints SigV4 presigned URLs for S3-compatible providers, never a public URL', async () => {
+    const mockedGetSignedUrl = jest.mocked(getSignedUrl);
+    mockedGetSignedUrl.mockResolvedValue(
+      'https://r2.example.test/bucket/tenants/x/products/a.jpg?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=fake',
+    );
+    const service = r2Service();
+    const url = await service.createSignedUrl('tenants/x/products/a.jpg');
+    expect(url).toContain('X-Amz-Signature=fake');
+    expect(url).not.toContain('cdn.example.test');
+    expect(mockedGetSignedUrl).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        input: expect.objectContaining({
+          Bucket: 'bucket',
+          Key: 'tenants/x/products/a.jpg',
+        }),
+      }),
+      { expiresIn: 900 },
+    );
+  });
+
+  it('mints HMAC-signed local URLs that verify, and fails closed without a secret', async () => {
+    process.env.JWT_SECRET = 'test-jwt-secret';
+    const service = localService();
+    const key = 'tenants/x/products/a.jpg';
+    const url = await service.createSignedUrl(key);
+    expect(url).toMatch(/^\/api\/files\?key=/);
+    expect(url).not.toContain('/uploads/');
+    const parsed = new URL(url, 'http://localhost');
+    expect(
+      verifyLocalMediaSignature(
+        key,
+        parsed.searchParams.get('exp')!,
+        parsed.searchParams.get('sig')!,
+        'test-jwt-secret',
+      ),
+    ).toBe(true);
+
+    delete process.env.JWT_SECRET;
+    delete process.env.BACKUP_DOWNLOAD_SECRET;
+    delete process.env.STORAGE_SIGNING_SECRET;
+    await expect(service.createSignedUrl(key)).rejects.toThrow(
+      'signing secret is not configured',
+    );
   });
 });

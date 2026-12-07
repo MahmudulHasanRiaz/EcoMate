@@ -1069,4 +1069,54 @@ describe('SettingsService', () => {
     });
   });
 
+  describe('retention settings (Slice 3)', () => {
+    it('defaults platform media retention to 12 months', async () => {
+      const { service } = buildService();
+      await service.onModuleInit();
+      expect(service.getRetentionSettings()).toEqual({
+        platformMediaRetentionMonths: 12,
+      });
+      expect(service.getAll().retention).toEqual({
+        platformMediaRetentionMonths: 12,
+      });
+    });
+
+    it('loads a stored months value and falls back field-wise when invalid', async () => {
+      const { service } = buildService({
+        retention_settings: { platformMediaRetentionMonths: 6 },
+      });
+      await service.onModuleInit();
+      expect(service.getRetentionSettings()).toEqual({
+        platformMediaRetentionMonths: 6,
+      });
+      const { service: invalid } = buildService({
+        retention_settings: { platformMediaRetentionMonths: 0 },
+      });
+      await invalid.onModuleInit();
+      expect(invalid.getRetentionSettings()).toEqual({
+        platformMediaRetentionMonths: 12,
+      });
+    });
+
+    it('persists an update and rejects out-of-range months', async () => {
+      const { service, stored } = buildService();
+      await service.onModuleInit();
+      await expect(
+        service.updateRetentionSettings({ platformMediaRetentionMonths: 24 }),
+      ).resolves.toEqual({ platformMediaRetentionMonths: 24 });
+      expect(stored.retention_settings).toEqual({
+        platformMediaRetentionMonths: 24,
+      });
+      await expect(
+        service.updateRetentionSettings({ platformMediaRetentionMonths: 0 }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(
+        service.updateRetentionSettings({ platformMediaRetentionMonths: 121 }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(service.getRetentionSettings()).toEqual({
+        platformMediaRetentionMonths: 24,
+      });
+    });
+  });
+
 });

@@ -28,6 +28,7 @@ import {
   resolveUploadsTenantId,
   uploadsAccessDenied,
 } from './tenancy/uploads-access';
+import { legacyPublicUploadsEnabled } from './storage/storage-keys';
 import { isInternalRequest } from './common/rate-limit/internal-request';
 import { randomUUID } from 'crypto';
 import { parseWorkerMode } from './common/worker-mode';
@@ -137,11 +138,13 @@ async function bootstrap() {
           'data:',
           'blob:',
           'https://*.r2.dev',
+          'https://*.r2.cloudflarestorage.com',
           'https://images.unsplash.com',
         ],
         connectSrc: [
           "'self'",
           'https://*.r2.dev',
+          'https://*.r2.cloudflarestorage.com',
           ...(process.env['CSP_CONNECT_SRC']
             ? [process.env['CSP_CONNECT_SRC']]
             : []),
@@ -165,12 +168,11 @@ async function bootstrap() {
       } catch {
         return reply.code(400).send({ message: 'Malformed request path' });
       }
-      // Public /uploads guard: sensitive prefixes (legacy backups,
-      // courier-settlement invoice files, private storage — including
-      // tenant-scoped t/<id>/… forms) are never served publicly, and
-      // another tenant's t/<uuid>/ media 404s when the host safely
-      // resolves to a different tenant. Legacy public media and
-      // unresolved hosts are preserved (tenancy/uploads-access.ts).
+      // Signed-only /uploads guard (Slice 2): the static tree serves
+      // nothing by default — new keys (tenants/…, platform/…) are never
+      // served here, legacy keys only inside the migration window
+      // (STORAGE_LEGACY_PUBLIC_UPLOADS=true). Sensitive prefixes are
+      // never served. See tenancy/uploads-access.ts.
       // x-tenant-host is trusted only for internal requests, exactly
       // as in TenantMiddleware.
       if (pathname.startsWith('/uploads')) {
@@ -182,7 +184,11 @@ async function bootstrap() {
         const resolvedTenantId = tenantRegistry
           ? resolveUploadsTenantId(tenantRegistry, host)
           : null;
-        if (uploadsAccessDenied(pathname, resolvedTenantId)) {
+        if (
+          uploadsAccessDenied(pathname, resolvedTenantId, {
+            legacyPublicUploadsEnabled: legacyPublicUploadsEnabled(),
+          })
+        ) {
           return reply.code(404).send({ message: 'Not found' });
         }
       }

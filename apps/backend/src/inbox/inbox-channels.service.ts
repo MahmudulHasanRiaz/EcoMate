@@ -29,15 +29,21 @@ import { requireTenantId, runWithTenant } from '../tenancy/tenant-context';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
-import { validateMagicBytes } from '../common/utils/file-validation';
 import { MediaService } from '../media/media.service';
 import { OrdersService } from '../orders/orders.service';
+import { RateLimitCounterService } from '../common/rate-limit/rate-limit-counter.service';
+import {
+  checkChatMediaUploadRate,
+  sanitizeChatImage,
+  validateChatMediaFile,
+} from './chat-media';
 import {
   asRecord,
   contentMetadata,
   parseAttachment,
   resolveQuote,
   richPreview,
+  withAttachmentStatus,
   type InboxAttachment,
 } from './inbox-message-content';
 import {
@@ -91,6 +97,7 @@ export class InboxChannelsService {
     @Optional() private readonly entitlements?: TenantEntitlementsService,
     @Optional() private readonly media?: MediaService,
     @Optional() private readonly orders?: OrdersService,
+    @Optional() private readonly rateCounter?: RateLimitCounterService,
   ) {}
 
   /** Resolve the author name/role onto a message row before it goes on
@@ -1220,41 +1227,174 @@ export class InboxChannelsService {
   }
 
   /**
-   * Visitor media upload (image/video/voice) for website chat. Token-bound
-   * to one conversation; magic-byte checked; 15 MB cap; stored through
-   * the same MediaService as admin uploads.
+   * Visitor media upload (image / short video / voice) for website chat.
+   * Token-bound to one conversation; strict allow-list + MIME +
+   * magic-bytes + per-kind size/duration caps (see chat-media.ts);
+   * images are re-encoded with metadata stripped; uploads are rate
+   * limited per conversation and per tenant. The returned attachment
+   * carries the Media row id so readers can render an expired
+   * placeholder if the file is later deleted.
    */
   async visitorUpload(
     conversationId: string,
     token: string,
-    file: { buffer: Buffer; mimetype: string; filename: string; size: number },
+    file: {
+      buffer: Buffer;
+      mimetype: string;
+      filename: string;
+      size: number;
+      durationSeconds?: number | null;
+    },
   ): Promise<InboxAttachment> {
     const tenantId = requireTenantId();
     await this.visitorConversation(conversationId, token);
     if (!(await this.websiteChatEnabled(tenantId))) {
       throw new ForbiddenException('Website live chat is not available for this store');
     }
+    return this.storeChatMedia(tenantId, conversationId, file, `visitor:${conversationId}`);
+  }
+
+  /**
+   * Staff media upload from the admin inbox composer. Same guardrails
+   * as the visitor path — one policy for both sides of the thread.
+   */
+  async staffUpload(
+    conversationId: string,
+    file: {
+      buffer: Buffer;
+      mimetype: string;
+      filename: string;
+      size: number;
+      durationSeconds?: number | null;
+    },
+    uploadedBy?: string,
+  ): Promise<InboxAttachment> {
+    const tenantId = requireTenantId();
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id: conversationId },
+      select: { id: true, channel: true },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    if (conversation.channel === 'WEBSITE' && !(await this.websiteChatEnabled(tenantId))) {
+      throw new ForbiddenException('Website live chat is not available for this store');
+    }
+    return this.storeChatMedia(
+      tenantId,
+      conversationId,
+      file,
+      uploadedBy ? `staff:${uploadedBy}` : 'staff',
+    );
+  }
+
+  private async storeChatMedia(
+    tenantId: string,
+    conversationId: string,
+    file: {
+      buffer: Buffer;
+      mimetype: string;
+      filename: string;
+      size: number;
+      durationSeconds?: number | null;
+    },
+    uploadedBy: string,
+  ): Promise<InboxAttachment> {
     if (!this.media) throw new BadRequestException('Media upload is unavailable');
-    const mimetype = file.mimetype ?? '';
-    const kind =
-      mimetype.startsWith('image/') ? 'image'
-      : mimetype.startsWith('video/') ? 'video'
-      : mimetype.startsWith('audio/') ? 'voice'
-      : null;
-    if (!kind) throw new BadRequestException('Only images, videos and voice messages are allowed');
-    if (file.size > 15 * 1024 * 1024) throw new BadRequestException('File too large (max 15 MB)');
-    validateMagicBytes(file.buffer, mimetype);
+    const kind = validateChatMediaFile({
+      buffer: file.buffer,
+      mimetype: file.mimetype,
+      size: file.size,
+      durationSeconds: file.durationSeconds ?? null,
+    });
+    await checkChatMediaUploadRate({
+      counter: (this.rateCounter as never) ?? null,
+      tenantId,
+      conversationId,
+    });
+    let buffer = file.buffer;
+    let size = file.size;
+    if (kind === 'image') {
+      const sanitized = await sanitizeChatImage(file.buffer, file.mimetype);
+      if (sanitized.sanitized) {
+        buffer = sanitized.buffer;
+        size = buffer.length;
+      } else {
+        this.logger.warn(
+          `Chat image for conversation ${conversationId} stored without re-encode (sharp unavailable/failed); bytes were still allow-list + magic-byte validated`,
+        );
+      }
+    }
     const stored = await this.media.ingestFromMulter(
-      { buffer: file.buffer, mimetype, size: file.size, originalname: file.filename },
-      { uploadedBy: `visitor:${conversationId}` },
+      { buffer, mimetype: file.mimetype, size, originalname: file.filename },
+      // Chat attachments live under the tenant's `inbox` category folder
+      // (tenants/<tenantId>/inbox/…) so the Media Library can browse them.
+      { uploadedBy, folder: 'inbox' },
     );
     return {
       kind,
       url: stored.url,
       mimeType: stored.mimeType,
       sizeBytes: stored.size,
+      durationSeconds:
+        file.durationSeconds != null && Number.isFinite(file.durationSeconds)
+          ? Math.floor(file.durationSeconds)
+          : null,
       name: stored.filename,
+      mediaId: stored.id,
+      status: 'ok',
     };
+  }
+
+  /**
+   * Stamp expired/deleted state onto wire attachments. A message whose
+   * Media row is gone renders the 'expired' placeholder in admin +
+   * widget instead of a broken image/audio link. Batch: one Media
+   * lookup per page, never one per message.
+   */
+  async stampAttachmentStatus<T extends { metadata?: unknown }>(
+    tenantId: string,
+    rows: T[],
+  ): Promise<T[]> {
+    const withAttachment = rows.filter((row) => {
+      const meta =
+        row.metadata && typeof row.metadata === 'object'
+          ? (row.metadata as Record<string, unknown>)
+          : {};
+      const att = meta.attachment as { mediaId?: unknown; status?: unknown } | undefined;
+      return typeof att?.mediaId === 'string' && !!att.mediaId && att.status !== 'blocked';
+    });
+    if (!withAttachment.length) return rows;
+    const ids = [...new Set(withAttachment.map((row) => {
+      const meta = row.metadata as Record<string, unknown>;
+      return String((meta.attachment as { mediaId: string }).mediaId);
+    }))];
+    let existing: { id: string }[] = [];
+    try {
+      existing = await (this.prisma as any).media.findMany({
+        where: { tenantId, id: { in: ids } },
+        select: { id: true },
+      });
+    } catch (err) {
+      // Availability is best-effort: a lookup failure must never hide
+      // the thread. Log and leave attachments as-is.
+      this.logger.warn(
+        `Attachment availability lookup failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return rows;
+    }
+    const existingIds = new Set(existing.map((m) => m.id));
+    return rows.map((row) => {
+      const meta =
+        row.metadata && typeof row.metadata === 'object'
+          ? (row.metadata as Record<string, unknown>)
+          : null;
+      if (!meta || typeof meta.attachment !== 'object' || !meta.attachment) return row;
+      const stamped = withAttachmentStatus(
+        meta.attachment as InboxAttachment,
+        existingIds,
+      );
+      if (stamped === meta.attachment) return row;
+      return { ...row, metadata: { ...meta, attachment: stamped } };
+    });
   }
 
   /**
@@ -1512,7 +1652,8 @@ export class InboxChannelsService {
     });
     const items = rows.slice(0, limit);
     const last = items[items.length - 1];
-    const named = await attachSenderNames(this.prisma as never, tenantId, items as never);
+    const stamped = await this.stampAttachmentStatus(tenantId, items as never);
+    const named = await attachSenderNames(this.prisma as never, tenantId, stamped as never);
     return {
       items: named.map((row) => realtimeMessage(row as never)),
       nextCursor:
@@ -1569,7 +1710,7 @@ export class InboxChannelsService {
       // quoted/attachment/catalog/catalogOrder as realtime events, so
       // admin + widget never have to re-assemble metadata. (This is the
       // Go/Rust extraction contract: the wire is plain JSON, not Prisma.)
-      items: (await attachSenderNames(this.prisma as never, tenantId, page as never)).map((row) => realtimeMessage(row as never)),
+      items: (await attachSenderNames(this.prisma as never, tenantId, (await this.stampAttachmentStatus(tenantId, page as never)) as never)).map((row) => realtimeMessage(row as never)),
       nextCursor:
         rows.length > limit && last
           ? Buffer.from(`${last.createdAt.toISOString()}|${last.id}`).toString('base64url')

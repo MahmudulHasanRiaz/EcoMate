@@ -1,0 +1,69 @@
+import { describe, expect, it } from 'vitest'
+import {
+  CHAT_FILE_ACCEPT,
+  CHAT_IMAGE_MAX_BYTES,
+  CHAT_VIDEO_MAX_BYTES,
+  CHAT_VOICE_MAX_BYTES,
+  chatFileError,
+  chatFileKind,
+  serverChatErrorMessage,
+} from './chat-media'
+
+function file(type: string, size: number): File {
+  return new File([new Uint8Array(size)], 'f.bin', { type })
+}
+
+describe('chat media client guardrails', () => {
+  it('classifies only allow-listed types', () => {
+    expect(chatFileKind('image/png')).toBe('image')
+    expect(chatFileKind('image/avif')).toBe('image')
+    expect(chatFileKind('audio/webm')).toBe('voice')
+    expect(chatFileKind('audio/mpeg')).toBe('voice')
+    expect(chatFileKind('video/mp4')).toBe('video')
+    expect(chatFileKind('image/svg+xml')).toBeNull()
+    expect(chatFileKind('application/pdf')).toBeNull()
+    expect(chatFileKind('image/heic')).toBeNull()
+  })
+
+  it('accepts photos and voice within limits', () => {
+    expect(chatFileError(file('image/jpeg', 1024))).toBeNull()
+    expect(chatFileError(file('audio/webm', 1024), 90)).toBeNull()
+    expect(chatFileError(file('video/mp4', 1024), 30)).toBeNull()
+  })
+
+  it('rejects oversized photos and voice', () => {
+    expect(chatFileError(file('image/png', CHAT_IMAGE_MAX_BYTES + 1))).toMatch(/max 5 MB/)
+    expect(chatFileError(file('audio/webm', CHAT_VOICE_MAX_BYTES + 1))).toMatch(/max 5 MB/)
+    expect(chatFileError(file('audio/webm', 100), 121)).toMatch(/2 minutes or shorter/)
+  })
+
+  it('rejects large or long video with the Messenger/WhatsApp fallback', () => {
+    expect(chatFileError(file('video/mp4', CHAT_VIDEO_MAX_BYTES + 1))).toMatch(
+      /max 10 MB and 60 seconds/,
+    )
+    expect(chatFileError(file('video/mp4', CHAT_VIDEO_MAX_BYTES + 1))).toMatch(
+      /Messenger or WhatsApp/,
+    )
+    expect(chatFileError(file('video/mp4', 100), 61)).toMatch(/60 seconds/)
+  })
+
+  it('rejects unsupported types outright', () => {
+    expect(chatFileError(file('application/pdf', 10))).toMatch(/Only photos/)
+    expect(chatFileError(file('image/svg+xml', 10))).toMatch(/Only photos/)
+  })
+
+  it('exposes a picker accept list without video/* wildcards', () => {
+    expect(CHAT_FILE_ACCEPT).toContain('image/jpeg')
+    expect(CHAT_FILE_ACCEPT).toContain('audio/webm')
+    expect(CHAT_FILE_ACCEPT).not.toContain('image/*')
+    expect(CHAT_FILE_ACCEPT).not.toContain('video/*')
+  })
+
+  it('surfaces the server guardrail message from API errors', () => {
+    const err = { response: { data: { message: 'That video is too large for live chat (max 10 MB and 60 seconds).' } } }
+    expect(serverChatErrorMessage(err, 'Could not upload that file.')).toMatch(/too large for live chat/)
+    expect(serverChatErrorMessage(new Error('boom'), 'Could not upload that file.')).toBe(
+      'Could not upload that file.',
+    )
+  })
+})

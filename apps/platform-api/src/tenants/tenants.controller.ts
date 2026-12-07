@@ -25,6 +25,7 @@ import { CancelTenantDto } from './dto/cancel-tenant.dto';
 import { ChangePlanDto } from './dto/change-plan.dto';
 import { CreateTenantDto } from './dto/create-tenant.dto';
 import { ExtendTrialDto } from './dto/extend-trial.dto';
+import { UpdateTenantMediaRetentionDto } from './dto/update-tenant-media-retention.dto';
 import { UpdateTenantStatusDto } from './dto/update-tenant-status.dto';
 import { TenantLifecycleService } from './tenant-lifecycle.service';
 import { ImpersonationService } from './impersonation.service';
@@ -185,6 +186,21 @@ export class TenantsController {
     @CurrentPlatformUser() user?: { id: string },
   ) {
     return this.tenants.updateStatus(id, dto, user?.id);
+  }
+
+  /**
+   * Per-tenant media retention override (Slice 3): how many days this
+   * tenant's inbox media/file content is kept (30–3650; null clears
+   * the override). Wins over the plan value and the 30-day default.
+   */
+  @Patch(':id/media-retention')
+  @Roles('SUPERADMIN', 'BILLING')
+  updateMediaRetention(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateTenantMediaRetentionDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    return this.tenants.updateMediaRetention(id, dto, user?.id);
   }
 
   @Post(':id/extend-trial')

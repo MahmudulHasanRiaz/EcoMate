@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -7,6 +8,7 @@ import {
   Patch,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { InboxService } from './inbox.service';
@@ -298,6 +300,61 @@ export class InboxController {
     @CurrentUser() user: { userId: string },
   ) {
     return this.svc.postMessage(id, dto, user?.userId);
+  }
+
+  /**
+   * Staff chat-media upload for the admin composer. Same guardrails as
+   * the visitor upload (allow-list, size/duration caps, magic bytes,
+   * re-encode, rate limits). Multipart file + optional
+   * durationSeconds field; returns the attachment to send.
+   */
+  @Permissions('create_inbox')
+  @Post('conversations/:id/upload')
+  async uploadChatMedia(
+    @Param('id') id: string,
+    @Req() req: any,
+    @CurrentUser() user: { userId: string },
+  ) {
+    const file = await req.file();
+    if (!file) throw new BadRequestException('No file uploaded');
+    // Read fields only AFTER draining the file stream: file.fields is a
+    // live view of the multipart body parsed so far, and fields appended
+    // after the file part are not present when req.file() resolves (see
+    // the visitor upload handler — same @fastify/multipart behaviour).
+    const buffer = await file.toBuffer();
+    const durationSeconds =
+      file.fields?.durationSeconds && typeof file.fields.durationSeconds === 'object'
+        ? Number((file.fields.durationSeconds as { value?: unknown }).value ?? NaN)
+        : null;
+    return this.svc.uploadChatMedia(
+      id,
+      {
+        buffer,
+        mimetype: file.mimetype ?? '',
+        filename: file.filename ?? 'upload',
+        size: buffer.length,
+        durationSeconds: Number.isFinite(durationSeconds) ? durationSeconds : null,
+      },
+      user?.userId,
+    );
+  }
+
+  /**
+   * Moderation: block or restore the media on one chat message.
+   * Blocked media renders as 'removed by the store' in admin + widget.
+   */
+  @Permissions('edit_inbox')
+  @Post('conversations/:id/messages/:messageId/media')
+  setMessageMediaStatus(
+    @Param('id') id: string,
+    @Param('messageId') messageId: string,
+    @Body() dto: { status?: string },
+    @CurrentUser() user: { userId: string },
+  ) {
+    if (dto?.status !== 'blocked' && dto?.status !== 'ok') {
+      throw new BadRequestException("status must be 'blocked' or 'ok'");
+    }
+    return this.svc.setMessageMediaStatus(id, messageId, dto.status, user?.userId);
   }
 
   /** One-click collect: save an email/phone/address from a message to the customer profile. */

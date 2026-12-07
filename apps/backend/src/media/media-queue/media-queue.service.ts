@@ -5,6 +5,7 @@ import { CacheService } from '../../cache/cache.service';
 import { schedulersEnabled } from '../../common/worker-mode';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
+import { storageKeyFromUrl } from '../../storage/storage-keys';
 import {
   manifestHasUsableDerivative,
   manifestMissingAvif,
@@ -212,15 +213,12 @@ export class MediaQueueService implements OnModuleInit {
 
     for (const url of Object.values(manifest)) {
       if (typeof url !== 'string') continue;
-      let key: string;
-      if (url.startsWith('/uploads/')) {
-        key = url.replace('/uploads/', '');
-      } else if (r2Base && url.startsWith(r2Base)) {
-        key = url.replace(r2Base, '');
-      } else {
-        continue;
-      }
-      await this.storage.delete(key).catch(() => {});
+      // Manifest values are now stable /api/files?key=… URLs; legacy
+      // rows still hold /uploads/… or R2 public-base URLs. The shared
+      // parser resolves all of them to the storage key.
+      const found = storageKeyFromUrl(url, { r2PublicUrl: r2Base });
+      if (!found) continue;
+      await this.storage.delete(found.key).catch(() => {});
     }
     this.logger.log(`Cleaned up derivatives for media ${mediaId}`);
   }

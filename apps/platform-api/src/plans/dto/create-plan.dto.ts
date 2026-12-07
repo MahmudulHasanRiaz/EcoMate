@@ -15,7 +15,6 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { PricingDocumentDto } from '../../pricing/dto/pricing-document.dto';
-import type { PlanLimits } from '@ecomate/shared-types';
 
 export class CreatePlanDto {
   @IsString()
@@ -77,10 +76,15 @@ export class CreatePlanDto {
   @IsString({ each: true })
   features?: string[];
 
+  /**
+   * Numeric plan limits. Slice 3: `mediaRetentionDays` (30–3650) extends
+   * inbox media retention for every tenant on this plan version beyond
+   * the 30-day default; absent = default. A per-tenant override wins
+   * over this value. Any other key is an ordinary numeric limit.
+   */
   @IsOptional()
   @IsObject()
-  /** Plan-limit grants — see PlanLimits in @ecomate/shared-types/limits. */
-  limits?: PlanLimits;
+  limits?: Record<string, number>;
 
   @IsOptional()
   @IsInt()

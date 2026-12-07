@@ -30,7 +30,12 @@ import { formatDhakaDate } from '../usage/usage.limits';
 import { CancelTenantDto } from './dto/cancel-tenant.dto';
 import { ChangePlanDto } from './dto/change-plan.dto';
 import { CreateTenantDto } from './dto/create-tenant.dto';
+import { UpdateTenantMediaRetentionDto } from './dto/update-tenant-media-retention.dto';
 import { UpdateTenantStatusDto } from './dto/update-tenant-status.dto';
+import {
+  MAX_MEDIA_RETENTION_DAYS,
+  MIN_MEDIA_RETENTION_DAYS,
+} from '../retention/retention';
 
 @Injectable()
 export class TenantsService {
@@ -442,6 +447,49 @@ export class TenantsService {
       );
     }
 
+    return updated;
+  }
+
+  /**
+   * Per-tenant media retention override (Slice 3). Null clears the
+   * override (inherit plan > 30-day default). A set value must extend
+   * retention (30–3650 days); the DTO enforces the range, this method
+   * re-checks so direct callers cannot shorten retention below the
+   * default either. Takes effect on the backend's next cleanup run —
+   * the backend resolves it per tenant through the internal endpoint,
+   * so no refresh push is needed.
+   */
+  async updateMediaRetention(
+    id: string,
+    dto: UpdateTenantMediaRetentionDto,
+    actorId?: string,
+  ) {
+    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
+    if (!tenant) throw new NotFoundException('Tenant not found');
+    const days = dto.mediaRetentionDays ?? null;
+    if (
+      days !== null &&
+      (!Number.isInteger(days) ||
+        days < MIN_MEDIA_RETENTION_DAYS ||
+        days > MAX_MEDIA_RETENTION_DAYS)
+    ) {
+      throw new BadRequestException(
+        `mediaRetentionDays must be null or an integer between ${MIN_MEDIA_RETENTION_DAYS} and ${MAX_MEDIA_RETENTION_DAYS}`,
+      );
+    }
+    const updated = await this.prisma.tenant.update({
+      where: { id },
+      data: { mediaRetentionDays: days },
+    });
+    await this.audit.record({
+      actorId,
+      tenantId: id,
+      action: 'tenant.media-retention.update',
+      entity: 'Tenant',
+      entityId: id,
+      before: { mediaRetentionDays: tenant.mediaRetentionDays ?? null },
+      after: { mediaRetentionDays: updated.mediaRetentionDays ?? null },
+    });
     return updated;
   }
 

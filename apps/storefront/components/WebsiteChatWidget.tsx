@@ -37,6 +37,10 @@ interface ChatAttachment {
   mimeType?: string | null;
   durationSeconds?: number | null;
   name?: string | null;
+  mediaId?: string | null;
+  /** 'expired' (file deleted) / 'blocked' (removed by the store):
+   * render the placeholder, never the raw URL. Absent = available. */
+  status?: 'ok' | 'expired' | 'blocked' | null;
 }
 
 interface CatalogItem {
@@ -84,6 +88,74 @@ function normalizeBdPhone(input: string): string | null {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Client mirror of the server chat-media guardrails (chat-media.ts).
+ * Instant feedback only — the server re-validates everything.
+ * Photos ≤ 5 MB, voice ≤ 5 MB / 2 min, video ≤ 10 MB / 60 s.
+ */
+const CHAT_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+const CHAT_VIDEO_MAX_BYTES = 10 * 1024 * 1024;
+const CHAT_VOICE_MAX_BYTES = 5 * 1024 * 1024;
+const CHAT_VIDEO_MAX_SECONDS = 60;
+const CHAT_VOICE_MAX_SECONDS = 120;
+const CHAT_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif']);
+const CHAT_VIDEO_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+const CHAT_VOICE_TYPES = new Set(['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/x-m4a']);
+const CHAT_FILE_ACCEPT =
+  'image/jpeg,image/png,image/webp,image/gif,image/avif,audio/webm,audio/ogg,audio/mp4,audio/mpeg,audio/wav,audio/x-m4a';
+
+function chatFileError(file: File, durationSeconds?: number | null): string | null {
+  const type = file.type.split(';')[0].trim().toLowerCase();
+  if (CHAT_IMAGE_TYPES.has(type)) {
+    if (file.size > CHAT_IMAGE_MAX_BYTES) return 'That photo is too large for live chat (max 5 MB). Please send a smaller photo.';
+    return null;
+  }
+  if (CHAT_VIDEO_TYPES.has(type)) {
+    if (file.size > CHAT_VIDEO_MAX_BYTES || (durationSeconds != null && durationSeconds > CHAT_VIDEO_MAX_SECONDS)) {
+      return 'Videos in live chat must be under 10 MB and 60 seconds. Please send a shorter clip, or message us on Messenger or WhatsApp instead.';
+    }
+    return null;
+  }
+  if (CHAT_VOICE_TYPES.has(type)) {
+    if (file.size > CHAT_VOICE_MAX_BYTES) return 'That voice message is too large for live chat (max 5 MB). Please record a shorter message (up to 2 minutes).';
+    if (durationSeconds != null && durationSeconds > CHAT_VOICE_MAX_SECONDS) return 'Voice messages in live chat must be 2 minutes or shorter. Please record a shorter message.';
+    return null;
+  }
+  return 'Only photos (JPG, PNG, WebP, GIF, AVIF), short videos (MP4, WebM, up to 10 MB / 60 seconds) and voice messages are allowed in live chat.';
+}
+
+/** Clean placeholder for expired/deleted/blocked media — never a broken link. */
+function MediaUnavailable({ kind, blocked }: { kind: string; blocked: boolean }) {
+  const label = kind === 'voice' ? 'voice message' : kind === 'video' ? 'video' : 'photo';
+  return (
+    <span className="mb-1 block rounded-lg bg-gray-50 px-2.5 py-2 text-xs text-gray-500">
+      {blocked ? `This ${label} was removed by the store.` : `This ${label} is no longer available.`}
+    </span>
+  );
+}
+
+function WidgetAttachment({ attachment }: { attachment: ChatAttachment }) {
+  const [failed, setFailed] = useState(false);
+  if (attachment.status === 'expired' || attachment.status === 'blocked' || failed) {
+    return <MediaUnavailable kind={attachment.kind} blocked={attachment.status === 'blocked'} />;
+  }
+  if (attachment.kind === 'image') {
+    return (
+      <a href={attachment.url} target="_blank" rel="noreferrer" className="mb-1 block">
+        <img src={attachment.url} alt={attachment.name ?? 'Photo'} className="max-h-48 max-w-full rounded-lg object-cover" loading="lazy" onError={() => setFailed(true)} />
+      </a>
+    );
+  }
+  if (attachment.kind === 'video') {
+    return (
+      <video src={attachment.url} controls preload="metadata" className="mb-1 max-h-48 max-w-full rounded-lg" onError={() => setFailed(true)} />
+    );
+  }
+  return (
+    <audio src={attachment.url} controls preload="metadata" className="mb-1 h-9 w-56 max-w-full" onError={() => setFailed(true)} />
+  );
+}
+
 function asRecord(value: unknown): Raw {
   return value && typeof value === "object" ? (value as Raw) : {};
 }
@@ -129,6 +201,11 @@ function normalizeMessage(input: unknown): ChatMessage | null {
           mimeType: typeof attachment.mimeType === "string" ? attachment.mimeType : null,
           durationSeconds: typeof attachment.durationSeconds === "number" ? attachment.durationSeconds : null,
           name: typeof attachment.name === "string" ? attachment.name : null,
+          mediaId: typeof attachment.mediaId === "string" ? attachment.mediaId : null,
+          status:
+            attachment.status === "expired" || attachment.status === "blocked" || attachment.status === "ok"
+              ? attachment.status
+              : null,
         }
       : null,
     catalog: Array.isArray(catalog.products)
@@ -314,6 +391,8 @@ export default function WebsiteChatWidget() {
   const [addressFor, setAddressFor] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordingStartedAtRef = useRef(0);
+  const recordingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -605,29 +684,54 @@ export default function WebsiteChatWidget() {
     }
   };
 
-  const uploadMedia = async (file: File) => {
+  const uploadMedia = async (file: File, durationSeconds?: number | null) => {
     const { conversationId, visitorToken } = stored();
     if (!conversationId || !visitorToken || uploading) return;
+    const localError = chatFileError(file, durationSeconds);
+    if (localError) {
+      setError(localError);
+      return;
+    }
     setUploading(true);
     setError("");
     try {
       const fd = new FormData();
-      fd.append("file", file);
+      // Fields BEFORE the file: @fastify/multipart yields the file part as
+      // soon as its header is seen, so fields appended after a multi-MB
+      // file are not parsed yet when the server first looks at them.
       fd.append("visitorToken", visitorToken);
+      if (durationSeconds != null) fd.append("durationSeconds", String(Math.round(durationSeconds)));
+      fd.append("file", file);
       const res = await fetch(
         `/api/inbox/public/website/conversations/${encodeURIComponent(conversationId)}/upload`,
         { method: "POST", body: fd, credentials: "same-origin" },
       );
-      if (!res.ok) throw new Error("upload failed");
+      if (!res.ok) {
+        // Surface the server's guardrail message (size / duration /
+        // type / rate limit) instead of a generic failure.
+        let serverMessage = "";
+        try {
+          const errData = asRecord(await res.json());
+          const raw = errData.message;
+          serverMessage = typeof raw === "string" ? raw : Array.isArray(raw) ? String(raw[0] ?? "") : "";
+        } catch {}
+        throw new Error(serverMessage || "upload failed");
+      }
       const data = asRecord(await res.json());
       await send({
         kind: String(data.kind ?? (file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "voice" : "image")),
         url: String(data.url ?? ""),
         mimeType: typeof data.mimeType === "string" ? data.mimeType : file.type,
+        durationSeconds: typeof data.durationSeconds === "number" ? data.durationSeconds : (durationSeconds ?? null),
         name: typeof data.name === "string" ? data.name : file.name,
+        mediaId: typeof data.mediaId === "string" ? data.mediaId : null,
+        status: "ok",
       });
-    } catch {
-      setError("Could not upload that file. Please try again.");
+    } catch (error) {
+      const message = error instanceof Error && error.message && error.message !== "upload failed"
+        ? error.message
+        : "Could not upload that file. Please try again.";
+      setError(message);
     } finally {
       setUploading(false);
     }
@@ -646,15 +750,26 @@ export default function WebsiteChatWidget() {
         if (event.data.size) chunksRef.current.push(event.data);
       };
       recorder.onstop = async () => {
+        if (recordingTimerRef.current) clearTimeout(recordingTimerRef.current);
         stream.getTracks().forEach((t) => t.stop());
         setRecording(false);
+        const durationSeconds = Math.max(
+          1,
+          Math.round((Date.now() - recordingStartedAtRef.current) / 1000),
+        );
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
         if (blob.size > 0) {
-          await uploadMedia(new File([blob], `voice-${Date.now()}.webm`, { type: blob.type }));
+          await uploadMedia(
+            new File([blob], `voice-${Date.now()}.webm`, { type: blob.type }),
+            durationSeconds,
+          );
         }
       };
       recorderRef.current = recorder;
       recorder.start();
+      recordingStartedAtRef.current = Date.now();
+      // Voice messages cap at 2 minutes — stop automatically.
+      recordingTimerRef.current = setTimeout(() => recorder.stop(), CHAT_VOICE_MAX_SECONDS * 1000);
       setRecording(true);
     } catch {
       setError("Microphone is not available.");
@@ -880,17 +995,7 @@ export default function WebsiteChatWidget() {
                           <span className="line-clamp-2 block">{message.quoted.body}</span>
                         </span>
                       )}
-                      {message.attachment?.kind === "image" && (
-                        <a href={message.attachment.url} target="_blank" rel="noreferrer" className="mb-1 block">
-                          <img src={message.attachment.url} alt={message.attachment.name ?? "Photo"} className="max-h-48 max-w-full rounded-lg object-cover" loading="lazy" />
-                        </a>
-                      )}
-                      {message.attachment?.kind === "video" && (
-                        <video src={message.attachment.url} controls preload="metadata" className="mb-1 max-h-48 max-w-full rounded-lg" />
-                      )}
-                      {message.attachment?.kind === "voice" && (
-                        <audio src={message.attachment.url} controls preload="metadata" className="mb-1 h-9 w-56 max-w-full" />
-                      )}
+                      {message.attachment && <WidgetAttachment attachment={message.attachment} />}
                       {message.catalog?.products.length ? (
                         <span className="-mx-0.5 flex gap-2 overflow-x-auto py-0.5">
                           {message.catalog.products.map((item) => (
@@ -990,9 +1095,9 @@ export default function WebsiteChatWidget() {
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*,video/*"
+              accept={CHAT_FILE_ACCEPT}
               className="hidden"
-              aria-label="Attach photo or video"
+              aria-label="Attach photo or voice message"
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 e.target.value = "";
@@ -1003,8 +1108,8 @@ export default function WebsiteChatWidget() {
               <>
                 <button
                   type="button"
-                  aria-label="Attach photo or video"
-                  title="Photo / video"
+                  aria-label="Attach photo or voice message"
+                  title="Photo / voice"
                   disabled={uploading || sending}
                   onClick={() => fileInputRef.current?.click()}
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-gray-500 hover:bg-gray-100 disabled:opacity-40"

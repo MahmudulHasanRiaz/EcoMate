@@ -1,4 +1,5 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import { tenantCompound, requireTenantId } from '../tenancy/tenant-context';
+import { normalizeStorageFolder } from '../storage/storage-keys';
 import {
   Injectable,
   Logger,
@@ -59,6 +60,13 @@ export class MediaService {
       secureFetcher ?? new SecureFetcher(defaultDns, defaultHttpTransport);
   }
 
+  /**
+   * Tenant-scoped list. Tenancy is enforced twice: PostgreSQL RLS (the
+   * `tenant_isolation` policy on Media, final boundary) AND an explicit
+   * `tenantId` predicate here, so a query is never one missing RLS
+   * setting — or one owner-role connection — away from leaking another
+   * tenant's files. Every other method below scopes the same way.
+   */
   async findAll(query: {
     page?: number;
     perPage?: number;
@@ -66,9 +74,10 @@ export class MediaService {
     type?: string;
     attached?: string;
   }) {
+    const tenantId = requireTenantId();
     const page = query.page || 1;
     const perPage = query.perPage || 24;
-    const where: any = {};
+    const where: any = { tenantId };
     if (query.search)
       where.filename = { contains: query.search, mode: 'insensitive' };
     if (query.type === 'image') where.mimeType = { startsWith: 'image/' };
@@ -96,8 +105,9 @@ export class MediaService {
   }
 
   async findOne(id: string) {
+    const tenantId = requireTenantId();
     const media = await this.prisma.media.findFirst({
-      where: { id },
+      where: { id, tenantId },
       include: { attachments: true, _count: { select: { attachments: true } } },
     });
     if (!media) throw new NotFoundException('Media not found');
@@ -105,7 +115,10 @@ export class MediaService {
   }
 
   async updateMeta(id: string, dto: { alt?: string }) {
-    const media = await this.prisma.media.findFirst({ where: { id } });
+    const tenantId = requireTenantId();
+    const media = await this.prisma.media.findFirst({
+      where: { id, tenantId },
+    });
     if (!media) throw new NotFoundException('Media not found');
     return this.prisma.media.update({
       where: { id },
@@ -114,8 +127,9 @@ export class MediaService {
   }
 
   async getAttachments(id: string) {
+    const tenantId = requireTenantId();
     const media = await this.prisma.media.findFirst({
-      where: { id },
+      where: { id, tenantId },
       include: { attachments: true },
     });
     if (!media) throw new NotFoundException('Media not found');
@@ -210,8 +224,9 @@ export class MediaService {
   }
 
   async remove(id: string, force = false) {
+    const tenantId = requireTenantId();
     const media = await this.prisma.media.findFirst({
-      where: { id },
+      where: { id, tenantId },
       include: { _count: { select: { attachments: true } } },
     });
     if (!media) throw new NotFoundException('Media not found');
@@ -224,13 +239,21 @@ export class MediaService {
 
     await this.mediaQueue.deleteDerivatives(id);
 
-    const urlParts = media.url.split('/');
-    const filename = urlParts[urlParts.length - 1];
+    // The stored key is the `filename` column (e.g. `t/<tenantId>/…`).
+    // Never derive it from the URL basename: a tenant-prefixed key's
+    // basename is not its key, and deleting by basename could remove a
+    // different (legacy flat) file of the same name. A key naming
+    // another tenant is refused outright.
+    const key = (media as any).filename as string;
+    const keyTenant = /^t\/([0-9a-f-]{36})\//i.exec(key)?.[1];
+    if (keyTenant && keyTenant.toLowerCase() !== tenantId.toLowerCase()) {
+      throw new BadRequestException('Media storage key belongs to another tenant');
+    }
     try {
-      await this.storage.delete(filename);
+      await this.storage.delete(key);
     } catch (err) {
       this.logger.warn(
-        `Storage delete failed for ${filename}: ${(err as Error).message}`,
+        `Storage delete failed for ${key}: ${(err as Error).message}`,
       );
     }
     try {
@@ -264,8 +287,9 @@ export class MediaService {
   }
 
   async attach(mediaId: string, entityType: string, entityId: string) {
+    const tenantId = requireTenantId();
     const media = await this.prisma.media.findFirst({
-      where: { id: mediaId },
+      where: { id: mediaId, tenantId },
       select: { id: true },
     });
     if (!media) throw new NotFoundException('Media not found');
@@ -277,6 +301,12 @@ export class MediaService {
   }
 
   async detach(mediaId: string, entityType: string, entityId: string) {
+    const tenantId = requireTenantId();
+    const media = await this.prisma.media.findFirst({
+      where: { id: mediaId, tenantId },
+      select: { id: true },
+    });
+    if (!media) throw new NotFoundException('Media not found');
     await this.prisma.mediaAttachment.deleteMany({
       where: { mediaId, entityType, entityId },
     });
@@ -300,9 +330,31 @@ export class MediaService {
    * fetcher resolves once, connects only to the pinned address, and
    * verifies the socket's connected address matches.
    */
+  /**
+   * MIME gate for URL ingest. Images and videos are always allowed; audio
+   * is allowed only into the `inbox` folder (live-chat voice notes).
+   * `ingestFromMulter` keeps its own pre-existing gate (image / video /
+   * audio), because the inbox visitor upload already classifies audio as
+   * `voice` and stores it through there.
+   */
+  private assertIngestMime(mimeType: string, folder: string): void {
+    if (mimeType.startsWith('image/') || mimeType.startsWith('video/')) return;
+    if (mimeType.startsWith('audio/') && folder === 'inbox') return;
+    throw new BadRequestException(
+      folder === 'inbox'
+        ? 'Only images, videos & voice notes allowed'
+        : 'Only images & videos allowed',
+    );
+  }
+
   async ingestFromUrl(
     rawUrl: string,
-    opts: { filename?: string; alt?: string; uploadedBy?: string } = {},
+    opts: {
+      filename?: string;
+      alt?: string;
+      uploadedBy?: string;
+      folder?: string;
+    } = {},
   ): Promise<{
     id: string;
     url: string;
@@ -310,8 +362,10 @@ export class MediaService {
     size: number;
     mimeType: string;
   }> {
+    const tenantId = requireTenantId();
+    const folder = normalizeStorageFolder(opts.folder);
     const known = await this.prisma.media.findFirst({
-      where: { sourceUrl: rawUrl },
+      where: { sourceUrl: rawUrl, tenantId },
       select: {
         id: true,
         url: true,
@@ -346,12 +400,7 @@ export class MediaService {
     const contentType =
       fetched.contentType.split(';')[0].trim().toLowerCase() ||
       'application/octet-stream';
-    if (
-      !contentType.startsWith('image/') &&
-      !contentType.startsWith('video/')
-    ) {
-      throw new BadRequestException('URL must point to an image or video');
-    }
+    this.assertIngestMime(contentType, folder);
     // Size is enforced by the fetcher (Content-Length pre-check + streaming
     // cap); this is a defense-in-depth re-check on the received bytes.
     const buffer = fetched.buffer;
@@ -361,7 +410,9 @@ export class MediaService {
     validateMagicBytes(buffer, contentType);
     const hash = sha256(buffer);
 
-    const existing = await this.prisma.media.findFirst({ where: { hash } });
+    const existing = await this.prisma.media.findFirst({
+      where: { hash, tenantId },
+    });
     if (existing) {
       if (existing.sourceUrl !== rawUrl) {
         const created = await this.prisma.media.create({
@@ -417,6 +468,7 @@ export class MediaService {
       inferredName,
       contentType,
       opts.filename?.trim() || undefined,
+      folder,
     );
 
     if (!result.filename)
@@ -467,7 +519,12 @@ export class MediaService {
    */
   async ingestFromMulter(
     file: UploadFile & { path?: string },
-    opts: { filename?: string; alt?: string; uploadedBy?: string } = {},
+    opts: {
+      filename?: string;
+      alt?: string;
+      uploadedBy?: string;
+      folder?: string;
+    } = {},
   ): Promise<{
     id: string;
     url: string;
@@ -475,6 +532,8 @@ export class MediaService {
     size: number;
     mimeType: string;
   }> {
+    const tenantId = requireTenantId();
+    const folder = normalizeStorageFolder(opts.folder);
     if (!file?.buffer && !file?.path)
       throw new BadRequestException('No file uploaded');
     if (!file.buffer && file.path) {
@@ -482,13 +541,16 @@ export class MediaService {
     }
     if (
       !file.mimetype?.startsWith('image/') &&
-      !file.mimetype?.startsWith('video/')
+      !file.mimetype?.startsWith('video/') &&
+      !file.mimetype?.startsWith('audio/')
     ) {
-      throw new BadRequestException('Only images & videos allowed');
+      throw new BadRequestException('Only images, videos & voice messages allowed');
     }
     validateMagicBytes(file.buffer, file.mimetype);
     const hash = sha256(file.buffer);
-    const existing = await this.prisma.media.findFirst({ where: { hash } });
+    const existing = await this.prisma.media.findFirst({
+      where: { hash, tenantId },
+    });
     if (existing) {
       if (file.path) await unlink(file.path).catch(() => {});
       return {
@@ -503,6 +565,7 @@ export class MediaService {
     const result = await this.storage.upload(
       file,
       opts.filename?.trim() || undefined,
+      folder,
     );
     if (file.path) await unlink(file.path).catch(() => {});
 
@@ -563,9 +626,11 @@ export class MediaService {
     trimmed: string,
     opts: { uploadedBy?: string },
   ): Promise<{ url: string; mediaId: string | null }> {
+    const tenantId = requireTenantId();
     const fname = trimmed.split('/').pop()?.split('?')[0] || '';
     const known = await this.prisma.media.findFirst({
       where: {
+        tenantId,
         OR: [
           { url: trimmed },
           { sourceUrl: trimmed },
@@ -948,8 +1013,9 @@ export class MediaService {
   }
 
   async reprocess(mediaId: string): Promise<void> {
+    const tenantId = requireTenantId();
     const media = await this.prisma.media.findFirst({
-      where: { id: mediaId },
+      where: { id: mediaId, tenantId },
       select: { id: true, derivativeManifest: true },
     });
     if (!media) throw new NotFoundException('Media not found');
@@ -969,8 +1035,9 @@ export class MediaService {
   }
 
   async reprocessFailed(batchSize = 50): Promise<{ queued: number }> {
+    const tenantId = requireTenantId();
     const failed = await this.prisma.media.findMany({
-      where: { processingStatus: 'FAILED' },
+      where: { processingStatus: 'FAILED', tenantId },
       take: batchSize,
       select: { id: true, derivativeManifest: true },
     });
@@ -994,4 +1061,5 @@ export class MediaService {
     this.logger.log(`Queued reprocess for ${failed.length} failed media`);
     return { queued: failed.length };
   }
+
 }

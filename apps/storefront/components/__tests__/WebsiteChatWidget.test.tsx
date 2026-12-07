@@ -342,4 +342,99 @@ describe('WebsiteChatWidget rich messages', () => {
     await act(async () => { replyButton.click(); await sleep(50); });
     expect(container.textContent).toContain('Replying to');
   });
+
+  it('sends visitorToken before the file in the upload FormData (multipart part order)', async () => {
+    // Regression: the widget used to append the file FIRST and the
+    // visitorToken after it. @fastify/multipart yields the file part as
+    // soon as its header is seen, so for a real phone photo the server
+    // read file.fields BEFORE the trailing token field had arrived and
+    // every customer image upload failed with "Invalid visitor token".
+    // The token must travel before the file part.
+    window.localStorage.setItem('ecomate.websiteChat.conversationId', 'conv-9');
+    window.localStorage.setItem('ecomate.websiteChat.visitorToken', 'tok-9');
+    const calls: { url: string; init?: any }[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: any) => {
+      calls.push({ url, init });
+      if (url.includes('/status')) return jsonResponse({ enabled: true });
+      if (url.includes('/conv-9/messages') && init?.method === 'POST') {
+        return jsonResponse({
+          message: {
+            id: 'm-new',
+            body: '',
+            direction: 'INBOUND',
+            createdAt: '2026-12-07T03:00:00Z',
+            attachment: { kind: 'image', url: 'https://cdn.example.com/up.png', name: 'photo.png' },
+          },
+        });
+      }
+      if (url.includes('/conv-9/messages')) return jsonResponse({ items: [], nextCursor: null });
+      if (url.includes('/conv-9/upload')) {
+        return jsonResponse({
+          kind: 'image',
+          url: 'https://cdn.example.com/up.png',
+          mimeType: 'image/png',
+          name: 'photo.png',
+          mediaId: 'm1',
+          status: 'ok',
+        });
+      }
+      return jsonResponse({}, false, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderWidget();
+    await act(async () => { (byLabel('Open live chat') as HTMLButtonElement).click(); await sleep(100); });
+    const input = container.querySelector(
+      'input[aria-label="Attach photo or voice message"]',
+    ) as HTMLInputElement;
+    expect(input).not.toBeNull();
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'photo.png', { type: 'image/png' });
+    await act(async () => {
+      Object.defineProperty(input, 'files', { value: [file], configurable: true });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await sleep(200);
+    });
+    const uploadCall = calls.find((c) => c.url.includes('/conv-9/upload'));
+    expect(uploadCall).toBeTruthy();
+    const body = uploadCall!.init.body as FormData;
+    expect([...body.keys()]).toEqual(['visitorToken', 'file']);
+    expect(body.get('visitorToken')).toBe('tok-9');
+    expect(container.textContent).not.toContain('Could not upload that file');
+  });
+
+  it('renders a clean placeholder for expired and blocked media, never a broken link', async () => {
+    window.localStorage.setItem('ecomate.websiteChat.conversationId', 'conv-9');
+    window.localStorage.setItem('ecomate.websiteChat.visitorToken', 'tok-9');
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('/status')) return jsonResponse({ enabled: true });
+      if (url.includes('/conv-9/messages')) {
+        return jsonResponse({
+          items: [
+            {
+              id: 'm-exp',
+              body: '',
+              direction: 'OUTBOUND',
+              createdAt: '2026-12-07T00:20:00Z',
+              attachment: { kind: 'image', url: 'https://cdn.example.com/gone.png', mediaId: 'gone-1', status: 'expired' },
+            },
+            {
+              id: 'm-blocked',
+              body: '',
+              direction: 'INBOUND',
+              createdAt: '2026-12-07T00:10:00Z',
+              attachment: { kind: 'voice', url: 'https://cdn.example.com/v.webm', mediaId: 'v-1', status: 'blocked' },
+            },
+          ],
+          nextCursor: null,
+        });
+      }
+      return jsonResponse({}, false, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderWidget();
+    await act(async () => { (byLabel('Open live chat') as HTMLButtonElement).click(); await sleep(100); });
+    expect(container.textContent).toContain('This photo is no longer available.');
+    expect(container.textContent).toContain('This voice message was removed by the store.');
+    expect(container.querySelector('img[src="https://cdn.example.com/gone.png"]')).toBeNull();
+    expect(container.querySelector('audio[src="https://cdn.example.com/v.webm"]')).toBeNull();
+  });
 });

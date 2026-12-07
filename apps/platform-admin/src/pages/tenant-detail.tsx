@@ -32,6 +32,7 @@ import {
   StatusBadge,
 } from '../components/ui';
 import { TenantEmailBalanceCard } from './tenant-email-balance';
+import { TenantMediaRetentionCard } from './tenant-media-retention';
 import { TenantPricingCard } from './tenant-pricing';
 import { TenantSmsBalanceCard } from './tenant-sms-balance';
 
@@ -1299,6 +1300,11 @@ export function TenantDetailPage() {
       <TenantEmailBalanceCard tenantId={tenantId} />
 
       <TenantSmsBalanceCard tenantId={tenantId} />
+
+      <TenantMediaRetentionCard
+        tenant={tenant}
+        onChanged={() => setRefresh((value) => value + 1)}
+      />
 
       <TenantPricingCard tenant={tenant} />
 

@@ -27,6 +27,11 @@ import { CreatePlanDto } from './dto/create-plan.dto';
 import { CreatePlanVersionDto } from './dto/create-plan-version.dto';
 import { UpdatePlanDto } from './dto/update-plan.dto';
 import {
+  MAX_MEDIA_RETENTION_DAYS,
+  MIN_MEDIA_RETENTION_DAYS,
+  parseMediaRetentionDays,
+} from '../retention/retention';
+import {
   normalizePlanPrices,
   normalizeVersionPrice,
 } from './plan-price';
@@ -62,6 +67,24 @@ export class PlansService {
     private readonly settings: SettingsService,
     private readonly refresh: TenantRefreshService,
   ) {}
+
+  /**
+   * Slice 3: a plan may extend media retention via
+   * `limits.mediaRetentionDays` — but only as an extension (30–3650
+   * days). A present-but-invalid value is rejected rather than silently
+   * ignored, so a typo'd plan never looks retentive while resolving to
+   * the 30-day default.
+   */
+  private assertValidMediaRetentionLimit(limits: unknown): void {
+    if (!limits || typeof limits !== 'object' || Array.isArray(limits)) return;
+    const raw = (limits as Record<string, unknown>).mediaRetentionDays;
+    if (raw === undefined) return;
+    if (parseMediaRetentionDays(raw) === null) {
+      throw new BadRequestException(
+        `limits.mediaRetentionDays must be an integer between ${MIN_MEDIA_RETENTION_DAYS} and ${MAX_MEDIA_RETENTION_DAYS}`,
+      );
+    }
+  }
 
   /** Global trial/grace defaults, with hardcoded fallbacks if unset. */
   private trialDefaults(): { trialDays: number; graceDays: number } {
@@ -329,6 +352,7 @@ export class PlansService {
     // Gap 11: plan features must be catalogue keys (or the '*' wildcard),
     // never arbitrary strings.
     assertKnownFeatureKeys(dto.features);
+    this.assertValidMediaRetentionLimit(dto.limits);
 
     const defaults = this.trialDefaults();
     const resolved = this.resolvePricingForWrite({
@@ -394,6 +418,7 @@ export class PlansService {
 
     // Gap 11: same catalogue validation as create.
     assertKnownFeatureKeys(dto.features);
+    this.assertValidMediaRetentionLimit(dto.limits);
 
     const latest = await this.prisma.planVersion.findFirst({
       where: { planId },

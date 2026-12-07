@@ -20,43 +20,81 @@ describe('uploadsAccessDenied — sensitive prefixes', () => {
   ])('blocks %s on any host', (path) => {
     expect(uploadsAccessDenied(path, TENANT_A)).toBe(true);
     expect(uploadsAccessDenied(path, null)).toBe(true);
+    // …even inside the migration window.
+    expect(
+      uploadsAccessDenied(path, TENANT_A, { legacyPublicUploadsEnabled: true }),
+    ).toBe(true);
   });
 });
 
-describe('uploadsAccessDenied — cross-tenant t/<uuid>', () => {
-  it('blocks another tenant’s media when the host resolves', () => {
+describe('uploadsAccessDenied — new hierarchy never statically served', () => {
+  it.each([
+    `/uploads/tenants/${TENANT_A}/products/shoe.png`,
+    '/uploads/platform/branding/system/logo.png',
+    `/uploads/tenants/${TENANT_A}/courier-settlement/abc.pdf`,
+  ])('blocks %s even in the migration window', (path) => {
+    expect(uploadsAccessDenied(path, TENANT_A)).toBe(true);
     expect(
-      uploadsAccessDenied(`/uploads/t/${TENANT_B}/photo.jpg`, TENANT_A),
+      uploadsAccessDenied(path, TENANT_A, { legacyPublicUploadsEnabled: true }),
+    ).toBe(true);
+    expect(uploadsAccessDenied(path, null)).toBe(true);
+  });
+});
+
+describe('uploadsAccessDenied — legacy t/<uuid> keys (strict by default)', () => {
+  it('blocks every legacy tenant key outside the migration window', () => {
+    expect(
+      uploadsAccessDenied(`/uploads/t/${TENANT_A}/photo.jpg`, TENANT_A),
+    ).toBe(true);
+    expect(uploadsAccessDenied(`/uploads/t/${TENANT_B}/photo.jpg`, null)).toBe(
+      true,
+    );
+  });
+
+  it('inside the window, blocks another tenant’s media when the host resolves', () => {
+    const window = { legacyPublicUploadsEnabled: true };
+    expect(
+      uploadsAccessDenied(`/uploads/t/${TENANT_B}/photo.jpg`, TENANT_A, window),
     ).toBe(true);
   });
 
-  it('allows the owning tenant’s media', () => {
+  it('inside the window, allows the owning tenant’s media', () => {
+    const window = { legacyPublicUploadsEnabled: true };
     expect(
-      uploadsAccessDenied(`/uploads/t/${TENANT_A}/photo.jpg`, TENANT_A),
+      uploadsAccessDenied(`/uploads/t/${TENANT_A}/photo.jpg`, TENANT_A, window),
     ).toBe(false);
     expect(
       uploadsAccessDenied(
         `/uploads/t/${TENANT_A.toUpperCase()}/photo.jpg`,
         TENANT_A,
+        window,
       ),
     ).toBe(false);
   });
 
-  it('preserves tenant media when the host does not resolve', () => {
-    expect(uploadsAccessDenied(`/uploads/t/${TENANT_B}/photo.jpg`, null)).toBe(
-      false,
-    );
+  it('inside the window, preserves tenant media when the host does not resolve', () => {
+    expect(
+      uploadsAccessDenied(`/uploads/t/${TENANT_B}/photo.jpg`, null, {
+        legacyPublicUploadsEnabled: true,
+      }),
+    ).toBe(false);
   });
 });
 
-describe('uploadsAccessDenied — legacy public media preserved', () => {
+describe('uploadsAccessDenied — legacy flat media (migration window only)', () => {
   it.each([
     '/uploads/photo.jpg',
     '/uploads/derivatives/media-1/thumbnail.webp',
     '/uploads/products/shoe.png',
-    '/api/health',
-    '/uploads',
-  ])('allows %s', (path) => {
+  ])('blocks %s by default, allows it in the window', (path) => {
+    expect(uploadsAccessDenied(path, TENANT_A)).toBe(true);
+    expect(uploadsAccessDenied(path, null)).toBe(true);
+    expect(
+      uploadsAccessDenied(path, TENANT_A, { legacyPublicUploadsEnabled: true }),
+    ).toBe(false);
+  });
+
+  it.each(['/api/health', '/uploads'])('allows non-file %s', (path) => {
     expect(uploadsAccessDenied(path, TENANT_A)).toBe(false);
     expect(uploadsAccessDenied(path, null)).toBe(false);
   });

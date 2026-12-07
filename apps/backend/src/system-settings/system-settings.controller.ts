@@ -844,19 +844,30 @@ export class SystemSettingsController {
         : [branding.adminFavicon, branding.storefrontFavicon, branding.storeLogo]
     ).filter(Boolean) as string[];
     for (const candidate of candidates) {
-      let pathname = '';
+      // Only tenant media already in EcoMate storage may be read. An
+      // arbitrary external branding URL is never fetched server-side;
+      // it simply falls back to the branded initials icon. Accepts the
+      // legacy /uploads/ form and the new /api/files?key=… form.
+      let filename = '';
       try {
-        pathname = candidate.startsWith('/')
-          ? candidate.split('?')[0]
-          : new URL(candidate).pathname;
+        const parsed = new URL(candidate, 'http://localhost');
+        if (
+          parsed.pathname === '/api/files' ||
+          parsed.pathname.endsWith('/api/files')
+        ) {
+          const key = parsed.searchParams.get('key') ?? '';
+          filename = decodeURIComponent(key.split('/').pop() || '');
+        } else if (parsed.pathname.startsWith('/uploads/')) {
+          filename = decodeURIComponent(
+            parsed.pathname.split('/').pop() || '',
+          );
+        } else {
+          continue;
+        }
       } catch {
         continue;
       }
-      // Only tenant media already in EcoMate storage may be read. An
-      // arbitrary external branding URL is never fetched server-side;
-      // it simply falls back to the branded initials icon.
-      if (!pathname.startsWith('/uploads/')) continue;
-      const filename = decodeURIComponent(pathname.split('/').pop() || '');
+      if (!filename) continue;
       if (!filename) continue;
       try {
         return await this.storage.readMediaOriginal(filename, candidate);

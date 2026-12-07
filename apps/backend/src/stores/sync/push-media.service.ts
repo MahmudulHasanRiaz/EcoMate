@@ -11,6 +11,8 @@ import {
 } from '../../tenancy/tenant-host';
 import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
 import { SyncRunService } from './sync-run.service';
+import { StorageService } from '../../storage/storage.service';
+import { EXTERNAL_SIGNED_URL_TTL_SECONDS } from '../../storage/storage-keys';
 
 /**
  * Outbound push media preparation (Phase 9 P0).
@@ -25,13 +27,19 @@ import { SyncRunService } from './sync-run.service';
  * This service is the single choke point that fixes that, before the
  * providers ever see the values:
  *
- *   1. Absolutize — a relative `/uploads/...` entry becomes
- *      `https://{tenant-canonical-host}/uploads/...`, where the host is
+ *   1. Sign — a relative entry (`/uploads/...` legacy or
+ *      `/api/files?key=…`) is minted into a 1h SIGNED URL
+ *      (StorageService.signStoredUrl — SigV4 presigned for R2/MinIO,
+ *      HMAC-signed /api/files for local) and then absolutized against
  *      the tenant's STABLE faah.net host (Boss decision D-1,
- *      2026-11-24) — never a custom domain, which can change.
- *      Absolute URLs pass through untouched. Unparseable entries are
- *      dropped with a MEDIA_URL_INVALID issue — never sent as a dead
- *      src.
+ *      2026-11-24) — never a custom domain, which can change. A
+ *      public /uploads/ URL is NEVER handed to Woo/Shopify (Slice 2).
+ *      Absolute URLs pass through untouched (legacy R2 public URLs
+ *      are HEAD-checked as before; a future re-key backfill will
+ *      replace them with signed URLs at push time). Unparseable
+ *      entries are dropped with a MEDIA_URL_INVALID issue — never
+ *      sent as a dead src. When storage is unavailable the relative
+ *      entry is dropped (fail closed) instead of absolutized.
  *   2. Reachability — every candidate URL is HEAD-checked through the
  *      DNS-pinned SecureFetcher (same core as the FIX B image work).
  *      A URL that fails is dropped with a MEDIA_UNREACHABLE issue and
@@ -66,6 +74,7 @@ export class PushMediaService {
     @Optional()
     @Inject(SecureFetcher)
     fetcher?: SecureFetcher,
+    @Optional() private readonly storage?: StorageService,
   ) {
     // SecureFetcher is not a registered provider (same pattern as
     // MediaService): @Optional resolves to undefined in production and
@@ -127,15 +136,44 @@ export class PushMediaService {
       drop: 'invalid' | 'no-origin' | 'unreachable' | null;
     }>
   > {
-    const classified = raw.map((entry) => {
-      const c = classifyImageEntry(entry);
-      if (c.kind === 'absolute') return { raw: entry, candidate: c.url, drop: null };
-      if (c.kind === 'relative') {
-        if (origin) return { raw: entry, candidate: `${origin}${c.path}`, drop: null };
-        return { raw: entry, candidate: null, drop: 'no-origin' as const };
-      }
-      return { raw: entry, candidate: null, drop: 'invalid' as const };
-    });
+    const classified = await Promise.all(
+      raw.map(async (entry) => {
+        const c = classifyImageEntry(entry);
+        if (c.kind === 'absolute')
+          return { raw: entry, candidate: c.url, drop: null };
+        if (c.kind === 'relative') {
+          if (!origin)
+            return { raw: entry, candidate: null, drop: 'no-origin' as const };
+          // Signed-only (Slice 2): mint a 1h signed URL for the stored
+          // key. Local signed URLs are relative (/api/files?…) and take
+          // the origin prefix; R2/MinIO presigned URLs are absolute.
+          if (!this.storage) {
+            this.logger.warn(
+              'push media: storage unavailable, dropping relative image instead of absolutizing a public URL',
+            );
+            return { raw: entry, candidate: null, drop: 'no-origin' as const };
+          }
+          try {
+            const signed = await this.storage.signStoredUrl(
+              c.path,
+              EXTERNAL_SIGNED_URL_TTL_SECONDS,
+            );
+            if (!signed)
+              return { raw: entry, candidate: null, drop: 'invalid' as const };
+            const candidate = signed.startsWith('/')
+              ? `${origin}${signed}`
+              : signed;
+            return { raw: entry, candidate, drop: null };
+          } catch (err) {
+            this.logger.warn(
+              `push media: could not sign ${c.path}: ${(err as Error)?.message ?? err}`,
+            );
+            return { raw: entry, candidate: null, drop: 'no-origin' as const };
+          }
+        }
+        return { raw: entry, candidate: null, drop: 'invalid' as const };
+      }),
+    );
     // Reachability: HEAD every candidate in parallel. The indexed map
     // preserves order (primary image stays first) — a naive push in
     // completion order would scramble primary vs gallery.

@@ -37,6 +37,8 @@ interface VersionForm {
   trialDays: string;
   graceDays: string;
   features: string[];
+  /** Slice 3: plan media-retention extension in days ('' = 30-day default). */
+  mediaRetentionDays: string;
   /** Per-limit input strings; '' = unlimited. */
   limits: Record<string, string>;
   /** Stored keys outside the catalogue, preserved verbatim on save. */
@@ -51,12 +53,18 @@ const EMPTY_VERSION: VersionForm = {
   features: [],
   limits: emptyLimitValues(),
   limitsExtra: {},
+  mediaRetentionDays: '',
 };
 
 function versionFormFrom(version: PlanVersion): VersionForm {
   const { values, extra } = splitLimits(
     (version.limits ?? {}) as Record<string, unknown>,
   );
+  const limits = (version.limits ?? {}) as Record<string, unknown>;
+  const mediaRetentionDays =
+    typeof limits.mediaRetentionDays === 'number'
+      ? String(limits.mediaRetentionDays)
+      : '';
   return {
     price: String(version.price),
     currency: version.currency,
@@ -68,6 +76,7 @@ function versionFormFrom(version: PlanVersion): VersionForm {
     features: [...(version.features ?? [])],
     limits: values,
     limitsExtra: extra,
+    mediaRetentionDays,
   };
 }
 
@@ -112,6 +121,22 @@ function parseVersionForm(
   const parsedLimits = limitsToBody(form.limits, form.limitsExtra);
   if ('error' in parsedLimits) return parsedLimits;
   body.limits = parsedLimits.body;
+  // Slice 3: plan media-retention extension — a dedicated field merged
+  // into limits.mediaRetentionDays so operators never hand-edit JSON
+  // for it. Empty = no plan value (30-day default, unless a tenant
+  // override applies). Must be 30–3650: retention can only be extended.
+  if (form.mediaRetentionDays.trim() !== '') {
+    const days = Number(form.mediaRetentionDays);
+    if (!Number.isInteger(days) || days < 30 || days > 3650) {
+      return {
+        error: 'Media retention must be a whole number between 30 and 3650 days.',
+      };
+    }
+    body.limits = {
+      ...(body.limits as Record<string, number>),
+      mediaRetentionDays: days,
+    };
+  }
   return { body };
 }
 
@@ -169,6 +194,20 @@ function VersionFields({
             value={form.graceDays}
             onChange={(event) => set({ graceDays: event.target.value })}
             placeholder="Platform default"
+          />
+        </label>
+        <label>
+          Media retention (days)
+          <input
+            type="number"
+            min={30}
+            max={3650}
+            step={1}
+            value={form.mediaRetentionDays}
+            onChange={(event) =>
+              set({ mediaRetentionDays: event.target.value })
+            }
+            placeholder="30-day default"
           />
         </label>
         <div className="feature-picker-field">

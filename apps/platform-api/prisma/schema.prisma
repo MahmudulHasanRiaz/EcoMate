@@ -307,6 +307,12 @@ model Tenant {
   status             TenantStatus @default(PENDING_VERIFICATION)
   ownerEmail         String
   ownerPhone         String?
+  /// Per-tenant media retention override (Slice 3, 2026-12-07): days
+  /// inbox media/file content is kept for this tenant. Null = inherit:
+  /// plan `limits.mediaRetentionDays`, else the 30-day platform default.
+  /// Only extensions are allowed (>= 30): the override can never shorten
+  /// retention below the default (enforced in TenantsService).
+  mediaRetentionDays Int?
   planVersionId      String?
   planVersion        PlanVersion? @relation(fields: [planVersionId], references: [id], onDelete: SetNull)
   trialEndsAt        DateTime?

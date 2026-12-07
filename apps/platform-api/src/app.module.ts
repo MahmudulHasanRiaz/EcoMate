@@ -11,6 +11,7 @@ import { AuditModule } from './common/audit.module';
 import { EncryptionModule } from './common/encryption.module';
 import { PlatformMailModule } from './common/platform-mail.module';
 import { RateLimitModule } from './common/rate-limit/rate-limit.module';
+import { RetentionModule } from './retention/retention.module';
 import { TenantRefreshModule } from './common/tenant-refresh.module';
 import { DomainConfigModule } from './config/domain-config.module';
 import { DomainsModule } from './domains/domains.module';
@@ -76,6 +77,7 @@ import { UsersModule } from './users/users.module';
     PlansModule,
     PricingModule,
     ProvisioningModule,
+    RetentionModule,
     SearchModule,
     SettingsModule,
     SignupModule,

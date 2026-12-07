@@ -57,6 +57,7 @@ import { SyncRetryService } from './sync/sync-retry.service';
 import { CategorySyncService } from './sync/category-sync.service';
 import { ProductSyncService } from './sync/product-sync.service';
 import { PushMediaService } from './sync/push-media.service';
+import { StorageService } from '../storage/storage.service';
 import { StockStatusSyncService } from './sync/stock-status-sync.service';
 import { SyncQueuesService } from './sync/sync-queues.service';
 import { StoreCircuitBreaker } from './sync/sync-circuit';
@@ -189,6 +190,7 @@ export const RECONCILE_QUEUE_DEFAULTS = {
     CategorySyncService,
     ProductSyncService,
     PushMediaService,
+    StorageService,
     StockStatusSyncService,
     SyncQueuesService,
     StoreCircuitBreaker,

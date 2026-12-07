@@ -356,7 +356,19 @@ export class InboxPublicController {
     );
   }
 
-  /** Visitor media upload: multipart file + visitorToken in a field. */
+  /** Visitor media upload: multipart file + visitorToken in a field,
+   * optional durationSeconds field for voice/video length checks.
+   *
+   * ORDERING MATTERS: @fastify/multipart yields the file part as soon as
+   * its header is seen, and `file.fields` is a live view of the multipart
+   * body parsed *so far*. Fields appended after the file part (the widget
+   * sends visitorToken/durationSeconds after the file) are NOT present
+   * yet when `req.file()` resolves — for a real phone photo they arrive
+   * megabytes later. Reading them before `toBuffer()` therefore always
+   * yields an empty token and every visitor upload failed with
+   * "Invalid visitor token". Drain the file stream FIRST, then read the
+   * fields. The widget also appends the token first as belt-and-braces,
+   * but the server must not depend on part order. */
   @Post('conversations/:id/upload')
   async upload(
     @Param('id') id: string,
@@ -364,16 +376,21 @@ export class InboxPublicController {
   ) {
     const file = await req.file();
     if (!file) throw new BadRequestException('No file uploaded');
+    const buffer = await file.toBuffer();
     const token =
       file.fields?.visitorToken && typeof file.fields.visitorToken === 'object'
         ? String((file.fields.visitorToken as { value?: unknown }).value ?? '')
         : '';
-    const buffer = await file.toBuffer();
+    const durationSeconds =
+      file.fields?.durationSeconds && typeof file.fields.durationSeconds === 'object'
+        ? Number((file.fields.durationSeconds as { value?: unknown }).value ?? NaN)
+        : null;
     return this.channels.visitorUpload(id, token, {
       buffer,
       mimetype: file.mimetype ?? '',
       filename: file.filename ?? 'upload',
       size: buffer.length,
+      durationSeconds: Number.isFinite(durationSeconds) ? durationSeconds : null,
     });
   }
 

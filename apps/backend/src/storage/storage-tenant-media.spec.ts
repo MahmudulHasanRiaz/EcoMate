@@ -54,6 +54,24 @@ class FakeS3 {
     const parts = url.pathname.split('/').filter(Boolean);
     const key = decodeURIComponent(parts.slice(1).join('/'));
     if (req.method === 'PUT') {
+      // R2 rename is copy + delete: the SDK sends a PUT with
+      // x-amz-copy-source naming the object to copy from.
+      const copySource = req.headers['x-amz-copy-source'];
+      if (typeof copySource === 'string' && copySource) {
+        const sourceKey = decodeURIComponent(
+          copySource.replace(/^[^/]+\//, ''),
+        );
+        const body = this.objects.get(sourceKey);
+        if (body === undefined) {
+          res.writeHead(404, { 'content-type': 'application/xml' });
+          res.end(`<Error><Code>NoSuchKey</Code></Error>`);
+          return;
+        }
+        this.objects.set(key, body);
+        res.writeHead(200, { 'content-type': 'application/xml' });
+        res.end(`<CopyObjectResult></CopyObjectResult>`);
+        return;
+      }
       this.objects.set(key, await this.readBody(req));
       res.writeHead(200, { ETag: '"fake"' });
       res.end();
@@ -71,6 +89,12 @@ class FakeS3 {
       res.end(
         `<ListBucketResult><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`,
       );
+      return;
+    }
+    if (req.method === 'DELETE') {
+      this.objects.delete(key);
+      res.writeHead(204);
+      res.end();
       return;
     }
     if (req.method === 'POST' && url.searchParams.has('delete')) {
@@ -105,7 +129,10 @@ describe('StorageService tenant key scheme', () => {
       systemSetting: {
         findMany: jest.fn().mockResolvedValue([]),
       },
-      media: { findMany: jest.fn().mockResolvedValue([]) },
+      media: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       courierSettlementInvoice: {
         findMany: jest.fn().mockResolvedValue([]),
       },
@@ -130,11 +157,13 @@ describe('StorageService tenant key scheme', () => {
       } as any),
     );
     expect(result.filename).toMatch(
-      new RegExp(`^t/${TENANT_ID}/[0-9a-f-]+\\.png$`),
+      new RegExp(`^tenants/${TENANT_ID}/media/[0-9a-f-]+\\.png$`),
     );
-    expect(result.url).toBe(`/uploads/${result.filename}`);
+    expect(result.url).toBe(
+      `/api/files?key=${encodeURIComponent(result.filename)}`,
+    );
     expect(
-      existsSync(join(dir, 'uploads', 't', TENANT_ID)),
+      existsSync(join(dir, 'uploads', 'tenants', TENANT_ID, 'media')),
     ).toBe(true);
   });
 
@@ -158,18 +187,17 @@ describe('StorageService tenant key scheme', () => {
       ),
     );
     expect(url).toBe(
-      `/uploads/t/${TENANT_ID}/derivatives/media-1/thumbnail.webp`,
+      `/api/files?key=${encodeURIComponent(`tenants/${TENANT_ID}/derivatives/media-1/thumbnail.webp`)}`,
     );
+    // Already-new keys pass through unchanged (no double-prefixing).
     const again = await withTenant(() =>
       service.store(
-        `t/${TENANT_ID}/derivatives/media-1/thumbnail.webp`,
+        `tenants/${TENANT_ID}/derivatives/media-1/thumbnail.webp`,
         Buffer.from('webp'),
         'image/webp',
       ),
     );
-    expect(again).toBe(
-      `/uploads/t/${TENANT_ID}/derivatives/media-1/thumbnail.webp`,
-    );
+    expect(again).toBe(url);
   });
 
   it('prefixes uploadFromBuffer in a tenant context', async () => {
@@ -177,7 +205,59 @@ describe('StorageService tenant key scheme', () => {
     const result = await withTenant(() =>
       service.uploadFromBuffer(Buffer.from('jpg'), 'photo.jpg', 'image/jpeg'),
     );
-    expect(result.filename.startsWith(`t/${TENANT_ID}/`)).toBe(true);
+    expect(result.filename.startsWith(`tenants/${TENANT_ID}/media/`)).toBe(true);
+  });
+
+  it('stores uploads inside the requested folder under the tenant prefix', async () => {
+    const service = new StorageService(localPrisma());
+    const result = await withTenant(() =>
+      service.upload(
+        {
+          buffer: Buffer.from('png-bytes'),
+          mimetype: 'image/png',
+          size: 9,
+        } as any,
+        'photo',
+        'products/summer',
+      ),
+    );
+    expect(result.filename).toBe(`tenants/${TENANT_ID}/products/summer/photo.png`);
+    expect(
+      existsSync(join(dir, 'uploads', 'tenants', TENANT_ID, 'products', 'summer', 'photo.png')),
+    ).toBe(true);
+  });
+
+  it('renames an object in place locally and refuses cross-folder renames', async () => {
+    const service = new StorageService(localPrisma());
+    await withTenant(async () => {
+      await service.store(
+        `tenants/${TENANT_ID}/products/old.png`,
+        Buffer.from('png'),
+        'image/png',
+      );
+    });
+    await service.renameObject(
+      `tenants/${TENANT_ID}/products/old.png`,
+      `tenants/${TENANT_ID}/products/new.png`,
+    );
+    expect(
+      existsSync(join(dir, 'uploads', 'tenants', TENANT_ID, 'products', 'new.png')),
+    ).toBe(true);
+    expect(
+      existsSync(join(dir, 'uploads', 'tenants', TENANT_ID, 'products', 'old.png')),
+    ).toBe(false);
+    await expect(
+      service.renameObject(
+        `tenants/${TENANT_ID}/products/new.png`,
+        `tenants/${TENANT_ID}/branding/new.png`,
+      ),
+    ).rejects.toThrow('same folder');
+    await expect(
+      service.renameObject(
+        `tenants/${TENANT_ID}/products/new.png`,
+        `tenants/${OTHER_TENANT_ID}/products/new.png`,
+      ),
+    ).rejects.toThrow('same folder');
   });
 
   it('purges legacy + prefixed local files and leaves other tenants alone', async () => {
@@ -343,5 +423,21 @@ describe('StorageService tenant media purge (R2)', () => {
     expect(fake.objects.has(`t/${TENANT_ID}/b.png`)).toBe(false);
     expect(fake.objects.has('legacy-r2.png')).toBe(false);
     expect(fake.objects.has(`t/${OTHER_TENANT_ID}/c.png`)).toBe(true);
+  });
+
+  it('renames an object in place on R2 via copy + delete', async () => {
+    const prisma = r2Prisma();
+    fake.objects.set(`tenants/${TENANT_ID}/products/old.png`, Buffer.from('png'));
+    const service = new StorageService(prisma);
+
+    await service.renameObject(
+      `tenants/${TENANT_ID}/products/old.png`,
+      `tenants/${TENANT_ID}/products/new.png`,
+    );
+
+    expect(fake.objects.has(`tenants/${TENANT_ID}/products/old.png`)).toBe(false);
+    expect(
+      fake.objects.get(`tenants/${TENANT_ID}/products/new.png`)?.toString(),
+    ).toBe('png');
   });
 });

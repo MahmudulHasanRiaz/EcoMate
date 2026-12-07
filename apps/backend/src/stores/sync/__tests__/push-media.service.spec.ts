@@ -27,6 +27,18 @@ const DOMAIN_CONFIG = {
   allowExternalFallback: false,
 };
 const ABS = (path: string) => `https://${SLUG}.staging.faah.net${path}`;
+/** Deterministic stand-in for StorageService.signStoredUrl (Slice 2):
+ *  relative entries are minted into a signed URL, never absolutized
+ *  as a public /uploads/ URL. */
+const SIGNED = (path: string) => `https://signed.example.test${path}?sig=fake`;
+
+function mockStorage() {
+  return {
+    signStoredUrl: jest.fn(
+      async (url: string) => `https://signed.example.test${url}?sig=fake`,
+    ),
+  };
+}
 
 function mockRuns() {
   return {
@@ -62,7 +74,7 @@ function seededRegistry() {
 describe('PushMediaService', () => {
   describe('resolveMediaOrigin', () => {
     it('resolves the canonical faah.net host from the registry by tenant id', () => {
-      const svc = new PushMediaService(seededRegistry(), mockRuns() as any, mockFetcher() as any);
+      const svc = new PushMediaService(seededRegistry(), mockRuns() as any, mockFetcher() as any, mockStorage() as any);
       expect(svc.resolveMediaOrigin(TENANT_ID)).toEqual({
         origin: `https://${SLUG}.staging.faah.net`,
         host: `${SLUG}.staging.faah.net`,
@@ -73,7 +85,7 @@ describe('PushMediaService', () => {
     it('falls back to the ambient tenant slug when the registry misses', async () => {
       const registry = new TenantRegistryService();
       registry.setDomainConfig(DOMAIN_CONFIG);
-      const svc = new PushMediaService(registry, mockRuns() as any, mockFetcher() as any);
+      const svc = new PushMediaService(registry, mockRuns() as any, mockFetcher() as any, mockStorage() as any);
       const origin = await runWithTenant(
         { tenantId: 'tenant-9', slug: 'ctx-store' },
         async () => svc.resolveMediaOrigin('tenant-9'),
@@ -88,7 +100,7 @@ describe('PushMediaService', () => {
     it('never uses a custom-domain canonicalHost — the slug + primary domain wins', async () => {
       const registry = new TenantRegistryService();
       registry.setDomainConfig(DOMAIN_CONFIG);
-      const svc = new PushMediaService(registry, mockRuns() as any, mockFetcher() as any);
+      const svc = new PushMediaService(registry, mockRuns() as any, mockFetcher() as any, mockStorage() as any);
       const origin = await runWithTenant(
         { tenantId: 'tenant-9', slug: 'my-store', canonicalHost: 'shop.example.com' },
         async () => svc.resolveMediaOrigin('tenant-9'),
@@ -99,7 +111,7 @@ describe('PushMediaService', () => {
     it("treats the 'queue' worker placeholder as no slug", async () => {
       const registry = new TenantRegistryService();
       registry.setDomainConfig(DOMAIN_CONFIG);
-      const svc = new PushMediaService(registry, mockRuns() as any, mockFetcher() as any);
+      const svc = new PushMediaService(registry, mockRuns() as any, mockFetcher() as any, mockStorage() as any);
       const origin = await runWithTenant(
         { tenantId: 'tenant-9', slug: 'queue' },
         async () => svc.resolveMediaOrigin('tenant-9'),
@@ -110,7 +122,7 @@ describe('PushMediaService', () => {
     it('returns null when no slug is resolvable anywhere', () => {
       const registry = new TenantRegistryService();
       registry.setDomainConfig(DOMAIN_CONFIG);
-      const svc = new PushMediaService(registry, mockRuns() as any, mockFetcher() as any);
+      const svc = new PushMediaService(registry, mockRuns() as any, mockFetcher() as any, mockStorage() as any);
       expect(svc.resolveMediaOrigin('unknown-tenant')).toBeNull();
     });
 
@@ -118,7 +130,7 @@ describe('PushMediaService', () => {
       const prev = process.env.SAAS_PRIMARY_DOMAIN;
       process.env.SAAS_PRIMARY_DOMAIN = 'staging.faah.net';
       try {
-        const svc = new PushMediaService(undefined, mockRuns() as any, mockFetcher() as any);
+        const svc = new PushMediaService(undefined, mockRuns() as any, mockFetcher() as any, mockStorage() as any);
         const origin = await runWithTenant(
           { tenantId: 'tenant-9', slug: 'env-store' },
           async () => svc.resolveMediaOrigin('tenant-9'),
@@ -132,9 +144,10 @@ describe('PushMediaService', () => {
   });
 
   describe('preparePushImages', () => {
-    it('absolutizes relative entries to the faah.net host and HEAD-checks them', async () => {
+    it('signs relative entries and HEAD-checks the signed URLs', async () => {
       const fetcher = mockFetcher();
-      const svc = new PushMediaService(seededRegistry(), mockRuns() as any, fetcher as any);
+      const storage = mockStorage();
+      const svc = new PushMediaService(seededRegistry(), mockRuns() as any, fetcher as any, storage as any);
       const out = await svc.preparePushImages({
         storeId: STORE_ID,
         tenantId: TENANT_ID,
@@ -142,16 +155,20 @@ describe('PushMediaService', () => {
         images: ['/uploads/a.jpg', '/uploads/b.jpg'],
         runId: 'run-1',
       });
-      expect(out.images).toEqual([ABS('/uploads/a.jpg'), ABS('/uploads/b.jpg')]);
+      expect(out.images).toEqual([SIGNED('/uploads/a.jpg'), SIGNED('/uploads/b.jpg')]);
       expect(out.originResolved).toBe(true);
+      // Relative entries are SIGNED (1h TTL), never handed to Woo/Shopify
+      // as a public /uploads/ URL.
+      expect(storage.signStoredUrl).toHaveBeenCalledWith('/uploads/a.jpg', 3600);
+      expect(storage.signStoredUrl).toHaveBeenCalledWith('/uploads/b.jpg', 3600);
       expect(out.origin).toBe(`https://${SLUG}.staging.faah.net`);
-      expect(fetcher.head).toHaveBeenCalledWith(ABS('/uploads/a.jpg'), expect.anything());
-      expect(fetcher.head).toHaveBeenCalledWith(ABS('/uploads/b.jpg'), expect.anything());
+      expect(fetcher.head).toHaveBeenCalledWith(SIGNED('/uploads/a.jpg'), expect.anything());
+      expect(fetcher.head).toHaveBeenCalledWith(SIGNED('/uploads/b.jpg'), expect.anything());
     });
 
     it('passes absolute URLs through untouched', async () => {
       const fetcher = mockFetcher();
-      const svc = new PushMediaService(seededRegistry(), mockRuns() as any, fetcher as any);
+      const svc = new PushMediaService(seededRegistry(), mockRuns() as any, fetcher as any, mockStorage() as any);
       const r2 = 'https://bucket.r2.dev/x.jpg';
       const out = await svc.preparePushImages({
         storeId: STORE_ID,
@@ -165,7 +182,7 @@ describe('PushMediaService', () => {
 
     it('reads protocol-relative URLs as https', async () => {
       const fetcher = mockFetcher();
-      const svc = new PushMediaService(seededRegistry(), mockRuns() as any, fetcher as any);
+      const svc = new PushMediaService(seededRegistry(), mockRuns() as any, fetcher as any, mockStorage() as any);
       const out = await svc.preparePushImages({
         storeId: STORE_ID,
         tenantId: TENANT_ID,
@@ -177,7 +194,7 @@ describe('PushMediaService', () => {
 
     it('drops unparseable entries with a MEDIA_URL_INVALID issue and keeps the valid ones', async () => {
       const runs = mockRuns();
-      const svc = new PushMediaService(seededRegistry(), runs as any, mockFetcher() as any);
+      const svc = new PushMediaService(seededRegistry(), runs as any, mockFetcher() as any, mockStorage() as any);
       const out = await svc.preparePushImages({
         storeId: STORE_ID,
         tenantId: TENANT_ID,
@@ -185,7 +202,7 @@ describe('PushMediaService', () => {
         images: ['', 'not-a-url', 'ftp://x/y.jpg', 'uploads/no-slash.jpg', 123, '/uploads/ok.jpg'],
         runId: 'run-1',
       });
-      expect(out.images).toEqual([ABS('/uploads/ok.jpg')]);
+      expect(out.images).toEqual([SIGNED('/uploads/ok.jpg')]);
       expect(out.droppedInvalid).toBe(5);
       expect(runs.upsertIssue).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -209,7 +226,7 @@ describe('PushMediaService', () => {
     it('HEAD failure → MEDIA_UNREACHABLE issue + imageless result, order preserved', async () => {
       const runs = mockRuns();
       const fetcher = mockFetcher((url) => !url.includes('dead.jpg'));
-      const svc = new PushMediaService(seededRegistry(), runs as any, fetcher as any);
+      const svc = new PushMediaService(seededRegistry(), runs as any, fetcher as any, mockStorage() as any);
       const out = await svc.preparePushImages({
         storeId: STORE_ID,
         tenantId: TENANT_ID,
@@ -218,7 +235,7 @@ describe('PushMediaService', () => {
         runId: 'run-1',
       });
       // The dead middle image is gone; primary stays first, last stays last.
-      expect(out.images).toEqual([ABS('/uploads/first.jpg'), ABS('/uploads/last.jpg')]);
+      expect(out.images).toEqual([SIGNED('/uploads/first.jpg'), SIGNED('/uploads/last.jpg')]);
       expect(out.droppedUnreachable).toBe(1);
       expect(runs.upsertIssue).toHaveBeenCalledWith(
         expect.objectContaining({ code: 'MEDIA_UNREACHABLE', productId: PRODUCT_ID }),
@@ -235,7 +252,7 @@ describe('PushMediaService', () => {
 
     it('all images unreachable → empty list + imageless reason in the issue', async () => {
       const runs = mockRuns();
-      const svc = new PushMediaService(seededRegistry(), runs as any, mockFetcher(() => false) as any);
+      const svc = new PushMediaService(seededRegistry(), runs as any, mockFetcher(() => false) as any, mockStorage() as any);
       const out = await svc.preparePushImages({
         storeId: STORE_ID,
         tenantId: TENANT_ID,
@@ -255,7 +272,7 @@ describe('PushMediaService', () => {
       const fetcher = mockFetcher();
       const emptyRegistry = new TenantRegistryService();
       emptyRegistry.setDomainConfig(DOMAIN_CONFIG);
-      const svc = new PushMediaService(emptyRegistry, runs as any, fetcher as any);
+      const svc = new PushMediaService(emptyRegistry, runs as any, fetcher as any, mockStorage() as any);
       const cdn = 'https://cdn.example.com/b.jpg';
       const out = await svc.preparePushImages({
         storeId: STORE_ID,
@@ -278,7 +295,7 @@ describe('PushMediaService', () => {
       const resolveSpy = jest.spyOn(registry, 'resolveById');
       const runs = mockRuns();
       const fetcher = mockFetcher();
-      const svc = new PushMediaService(registry, runs as any, fetcher as any);
+      const svc = new PushMediaService(registry, runs as any, fetcher as any, mockStorage() as any);
       const out = await svc.preparePushImages({
         storeId: STORE_ID,
         tenantId: TENANT_ID,
@@ -294,7 +311,7 @@ describe('PushMediaService', () => {
 
     it('an all-OK run resolves stale media issues for the product', async () => {
       const runs = mockRuns();
-      const svc = new PushMediaService(seededRegistry(), runs as any, mockFetcher() as any);
+      const svc = new PushMediaService(seededRegistry(), runs as any, mockFetcher() as any, mockStorage() as any);
       await svc.preparePushImages({
         storeId: STORE_ID,
         tenantId: TENANT_ID,
@@ -315,7 +332,7 @@ describe('PushMediaService', () => {
     it('issue-recording failure never fails the push', async () => {
       const runs = mockRuns();
       (runs.upsertIssue as jest.Mock).mockRejectedValueOnce(new Error('db down'));
-      const svc = new PushMediaService(seededRegistry(), runs as any, mockFetcher(() => false) as any);
+      const svc = new PushMediaService(seededRegistry(), runs as any, mockFetcher(() => false) as any, mockStorage() as any);
       const out = await svc.preparePushImages({
         storeId: STORE_ID,
         tenantId: TENANT_ID,
@@ -338,16 +355,16 @@ describe('PushMediaService', () => {
 
     it('maps each SKU to its verified absolute URL (relative absolutized, absolute untouched)', async () => {
       const fetcher = mockFetcher();
-      const svc = new PushMediaService(seededRegistry(), mockRuns() as any, fetcher as any);
+      const svc = new PushMediaService(seededRegistry(), mockRuns() as any, fetcher as any, mockStorage() as any);
       const out = await svc.preparePushVariantImages(
         args([
           { sku: 'VAR-TEST-S', image: '/uploads/var-s.jpg' },
           { sku: 'VAR-TEST-M', image: 'https://cdn.example.com/var-m.jpg' },
         ]),
       );
-      expect(out.get('VAR-TEST-S')).toBe(ABS('/uploads/var-s.jpg'));
+      expect(out.get('VAR-TEST-S')).toBe(SIGNED('/uploads/var-s.jpg'));
       expect(out.get('VAR-TEST-M')).toBe('https://cdn.example.com/var-m.jpg');
-      expect(fetcher.head).toHaveBeenCalledWith(ABS('/uploads/var-s.jpg'), expect.anything());
+      expect(fetcher.head).toHaveBeenCalledWith(SIGNED('/uploads/var-s.jpg'), expect.anything());
       expect(fetcher.head).toHaveBeenCalledWith('https://cdn.example.com/var-m.jpg', expect.anything());
     });
 
@@ -357,6 +374,7 @@ describe('PushMediaService', () => {
         seededRegistry(),
         runs as any,
         mockFetcher((url) => !url.includes('var-m.jpg')) as any,
+        mockStorage() as any,
       );
       const out = await svc.preparePushVariantImages(
         args([
@@ -364,7 +382,7 @@ describe('PushMediaService', () => {
           { sku: 'VAR-TEST-M', image: '/uploads/var-m.jpg' },
         ]),
       );
-      expect(out.get('VAR-TEST-S')).toBe(ABS('/uploads/var-s.jpg'));
+      expect(out.get('VAR-TEST-S')).toBe(SIGNED('/uploads/var-s.jpg'));
       expect(out.has('VAR-TEST-M')).toBe(false);
       const issue = (runs.upsertIssue as jest.Mock).mock.calls.find(
         ([input]) => input.code === 'VARIANT_MEDIA_UNREACHABLE',
@@ -387,7 +405,7 @@ describe('PushMediaService', () => {
 
     it('unparseable variant image → VARIANT_MEDIA_URL_INVALID, valid one still maps', async () => {
       const runs = mockRuns();
-      const svc = new PushMediaService(seededRegistry(), runs as any, mockFetcher() as any);
+      const svc = new PushMediaService(seededRegistry(), runs as any, mockFetcher() as any, mockStorage() as any);
       const out = await svc.preparePushVariantImages(
         args([
           { sku: 'VAR-TEST-S', image: 'not-a-url' },
@@ -395,7 +413,7 @@ describe('PushMediaService', () => {
         ]),
       );
       expect(out.has('VAR-TEST-S')).toBe(false);
-      expect(out.get('VAR-TEST-M')).toBe(ABS('/uploads/var-m.jpg'));
+      expect(out.get('VAR-TEST-M')).toBe(SIGNED('/uploads/var-m.jpg'));
       expect(runs.upsertIssue).toHaveBeenCalledWith(
         expect.objectContaining({ code: 'VARIANT_MEDIA_URL_INVALID', productId: PRODUCT_ID }),
       );
@@ -405,7 +423,7 @@ describe('PushMediaService', () => {
       const runs = mockRuns();
       const emptyRegistry = new TenantRegistryService();
       emptyRegistry.setDomainConfig(DOMAIN_CONFIG);
-      const svc = new PushMediaService(emptyRegistry, runs as any, mockFetcher() as any);
+      const svc = new PushMediaService(emptyRegistry, runs as any, mockFetcher() as any, mockStorage() as any);
       const out = await svc.preparePushVariantImages({
         storeId: STORE_ID,
         tenantId: 'unknown-tenant',
@@ -427,7 +445,7 @@ describe('PushMediaService', () => {
       const resolveSpy = jest.spyOn(registry, 'resolveById');
       const runs = mockRuns();
       const fetcher = mockFetcher();
-      const svc = new PushMediaService(registry, runs as any, fetcher as any);
+      const svc = new PushMediaService(registry, runs as any, fetcher as any, mockStorage() as any);
       const out = await svc.preparePushVariantImages(args([]));
       expect(out.size).toBe(0);
       expect(resolveSpy).not.toHaveBeenCalled();

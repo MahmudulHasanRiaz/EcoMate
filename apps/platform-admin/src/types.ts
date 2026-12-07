@@ -326,6 +326,8 @@ export interface Tenant {
   status: TenantStatus;
   ownerEmail: string;
   ownerPhone?: string | null;
+  /** Per-tenant media retention override in days (Slice 3); null = inherit. */
+  mediaRetentionDays?: number | null;
   trialEndsAt?: string | null;
   currentPeriodEnd?: string | null;
   deletedAt?: string | null;
@@ -1021,6 +1023,16 @@ export interface PlatformSettings {
   organizationLimit?: {
     limit: number;
     source: 'setting' | 'default';
+  };
+  /**
+   * Media retention (Slice 3): platform-owned media retention in whole
+   * months. Optional — absent until the platform API reports it; the
+   * settings section falls back to the platform default (12 months).
+   * Tenant media retention is per-tenant (override > plan > 30-day
+   * default) and lives on the tenant / plan, not here.
+   */
+  retention?: {
+    platformMediaRetentionMonths: number;
   };
 }
 

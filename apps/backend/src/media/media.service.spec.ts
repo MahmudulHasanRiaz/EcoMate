@@ -1,5 +1,11 @@
 import { Prisma } from '@prisma/client';
 import { MediaService } from './media.service';
+import { runWithTenant } from '../tenancy/tenant-context';
+
+const TENANT_CTX = {
+  tenantId: '11111111-1111-4111-8111-111111111111',
+  slug: 'acme',
+};
 
 describe('MediaService derivative reprocessing', () => {
   const prisma = {
@@ -32,7 +38,7 @@ describe('MediaService derivative reprocessing', () => {
   it('clears the persisted derivative manifest before reprocessing one media item', async () => {
     prisma.media.findFirst.mockResolvedValue({ id: 'media-1' });
 
-    await service.reprocess('media-1');
+    await runWithTenant(TENANT_CTX, () => service.reprocess('media-1'));
 
     expect(prisma.media.update).toHaveBeenCalledWith({
       where: { id: 'media-1' },
@@ -55,7 +61,7 @@ describe('MediaService derivative reprocessing', () => {
       { id: 'media-2' },
     ]);
 
-    await expect(service.reprocessFailed(10)).resolves.toEqual({ queued: 2 });
+    await expect(runWithTenant(TENANT_CTX, () => service.reprocessFailed(10))).resolves.toEqual({ queued: 2 });
 
     expect(prisma.media.update).toHaveBeenCalledTimes(2);
     for (const id of ['media-1', 'media-2']) {
@@ -130,8 +136,8 @@ describe('MediaService.ingestFromUrl (DNS-pinned fetch)', () => {
       mimeType: 'image/png',
     });
 
-    const result = await service.ingestFromUrl(
-      'https://cdn.example.com/photo.png',
+    const result = await runWithTenant(TENANT_CTX, () =>
+      service.ingestFromUrl('https://cdn.example.com/photo.png'),
     );
 
     expect(result).toEqual({
@@ -163,7 +169,9 @@ describe('MediaService.ingestFromUrl (DNS-pinned fetch)', () => {
     prisma.media.findFirst.mockResolvedValue(known);
 
     await expect(
-      service.ingestFromUrl('https://cdn.example.com/photo.png'),
+      runWithTenant(TENANT_CTX, () =>
+        service.ingestFromUrl('https://cdn.example.com/photo.png'),
+      ),
     ).resolves.toEqual(known);
     expect(fetcher.fetchRaw).not.toHaveBeenCalled();
   });
@@ -175,7 +183,9 @@ describe('MediaService.ingestFromUrl (DNS-pinned fetch)', () => {
     prisma.media.findFirst.mockResolvedValue(null);
 
     await expect(
-      service.ingestFromUrl('https://evil.example.com/x.png'),
+      runWithTenant(TENANT_CTX, () =>
+        service.ingestFromUrl('https://evil.example.com/x.png'),
+      ),
     ).rejects.toThrow('Failed to fetch URL: DNS resolution resolved to a blocked IP');
   });
 
@@ -189,8 +199,10 @@ describe('MediaService.ingestFromUrl (DNS-pinned fetch)', () => {
     prisma.media.findFirst.mockResolvedValue(null);
 
     await expect(
-      service.ingestFromUrl('https://cdn.example.com/page'),
-    ).rejects.toThrow('URL must point to an image or video');
+      runWithTenant(TENANT_CTX, () =>
+        service.ingestFromUrl('https://cdn.example.com/page'),
+      ),
+    ).rejects.toThrow('Only images & videos allowed');
   });
 
   it('maps a fetcher size error to the 25MB message', async () => {
@@ -200,7 +212,9 @@ describe('MediaService.ingestFromUrl (DNS-pinned fetch)', () => {
     prisma.media.findFirst.mockResolvedValue(null);
 
     await expect(
-      service.ingestFromUrl('https://cdn.example.com/big.mp4'),
+      runWithTenant(TENANT_CTX, () =>
+        service.ingestFromUrl('https://cdn.example.com/big.mp4'),
+      ),
     ).rejects.toThrow('Remote file too large (>25MB)');
   });
 
@@ -214,7 +228,9 @@ describe('MediaService.ingestFromUrl (DNS-pinned fetch)', () => {
     prisma.media.findFirst.mockResolvedValue(null);
 
     await expect(
-      service.ingestFromUrl('https://cdn.example.com/fake.png'),
+      runWithTenant(TENANT_CTX, () =>
+        service.ingestFromUrl('https://cdn.example.com/fake.png'),
+      ),
     ).rejects.toThrow('Invalid file signature for image/png');
   });
 });

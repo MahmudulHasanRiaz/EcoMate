@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformMailService } from '../common/platform-mail.service';
 import { TRIAL_PLAN_SLUG } from '../provisioning/provisioning.service';
@@ -17,6 +17,7 @@ import {
 } from '../pricing/pricing-document';
 import { PricingEngine } from '../pricing/pricing-engine';
 import { PricingService } from '../pricing/pricing.service';
+import { RetentionService } from '../retention/retention.service';
 import { SettingsService } from '../settings/settings.service';
 import { TenantsService } from '../tenants/tenants.service';
 import { formatDhakaDate } from '../usage/usage.limits';
@@ -41,6 +42,11 @@ export const JOB_NAMES = [
   'margin-summary',
   'margin-alerts',
   'quote-expiry',
+  // Slice 3: platform-owned media (console media library) older than
+  // the console-configured retention in months is deleted. Tenant
+  // inbox media is expired by the tenant backend's own job, which
+  // resolves each tenant's retention through the internal endpoint.
+  'media-retention',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -121,6 +127,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly ceilings: CeilingService,
     private readonly margins: MarginService,
     private readonly quotes: QuotesService,
+    // @Optional: older specs construct this service without retention;
+    // the media-retention job then reports itself as unavailable.
+    @Optional() private readonly retention?: RetentionService,
   ) {}
 
   onModuleInit() {
@@ -201,6 +210,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           break;
         case 'quote-expiry':
           await this.quoteExpiry(result);
+          break;
+        case 'media-retention':
+          await this.mediaRetention(result);
           break;
       }
     } catch (error) {
@@ -1524,6 +1536,29 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
   private async quoteExpiry(result: JobResult): Promise<void> {
     const expired = await this.quotes.expireDue();
     result.counts = { ...result.counts, quotesExpired: expired };
+  }
+
+  /**
+   * Slice 3: platform-owned media cleanup. One bounded run per tick
+   * (max 100 assets); the next hourly tick picks up the rest. Counts
+   * land in the job result so POST /jobs/media-retention/run and the
+   * status endpoint show what was actually deleted.
+   */
+  private async mediaRetention(result: JobResult): Promise<void> {
+    if (!this.retention) {
+      result.errors.push('RetentionService is not wired up');
+      return;
+    }
+    const summary = await this.retention.runPlatformMediaCleanup();
+    result.counts = {
+      ...result.counts,
+      mediaAssetsDeleted: summary.deleted,
+      mediaAssetsSkippedReferenced: summary.skippedReferenced,
+      mediaRetentionMonths: summary.retentionMonths,
+    };
+    for (let i = 0; i < summary.errors; i += 1) {
+      result.errors.push('A media asset could not be deleted (see logs)');
+    }
   }
 
   /**

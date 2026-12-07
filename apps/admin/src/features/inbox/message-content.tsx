@@ -4,7 +4,7 @@ import { Check, CornerUpLeft, Plus, ShoppingBag, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { normalizePhone } from '@/lib/phone-utils'
-import { cn } from '@/lib/utils'
+import { cn, mediaUrl } from '@/lib/utils'
 import { toast } from 'sonner'
 import { inboxApi, type CatalogItem, type CustomerPanelData, type InboxMessage } from './api'
 import { splitCollectableText, type Collectable } from './collectable'
@@ -13,38 +13,75 @@ function money(value: number): string {
   return `৳${Number(value || 0).toLocaleString()}`
 }
 
-function AttachmentView({ message }: { message: InboxMessage }) {
+/** Clean placeholder for expired/deleted/blocked media — never a broken link. */
+function MediaUnavailable({ kind, blocked }: { kind: string; blocked: boolean }) {
+  const label = kind === 'voice' ? 'voice message' : kind === 'video' ? 'video' : 'photo'
+  return (
+    <span className='mb-1 block rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground'>
+      {blocked ? `This ${label} was removed by the store.` : `This ${label} is no longer available.`}
+    </span>
+  )
+}
+
+function AttachmentView({
+  message,
+  onRemoveMedia,
+}: {
+  message: InboxMessage
+  onRemoveMedia?: (message: InboxMessage) => void
+}) {
+  const [failed, setFailed] = useState(false)
   const attachment = message.attachment
   if (!attachment?.url) return null
-  if (attachment.kind === 'image') {
-    return (
-      <a
-        href={attachment.url}
-        target='_blank'
-        rel='noreferrer'
-        className='block'
-        onClick={(e) => e.stopPropagation()}
-      >
-        <img
-          src={attachment.url}
-          alt={attachment.name ?? 'Photo'}
-          className='max-h-56 max-w-full rounded-md object-cover'
-          loading='lazy'
-        />
-      </a>
-    )
-  }
-  if (attachment.kind === 'video') {
-    return (
-      <video src={attachment.url} controls preload='metadata' className='max-h-56 max-w-full rounded-md'>
-        Your browser cannot play this video.
-      </video>
-    )
-  }
+  const unavailable = attachment.status === 'expired' || attachment.status === 'blocked' || failed
+  // Stored URLs are relative (/uploads/…) and only resolve on the API
+  // origin — the admin host itself does not serve /uploads, so the raw
+  // URL paints nothing here (the visitor widget works because it runs
+  // on the storefront origin, which does serve them). Resolve exactly
+  // like every other admin media surface (mediaUrl).
+  const src = mediaUrl(attachment.url)
   return (
-    <audio src={attachment.url} controls preload='metadata' className='h-9 w-56 max-w-full'>
-      Your browser cannot play this voice message.
-    </audio>
+    <span className='block'>
+      {unavailable ? (
+        <MediaUnavailable kind={attachment.kind} blocked={attachment.status === 'blocked'} />
+      ) : attachment.kind === 'image' ? (
+        <a
+          href={src}
+          target='_blank'
+          rel='noreferrer'
+          className='block'
+          onClick={(e) => e.stopPropagation()}
+        >
+          <img
+            src={src}
+            alt={attachment.name ?? 'Photo'}
+            className='block h-auto max-h-56 w-full max-w-64 rounded-md bg-muted object-cover'
+            loading='lazy'
+            onError={() => setFailed(true)}
+          />
+        </a>
+      ) : attachment.kind === 'video' ? (
+        <video src={src} controls preload='metadata' className='max-h-56 max-w-full rounded-md' onError={() => setFailed(true)}>
+          Your browser cannot play this video.
+        </video>
+      ) : (
+        <audio src={src} controls preload='metadata' className='h-9 w-56 max-w-full' onError={() => setFailed(true)}>
+          Your browser cannot play this voice message.
+        </audio>
+      )}
+      {onRemoveMedia && !unavailable && (
+        <button
+          type='button'
+          onClick={(e) => {
+            e.stopPropagation()
+            onRemoveMedia(message)
+          }}
+          className='mt-0.5 text-[11px] font-medium text-muted-foreground hover:text-destructive hover:underline'
+        >
+          Remove media
+        </button>
+      )}
+    </span>
   )
 }
 
@@ -449,6 +486,7 @@ export function MessageBody({
   onCollected,
   onAddProduct,
   onJumpToMessage,
+  onRemoveMedia,
 }: {
   message: InboxMessage
   onReply?: (message: InboxMessage) => void
@@ -465,12 +503,14 @@ export function MessageBody({
   onCollected?: () => void
   onAddProduct?: (product: { productId: string; name: string; price: number }) => void
   onJumpToMessage?: (messageId: string) => void
+  /** Staff moderation: block the media on this message. */
+  onRemoveMedia?: (message: InboxMessage) => void
 }) {
   const isCatalog = Boolean(message.catalog?.products.length)
   return (
     <span className='group relative block'>
       <QuoteView message={message} onJumpToMessage={onJumpToMessage} />
-      {message.attachment && <AttachmentView message={message} />}
+      {message.attachment && <AttachmentView message={message} onRemoveMedia={onRemoveMedia} />}
       {isCatalog && (
         <span className='-mx-0.5 flex gap-2 overflow-x-auto py-0.5'>
           {message.catalog!.products.map((item) => (

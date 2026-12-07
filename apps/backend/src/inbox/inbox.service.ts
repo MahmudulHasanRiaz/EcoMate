@@ -847,6 +847,75 @@ export class InboxService {
     return this.conversationView(updated);
   }
 
+  /**
+   * Staff media upload from the admin composer. Same chat-media
+   * guardrails as the visitor path (allow-list, size/duration caps,
+   * magic bytes, re-encode, per-conversation/per-tenant rate limit).
+   */
+  async uploadChatMedia(
+    conversationId: string,
+    file: {
+      buffer: Buffer;
+      mimetype: string;
+      filename: string;
+      size: number;
+      durationSeconds?: number | null;
+    },
+    userId?: string,
+  ) {
+    await this.assertConversation(conversationId);
+    if (!this.channels) throw new BadRequestException('Media upload is unavailable');
+    return this.channels.staffUpload(conversationId, file, userId);
+  }
+
+  /**
+   * Moderation: block (or restore) the media on one chat message.
+   * Blocking keeps the message row and its text, but both admin and
+   * visitor clients render the 'removed by the store' placeholder
+   * instead of the file. Audited; the thread is republished so open
+   * clients refresh. Deleting the Media row from the library has the
+   * same visible effect via the 'expired' status at read time.
+   */
+  async setMessageMediaStatus(
+    conversationId: string,
+    messageId: string,
+    status: 'blocked' | 'ok',
+    userId?: string,
+  ) {
+    const tenantId = requireTenantId();
+    await this.assertConversation(conversationId);
+    const message = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, conversationId, id: messageId },
+    });
+    if (!message) throw new NotFoundException('Message not found');
+    const metadata = asRecord(message.metadata);
+    const attachment = asRecord(metadata.attachment);
+    if (!attachment.url) throw new BadRequestException('That message has no media');
+    const nextMetadata = {
+      ...metadata,
+      attachment: { ...attachment, status },
+    };
+    const updated = await this.prisma.inboxMessage.update({
+      where: { id: message.id },
+      data: { metadata: nextMetadata as never },
+    });
+    await this.channels?.audit(
+      tenantId,
+      status === 'blocked' ? 'inbox.message.media.blocked' : 'inbox.message.media.restored',
+      null,
+      message.id,
+      userId,
+    );
+    this.events?.publish({
+      type: 'inbox.updated',
+      tenantId,
+      conversationId,
+      channel: undefined,
+    });
+    const [named] = await attachSenderNames(this.prisma as never, tenantId, [updated] as never);
+    return realtimeMessage(named as never);
+  }
+
   async assertConversation(id: string) {
     const tenantId = requireTenantId();
     const conversation = await this.prisma.inboxConversation.findFirst({

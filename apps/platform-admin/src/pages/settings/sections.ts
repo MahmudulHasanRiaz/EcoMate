@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
 import {
+  Archive,
   Clock,
   CreditCard,
   Globe,
@@ -24,6 +25,7 @@ import { LandingSection } from './landing';
 import { MaintenanceSection } from './maintenance';
 import { MediaSection } from './media';
 import { OrganizationLimitSection } from './organization-limit';
+import { RetentionSection } from './retention';
 import { InboxChannelsSection } from './inbox-channels';
 import { OAuthSection } from './oauth';
 import { PaymentMethodsSection } from './payment-methods';
@@ -148,6 +150,13 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     icon: Wrench,
     group: 'Platform',
     component: MaintenanceSection,
+  },
+  {
+    id: 'retention',
+    label: 'Media retention',
+    icon: Archive,
+    group: 'Platform',
+    component: RetentionSection,
   },
   {
     id: 'landing',

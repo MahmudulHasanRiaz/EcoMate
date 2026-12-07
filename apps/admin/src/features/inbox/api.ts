@@ -185,6 +185,11 @@ export interface MessageAttachment {
   sizeBytes?: number | null
   durationSeconds?: number | null
   name?: string | null
+  /** Media library row the bytes came from. */
+  mediaId?: string | null
+  /** 'expired' (file deleted) / 'blocked' (removed by staff):
+   * render the placeholder, never the raw URL. Absent = available. */
+  status?: 'ok' | 'expired' | 'blocked' | null
 }
 
 export interface CatalogItem {
@@ -474,6 +479,13 @@ function normalizeMessage(rawInput: unknown): InboxMessage {
           sizeBytes: asNumber(attachmentRaw.sizeBytes),
           durationSeconds: asNumber(attachmentRaw.durationSeconds),
           name: asString(attachmentRaw.name),
+          mediaId: asString(attachmentRaw.mediaId),
+          status:
+            attachmentRaw.status === 'expired' ||
+            attachmentRaw.status === 'blocked' ||
+            attachmentRaw.status === 'ok'
+              ? attachmentRaw.status
+              : null,
         }
       : null,
     catalog: Array.isArray(catalogRaw.products)
@@ -866,28 +878,76 @@ export async function sendInboxMessageRealtime(input: {
   return normalizeMessage(res.data)
 }
 
-/** Upload one inbox media file through the admin upload endpoint. */
-export async function uploadInboxMedia(file: File): Promise<MessageAttachment> {
+/**
+ * Upload one chat media file through the staff inbox endpoint, which
+ * enforces the same guardrails as the visitor upload (allow-list,
+ * size/duration caps, magic bytes, re-encode, rate limits). Voice
+ * recordings go through here too — the generic media-library upload
+ * rejects audio. Returns the attachment to send with the message.
+ */
+export async function uploadInboxMedia(
+  conversationId: string,
+  file: File,
+  durationSeconds?: number | null,
+): Promise<MessageAttachment> {
   const fd = new FormData()
+  // durationSeconds BEFORE the file: @fastify/multipart yields the file
+  // part as soon as its header is seen, so fields appended after a
+  // multi-MB file are not parsed yet when the server first looks at them.
+  if (durationSeconds != null) fd.append('durationSeconds', String(Math.round(durationSeconds)))
   fd.append('file', file)
-  const res = await apiClient.post<{ url: string; filename: string; size: number; mimeType: string }>(
-    '/upload/image',
+  const res = await apiClient.post<{
+    kind: string
+    url: string
+    filename: string
+    size: number
+    mimeType: string
+    mediaId?: string
+    durationSeconds?: number
+  }>(
+    `/inbox/conversations/${encodeURIComponent(conversationId)}/upload`,
     fd,
     { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120_000 },
   )
-  const data = (res.data ?? {}) as { url: string; filename: string; size: number; mimeType: string }
+  const data = (res.data ?? {}) as {
+    kind?: string
+    url: string
+    filename: string
+    size: number
+    mimeType: string
+    mediaId?: string
+    durationSeconds?: number
+  }
   const mimeType = data.mimeType ?? file.type
   return {
-    kind: mimeType.startsWith('video/')
-      ? 'video'
-      : mimeType.startsWith('audio/')
-        ? 'voice'
-        : 'image',
+    kind:
+      data.kind ??
+      (mimeType.startsWith('video/')
+        ? 'video'
+        : mimeType.startsWith('audio/')
+          ? 'voice'
+          : 'image'),
     url: data.url,
     mimeType,
     sizeBytes: data.size ?? file.size,
+    durationSeconds: data.durationSeconds ?? durationSeconds ?? null,
     name: data.filename ?? file.name,
+    mediaId: data.mediaId ?? null,
+    status: 'ok',
   }
+}
+
+/** Moderation: block or restore the media on one chat message. */
+export async function setMessageMediaStatus(
+  conversationId: string,
+  messageId: string,
+  status: 'blocked' | 'ok',
+) {
+  const res = await apiClient.post(
+    `/inbox/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/media`,
+    { status },
+  )
+  return normalizeMessage(res.data)
 }
 
 // ---------------------------------------------------------------------------
@@ -1203,6 +1263,13 @@ export const inboxApi = {
     apiClient
       .post(`/inbox/conversations/${id}/tags`, { name: tag })
       .then((res) => res.data),
+
+  /** Moderation: block or restore the media on one chat message. */
+  setMessageMediaStatus: (
+    conversationId: string,
+    messageId: string,
+    status: 'blocked' | 'ok',
+  ): Promise<InboxMessage> => setMessageMediaStatus(conversationId, messageId, status),
 
   /** Backend deletes by tag id; resolve the name via the tag list. */
   removeTag: async (id: string, tag: string) => {

@@ -110,6 +110,15 @@ function makeController() {
   const billingMode = {
     isPostpaid: jest.fn().mockResolvedValue(false),
   };
+  const retention = {
+    resolveTenantRetention: jest.fn().mockResolvedValue({
+      tenantId: TENANT_ID,
+      days: 90,
+      source: 'plan',
+      tenantOverrideDays: null,
+      planDays: 90,
+    }),
+  };
   return {
     prisma,
     domainConfig,
@@ -120,6 +129,7 @@ function makeController() {
     smsBalance,
     settings,
     billingMode,
+    retention,
     // Registry + entitlements only use prisma; the other services are
     // stubs (billing/invoices predate this spec; emailBalance is the
     // SMTP worker's param). Phase 4 removed the ImpersonationService
@@ -137,6 +147,7 @@ function makeController() {
       platformMail as any,
       rateLimit as any,
       settings as any,
+      retention as any,
     ),
   };
 }
@@ -263,6 +274,21 @@ describe('InternalController — effective limits', () => {
     expect(result.overrides).toEqual([
       { key: 'products', value: 7, note: null },
     ]);
+  });
+});
+
+describe('InternalController — media-retention (Slice 3)', () => {
+  it('returns the resolved tenant retention for the backend cleanup job', async () => {
+    const { controller, retention } = makeController();
+    const result = await controller.mediaRetention(TENANT_ID);
+    expect(retention.resolveTenantRetention).toHaveBeenCalledWith(TENANT_ID);
+    expect(result).toEqual({
+      tenantId: TENANT_ID,
+      days: 90,
+      source: 'plan',
+      tenantOverrideDays: null,
+      planDays: 90,
+    });
   });
 });
 

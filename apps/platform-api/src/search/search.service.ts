@@ -138,6 +138,7 @@ const JOB_LABELS: Record<JobName, string> = {
   'margin-summary': 'Daily margin summary',
   'margin-alerts': 'Margin alerts',
   'quote-expiry': 'Quote expiry',
+  'media-retention': 'Media retention',
 };
 
 function day(value: Date | string): string {

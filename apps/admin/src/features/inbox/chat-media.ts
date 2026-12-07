@@ -1,0 +1,81 @@
+/**
+ * Client mirror of the server chat-media guardrails
+ * (backend `apps/backend/src/inbox/chat-media.ts`). Instant feedback
+ * only — the server re-validates everything on upload and on send.
+ *
+ * Photos ≤ 5 MB, voice ≤ 5 MB / 2 min, video ≤ 10 MB / 60 s.
+ * Oversized video is rejected with the Messenger/WhatsApp fallback.
+ */
+
+export const CHAT_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+export const CHAT_VIDEO_MAX_BYTES = 10 * 1024 * 1024
+export const CHAT_VOICE_MAX_BYTES = 5 * 1024 * 1024
+export const CHAT_VIDEO_MAX_SECONDS = 60
+export const CHAT_VOICE_MAX_SECONDS = 120
+
+export const CHAT_IMAGE_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+])
+export const CHAT_VIDEO_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime'])
+export const CHAT_VOICE_TYPES = new Set([
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/wav',
+  'audio/x-m4a',
+])
+
+/** File-picker accept list: photos + voice. Video is picked through
+ * the same input (small clips allowed) — the picker cannot express
+ * size, so oversized video is rejected with a clear message instead. */
+export const CHAT_FILE_ACCEPT =
+  'image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm,audio/webm,audio/ogg,audio/mp4,audio/mpeg,audio/wav,audio/x-m4a'
+
+export function chatFileKind(type: string): 'image' | 'video' | 'voice' | null {
+  const mime = type.split(';')[0].trim().toLowerCase()
+  if (CHAT_IMAGE_TYPES.has(mime)) return 'image'
+  if (CHAT_VIDEO_TYPES.has(mime)) return 'video'
+  if (CHAT_VOICE_TYPES.has(mime)) return 'voice'
+  return null
+}
+
+/** Returns the user-facing rejection message, or null when allowed. */
+export function chatFileError(file: File, durationSeconds?: number | null): string | null {
+  const kind = chatFileKind(file.type)
+  if (!kind) {
+    return 'Only photos (JPG, PNG, WebP, GIF, AVIF), short videos (MP4, WebM, up to 10 MB / 60 seconds) and voice messages are allowed in live chat.'
+  }
+  if (kind === 'image' && file.size > CHAT_IMAGE_MAX_BYTES) {
+    return 'That photo is too large for live chat (max 5 MB). Please send a smaller photo.'
+  }
+  if (kind === 'video') {
+    if (
+      file.size > CHAT_VIDEO_MAX_BYTES ||
+      (durationSeconds != null && durationSeconds > CHAT_VIDEO_MAX_SECONDS)
+    ) {
+      return 'That video is too large for live chat (max 10 MB and 60 seconds). Please send a shorter clip, or ask the customer to use Messenger or WhatsApp instead.'
+    }
+    return null
+  }
+  if (file.size > CHAT_VOICE_MAX_BYTES) {
+    return 'That voice message is too large for live chat (max 5 MB). Please record a shorter message (up to 2 minutes).'
+  }
+  if (durationSeconds != null && durationSeconds > CHAT_VOICE_MAX_SECONDS) {
+    return 'Voice messages in live chat must be 2 minutes or shorter. Please record a shorter message.'
+  }
+  return null
+}
+
+/** Pull the server's guardrail message out of an axios-style error. */
+export function serverChatErrorMessage(error: unknown, fallback: string): string {
+  const data = (error as { response?: { data?: unknown } } | null)?.response?.data
+  const raw = (data as Record<string, unknown> | null)?.message
+  if (typeof raw === 'string' && raw.trim()) return raw
+  if (Array.isArray(raw) && typeof raw[0] === 'string' && raw[0].trim()) return raw[0]
+  return fallback
+}

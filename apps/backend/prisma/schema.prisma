@@ -6760,12 +6760,22 @@ model InboxMessage {
   attempts          Int      @default(0)
   lastError         String?  @db.Text
   metadata          Json?
+  /// Media retention (Slice 3, 2026-12-07): the DELIVERY status above is
+  /// never overwritten by expiry — it drives send/retry/webhook state.
+  /// Expiry is recorded here instead: ACTIVE until the cleanup job
+  /// nulls `metadata.attachment` (media/file content only — `body` and
+  /// quotes stay intact), then EXPIRED with the expiry timestamp.
+  /// A media-only message keeps its text body; a text+media message
+  /// keeps the text and loses only the attachment.
+  mediaStatus       String   @default("ACTIVE")
+  mediaExpiredAt    DateTime?
   createdAt         DateTime @default(now())
   updatedAt         DateTime @default(now()) @updatedAt
 
   @@unique([tenantId, externalMessageId])
   @@index([tenantId, conversationId, createdAt])
   @@index([tenantId, status, createdAt])
+  @@index([tenantId, mediaStatus, createdAt])
   @@index([tenantId, conversationId, replyToMessageId])
 }
 

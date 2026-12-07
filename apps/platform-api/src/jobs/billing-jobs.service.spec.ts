@@ -152,6 +152,15 @@ function makeService() {
     }),
   };
   const quotes = { expireDue: jest.fn().mockResolvedValue(0) };
+  const retention = {
+    runPlatformMediaCleanup: jest.fn().mockResolvedValue({
+      deleted: 3,
+      skippedReferenced: 1,
+      errors: 0,
+      cutoff: new Date().toISOString(),
+      retentionMonths: 12,
+    }),
+  };
   return {
     prisma,
     audit,
@@ -164,6 +173,7 @@ function makeService() {
     ceilings,
     margins,
     quotes,
+    retention,
     service: new BillingJobsService(
       prisma as any,
       audit as any,
@@ -178,6 +188,7 @@ function makeService() {
       ceilings as any,
       margins as any,
       quotes as any,
+      retention as any,
     ),
   };
 }
@@ -1043,7 +1054,7 @@ describe('BillingJobsService', () => {
       const { service } = makeService();
       const results = await service.runAll();
 
-      expect(results).toHaveLength(14);
+      expect(results).toHaveLength(15);
       expect(results.map((r) => r.job)).toEqual([
         'trial-expiry',
         'renewal-invoices',
@@ -1059,9 +1070,10 @@ describe('BillingJobsService', () => {
         'margin-summary',
         'margin-alerts',
         'quote-expiry',
+        'media-retention',
       ]);
       const status = service.status();
-      expect(status.jobs).toHaveLength(14);
+      expect(status.jobs).toHaveLength(15);
       expect(status.jobs.every((j) => j.lastRunAt !== null)).toBe(true);
     });
   });
@@ -1397,6 +1409,28 @@ describe('BillingJobsService', () => {
       expect(invoices.createInvoice).not.toHaveBeenCalled();
       expect(result.errors).toHaveLength(1);
       expect(result.errors[0]).toContain('No held reading for priced limit');
+    });
+  });
+
+  describe('media-retention (Slice 3)', () => {
+    it('runs the platform media cleanup and reports its counts', async () => {
+      const { service, retention } = makeService();
+      const result = await service.runJob('media-retention');
+      expect(retention.runPlatformMediaCleanup).toHaveBeenCalledTimes(1);
+      expect(result.errors).toEqual([]);
+      expect(result.counts).toMatchObject({
+        mediaAssetsDeleted: 3,
+        mediaAssetsSkippedReferenced: 1,
+        mediaRetentionMonths: 12,
+      });
+    });
+
+    it('reports an error when the retention service is not wired up', async () => {
+      const { service } = makeService();
+      (service as any).retention = undefined;
+      const result = await service.runJob('media-retention');
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toMatch(/not wired up/);
     });
   });
 });

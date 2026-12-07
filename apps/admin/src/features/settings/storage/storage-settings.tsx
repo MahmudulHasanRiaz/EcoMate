@@ -74,9 +74,10 @@ export function StorageSettings() {
         </CardHeader>
         <CardContent>
           <Tabs value={provider} onValueChange={setProvider} className='w-full'>
-            <TabsList className='grid w-full grid-cols-2 mb-6'>
+            <TabsList className='grid w-full grid-cols-3 mb-6'>
               <TabsTrigger value='local' className='flex items-center gap-2'><HardDrive className='h-4 w-4' /> Local Server</TabsTrigger>
               <TabsTrigger value='r2' className='flex items-center gap-2'><Cloud className='h-4 w-4' /> Cloudflare R2</TabsTrigger>
+              <TabsTrigger value='s3' className='flex items-center gap-2'><Cloud className='h-4 w-4' /> S3 / MinIO</TabsTrigger>
             </TabsList>
 
             <TabsContent value='local' className='space-y-4 py-2 animate-in fade-in slide-in-from-left-2 duration-300'>
@@ -109,10 +110,32 @@ export function StorageSettings() {
                 </div>
               </div>
               <div className='space-y-2'>
-                <Label htmlFor='r2-public'>Public URL (Required)</Label>
+                <Label htmlFor='r2-public'>Public URL (legacy, optional)</Label>
                 <Input id='r2-public' value={r2PublicUrl} onChange={e => setR2PublicUrl(e.target.value)} placeholder='https://assets.ecomate.com or R2.dev URL' className='bg-background/50' />
-                <p className='text-[11px] text-muted-foreground italic px-1'>Use an R2.dev or custom-domain URL that can publicly serve media. The private S3 API endpoint is not a browser image URL.</p>
+                <p className='text-[11px] text-muted-foreground italic px-1'>Files are served via signed URLs only — no public URL is needed. This field is kept only so media uploaded before the change stays readable.</p>
               </div>
+              <p className='text-[11px] text-muted-foreground italic px-1'>The R2 bucket must be private. Files are served through signed URLs (15 min) or the /api/files delivery endpoint — never a public bucket URL.</p>
+            </TabsContent>
+            <TabsContent value='s3' className='space-y-6 animate-in fade-in slide-in-from-right-2 duration-300'>
+              <div className='grid gap-6 sm:grid-cols-2'>
+                <div className='space-y-2'>
+                  <Label htmlFor='s3-endpoint'>Endpoint URL</Label>
+                  <Input id='s3-endpoint' value={r2Endpoint} onChange={e => setR2Endpoint(e.target.value)} placeholder='https://minio.example.com or http://127.0.0.1:9000' className='bg-background/50' />
+                </div>
+                <div className='space-y-2'>
+                  <Label htmlFor='s3-bucket'>Bucket Name</Label>
+                  <Input id='s3-bucket' value={r2Bucket} onChange={e => setR2Bucket(e.target.value)} placeholder='ecomate-assets' className='bg-background/50' />
+                </div>
+                <div className='space-y-2'>
+                  <Label htmlFor='s3-access'>Access Key ID</Label>
+                  <Input id='s3-access' value={r2AccessKey} onChange={e => setR2AccessKey(e.target.value)} placeholder='Enter Access Key' className='bg-background/50' />
+                </div>
+                <div className='space-y-2'>
+                  <Label htmlFor='s3-secret'>Secret Access Key</Label>
+                  <Input id='s3-secret' type='password' value={r2SecretKey} onChange={e => setR2SecretKey(e.target.value)} placeholder='••••••••••••••••' className='bg-background/50' />
+                </div>
+              </div>
+              <p className='text-[11px] text-muted-foreground italic px-1'>Any S3-compatible storage (e.g. local MinIO). Same signed-URL rules as R2: the bucket must be private, and the endpoint must be reachable from browsers for presigned-URL delivery — otherwise use Local Server.</p>
             </TabsContent>
           </Tabs>
         </CardContent>

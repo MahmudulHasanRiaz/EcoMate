@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Bell,
   Bookmark,
+  ExternalLink,
   Eye,
   ImagePlus,
   Lock,
@@ -27,7 +28,7 @@ import { Input } from '@/components/ui/input'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Textarea } from '@/components/ui/textarea'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { cn } from '@/lib/utils'
+import { cn, mediaUrl } from '@/lib/utils'
 import {
   CONVERSATION_STATUSES,
   emitInboxHeartbeat,
@@ -48,6 +49,12 @@ import { CatalogPickerDialog } from './catalog-picker-dialog'
 import { CreateOrderDialog } from './create-order-dialog'
 import { CustomerPanel } from './customer-panel'
 import { MessageBody } from './message-content'
+import {
+  CHAT_FILE_ACCEPT,
+  CHAT_VOICE_MAX_SECONDS,
+  chatFileError,
+  serverChatErrorMessage,
+} from './chat-media'
 import { useAuthStore } from '@/stores/auth-store'
 import { ChannelIdentityBadge, ResponseTimeBadge, relativeTime } from './shared'
 
@@ -136,6 +143,19 @@ function MessageDetail({
           </button>
         </div>
       )}
+      {message.attachment?.url && (
+        <div className='mt-2 border-t pt-1.5'>
+          <a
+            href={mediaUrl(message.attachment.url)}
+            target='_blank'
+            rel='noreferrer'
+            className='inline-flex items-center gap-1 font-medium text-primary-ink hover:underline'
+          >
+            Open {message.attachment.kind === 'voice' ? 'voice message' : message.attachment.kind === 'video' ? 'video' : 'full image'}
+            <ExternalLink className='size-3' aria-hidden />
+          </a>
+        </div>
+      )}
     </div>
   )
 }
@@ -199,6 +219,8 @@ export function ThreadView({
   const [uploading, setUploading] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
+  const recordingStartedAtRef = useRef(0)
+  const recordingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const chunksRef = useRef<Blob[]>([])
   // Older pages fetched via the cursor endpoint, oldest-first.
   // nextCursor: undefined = not fetched yet, null = no older page.
@@ -426,23 +448,39 @@ export function ThreadView({
     })
   }
 
-  const sendAttachment = async (file: File) => {
+  const sendAttachment = async (file: File, durationSeconds?: number | null) => {
     if (sendMutation.isPending || uploading) return
+    const localError = chatFileError(file, durationSeconds)
+    if (localError) {
+      toast.error(localError)
+      return
+    }
     setUploading(true)
     try {
-      const attachment = await uploadInboxMedia(file)
+      const attachment = await uploadInboxMedia(conversation.id, file, durationSeconds)
       sendMutation.mutate({
         body: '',
         kind: 'reply',
         clientMessageId: newClientMessageId(),
         attachment,
       })
-    } catch {
-      toast.error('Could not upload that file.')
+    } catch (error) {
+      toast.error(serverChatErrorMessage(error, 'Could not upload that file.'))
     } finally {
       setUploading(false)
     }
   }
+
+  /** Staff moderation: block the media on a message (reversible). */
+  const removeMediaMutation = useMutation({
+    mutationFn: (message: InboxMessage) =>
+      inboxApi.setMessageMediaStatus(conversation.id, message.id, 'blocked'),
+    onSuccess: () => {
+      toast.success('Media removed from the chat.')
+      invalidate()
+    },
+    onError: () => toast.error('Could not remove that media.'),
+  })
 
   const toggleRecording = async () => {
     if (recording) {
@@ -457,17 +495,26 @@ export function ThreadView({
         if (event.data.size) chunksRef.current.push(event.data)
       }
       recorder.onstop = async () => {
+        if (recordingTimerRef.current) clearTimeout(recordingTimerRef.current)
         stream.getTracks().forEach((t) => t.stop())
         setRecording(false)
+        const durationSeconds = Math.max(
+          1,
+          Math.round((Date.now() - recordingStartedAtRef.current) / 1000),
+        )
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' })
         if (blob.size > 0) {
           await sendAttachment(
             new File([blob], `voice-${Date.now()}.webm`, { type: blob.type }),
+            durationSeconds,
           )
         }
       }
       recorderRef.current = recorder
       recorder.start()
+      recordingStartedAtRef.current = Date.now()
+      // Voice messages cap at 2 minutes — stop automatically.
+      recordingTimerRef.current = setTimeout(() => recorder.stop(), CHAT_VOICE_MAX_SECONDS * 1000)
       setRecording(true)
     } catch {
       toast.error('Microphone is not available.')
@@ -850,6 +897,7 @@ export function ThreadView({
                           setOrderDialogOpen(true)
                         }}
                         onJumpToMessage={jumpToMessage}
+                        onRemoveMedia={(m) => removeMediaMutation.mutate(m)}
                       />
                     </div>
                     {detailOpen && (
@@ -961,9 +1009,9 @@ export function ThreadView({
             <input
               ref={fileInputRef}
               type='file'
-              accept='image/*,video/*'
+              accept={CHAT_FILE_ACCEPT}
               className='hidden'
-              aria-label='Attach photo or video'
+              aria-label='Attach photo, short video or voice message'
               onChange={(e) => {
                 const file = e.target.files?.[0]
                 e.target.value = ''
@@ -1029,7 +1077,7 @@ export function ThreadView({
             <Button
               size='sm'
               className='h-9 shrink-0'
-              disabled={!draft.trim() || sendMutation.isPending}
+              disabled={!draft.trim() || sendMutation.isPending || uploading}
               onClick={submitReply}
             >
               <Send className='size-3.5' aria-hidden />

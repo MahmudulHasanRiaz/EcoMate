@@ -3424,7 +3424,11 @@ export class BackupService implements OnModuleInit {
     let key = '';
     if (url) {
       if (this.isUrlUnderBase(url, r2PublicBase)) return null;
-      if (url.startsWith('/uploads/')) {
+      // New stable delivery URL: the storage key is the `key` param.
+      const deliveryKey = this.deliveryKey(url);
+      if (deliveryKey) {
+        key = deliveryKey;
+      } else if (url.startsWith('/uploads/')) {
         key = url.slice('/uploads/'.length);
       } else {
         try {
@@ -3454,6 +3458,8 @@ export class BackupService implements OnModuleInit {
     r2PublicBase?: string | null,
   ): string | null {
     if (this.isUrlUnderBase(url, r2PublicBase)) return null;
+    const deliveryKey = this.deliveryKey(url);
+    if (deliveryKey) return deliveryKey;
     if (url.startsWith('/uploads/')) return url.slice('/uploads/'.length);
     try {
       const pathname = new URL(url).pathname;
@@ -3463,6 +3469,25 @@ export class BackupService implements OnModuleInit {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Storage key carried by a stable delivery URL (`/api/files?key=…`,
+   * signed or not). Null for every other URL shape.
+   */
+  private deliveryKey(url: string): string | null {
+    try {
+      const parsed = new URL(url, 'http://localhost');
+      if (
+        parsed.pathname === '/api/files' ||
+        parsed.pathname.endsWith('/api/files')
+      ) {
+        return parsed.searchParams.get('key');
+      }
+    } catch {
+      /* not a URL */
+    }
+    return null;
   }
 
   private isUrlUnderBase(value: string, base?: string | null): boolean {

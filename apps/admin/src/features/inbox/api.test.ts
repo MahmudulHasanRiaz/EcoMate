@@ -300,6 +300,48 @@ describe('inboxApi paths', () => {
     expect(conversation.tags).toEqual(['vip'])
   })
 
+  it('uploads chat media through the guarded staff endpoint and blocks media', async () => {
+    mockApi.post.mockResolvedValue({
+      data: {
+        kind: 'voice',
+        url: 'https://cdn.example.com/m/v.webm',
+        filename: 'v.webm',
+        size: 1200,
+        mimeType: 'audio/webm',
+        mediaId: 'media-9',
+        durationSeconds: 45,
+      },
+    })
+    const { uploadInboxMedia } = await import('./api')
+    const attachment = await uploadInboxMedia('c1', new File(['x'], 'v.webm', { type: 'audio/webm' }), 45)
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/upload',
+      expect.any(FormData),
+      expect.objectContaining({ timeout: 120_000 }),
+    )
+    expect(attachment).toEqual(
+      expect.objectContaining({
+        kind: 'voice',
+        mediaId: 'media-9',
+        durationSeconds: 45,
+        status: 'ok',
+      }),
+    )
+    mockApi.post.mockResolvedValue({
+      data: {
+        id: 'm1',
+        body: '',
+        direction: 'INBOUND',
+        metadata: { attachment: { kind: 'voice', url: 'https://cdn.example.com/m/v.webm', status: 'blocked' } },
+      },
+    })
+    await inboxApi.setMessageMediaStatus('c1', 'm1', 'blocked')
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages/m1/media',
+      { status: 'blocked' },
+    )
+  })
+
   it('patches status/assignee, sends messages and manages tags', async () => {
     await inboxApi.updateConversation('c1', { status: 'RESOLVED' })
     await inboxApi.updateConversation('c1', { assigneeId: null })

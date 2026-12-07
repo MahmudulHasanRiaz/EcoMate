@@ -8,6 +8,7 @@ import {
   verifyVisitorToken,
 } from '../inbox-state';
 import { parseInboxChannelApps, metaConfigured, whatsappConfigured } from '../channel-apps.client';
+import { __resetChatMediaRateLimitsForTests } from '../chat-media';
 import { runWithTenant } from '../../tenancy/tenant-context';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
@@ -57,6 +58,7 @@ function makeService(
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({}),
     },
+    media: { findMany: jest.fn().mockResolvedValue([]) },
     inboxAuditLog: { create: jest.fn().mockResolvedValue({}) },
     customerPhone: { findFirst: jest.fn().mockResolvedValue(null) },
     customerProfile: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -415,6 +417,7 @@ describe('visitor reply, media and catalog order', () => {
   it('visitor image upload is token-bound, magic-byte checked, stored via MediaService', async () => {
     const media: any = {
       ingestFromMulter: jest.fn().mockResolvedValue({
+        id: 'media-1',
         url: 'https://cdn.example.com/m/p.png',
         mimeType: 'image/png',
         size: 8,
@@ -430,7 +433,12 @@ describe('visitor reply, media and catalog order', () => {
         size: 8,
       });
       expect(attachment).toEqual(
-        expect.objectContaining({ kind: 'image', url: 'https://cdn.example.com/m/p.png' }),
+        expect.objectContaining({
+          kind: 'image',
+          url: 'https://cdn.example.com/m/p.png',
+          mediaId: 'media-1',
+          status: 'ok',
+        }),
       );
       await expect(
         svc.visitorUpload('conv-1', token(), {
@@ -447,7 +455,149 @@ describe('visitor reply, media and catalog order', () => {
           filename: 'p.pdf',
           size: 1,
         }),
-      ).rejects.toThrow(/Only images, videos and voice/);
+      ).rejects.toThrow(/Only photos/);
+    });
+  });
+
+  it('visitor video over 10 MB / 60 s is rejected with the channel fallback', async () => {
+    const media: any = {
+      ingestFromMulter: jest.fn().mockResolvedValue({
+        id: 'media-v',
+        url: 'https://cdn.example.com/m/v.mp4',
+        mimeType: 'video/mp4',
+        size: 100,
+        filename: 'v.mp4',
+      }),
+    };
+    const { svc } = makeService(['admin_unified_inbox', 'storefront'], null, { media });
+    const mp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+    await inTenant(async () => {
+      await expect(
+        svc.visitorUpload('conv-1', token(), {
+          buffer: mp4,
+          mimetype: 'video/mp4',
+          filename: 'v.mp4',
+          size: 10 * 1024 * 1024 + 1,
+        }),
+      ).rejects.toThrow(/Messenger or WhatsApp/);
+      await expect(
+        svc.visitorUpload('conv-1', token(), {
+          buffer: mp4,
+          mimetype: 'video/mp4',
+          filename: 'v.mp4',
+          size: 100,
+          durationSeconds: 61,
+        }),
+      ).rejects.toThrow(/60 seconds or shorter/);
+      // A short, small video is accepted.
+      const ok = await svc.visitorUpload('conv-1', token(), {
+        buffer: mp4,
+        mimetype: 'video/mp4',
+        filename: 'v.mp4',
+        size: 100,
+        durationSeconds: 30,
+      });
+      expect(ok.kind).toBe('video');
+      expect(media.ingestFromMulter).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('visitor voice upload is accepted up to 2 minutes and rate-limited per conversation', async () => {
+    __resetChatMediaRateLimitsForTests();
+    const media: any = {
+      ingestFromMulter: jest.fn().mockResolvedValue({
+        id: 'media-voice',
+        url: 'https://cdn.example.com/m/v.webm',
+        mimeType: 'audio/webm',
+        size: 8,
+        filename: 'v.webm',
+      }),
+    };
+    const { svc } = makeService(['admin_unified_inbox', 'storefront'], null, { media });
+    const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00]);
+    await inTenant(async () => {
+      await expect(
+        svc.visitorUpload('conv-1', token(), {
+          buffer: webm,
+          mimetype: 'audio/webm',
+          filename: 'v.webm',
+          size: 8,
+          durationSeconds: 121,
+        }),
+      ).rejects.toThrow(/2 minutes or shorter/);
+      const ok = await svc.visitorUpload('conv-1', token(), {
+        buffer: webm,
+        mimetype: 'audio/webm',
+        filename: 'v.webm',
+        size: 8,
+        durationSeconds: 45,
+      });
+      expect(ok).toEqual(
+        expect.objectContaining({ kind: 'voice', mediaId: 'media-voice', durationSeconds: 45 }),
+      );
+      // 9 more uploads hit the 10 / 10 min per-conversation cap.
+      for (let i = 0; i < 9; i++) {
+        await svc.visitorUpload('conv-1', token(), {
+          buffer: webm,
+          mimetype: 'audio/webm',
+          filename: 'v.webm',
+          size: 8,
+        });
+      }
+      await expect(
+        svc.visitorUpload('conv-1', token(), {
+          buffer: webm,
+          mimetype: 'audio/webm',
+          filename: 'v.webm',
+          size: 8,
+        }),
+      ).rejects.toThrow(/Too many media uploads/);
+    });
+    __resetChatMediaRateLimitsForTests();
+  });
+
+  it('message pages mark attachments whose Media row is gone as expired', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront']);
+    const at = new Date('2026-12-07T10:00:00.000Z');
+    prisma.inboxMessage.findMany.mockResolvedValue([
+      {
+        id: 'm-gone',
+        conversationId: 'conv-1',
+        direction: 'INBOUND',
+        body: '',
+        status: 'RECEIVED',
+        createdAt: at,
+        metadata: {
+          attachment: {
+            kind: 'image',
+            url: 'https://cdn.example.com/m/gone.png',
+            mediaId: 'gone-1',
+          },
+        },
+      },
+      {
+        id: 'm-live',
+        conversationId: 'conv-1',
+        direction: 'OUTBOUND',
+        body: '',
+        status: 'SENT',
+        createdAt: at,
+        metadata: {
+          attachment: {
+            kind: 'image',
+            url: 'https://cdn.example.com/m/live.png',
+            mediaId: 'live-1',
+          },
+        },
+      },
+    ]);
+    prisma.media.findMany.mockResolvedValue([{ id: 'live-1' }]);
+    await inTenant(async () => {
+      const page = await svc.messagePage('11111111-1111-4111-8111-111111111111', 'conv-1');
+      const gone = page.items.find((m: any) => m.id === 'm-gone');
+      const live = page.items.find((m: any) => m.id === 'm-live');
+      expect(gone?.attachment?.status).toBe('expired');
+      expect(live?.attachment?.status ?? 'ok').toBe('ok');
     });
   });
 

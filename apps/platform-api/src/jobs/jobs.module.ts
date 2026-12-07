@@ -3,6 +3,7 @@ import { BillingModule } from '../billing/billing.module';
 import { DomainConfigModule } from '../config/domain-config.module';
 import { EmailBalanceModule } from '../email-balance/email-balance.module';
 import { SmsBalanceModule } from '../sms-balance/sms-balance.module';
+import { RetentionModule } from '../retention/retention.module';
 import { AlertsModule } from '../observability/alerts.module';
 import { ObservabilityModule } from '../observability/observability.module';
 import { PlanChangeRequestsModule } from '../plan-change-requests/plan-change-requests.module';
@@ -24,6 +25,7 @@ import { TlsHealthService } from './tls-health.service';
     EmailBalanceModule,
     SmsBalanceModule,
     ObservabilityModule,
+    RetentionModule,
   ],
   controllers: [JobsController],
   providers: [BillingJobsService, TlsHealthService, JobFailureWatcherService],

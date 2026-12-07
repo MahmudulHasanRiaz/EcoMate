@@ -26,6 +26,7 @@ import { UpdateBrandingSettingsDto } from './dto/update-branding-settings.dto';
 import { UpdateLandingSettingsDto } from './dto/update-landing-settings.dto';
 import { UpdateMaintenanceSettingsDto } from './dto/update-maintenance-settings.dto';
 import { UpdateOrganizationLimitSettingsDto } from './dto/update-organization-limit-settings.dto';
+import { UpdateRetentionSettingsDto } from './dto/update-retention-settings.dto';
 import { UpdateOAuthSettingsDto } from './dto/update-oauth-settings.dto';
 import { UpdateShopifyOAuthSettingsDto } from './dto/update-shopify-oauth-settings.dto';
 import { UpdateInboxChannelAppsSettingsDto } from './dto/update-inbox-channel-apps.dto';
@@ -473,6 +474,36 @@ export class SettingsController {
       action: 'settings.saas-sms.update',
       entity: 'PlatformSetting',
       entityId: 'saas_sms',
+      before,
+      after: next,
+    });
+    return next;
+  }
+
+  @Get('retention')
+  @Roles(...READ_ROLES)
+  getRetention() {
+    return this.settings.getRetentionSettings();
+  }
+
+  /**
+   * Media retention (Slice 3): platform-owned media retention in whole
+   * months. Tenant media retention is per-tenant (override > plan >
+   * 30-day default) and is set on the tenant / plan, not here.
+   */
+  @Patch('retention')
+  @Roles('SUPERADMIN')
+  async updateRetention(
+    @Body() dto: UpdateRetentionSettingsDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    const before = this.settings.getRetentionSettings();
+    const next = await this.settings.updateRetentionSettings(dto);
+    await this.audit.record({
+      actorId: user?.id,
+      action: 'settings.retention.update',
+      entity: 'PlatformSetting',
+      entityId: 'retention_settings',
       before,
       after: next,
     });

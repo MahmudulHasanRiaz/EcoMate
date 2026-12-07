@@ -60,6 +60,13 @@ export interface InboxRealtimeMessage {
   direction: string;
   body: string;
   status: string;
+  /**
+   * Media retention (Slice 3): 'ACTIVE' until the cleanup job nulls the
+   * attachment, then 'EXPIRED' (attachment is null, body stays). The
+   * delivery `status` above is never overwritten by expiry.
+   */
+  mediaStatus?: 'ACTIVE' | 'EXPIRED' | string;
+  mediaExpiredAt?: string | null;
   senderUserId?: string | null;
   /** Resolved display name of the author (staff name, or the customer). */
   senderName?: string | null;
@@ -80,6 +87,11 @@ export interface InboxRealtimeMessage {
     sizeBytes?: number | null;
     durationSeconds?: number | null;
     name?: string | null;
+    /** Media row id; readers use it to tell expired from live. */
+    mediaId?: string | null;
+    /** 'ok' (or absent) renders the media; 'expired' / 'blocked'
+     * renders the clean placeholder, never the raw URL. */
+    status?: 'ok' | 'expired' | 'blocked' | null;
   } | null;
   catalog?: {
     products: Array<{
@@ -148,6 +160,8 @@ export function realtimeMessage(row: {
   senderName?: string | null;
   senderRole?: string | null;
   metadata?: unknown;
+  mediaStatus?: string | null;
+  mediaExpiredAt?: Date | string | null;
   replyToMessageId?: string | null;
   quotedBody?: string | null;
   quotedDirection?: string | null;
@@ -165,6 +179,12 @@ export function realtimeMessage(row: {
     direction: row.direction,
     body: row.body,
     status: row.status,
+    mediaStatus: row.mediaStatus ?? 'ACTIVE',
+    mediaExpiredAt: row.mediaExpiredAt
+      ? row.mediaExpiredAt instanceof Date
+        ? row.mediaExpiredAt.toISOString()
+        : String(row.mediaExpiredAt)
+      : null,
     senderUserId: row.senderUserId ?? null,
     senderName: row.senderName ?? null,
     senderRole: row.senderRole ?? null,

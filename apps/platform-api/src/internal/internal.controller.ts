@@ -9,6 +9,7 @@ import {
   HttpCode,
   Logger,
   NotFoundException,
+  Optional,
   Param,
   ParseUUIDPipe,
   Post,
@@ -36,6 +37,7 @@ import { CreateTopUpDto as CreateSmsTopUpDto } from '../sms-balance/dto/create-t
 import { EmailBalanceService } from '../email-balance/email-balance.service';
 import { SmsBalanceService } from '../sms-balance/sms-balance.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { RetentionService } from '../retention/retention.service';
 import { SettingsService } from '../settings/settings.service';
 import { resolveBlockedAreas, resolveBlockingConfig } from '../pricing/blocking';
 import {
@@ -99,6 +101,9 @@ export class InternalController {
     private readonly platformMail: PlatformMailService,
     private readonly rateLimit: RedisRateLimitService,
     private readonly settings: SettingsService,
+    // @Optional: older specs construct this controller without the
+    // retention service; only the media-retention endpoint uses it.
+    @Optional() private readonly retention?: RetentionService,
   ) {}
 
   @Get('tenants/registry')
@@ -828,6 +833,22 @@ export class InternalController {
       type: 'application/pdf',
       disposition: `attachment; filename="${filename}"`,
     });
+  }
+
+  /**
+   * Media retention for one tenant (Slice 3): the effective retention
+   * the tenant backend's inbox cleanup job uses — tenant override >
+   * plan `limits.mediaRetentionDays` > 30-day default. Service-token
+   * guarded (InternalServiceGuard); the backend resolves it per tenant
+   * and skips the tenant (fail-closed) when this call fails, so an
+   * extended tenant is never expired early on a stale default.
+   */
+  @Get('tenants/:id/media-retention')
+  async mediaRetention(@Param('id', ParseUUIDPipe) id: string) {
+    if (!this.retention) {
+      throw new NotFoundException('Media retention is not configured');
+    }
+    return this.retention.resolveTenantRetention(id);
   }
 
   @Get('tenants/:id/entitlements')

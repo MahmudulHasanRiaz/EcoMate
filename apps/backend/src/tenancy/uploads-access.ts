@@ -3,22 +3,29 @@ import type { TenantRegistryService } from './tenant-registry.service';
 
 /**
  * Public /uploads access rules (enforced in main.ts onRequest, before
- * the static file handler):
+ * the static file handler). Slice 2 — signed URLs only:
  *
- * 1. Sensitive prefixes are NEVER public, on any host:
+ * Files are served ONLY through the /api/files delivery endpoint
+ * (stable `/api/files?key=…` URLs + HMAC/SigV4 signed URLs). The
+ * static /uploads tree serves NOTHING by default any more:
+ *
+ * 1. New hierarchy (`tenants/…`, `platform/…`) is NEVER served here.
+ * 2. Legacy tenant keys (`t/<uuid>/…`) and legacy flat keys are
+ *    served ONLY inside the explicit migration window
+ *    (`STORAGE_LEGACY_PUBLIC_UPLOADS=true`, default off) — and then
+ *    only under the old rules below. After the re-key backfill the
+ *    window closes and /uploads serves nothing at all.
+ * 3. Sensitive prefixes are NEVER public, on any host, window or not:
  *    - `backups/` (legacy local backups),
  *    - `courier-settlement/` (settlement invoice files — financial
  *      documents, read back only through the authenticated service),
  *    - `private-local/` / `private-r2/` (private backup/CV storage),
- *    including their tenant-scoped forms `t/<tenantId>/courier-settlement/…`
- *    (storage.store prefixes new keys with the tenant).
- * 2. Cross-tenant `t/<uuid>/…`: when the request host safely resolves
- *    to a tenant and that tenant is not the one named in the path, the
- *    file is another tenant's media — 404. When the host does not
- *    resolve (platform host, unknown host, registry not yet synced,
- *    direct-IP/CDN fetch) the request is preserved: legacy public
- *    media URLs keep working exactly as before, and only the
- *    sensitive prefixes above are blocked unconditionally.
+ *    including their tenant-scoped forms `t/<tenantId>/courier-settlement/…`.
+ * 4. Inside the migration window, cross-tenant `t/<uuid>/…`: when the
+ *    request host safely resolves to a tenant and that tenant is not
+ *    the one named in the path, the file is another tenant's media —
+ *    404. When the host does not resolve, the legacy public-media
+ *    behaviour is preserved for the window only.
  */
 
 const UUID_SEGMENT =
@@ -50,17 +57,24 @@ function collapseSegments(pathname: string): string[] {
 export function uploadsAccessDenied(
   pathname: string,
   resolvedTenantId: string | null,
+  opts: { legacyPublicUploadsEnabled?: boolean } = {},
 ): boolean {
   const segments = collapseSegments(pathname);
   if (segments[0] !== 'uploads') return false;
   const rest = segments.slice(1);
   if (rest.length === 0) return false;
 
-  // Tenant-scoped key: t/<uuid>/…
+  // New hierarchy is never statically served — only /api/files serves it.
+  if (rest[0] === 'tenants' || rest[0] === 'platform') return true;
+
+  // Tenant-scoped legacy key: t/<uuid>/…
   if (rest[0] === 't' && rest.length >= 2 && UUID_SEGMENT.test(rest[1])) {
     if (rest.length >= 3 && SENSITIVE_FIRST_SEGMENTS.has(rest[2])) {
       return true;
     }
+    // Outside the migration window even the owning tenant's legacy
+    // keys are not served here — /api/files serves them instead.
+    if (!opts.legacyPublicUploadsEnabled) return true;
     if (
       resolvedTenantId &&
       resolvedTenantId.toLowerCase() !== rest[1].toLowerCase()
@@ -70,7 +84,10 @@ export function uploadsAccessDenied(
     return false;
   }
 
-  return SENSITIVE_FIRST_SEGMENTS.has(rest[0]);
+  if (SENSITIVE_FIRST_SEGMENTS.has(rest[0])) return true;
+
+  // Legacy flat keys (incl. flat derivatives/): migration window only.
+  return !opts.legacyPublicUploadsEnabled;
 }
 
 /**

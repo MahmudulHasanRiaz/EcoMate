@@ -61,6 +61,11 @@ import {
   ORGANIZATION_LIMIT_SETTING_KEY,
   parseOrganizationLimitSetting,
 } from '../internal/organization-limit';
+import {
+  DEFAULT_PLATFORM_MEDIA_RETENTION_MONTHS,
+  parsePlatformMediaRetentionMonths,
+  RETENTION_SETTING_KEY,
+} from '../retention/retention';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import {
   BRANDING_IMAGE_MAX_LENGTH,
@@ -155,6 +160,22 @@ export interface BillingSettings {
 
 export const DEFAULT_MIN_DEPOSIT_BDT = 2000;
 export const DEFAULT_POS_GRACE_ORDERS = 10;
+
+/**
+ * Media retention settings (Slice 3, 2026-12-07), stored under the
+ * `retention_settings` PlatformSetting row:
+ * - platformMediaRetentionMonths: how long platform-owned media (the
+ *   console media library) is kept before the cleanup job deletes it.
+ *   Tenant media is NOT set here: tenant retention resolves per tenant
+ *   (override > plan > 30-day default) — see retention/retention.ts.
+ */
+export interface RetentionSettings {
+  platformMediaRetentionMonths: number;
+}
+
+export const DEFAULT_RETENTION: RetentionSettings = {
+  platformMediaRetentionMonths: DEFAULT_PLATFORM_MEDIA_RETENTION_MONTHS,
+};
 
 export const DEFAULT_BILLING: BillingSettings = {
   minDepositBdt: DEFAULT_MIN_DEPOSIT_BDT,
@@ -256,6 +277,12 @@ export interface AllSettings {
   organizationLimit: { limit: number; source: 'setting' | 'default' };
   /** Billing enforcement settings (2C) — the `billing_settings` row. */
   billing: BillingSettings;
+  /**
+   * Media retention settings (Slice 3) — the `retention_settings` row.
+   * Only the platform's own media retention (months) lives here; tenant
+   * retention resolves per tenant (override > plan > 30-day default).
+   */
+  retention: RetentionSettings;
 }
 
 export const DEFAULT_TRIAL_DAYS = 14;
@@ -495,6 +522,8 @@ export class SettingsService implements OnModuleInit {
     ...DEFAULT_BILLING,
     refundPolicy: { ...DEFAULT_BILLING.refundPolicy },
   };
+  /** Media retention settings (Slice 3) — cached like every other setting. */
+  private retention: RetentionSettings = { ...DEFAULT_RETENTION };
 
   constructor(
     private readonly prisma: PlatformPrismaService,
@@ -528,6 +557,7 @@ export class SettingsService implements OnModuleInit {
       adTracking: this.getAdTracking(),
       organizationLimit: this.getOrganizationLimit(),
       billing: this.getBillingSettings(),
+      retention: this.getRetentionSettings(),
     };
   }
 
@@ -616,6 +646,32 @@ export class SettingsService implements OnModuleInit {
     await this.store('billing_settings', next);
     this.billing = next;
     return this.getBillingSettings();
+  }
+
+  getRetentionSettings(): RetentionSettings {
+    return { ...this.retention };
+  }
+
+  /** Update platform media retention (months, 1–120). Validated + persisted. */
+  async updateRetentionSettings(input: {
+    platformMediaRetentionMonths?: number;
+  }): Promise<RetentionSettings> {
+    const next: RetentionSettings = {
+      platformMediaRetentionMonths:
+        input.platformMediaRetentionMonths ??
+        this.retention.platformMediaRetentionMonths,
+    };
+    if (
+      parsePlatformMediaRetentionMonths(next.platformMediaRetentionMonths) ===
+      null
+    ) {
+      throw new BadRequestException(
+        'platformMediaRetentionMonths must be an integer between 1 and 120',
+      );
+    }
+    await this.store(RETENTION_SETTING_KEY, next);
+    this.retention = next;
+    return this.getRetentionSettings();
   }
 
   getTax(): TaxSettings {
@@ -1754,6 +1810,16 @@ export class SettingsService implements OnModuleInit {
       ORGANIZATION_LIMIT_SETTING_KEY,
     );
     this.organizationLimit = parseOrganizationLimitSetting(organizationLimit);
+    const retention = await this.readStored(RETENTION_SETTING_KEY);
+    if (isRecord(retention)) {
+      const months = parsePlatformMediaRetentionMonths(
+        retention.platformMediaRetentionMonths,
+      );
+      this.retention = {
+        platformMediaRetentionMonths:
+          months ?? DEFAULT_PLATFORM_MEDIA_RETENTION_MONTHS,
+      };
+    }
   }
 
   /**

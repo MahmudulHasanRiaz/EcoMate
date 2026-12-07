@@ -27,7 +27,8 @@ describe('settings sections registry', () => {
     // Organization limit (Phase 4, D12) is the 11th; SMS gateway +
     // SaaS SMS (SMS-balance rate + expiry) are the 12th and 13th;
     // OAuth providers (Google/GitHub/Facebook) are the 14th;
-    // Inbox channel apps (Meta/WhatsApp/TikTok) are the 15th.
+    // Inbox channel apps (Meta/WhatsApp/TikTok) are the 15th;
+    // Media retention (Slice 3) is the 16th.
     expect(SETTINGS_SECTIONS.map((s) => s.id).sort()).toEqual([
       'ad-tracking',
       'branding',
@@ -38,6 +39,7 @@ describe('settings sections registry', () => {
       'oauth',
       'organization-limit',
       'payment-methods',
+      'retention',
       'saas-sms',
       'saas-smtp',
       'sms-gateway',
