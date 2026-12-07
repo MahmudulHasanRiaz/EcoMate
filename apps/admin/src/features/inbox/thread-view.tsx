@@ -7,9 +7,11 @@ import {
   ExternalLink,
   Eye,
   ImagePlus,
+  LayoutGrid,
   Lock,
   Mic,
   MoreVertical,
+  Plus,
   Send,
   StickyNote,
   UserRound,
@@ -62,9 +64,10 @@ const selectClass =
   'h-8 min-w-0 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
 
 /**
- * Compact message detail, shown under the clicked bubble: who sent it
- * (name + role, never just a timestamp), what it replied to and who
- * wrote that, when it was sent, its delivery status, channel and type.
+ * Compact message detail, shown as a small Messenger-like popover on
+ * the clicked bubble — never a big popup, never a full-width card
+ * under the message. Who sent it (name + role), when it was sent,
+ * its delivery status, channel and type, plus what it replied to.
  * A reply by one person to another is always attributable here.
  */
 function MessageDetail({
@@ -115,15 +118,18 @@ function MessageDetail({
     ['Replies', String(replyCount)],
   ]
   return (
-    <div className='mt-1 w-full max-w-[85%] rounded-md border bg-background p-2.5 text-xs shadow-sm sm:max-w-[70%]'>
-      <div className='mb-1.5 flex items-center justify-between gap-2'>
-        <span className='font-semibold'>Message details</span>
-        <button type='button' aria-label='Close message details' onClick={onClose} className='rounded p-0.5 text-muted-foreground hover:text-foreground'>
+    <>
+      <div className='flex items-center justify-between gap-2'>
+        <span className='flex min-w-0 items-center gap-1.5'>
+          <span className='truncate font-semibold'>{author}</span>
+          <span className='shrink-0 rounded-full bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground'>{role}</span>
+        </span>
+        <button type='button' aria-label='Close message details' onClick={onClose} className='shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground'>
           <X className='size-3.5' aria-hidden />
         </button>
       </div>
-      <dl className='flex flex-col gap-1'>
-        {rows.map(([label, value]) => (
+      <dl className='mt-2 flex flex-col gap-1'>
+        {rows.slice(1).map(([label, value]) => (
           <div key={label} className='flex items-start justify-between gap-3'>
             <dt className='shrink-0 text-muted-foreground'>{label}</dt>
             <dd className='min-w-0 text-right font-medium break-words'>{value}</dd>
@@ -156,7 +162,7 @@ function MessageDetail({
           </a>
         </div>
       )}
-    </div>
+    </>
   )
 }
 
@@ -216,6 +222,8 @@ export function ThreadView({
     name: string
   } | null>(null)
   const [recording, setRecording] = useState(false)
+  /** Catalog picker opened from the composer attach (+) menu. */
+  const [catalogOpen, setCatalogOpen] = useState(false)
   const [uploading, setUploading] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -567,6 +575,10 @@ export function ThreadView({
     if (tag) addTagMutation.mutate(tag)
   }
 
+  /** Send is active only when there is text to send (media sends
+      immediately from the attach menu, so nothing staged is needed). */
+  const canSend = draft.trim().length > 0
+
   return (
     <div className='flex min-h-0 min-w-0 flex-1'>
       <div className='flex min-h-0 min-w-0 flex-1 flex-col'>
@@ -836,10 +848,21 @@ export function ThreadView({
                 const next = visibleMessages[index + 1]
                 const day = message.createdAt ? new Date(message.createdAt).toDateString() : ''
                 const showDay = Boolean(day) && (!previous?.createdAt || new Date(previous.createdAt).toDateString() !== day)
-                // Attribution breaks at every author change, not just at
-                // a kind/time gap — a reply by another person must show
-                // that person's name, not inherit the previous line.
+                // Attribution only on author change: the sender's name
+                // appears once, above the first message of their run —
+                // never under every message. Full attribution (name +
+                // role, time, status, channel, type) lives in the
+                // click-to-open detail popover on each bubble.
                 const authorKey = (m: InboxMessage) => m.senderUserId || m.senderName || m.kind
+                const authorName =
+                  message.senderName ?? (inbound ? conversation.customerName : 'Staff')
+                const showAuthor =
+                  !previous ||
+                  previous.kind !== message.kind ||
+                  authorKey(previous) !== authorKey(message) ||
+                  !previous.createdAt ||
+                  !message.createdAt ||
+                  new Date(message.createdAt).getTime() - new Date(previous.createdAt).getTime() > 5 * 60_000
                 const showMeta = !next || next.kind !== message.kind || authorKey(next) !== authorKey(message) || !next.createdAt || !message.createdAt || new Date(next.createdAt).getTime() - new Date(message.createdAt).getTime() > 5 * 60_000
                 const detailOpen = detailMessageId === message.id
                 const replyCount = visibleMessages.filter((m) => m.replyToMessageId === message.id).length
@@ -857,61 +880,75 @@ export function ThreadView({
                         {new Date(message.createdAt as string).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}
                       </span>
                     )}
-                    <div
-                      role='button'
-                      tabIndex={0}
-                      aria-label={`Message details for ${message.senderName ?? (inbound ? conversation.customerName : 'Staff')}`}
-                      title='Click for message details'
-                      onClick={() => setDetailMessageId(detailOpen ? null : message.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          setDetailMessageId(detailOpen ? null : message.id)
-                        }
-                      }}
-                      className={cn(
-                        'max-w-[85%] cursor-pointer rounded-md px-2.5 py-1.5 text-sm whitespace-pre-wrap break-words outline-none focus-visible:ring-2 focus-visible:ring-ring/50 sm:max-w-[70%]',
-                        inbound && 'bg-muted text-foreground',
-                        !inbound &&
-                          !note &&
-                          'bg-primary text-primary-foreground',
-                        note &&
-                          'border border-warning/40 bg-warning-soft text-foreground',
-                        highlightId === message.id && 'ring-2 ring-primary',
-                      )}
-                    >
-                      {note && (
-                        <span className='mb-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground'>
-                          <StickyNote className='size-3' aria-hidden />
-                          Internal note
-                        </span>
-                      )}
-                      <MessageBody
-                        message={message}
-                        onReply={note ? undefined : setReplyTarget}
-                        conversationId={conversation.id}
-                        customer={conversation.customer}
-                        onCollected={invalidate}
-                        onAddProduct={(product) => {
-                          setOrderPrefill(product)
-                          setOrderDialogOpen(true)
-                        }}
-                        onJumpToMessage={jumpToMessage}
-                        onRemoveMedia={(m) => removeMediaMutation.mutate(m)}
-                      />
-                    </div>
-                    {detailOpen && (
-                      <MessageDetail
-                        message={message}
-                        conversation={conversation}
-                        replyCount={replyCount}
-                        onJumpToMessage={jumpToMessage}
-                        onClose={() => setDetailMessageId(null)}
-                      />
+                    {showAuthor && (
+                      <span className='px-1 pb-0.5 text-[10px] font-medium text-muted-foreground'>
+                        {authorName}
+                      </span>
                     )}
+                    <Popover
+                      open={detailOpen}
+                      onOpenChange={(open) => setDetailMessageId(open ? message.id : null)}
+                    >
+                      <PopoverTrigger asChild>
+                        <div
+                          role='button'
+                          tabIndex={0}
+                          aria-label={`Message details for ${authorName}`}
+                          title='Click for message details'
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              setDetailMessageId(detailOpen ? null : message.id)
+                            }
+                          }}
+                          className={cn(
+                            'max-w-[85%] cursor-pointer rounded-md px-2.5 py-1.5 text-sm whitespace-pre-wrap break-words outline-none focus-visible:ring-2 focus-visible:ring-ring/50 sm:max-w-[70%]',
+                            inbound && 'bg-muted text-foreground',
+                            !inbound &&
+                              !note &&
+                              'bg-primary text-primary-foreground',
+                            note &&
+                              'border border-warning/40 bg-warning-soft text-foreground',
+                            highlightId === message.id && 'ring-2 ring-primary',
+                          )}
+                        >
+                          {note && (
+                            <span className='mb-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground'>
+                              <StickyNote className='size-3' aria-hidden />
+                              Internal note
+                            </span>
+                          )}
+                          <MessageBody
+                            message={message}
+                            onReply={note ? undefined : setReplyTarget}
+                            conversationId={conversation.id}
+                            customer={conversation.customer}
+                            onCollected={invalidate}
+                            onAddProduct={(product) => {
+                              setOrderPrefill(product)
+                              setOrderDialogOpen(true)
+                            }}
+                            onJumpToMessage={jumpToMessage}
+                            onRemoveMedia={(m) => removeMediaMutation.mutate(m)}
+                          />
+                        </div>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        align={inbound ? 'start' : 'end'}
+                        side='bottom'
+                        className='w-60 p-2.5 text-xs'
+                      >
+                        <MessageDetail
+                          message={message}
+                          conversation={conversation}
+                          replyCount={replyCount}
+                          onJumpToMessage={jumpToMessage}
+                          onClose={() => setDetailMessageId(null)}
+                        />
+                      </PopoverContent>
+                    </Popover>
                     {showMeta && (
                       <span className='mt-0.5 px-1 text-[10px] text-muted-foreground'>
-                        {`${message.senderName ?? (inbound ? conversation.customerName : 'Staff')} · `}
                         {message.failed ? 'Failed · ' : message.pending ? 'Sending… · ' : ''}
                         {relativeTime(message.createdAt)}
                         {!inbound && !note && seenByVisitor && index === visibleMessages.length - 1 ? ' · Seen' : ''}
@@ -930,36 +967,153 @@ export function ThreadView({
             Customer is typing…
           </p>
         )}
-        {/* Composer */}
+        {/* Composer — at most two rows: (1) compact Reply/Note tabs,
+            with the reply-to chip inline when replying; (2) attach (+)
+            menu, full-width auto-growing textarea (1–4 lines),
+            saved-replies icon, icon-only send. No separate Saved
+            replies row, no wide Catalog button crowding the input. */}
         {!locked && (
         <div className='shrink-0 border-t px-2.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]'>
-          <div className='mb-1.5 flex items-center gap-1'>
-            {(['reply', 'note'] as const).map((option) => (
-              <button
-                key={option}
-                type='button'
-                onClick={() => setKind(option)}
-                aria-pressed={kind === option}
-                className={cn(
-                  'h-7 rounded-md px-2.5 text-xs font-medium capitalize',
-                  kind === option
-                    ? 'bg-primary-soft text-primary-ink'
-                    : 'text-muted-foreground hover:bg-muted',
-                )}
+          <div className='mb-1.5 flex h-6 items-center gap-1'>
+            <div className='flex shrink-0 items-center rounded-md bg-muted p-0.5' role='group' aria-label='Message type'>
+              {(['reply', 'note'] as const).map((option) => (
+                <button
+                  key={option}
+                  type='button'
+                  onClick={() => setKind(option)}
+                  aria-pressed={kind === option}
+                  className={cn(
+                    'h-5 rounded px-2 text-[11px] font-medium capitalize',
+                    kind === option
+                      ? 'bg-primary-soft text-primary-ink'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {option === 'reply' ? 'Reply' : 'Note'}
+                </button>
+              ))}
+            </div>
+            {replyTarget && kind === 'reply' && (
+              <span className='flex min-w-0 flex-1 items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px]'>
+                <span className='min-w-0 flex-1 truncate'>
+                  <span className='font-semibold'>Replying to</span>{' '}
+                  {replyTarget.body || (replyTarget.attachment ? 'a media message' : 'a catalog')}
+                </span>
+                <button
+                  type='button'
+                  aria-label='Cancel reply'
+                  onClick={() => setReplyTarget(null)}
+                  className='shrink-0 rounded text-muted-foreground hover:text-foreground'
+                >
+                  <X className='size-3.5' aria-hidden />
+                </button>
+              </span>
+            )}
+          </div>
+          <div className='flex items-end gap-1'>
+            <input
+              ref={fileInputRef}
+              type='file'
+              accept={CHAT_FILE_ACCEPT}
+              className='hidden'
+              aria-label='Attach photo, short video or voice message'
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void sendAttachment(file)
+              }}
+            />
+            {kind === 'reply' && !recording && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size='sm'
+                    variant='ghost'
+                    className='size-9 shrink-0 px-0'
+                    disabled={uploading || sendMutation.isPending}
+                    aria-label='Attach photo, voice message or catalog'
+                    title='Attach'
+                  >
+                    <Plus className='size-4' aria-hidden />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align='start' side='top' className='w-48'>
+                  <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
+                    <ImagePlus className='size-3.5' aria-hidden />
+                    Photo / video
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void toggleRecording()}>
+                    <Mic className='size-3.5' aria-hidden />
+                    Voice message
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setCatalogOpen(true)}>
+                    <LayoutGrid className='size-3.5' aria-hidden />
+                    Catalog
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            {kind === 'reply' && recording && (
+              <Button
+                size='sm'
+                variant='ghost'
+                className='size-9 shrink-0 px-0 text-destructive'
+                onClick={() => void toggleRecording()}
+                aria-label='Stop voice recording'
+                title='Stop recording'
               >
-                {option === 'reply' ? 'Reply' : 'Note'}
-              </button>
-            ))}
-            <span className='flex-1' />
+                <Mic className='size-4' aria-hidden />
+              </Button>
+            )}
+            <CatalogPickerDialog
+              open={catalogOpen}
+              onOpenChange={setCatalogOpen}
+              onSend={sendCatalog}
+            />
+            <Textarea
+              value={draft}
+              onChange={(e) => {
+                setDraft(e.target.value)
+                const now = Date.now()
+                if (kind === 'reply' && now - lastTypingEmit.current > 1500) {
+                  lastTypingEmit.current = now
+                  emitInboxTyping(Boolean(e.target.value.trim()))
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault()
+                  submitReply()
+                }
+              }}
+              placeholder={
+                kind === 'note'
+                  ? 'Internal note — the customer will not see this…'
+                  : recording
+                    ? 'Recording voice…'
+                    : uploading
+                      ? 'Uploading…'
+                      : 'Write a reply…'
+              }
+              aria-label={kind === 'note' ? 'Internal note' : 'Reply'}
+              rows={1}
+              className='max-h-24 min-h-9 flex-1 resize-none text-sm'
+            />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size='sm' variant='outline' className='h-7 px-2 text-xs'>
-                  <Bookmark className='size-3.5' aria-hidden />
-                  Saved replies
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  className='size-9 shrink-0 px-0'
+                  aria-label='Saved replies'
+                  title='Saved replies'
+                >
+                  <Bookmark className='size-4' aria-hidden />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent
                 align='end'
+                side='top'
                 className='max-h-72 w-[min(280px,calc(100vw-16px))] overflow-y-auto'
               >
                 <DropdownMenuLabel className='text-xs'>
@@ -989,99 +1143,15 @@ export function ThreadView({
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
-          </div>
-          {replyTarget && kind === 'reply' && (
-            <div className='mb-1.5 flex items-center gap-2 rounded-md bg-muted px-2 py-1 text-xs'>
-              <span className='min-w-0 flex-1 truncate'>
-                <span className='font-semibold'>Replying to</span>{' '}
-                {replyTarget.body || (replyTarget.attachment ? 'a media message' : 'a catalog')}
-              </span>
-              <button
-                type='button'
-                aria-label='Cancel reply'
-                onClick={() => setReplyTarget(null)}
-              >
-                <X className='size-3.5' aria-hidden />
-              </button>
-            </div>
-          )}
-          <div className='flex items-end gap-2'>
-            <input
-              ref={fileInputRef}
-              type='file'
-              accept={CHAT_FILE_ACCEPT}
-              className='hidden'
-              aria-label='Attach photo, short video or voice message'
-              onChange={(e) => {
-                const file = e.target.files?.[0]
-                e.target.value = ''
-                if (file) void sendAttachment(file)
-              }}
-            />
-            {kind === 'reply' && (
-              <>
-                <Button
-                  size='sm'
-                  variant='ghost'
-                  className='size-9 shrink-0 px-0'
-                  disabled={uploading || sendMutation.isPending}
-                  onClick={() => fileInputRef.current?.click()}
-                  aria-label='Attach photo or video'
-                  title='Photo / video'
-                >
-                  <ImagePlus className='size-4' aria-hidden />
-                </Button>
-                <Button
-                  size='sm'
-                  variant='ghost'
-                  className={cn('size-9 shrink-0 px-0', recording && 'text-destructive')}
-                  disabled={sendMutation.isPending}
-                  onClick={() => void toggleRecording()}
-                  aria-label={recording ? 'Stop voice recording' : 'Record voice message'}
-                  title='Voice message'
-                >
-                  <Mic className='size-4' aria-hidden />
-                </Button>
-                <CatalogPickerDialog onSend={sendCatalog} />
-              </>
-            )}
-            <Textarea
-              value={draft}
-              onChange={(e) => {
-                setDraft(e.target.value)
-                const now = Date.now()
-                if (kind === 'reply' && now - lastTypingEmit.current > 1500) {
-                  lastTypingEmit.current = now
-                  emitInboxTyping(Boolean(e.target.value.trim()))
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                  e.preventDefault()
-                  submitReply()
-                }
-              }}
-              placeholder={
-                kind === 'note'
-                  ? 'Internal note — the customer will not see this…'
-                  : recording
-                    ? 'Recording voice…'
-                    : uploading
-                      ? 'Uploading…'
-                      : 'Write a reply…'
-              }
-              aria-label={kind === 'note' ? 'Internal note' : 'Reply'}
-              rows={1}
-              className='max-h-28 min-h-9 flex-1 resize-y text-sm'
-            />
             <Button
               size='sm'
-              className='h-9 shrink-0'
-              disabled={!draft.trim() || sendMutation.isPending || uploading}
+              className='size-9 shrink-0 rounded-full px-0'
+              disabled={!canSend || sendMutation.isPending || uploading}
               onClick={submitReply}
+              aria-label={kind === 'note' ? 'Save note' : 'Send reply'}
+              title={kind === 'note' ? 'Save note' : 'Send'}
             >
-              <Send className='size-3.5' aria-hidden />
-              {kind === 'note' ? 'Save note' : 'Send'}
+              <Send className='size-4' aria-hidden />
             </Button>
           </div>
         </div>

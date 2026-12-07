@@ -45,21 +45,20 @@ function AttachmentView({
       {unavailable ? (
         <MediaUnavailable kind={attachment.kind} blocked={attachment.status === 'blocked'} />
       ) : attachment.kind === 'image' ? (
-        <a
-          href={src}
-          target='_blank'
-          rel='noreferrer'
-          className='block'
-          onClick={(e) => e.stopPropagation()}
-        >
-          <img
-            src={src}
-            alt={attachment.name ?? 'Photo'}
-            className='block h-auto max-h-56 w-full max-w-64 rounded-md bg-muted object-cover'
-            loading='lazy'
-            onError={() => setFailed(true)}
-          />
-        </a>
+        // No link wrapper: the bubble itself is the message-details
+        // control, and a link covering the image hijacks that click
+        // (opens a new tab instead of the details popover). The full
+        // image opens from the details popover instead.
+        // bg-muted + a fixed paint box (w-full, capped 256px) so the
+        // thumbnail never shows the bubble's blue background through
+        // while loading — or if the bytes fail to decode.
+        <img
+          src={src}
+          alt={attachment.name ?? 'Photo'}
+          className='block h-auto max-h-56 w-full max-w-64 rounded-md bg-muted object-cover'
+          loading='lazy'
+          onError={() => setFailed(true)}
+        />
       ) : attachment.kind === 'video' ? (
         <video src={src} controls preload='metadata' className='max-h-56 max-w-full rounded-md' onError={() => setFailed(true)}>
           Your browser cannot play this video.
