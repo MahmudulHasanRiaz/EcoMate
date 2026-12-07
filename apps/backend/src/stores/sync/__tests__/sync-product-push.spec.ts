@@ -377,6 +377,9 @@ const MEDIA_DOMAIN_CONFIG = {
   allowExternalFallback: false,
 };
 const absMedia = (path: string) => `https://${TENANT_SLUG}.staging.faah.net${path}`;
+/** Signed-URL stand-in (Slice 2): relative entries are minted into a
+ *  signed URL, never absolutized as a public /uploads/ URL. */
+const SIGNED = (path: string) => `https://signed.example.test${path}?sig=fake`;
 
 function mockPrisma() {
   const fieldStates = new Map<string, any>();
@@ -530,7 +533,7 @@ describe('per-product job absolutizes images (P0 path through the processor)', (
     process.env = OLD_ENV;
   });
 
-  it('a store-sync job with productId creates the remote product with absolute faah.net image URLs', async () => {
+  it('a store-sync job with productId creates the remote product with signed image URLs', async () => {
     const { prisma, issues } = mockPrisma();
     const fake = new FakeProvider();
     (prisma.product.findUnique as jest.Mock).mockResolvedValue(
@@ -545,7 +548,16 @@ describe('per-product job absolutizes images (P0 path through the processor)', (
       statusCode: 200, contentType: 'image/jpeg', finalUrl: url,
     }));
     const runs = new SyncRunService(prisma);
-    const pushMedia = new PushMediaService(registry, runs, { head } as any);
+    const pushMedia = new PushMediaService(
+      registry,
+      runs,
+      { head } as any,
+      {
+        signStoredUrl: jest.fn(
+          async (url: string) => `https://signed.example.test${url}?sig=fake`,
+        ),
+      } as any,
+    );
     const svc = new ProductSyncService(
       prisma,
       { providerFor: () => fake } as any,
@@ -580,10 +592,10 @@ describe('per-product job absolutizes images (P0 path through the processor)', (
     // relative /uploads/... paths (raw strings must never reach a provider).
     expect(fake.productCount()).toBe(1);
     const created = fake.findBySku('ECO-TEE-1');
-    expect(created?.fields.primaryImage).toBe(absMedia('/uploads/a.jpg'));
-    expect(created?.fields.galleryImages).toEqual([absMedia('/uploads/b.jpg')]);
-    expect(head).toHaveBeenCalledWith(absMedia('/uploads/a.jpg'), expect.anything());
-    expect(head).toHaveBeenCalledWith(absMedia('/uploads/b.jpg'), expect.anything());
+    expect(created?.fields.primaryImage).toBe(SIGNED('/uploads/a.jpg'));
+    expect(created?.fields.galleryImages).toEqual([SIGNED('/uploads/b.jpg')]);
+    expect(head).toHaveBeenCalledWith(SIGNED('/uploads/a.jpg'), expect.anything());
+    expect(head).toHaveBeenCalledWith(SIGNED('/uploads/b.jpg'), expect.anything());
     expect(issues.some((i) => String(i.code).startsWith('MEDIA_'))).toBe(false);
     expect(out).toMatchObject({ failed: 0 });
   });

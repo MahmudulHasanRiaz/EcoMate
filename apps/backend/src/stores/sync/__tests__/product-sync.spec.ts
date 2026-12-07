@@ -39,6 +39,16 @@ const MEDIA_DOMAIN_CONFIG = {
   allowExternalFallback: false,
 };
 const absMedia = (path: string) => `https://${TENANT_SLUG}.staging.faah.net${path}`;
+/**
+ * Signed-URL stand-in (Slice 2): relative entries are minted into a
+ * signed URL, never absolutized as a public /uploads/ URL.
+ */
+const SIGNED = (path: string) => `https://signed.example.test${path}?sig=fake`;
+const mockStorage = () => ({
+  signStoredUrl: jest.fn(
+    async (url: string) => `https://signed.example.test${url}?sig=fake`,
+  ),
+});
 
 function mockPrisma() {
   const fieldStates = new Map<string, any>();
@@ -277,7 +287,12 @@ function setupWithMedia(
     return { statusCode: 200, contentType: 'image/jpeg', finalUrl: url };
   });
   const runs = new SyncRunService(prisma);
-  const pushMedia = new PushMediaService(registry, runs, { head } as any);
+  const pushMedia = new PushMediaService(
+      registry,
+      runs,
+      { head } as any,
+      mockStorage() as any,
+    );
   const registrySvc: any = { providerFor: () => fake };
   const svc = new ProductSyncService(
     prisma,
@@ -526,27 +541,27 @@ describe('product sync engine (P4)', () => {
 });
 
 describe('push media (P0)', () => {
-  it('relative images push as absolute faah.net URLs, baselines + ensureMedia too', async () => {
+  it('relative images push as signed URLs, baselines + ensureMedia too', async () => {
     const { svc, runId, fake, fieldStates, head } = setupWithMedia(
       { images: ['/uploads/a.jpg', '/uploads/b.jpg'] },
       null,
     );
     await svc.syncProduct(STORE_ID, PRODUCT_ID, runId);
     const created = fake.findBySku('ECO-TEE-1');
-    expect(created?.fields.primaryImage).toBe(absMedia('/uploads/a.jpg'));
-    expect(created?.fields.galleryImages).toEqual([absMedia('/uploads/b.jpg')]);
+    expect(created?.fields.primaryImage).toBe(SIGNED('/uploads/a.jpg'));
+    expect(created?.fields.galleryImages).toEqual([SIGNED('/uploads/b.jpg')]);
     // Baselines are computed from the transformed (absolute) values.
     expect(fieldStates.get(`${STORE_ID}:${PRODUCT_ID}:primaryImage`)?.baselineHash)
-      .toBe(hashFieldValue(absMedia('/uploads/a.jpg')));
+      .toBe(hashFieldValue(SIGNED('/uploads/a.jpg')));
     // ensureMedia received absolute srcs, never the raw relative paths.
     const mediaCalls = fake.calls.filter((c) => c.method === 'ensureMedia');
     expect(mediaCalls).toHaveLength(1);
     expect((mediaCalls[0].detail as any).srcs).toEqual([
-      absMedia('/uploads/a.jpg'),
-      absMedia('/uploads/b.jpg'),
+      SIGNED('/uploads/a.jpg'),
+      SIGNED('/uploads/b.jpg'),
     ]);
-    expect(head).toHaveBeenCalledWith(absMedia('/uploads/a.jpg'), expect.anything());
-    expect(head).toHaveBeenCalledWith(absMedia('/uploads/b.jpg'), expect.anything());
+    expect(head).toHaveBeenCalledWith(SIGNED('/uploads/a.jpg'), expect.anything());
+    expect(head).toHaveBeenCalledWith(SIGNED('/uploads/b.jpg'), expect.anything());
   });
 
   it('absolute R2 URLs pass through untouched', async () => {
@@ -582,7 +597,7 @@ describe('push media (P0)', () => {
       null,
     );
     await svc.syncProduct(STORE_ID, PRODUCT_ID, runId);
-    expect(fake.findBySku('ECO-TEE-1')?.fields.primaryImage).toBe(absMedia('/uploads/ok.jpg'));
+    expect(fake.findBySku('ECO-TEE-1')?.fields.primaryImage).toBe(SIGNED('/uploads/ok.jpg'));
     expect(issues.some((i) => i.code === 'MEDIA_URL_INVALID')).toBe(true);
   });
 
@@ -601,7 +616,7 @@ describe('push media (P0)', () => {
     expect(head).toHaveBeenCalledWith(cdn, expect.anything());
   });
 
-  it('Force EcoMate Value on primaryImage pushes the absolute URL (override path)', async () => {
+  it('Force EcoMate Value on primaryImage pushes the signed URL (override path)', async () => {
     const { svc, fake } = setupWithMedia(
       { images: ['/uploads/a.jpg'] },
       { name: 'Eco Tee' },
@@ -609,7 +624,7 @@ describe('push media (P0)', () => {
     await svc.syncProduct(STORE_ID, PRODUCT_ID, 'run-0'); // quiet baselines
     const out = await svc.forceEcoMateValue(STORE_ID, PRODUCT_ID, ['primaryImage'], 'actor-1');
     expect(out.results).toEqual([{ field: 'primaryImage', ok: true }]);
-    expect(fake.getProduct('remote-1')!.fields.primaryImage).toBe(absMedia('/uploads/a.jpg'));
+    expect(fake.getProduct('remote-1')!.fields.primaryImage).toBe(SIGNED('/uploads/a.jpg'));
   });
 
   it('media capability off → no HEAD calls, no image fields pushed', async () => {
@@ -649,7 +664,7 @@ describe('variable variant images (GAP 3, 2026-11-25)', () => {
     };
   }
 
-  it('variant images push as absolute faah.net URLs, distinct per variant', async () => {
+  it('variant images push as signed URLs, distinct per variant', async () => {
     const { svc, runId, fake, prisma, head } = setupWithMedia(
       variableWithImages([
         sizeVariant('v1', 'VAR-TEST-S', '100', '/uploads/var-s.jpg'),
@@ -665,14 +680,14 @@ describe('variable variant images (GAP 3, 2026-11-25)', () => {
     // not the inert `variants` field value.
     expect(created.variants.get('VAR-TEST-S')?.data).toMatchObject({
       attributes: { Size: 'S' },
-      image: absMedia('/uploads/var-s.jpg'),
+      image: SIGNED('/uploads/var-s.jpg'),
     });
     expect(created.variants.get('VAR-TEST-M')?.data).toMatchObject({
       attributes: { Size: 'M' },
-      image: absMedia('/uploads/var-m.jpg'),
+      image: SIGNED('/uploads/var-m.jpg'),
     });
-    expect(head).toHaveBeenCalledWith(absMedia('/uploads/var-s.jpg'), expect.anything());
-    expect(head).toHaveBeenCalledWith(absMedia('/uploads/var-m.jpg'), expect.anything());
+    expect(head).toHaveBeenCalledWith(SIGNED('/uploads/var-s.jpg'), expect.anything());
+    expect(head).toHaveBeenCalledWith(SIGNED('/uploads/var-m.jpg'), expect.anything());
   });
 
   it('HEAD-fail variant image → VARIANT_MEDIA_UNREACHABLE + variation pushes imageless, other variant keeps its image', async () => {
@@ -690,7 +705,7 @@ describe('variable variant images (GAP 3, 2026-11-25)', () => {
     expect(fake.productCount()).toBe(1);
     expect(res.pushed).toContain('name');
     const created = fake.findBySku('VAR-TEST-001')!;
-    expect(created.variants.get('VAR-TEST-S')?.data.image).toBe(absMedia('/uploads/var-s.jpg'));
+    expect(created.variants.get('VAR-TEST-S')?.data.image).toBe(SIGNED('/uploads/var-s.jpg'));
     expect(created.variants.get('VAR-TEST-M')?.data).not.toHaveProperty('image');
     expect(issues.some((i) => i.code === 'VARIANT_MEDIA_UNREACHABLE')).toBe(true);
     const skipped = items.find(
@@ -892,7 +907,12 @@ describe('variant image staleness repair (2026-11-25)', () => {
       finalUrl: url,
     }));
     const runs = new SyncRunService(prisma);
-    const pushMedia = new PushMediaService(registry, runs, { head } as any);
+    const pushMedia = new PushMediaService(
+      registry,
+      runs,
+      { head } as any,
+      mockStorage() as any,
+    );
     const registrySvc: any = { providerFor: () => provider };
     const storesStub: any = {
       storeWithSecrets: async () => buildStoreUnit('WOOCOMMERCE'),
@@ -918,7 +938,7 @@ describe('variant image staleness repair (2026-11-25)', () => {
     await svc.syncProduct(STORE_ID, PRODUCT_ID, 'run-1');
     const firstPosts = variationBodies(mock, 'POST');
     expect(firstPosts).toHaveLength(1);
-    expect(firstPosts[0]!.image).toEqual({ src: absMedia(OLD_IMG) });
+    expect(firstPosts[0]!.image).toEqual({ src: SIGNED(OLD_IMG) });
 
     // The images-only update heals the stored row (fix 2).
     await productsSvc.updateVariant(PRODUCT_ID, 'v1', { images: [NEW_IMG] });
@@ -931,7 +951,7 @@ describe('variant image staleness repair (2026-11-25)', () => {
     await svc.syncProduct(STORE_ID, PRODUCT_ID, 'run-2');
     const puts = variationBodies(mock, 'PUT');
     expect(puts).toHaveLength(1);
-    expect(puts[0]!.image).toEqual({ src: absMedia(NEW_IMG) });
+    expect(puts[0]!.image).toEqual({ src: SIGNED(NEW_IMG) });
     expect(
       mock.calls.some((c) => JSON.stringify((c.init as any)?.body ?? '').includes('var-s-old')),
     ).toBe(false);

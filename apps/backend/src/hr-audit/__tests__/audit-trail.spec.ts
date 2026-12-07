@@ -11,6 +11,11 @@ import { AttendanceDevicesService } from '../../attendance-devices/attendance-de
 
 function makePrismaMock() {
   return {
+    // Identity collapse: EmployeesService.update → attachIdentity →
+    // loadIdentityParts reads UserProfile displays + the override
+    // table; both default empty here.
+    userProfile: { findMany: jest.fn().mockResolvedValue([]) },
+    userPermissionOverride: { findMany: jest.fn().mockResolvedValue([]) },
     employee: {
       findFirst: jest.fn().mockResolvedValue({ id: 'emp1', joiningDate: new Date('2024-01-01'), status: 'active' }),
       update: jest.fn().mockResolvedValue({}),

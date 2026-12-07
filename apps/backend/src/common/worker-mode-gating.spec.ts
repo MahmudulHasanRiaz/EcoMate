@@ -186,29 +186,24 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
     return { interval, timeout };
   }
 
-  it('AuthService: no token sweep in worker mode, sweep + timer in api mode', async () => {
+  // Identity collapse (2026-12-07): the legacy refresh-token sweep is
+  // deleted with the RefreshToken model and AuthService.onModuleInit —
+  // there is no tenant-local token to sweep (sessions live on central
+  // auth). The test now asserts the sweep is gone rather than gated.
+  it('AuthService: no token sweep at all (legacy refresh tokens deleted)', async () => {
     const { interval } = timerSpies();
     setMode('worker');
-    // Empty mocks: ANY prisma access would throw. The guard must return
-    // before cleanupExpiredTokens runs.
     const workerAuth = new AuthService({} as any, {} as any, {} as any);
-    await workerAuth.onModuleInit();
+    expect(typeof (workerAuth as any).onModuleInit).toBe('undefined');
+    expect(typeof (workerAuth as any).cleanupExpiredTokens).toBe(
+      'undefined',
+    );
     expect(interval).not.toHaveBeenCalled();
 
     setMode('api');
-    const prisma = {
-      isRestoreWriteBlocked: jest.fn().mockResolvedValue(false),
-      refreshToken: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    };
-    const apiAuth = new AuthService(
-      prisma as any,
-      {} as any,
-      {} as any,
-    );
-    await apiAuth.onModuleInit();
-    expect(interval).toHaveBeenCalledTimes(1);
-    expect(prisma.refreshToken.deleteMany).toHaveBeenCalledTimes(1);
-    apiAuth.onModuleDestroy();
+    const apiAuth = new AuthService({} as any, {} as any, {} as any);
+    expect(typeof (apiAuth as any).onModuleInit).toBe('undefined');
+    expect(interval).not.toHaveBeenCalled();
   });
 
   it('BlockedEntriesService: no expire sweep in worker mode, timer in api mode', () => {
