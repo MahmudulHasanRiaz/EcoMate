@@ -206,6 +206,18 @@ export const FEATURES: Record<string, FeatureFlag> = {
   store_order_sync: { key: 'store_order_sync', enabled: true, dependencies: ['admin_stores'] },
   store_stock_sync: { key: 'store_stock_sync', enabled: true, dependencies: ['admin_stores'] },
   admin_sync_center: { key: 'admin_sync_center', enabled: true, dependencies: ['admin_stores'] },
+
+  // ── Q: Account & Security (1) ──
+  // Two-factor authentication (TOTP) for every tenant user/staff
+  // (Boss 2026-12-07): enrolment/verify/disable/backup codes in the
+  // tenant admin Account & Security page only — user scope, never the
+  // employee profile (Boss 2026-12-07). Wired to the central Better
+  // Auth twoFactor plugin (auth-service). No dependencies: account
+  // security is per-user, not a module. Initial (in the trial bundle):
+  // a security control, not an add-on — an operator can still exclude
+  // it per plan from the console plan editor, and the UI hides it at
+  // runtime when absent.
+  two_factor_auth: { key: 'two_factor_auth', enabled: true },
 };
 
 export const FEATURE_KEYS = Object.keys(FEATURES);

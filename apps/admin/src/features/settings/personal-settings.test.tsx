@@ -7,9 +7,35 @@ const mockGet = vi.hoisted(() => vi.fn())
 const mockPut = vi.hoisted(() => vi.fn())
 const mockPost = vi.hoisted(() => vi.fn())
 const mockNavigate = vi.hoisted(() => vi.fn())
+const featureState = vi.hoisted(() => ({ twoFactor: true }))
 
 vi.mock('@/lib/api-client', () => ({
   apiClient: { get: mockGet, put: mockPut, post: mockPost },
+}))
+vi.mock('@/lib/better-auth-client', () => ({
+  authClient: {
+    useSession: () => ({
+      data: { user: { twoFactorEnabled: false } },
+      refetch: vi.fn(),
+    }),
+    twoFactor: {
+      enable: vi.fn(),
+      verifyTotp: vi.fn(),
+      generateBackupCodes: vi.fn(),
+      disable: vi.fn(),
+    },
+  },
+}))
+vi.mock('@/context/features-provider', () => ({
+  useFeatures: () => ({
+    features: featureState.twoFactor ? ['two_factor_auth'] : [],
+    planName: 'Trial',
+    accessState: 'full',
+    hasFeature: (key: string) =>
+      featureState.twoFactor && key === 'two_factor_auth',
+    loading: false,
+    error: null,
+  }),
 }))
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => mockNavigate,
@@ -41,6 +67,7 @@ function wrap(section: 'profile' | 'security' | 'preferences') {
 describe('PersonalSettings', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    featureState.twoFactor = true
     mockGet.mockResolvedValue({
       data: {
         id: 'u-1',
@@ -103,6 +130,32 @@ describe('PersonalSettings', () => {
           ?.textContent
       ).toContain('New password')
     })
+  })
+
+  it('security section shows two-factor setup when the plan includes it', async () => {
+    const screen = await wrap('security')
+    await vi.waitFor(() => {
+      const text = screen.container.textContent || ''
+      expect(text).toContain('Two-factor authentication')
+      expect(text).toContain('Set up two-factor authentication')
+      expect(
+        screen.container.querySelector('#totp-password')
+      ).not.toBeNull()
+    })
+  })
+
+  it('security section hides two-factor when the plan excludes it, password stays', async () => {
+    featureState.twoFactor = false
+    const screen = await wrap('security')
+    await vi.waitFor(() => {
+      expect(
+        screen.container.querySelector('#security-current-password')
+      ).not.toBeNull()
+    })
+    const text = screen.container.textContent || ''
+    expect(text).not.toContain('Two-factor authentication')
+    expect(text).not.toContain('Set up two-factor authentication')
+    expect(text).toContain('Current password')
   })
 
   it('preferences theme syncs the real app theme', async () => {

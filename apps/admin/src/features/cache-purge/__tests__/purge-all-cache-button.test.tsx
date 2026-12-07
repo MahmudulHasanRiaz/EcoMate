@@ -105,6 +105,22 @@ describe('PurgeAllCacheButton', () => {
     expect(mockPost).not.toHaveBeenCalled()
   })
 
+  it('stays a mini D tab — narrow and compact, never a wide tab (Boss, 2026-12-07)', async () => {
+    renderButton()
+    const tab = page.getByRole('button', { name: 'Purge cache', exact: true })
+    await expect.element(tab).toBeInTheDocument()
+    // Browser tests render without the app stylesheet, so geometry is
+    // meaningless here — lock the size via the classes themselves.
+    const cls = tab.element().className
+    expect(cls).toContain('w-5')
+    expect(cls).toContain('h-9')
+    expect(cls).toContain('rounded-l-full')
+    expect(cls).not.toContain('w-7')
+    expect(cls).not.toContain('h-12')
+    const icon = tab.element().querySelector('svg')
+    expect(icon?.getAttribute('class')).toContain('h-3 w-3')
+  })
+
   it('does not purge when the confirmation is cancelled', async () => {
     renderButton()
     await openConfirm()

@@ -15,6 +15,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PasswordInput } from '@/components/password-input'
 import { cn } from '@/lib/utils'
+import { TwoFactorCard } from '@/components/two-factor-card'
 
 export type PersonalSettingsSection = 'profile' | 'security' | 'preferences'
 
@@ -271,14 +272,15 @@ function SecurityForm() {
     cpw.newPass.length >= 6
 
   return (
-    <Card className='rounded-md'>
-      <CardContent className='space-y-3 pt-4'>
-        {pwMut.isSuccess && (
-          <div className='flex items-start gap-2 rounded-md bg-amber-50 p-3 text-sm text-amber-700 dark:bg-amber-950 dark:text-amber-300'>
-            <AlertTriangle className='mt-0.5 size-4 shrink-0' />
-            <span>You have been logged out from all other devices for security.</span>
-          </div>
-        )}
+    <div className='grid gap-4'>
+      <Card className='rounded-md'>
+        <CardContent className='space-y-3 pt-4'>
+          {pwMut.isSuccess && (
+            <div className='flex items-start gap-2 rounded-md bg-amber-50 p-3 text-sm text-amber-700 dark:bg-amber-950 dark:text-amber-300'>
+              <AlertTriangle className='mt-0.5 size-4 shrink-0' />
+              <span>You have been logged out from all other devices for security.</span>
+            </div>
+          )}
         <div className='space-y-1.5'>
           <Label htmlFor='security-current-password'>Current password</Label>
           <PasswordInput
@@ -328,6 +330,12 @@ function SecurityForm() {
         </Button>
       </CardContent>
     </Card>
+      {/* Two-factor authentication (TOTP) — user scope only, never the
+          employee profile (Boss 2026-12-07). Plan-gated inside the card:
+          hidden at runtime when the tenant's plan lacks
+          `two_factor_auth`. */}
+      <TwoFactorCard />
+    </div>
   )
 }
 

@@ -6,7 +6,7 @@
  *   base plan, 'add-on' = sold separately. The seed sets it on create;
  *   the operator may change it from the console afterwards (the seed
  *   never overwrites it).
- * - `category`: the A–O catalogue grouping (spec §2). Stored on the
+ * - `category`: the A–Q catalogue grouping (spec §2). Stored on the
  *   Feature row; the console groups the list by it.
  * - `scope` / `withoutAccess`: EN-ONLY text for the i-button (Boss
  *   decision 7 — Bangla comes with the future multi-lingual system).
@@ -834,6 +834,16 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Sync Center: run history, per-item results, sync issues, retries, and retention for every external-store sync job.',
     withoutAccess:
       'No Sync Center; sync runs, failures, and issues cannot be inspected or retried from the admin panel.',
+  },
+
+  // ── Q: Account & Security (1) ──
+  two_factor_auth: {
+    kind: INITIAL,
+    category: 'Q: Account & Security',
+    scope:
+      'Two-factor authentication (TOTP) for every tenant user and staff member: set up an authenticator app (QR code or secret), verify a code to enable, generate/regenerate recovery codes, and turn it off — from Account & Security (user scope only, never the employee profile).',
+    withoutAccess:
+      'No two-factor setup anywhere in the admin panel; accounts sign in with password only and no authenticator or recovery codes can be managed.',
   },
 };
 

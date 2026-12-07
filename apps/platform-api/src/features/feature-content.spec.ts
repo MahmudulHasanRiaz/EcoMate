@@ -6,16 +6,16 @@ import {
 } from './feature-content';
 
 describe('feature-content', () => {
-  it('covers every catalogue key exactly once (95 features)', () => {
+  it('covers every catalogue key exactly once (96 features)', () => {
     const catalogueKeys = Object.keys(FEATURES).sort();
     const contentKeys = Object.keys(FEATURE_CONTENT).sort();
     expect(contentKeys).toEqual(catalogueKeys);
-    expect(contentKeys).toHaveLength(95);
+    expect(contentKeys).toHaveLength(96);
   });
 
-  it('classifies 68 initial / 27 add-on', () => {
+  it('classifies 69 initial / 27 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
-    expect(kinds.filter((k) => k === 'initial')).toHaveLength(68);
+    expect(kinds.filter((k) => k === 'initial')).toHaveLength(69);
     expect(kinds.filter((k) => k === 'add-on')).toHaveLength(27);
   });
 
@@ -53,10 +53,20 @@ describe('feature-content', () => {
   it('gives every feature a kind, category, scope, and withoutAccess text', () => {
     for (const [key, content] of Object.entries(FEATURE_CONTENT)) {
       expect(['initial', 'add-on']).toContain(content.kind);
-      expect(content.category).toMatch(/^[A-P]: /);
+      expect(content.category).toMatch(/^[A-Q]: /);
       expect(content.scope.trim().length).toBeGreaterThan(10);
       expect(content.withoutAccess.trim().length).toBeGreaterThan(10);
     }
+  });
+
+  it('classifies two_factor_auth as initial in Q: Account & Security (Boss 2026-12-07)', () => {
+    expect(FEATURE_CONTENT.two_factor_auth.kind).toBe('initial');
+    expect(FEATURE_CONTENT.two_factor_auth.category).toBe(
+      'Q: Account & Security',
+    );
+    expect(FEATURE_CONTENT.two_factor_auth.scope.trim().length).toBeGreaterThan(
+      10,
+    );
   });
 
   it('classifies the Boss §0 add-on batch as add-on (18 keys) + the 8 External Stores keys + Unified Inbox', () => {

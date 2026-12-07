@@ -4,13 +4,14 @@ import { ClientConfig } from '../client-config';
 
 describe('shared-types', () => {
   describe('FEATURES', () => {
-    it('has 94 features', () => {
-      // 93 on staging + admin_unified_inbox (Unified Inbox V1, roadmap
-      // §7). Note: staging expected 96 while the catalogue held 93 —
-      // that expectation was already red before this addition.
-      expect(Object.keys(FEATURES).length).toBe(94);
-      expect(FEATURES).toHaveProperty('admin_unified_inbox');
-      expect(FEATURES['admin_unified_inbox'].enabled).toBe(true);
+    it('has 96 features', () => {
+      // Was 93 in the mirror / 94 on staging (both stale — the catalogue
+      // already held 95 before this addition) + two_factor_auth (Account
+      // & Security 2FA, Boss 2026-12-07).
+      expect(Object.keys(FEATURES).length).toBe(96);
+      expect(FEATURES).toHaveProperty('two_factor_auth');
+      expect(FEATURES['two_factor_auth'].enabled).toBe(true);
+      expect(FEATURES['two_factor_auth'].dependencies).toBeUndefined();
     });
 
     it('registers the six backend-gated admin keys (fix #3)', () => {
