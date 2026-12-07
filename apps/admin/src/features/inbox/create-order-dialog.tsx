@@ -15,23 +15,12 @@ import { Input } from '@/components/ui/input'
 import { apiClient } from '@/lib/api-client'
 import { CHANNEL_LABELS, type ConversationDetail, type InboxChannel } from './api'
 import { channelIdentityLabel } from './shared'
+import {
+  useProductSearch,
+  type ProductOption,
+} from './product-search'
 
-interface VariantOption {
-  id: string
-  name?: string
-  sku?: string
-  salePrice?: number | string
-  price?: number | string
-}
-
-interface ProductOption {
-  id: string
-  name: string
-  salePrice?: number | string
-  basePrice?: number | string
-  price?: number | string
-  variants?: VariantOption[]
-}
+type VariantOption = NonNullable<ProductOption['variants']>[number]
 
 interface CartLine {
   productId: string
@@ -76,8 +65,7 @@ export function CreateOrderDialog({
   const [phone, setPhone] = useState(conversation.customer.phone ?? '')
   const [address, setAddress] = useState(conversation.customer.address ?? '')
   const [shippingCharge, setShippingCharge] = useState('0')
-  const [search, setSearch] = useState('')
-  const [results, setResults] = useState<ProductOption[]>([])
+  const { search, setSearch, results, status } = useProductSearch(20, open)
   const [lines, setLines] = useState<CartLine[]>([])
   /** Product with several variants: pick one before it joins the cart. */
   const [pendingProduct, setPendingProduct] = useState<ProductOption | null>(null)
@@ -102,25 +90,7 @@ export function CreateOrderDialog({
         : [],
     )
     setPendingProduct(null)
-    setSearch('')
   }, [open, conversation])
-
-  useEffect(() => {
-    if (!search.trim()) {
-      setResults([])
-      return
-    }
-    const timer = setTimeout(() => {
-      apiClient
-        .get('/products', { params: { search: search.trim(), perPage: 20 } })
-        .then((r) => {
-          const data = (r.data as { data?: ProductOption[] })?.data ?? r.data
-          setResults(Array.isArray(data) ? data : [])
-        })
-        .catch(() => setResults([]))
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [search])
 
   const addProduct = (product: ProductOption, variant?: VariantOption) => {
     const chosen = variant ?? product.variants?.[0]
@@ -149,7 +119,6 @@ export function CreateOrderDialog({
       ]
     })
     setSearch('')
-    setResults([])
     setPendingProduct(null)
   }
 
@@ -265,6 +234,23 @@ export function CreateOrderDialog({
               placeholder='Search products…'
             />
           </label>
+          {status === 'loading' && (
+            <p className='text-xs text-muted-foreground' role='status'>
+              Loading products…
+            </p>
+          )}
+          {status === 'error' && (
+            <p className='text-xs text-destructive' role='alert'>
+              Could not load products. Check your connection and try again.
+            </p>
+          )}
+          {status === 'ready' && results.length === 0 && (
+            <p className='text-xs text-muted-foreground'>
+              {search.trim()
+                ? `No products match "${search.trim()}".`
+                : 'No products yet.'}
+            </p>
+          )}
           {results.length > 0 && (
             <ul className='max-h-44 overflow-y-auto rounded-md border'>
               {results.map((product) => (

@@ -650,6 +650,25 @@ export class ProductsService {
     const rawSearch = query.search?.trim();
     if (rawSearch) {
       const cleanSearch = rawSearch.startsWith('#') ? rawSearch.slice(1).trim() : rawSearch;
+      // Variant display names are derived from attribute values (e.g.
+      // "Black", "L") — there is no stored variant-name column — so a
+      // search for a variant name must match the attribute value, not
+      // just the variant SKU. Without this, searching "Black T-Shirt"
+      // misses a product whose Black variant is only visible as an
+      // attribute value.
+      const variantNameMatch = (term: string) => ({
+        variants: {
+          some: {
+            attributeValues: {
+              some: {
+                attributeValue: {
+                  value: { contains: term, mode: 'insensitive' },
+                },
+              },
+            },
+          },
+        },
+      });
       where.OR = [
         { name: { contains: rawSearch, mode: 'insensitive' } },
         { slug: { contains: rawSearch, mode: 'insensitive' } },
@@ -661,6 +680,7 @@ export class ProductsService {
             some: { sku: { contains: rawSearch, mode: 'insensitive' } },
           },
         },
+        variantNameMatch(rawSearch),
       ];
       if (cleanSearch && cleanSearch !== rawSearch) {
         where.OR.push(
@@ -672,6 +692,7 @@ export class ProductsService {
               some: { sku: { contains: cleanSearch, mode: 'insensitive' } },
             },
           },
+          variantNameMatch(cleanSearch),
         );
       }
     }

@@ -376,10 +376,83 @@ describe('ProductsService', () => {
                   },
                 },
               },
+              {
+                variants: {
+                  some: {
+                    attributeValues: {
+                      some: {
+                        attributeValue: {
+                          value: { contains: 'test', mode: 'insensitive' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
             ],
           },
         }),
       );
+    });
+
+    it('should find a product by its VARIANT attribute value (variant display names come from attributes)', async () => {
+      (prisma.product.findMany as jest.Mock).mockResolvedValue([
+        { id: 'p1', name: 'T-Shirt', sku: null },
+      ]);
+      (prisma.product.count as jest.Mock).mockResolvedValue(1);
+
+      const result = await service.findAll({
+        search: 'Black',
+        page: 1,
+        perPage: 10,
+      });
+
+      expect(prisma.product.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            OR: expect.arrayContaining([
+              {
+                variants: {
+                  some: {
+                    attributeValues: {
+                      some: {
+                        attributeValue: {
+                          value: { contains: 'Black', mode: 'insensitive' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            ]),
+          }),
+        }),
+      );
+      expect(result.data).toHaveLength(1);
+    });
+
+    it('should match a multi-word product name as one contains term', async () => {
+      (prisma.product.findMany as jest.Mock).mockResolvedValue([
+        { id: 'p1', name: 'New drop 2026 Black T-Shirt', sku: null },
+      ]);
+      (prisma.product.count as jest.Mock).mockResolvedValue(1);
+
+      const result = await service.findAll({
+        search: 'Black T-Shirt',
+        page: 1,
+        perPage: 10,
+      });
+
+      expect(prisma.product.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            OR: expect.arrayContaining([
+              { name: { contains: 'Black T-Shirt', mode: 'insensitive' } },
+            ]),
+          }),
+        }),
+      );
+      expect(result.data).toHaveLength(1);
     });
 
     it('should find a product by its VARIANT SKU (Product.sku is nullable)', async () => {

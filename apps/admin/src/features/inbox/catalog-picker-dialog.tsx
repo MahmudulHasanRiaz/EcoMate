@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { LayoutGrid, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -9,16 +9,10 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { apiClient } from '@/lib/api-client'
-
-interface ProductOption {
-  id: string
-  name: string
-  salePrice?: number | string
-  basePrice?: number | string
-  price?: number | string
-  effectivePrice?: number | string
-}
+import {
+  useProductSearch,
+  type ProductOption,
+} from './product-search'
 
 function money(value: number): string {
   return `৳${Number(value || 0).toLocaleString()}`
@@ -27,45 +21,33 @@ function money(value: number): string {
 /**
  * Pick products and send them as one catalog message in the chat.
  * Compact: search, tap to add, tap a chip to remove, send.
+ *
+ * Uncontrolled by default (renders its own trigger button). Pass
+ * `open`/`onOpenChange` to open it from elsewhere — e.g. the composer
+ * attach (+) menu — in which case no trigger button is rendered.
  */
 export function CatalogPickerDialog({
   onSend,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   onSend: (productIds: string[]) => void
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
-  const [open, setOpen] = useState(false)
-  const [search, setSearch] = useState('')
-  const [results, setResults] = useState<ProductOption[]>([])
+  const [internalOpen, setInternalOpen] = useState(false)
+  const open = controlledOpen ?? internalOpen
+  const setOpen = (next: boolean) => {
+    setInternalOpen(next)
+    onOpenChange?.(next)
+  }
+  const { search, setSearch, results, status } = useProductSearch(10, open)
   const [picked, setPicked] = useState<ProductOption[]>([])
-
-  useEffect(() => {
-    if (!open) return
-    setSearch('')
-    setResults([])
-  }, [open ])
-
-  useEffect(() => {
-    if (!search.trim()) {
-      setResults([])
-      return
-    }
-    const timer = setTimeout(() => {
-      apiClient
-        .get('/products', { params: { search: search.trim(), perPage: 10 } })
-        .then((r) => {
-          const data = (r.data as { data?: ProductOption[] })?.data ?? r.data
-          setResults(Array.isArray(data) ? data : [])
-        })
-        .catch(() => setResults([]))
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [search])
 
   const add = (product: ProductOption) => {
     if (picked.some((p) => p.id === product.id) || picked.length >= 20) return
     setPicked((current) => [...current, product])
     setSearch('')
-    setResults([])
   }
 
   const send = () => {
@@ -77,18 +59,20 @@ export function CatalogPickerDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button
-          size='sm'
-          variant='outline'
-          className='h-7 px-2 text-xs'
-          aria-label='Send catalog'
-          title='Send catalog'
-        >
-          <LayoutGrid className='size-3.5' aria-hidden />
-          Catalog
-        </Button>
-      </DialogTrigger>
+      {controlledOpen === undefined && (
+        <DialogTrigger asChild>
+          <Button
+            size='sm'
+            variant='outline'
+            className='h-7 px-2 text-xs'
+            aria-label='Send catalog'
+            title='Send catalog'
+          >
+            <LayoutGrid className='size-3.5' aria-hidden />
+            Catalog
+          </Button>
+        </DialogTrigger>
+      )}
       <DialogContent className='max-h-[90dvh] overflow-y-auto sm:max-w-md'>
         <DialogHeader>
           <DialogTitle>Send catalog</DialogTitle>
@@ -101,6 +85,23 @@ export function CatalogPickerDialog({
             aria-label='Search products'
             className='h-8 text-sm'
           />
+          {status === 'loading' && (
+            <p className='text-xs text-muted-foreground' role='status'>
+              Loading products…
+            </p>
+          )}
+          {status === 'error' && (
+            <p className='text-xs text-destructive' role='alert'>
+              Could not load products. Check your connection and try again.
+            </p>
+          )}
+          {status === 'ready' && results.length === 0 && (
+            <p className='text-xs text-muted-foreground'>
+              {search.trim()
+                ? `No products match "${search.trim()}".`
+                : 'No products yet.'}
+            </p>
+          )}
           {results.length > 0 && (
             <ul className='max-h-48 overflow-y-auto rounded-md border'>
               {results.map((product) => (
