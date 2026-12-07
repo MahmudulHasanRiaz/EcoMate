@@ -1,5 +1,6 @@
 name: Deploy SaaS
 
+
 # Manual SaaS deployment only.
 #
 # This repository is the SaaS product. It must never deploy the archived
@@ -8,20 +9,32 @@ name: Deploy SaaS
 #   - the repository variable SAAS_DEPLOY_ENABLED=true;
 #   - the operator ticks the confirm checkbox.
 #
-# The actual redeploy target is a Portainer webhook stored in the
-# SAAS_PORTAINER_WEBHOOK secret. No images are built here.
+# Deployment uses the Portainer API through scripts/portainer-deploy.mjs.
+# It sets the selected services' image-tag variables on the configured
+# stack and redeploys that stack. No images are built here.
+
 
 on:
   workflow_dispatch:
     inputs:
+      image_tag:
+        description: 'Image tag to deploy (immutable commit SHA, e.g. 834d259b)'
+        required: true
+        type: string
+      services:
+        description: 'Comma-separated services to deploy (e.g. backend,storefront)'
+        required: true
+        type: string
       confirm:
         description: 'Deploy the SaaS stack?'
         required: true
         default: false
         type: boolean
 
+
 permissions:
   contents: read
+
 
 jobs:
   deploy:
@@ -33,35 +46,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+
     steps:
-      - name: Trigger Portainer redeploy
+      - name: Check out staging
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Deploy SaaS stack via Portainer API
         env:
-          WEBHOOK_URL: ${{ secrets.SAAS_PORTAINER_WEBHOOK }}
+          PORTAINER_URL: ${{ vars.PORTAINER_URL }}
+          PORTAINER_API_KEY: ${{ secrets.PORTAINER_API_KEY }}
+          PORTAINER_STACK_ID: ${{ vars.STACK_ID }}
+          PORTAINER_ENDPOINT_ID: ${{ vars.ENDPOINT_ID }}
+          PORTAINER_STACK_NAME: ${{ vars.STACK_NAME }}
         run: |
-          if [ -z "$WEBHOOK_URL" ]; then
-            echo "SAAS_PORTAINER_WEBHOOK is not configured. Refusing to deploy."
-            exit 1
-          fi
-          echo "::add-mask::$WEBHOOK_URL"
-
-          RESPONSE_FILE="/tmp/saas-deploy-response.txt"
-          MAX_TRIES=3
-          TRY=1
-          HTTP_CODE=0
-          while [ "$TRY" -le "$MAX_TRIES" ]; do
-            echo "Attempt $TRY of $MAX_TRIES..."
-            HTTP_CODE=$(curl -w "%{http_code}" -s -S -o "$RESPONSE_FILE" \
-              -X POST -k --max-time 30 "$WEBHOOK_URL") || HTTP_CODE=0
-            echo "HTTP status: $HTTP_CODE"
-            if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
-              break
-            fi
-            if [ "$TRY" -lt "$MAX_TRIES" ]; then sleep $((2 ** (TRY - 1))); fi
-            TRY=$((TRY + 1))
-          done
-
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "SaaS redeploy failed after $MAX_TRIES attempts (HTTP $HTTP_CODE)."
-            exit 1
-          fi
-          echo "SaaS redeploy accepted (HTTP $HTTP_CODE). Confirm the stack is healthy in Portainer."
+          node scripts/portainer-deploy.mjs --tag "${{ inputs.image_tag }}" --services "${{ inputs.services }}"
