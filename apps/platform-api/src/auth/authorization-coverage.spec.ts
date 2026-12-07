@@ -156,7 +156,7 @@ const AREA_CONTROLLERS: Record<string, string[]> = {
   Audit: ['AuditController'],
   Leads: ['LeadsController'],
   Landing: ['LandingContentController'],
-  Media: ['MediaController'],
+  Media: ['MediaController', 'TenantMediaController'],
 };
 
 interface HandlerInfo {
@@ -281,6 +281,7 @@ describe('authorization coverage', () => {
       'SignupController',
       'SmsBalanceController',
       'SmsBalanceOverviewController',
+      'TenantMediaController',
       'TenantsController',
       'TlsAskController',
       'UsageController',
