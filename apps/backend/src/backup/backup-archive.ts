@@ -41,7 +41,7 @@ export interface BackupManifest {
   version: typeof BACKUP_FORMAT_VERSION;
   createdAt: string;
   scope: 'db_files';
-  storageProvider: 'local' | 'r2';
+  storageProvider: 'local' | 'r2' | 's3';
   contentLayout: 'uploads';
   localFilesIncluded: boolean;
   includePaths: string[];
@@ -443,7 +443,7 @@ export async function readBackupManifest(
       !Array.isArray(parsed.includePaths) ||
       !Array.isArray(parsed.excludedPaths) ||
       typeof parsed.localFilesIncluded !== 'boolean' ||
-      (parsed.storageProvider !== 'local' && parsed.storageProvider !== 'r2')
+      (parsed.storageProvider !== 'local' && parsed.storageProvider !== 'r2' && parsed.storageProvider !== 's3')
     ) {
       throw new Error('Unsupported or invalid backup manifest');
     }

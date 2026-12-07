@@ -7,7 +7,8 @@ export type ForbiddenCode =
   | 'ROLE_DENIED'
   | 'TENANT_CONTEXT_REQUIRED'
   | 'TENANT_ACCESS_DENIED'
-  | 'PERMISSION_DENIED';
+  | 'PERMISSION_DENIED'
+  | 'AUTHORIZATION_MISSING';
 
 /** Stable machine-readable 403: clients must branch on code, never prose. */
 export function forbidden(code: ForbiddenCode, message: string) {
