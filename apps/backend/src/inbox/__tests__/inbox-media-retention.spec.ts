@@ -1,7 +1,11 @@
 import {
   DEFAULT_INBOX_MEDIA_RETENTION_DAYS,
+  MEDIA_CANDIDATE_SQL,
+  MEDIA_REFERENCED_SQL,
   hasExpirableAttachment,
   inboxMediaCutoff,
+  isChatOriginMedia,
+  mediaKeyBelongsToTenant,
   parseRetentionDays,
   stripAttachment,
 } from '../inbox-media-retention';
@@ -225,6 +229,9 @@ describe('InboxMediaRetentionService', () => {
         tenantsProcessed: 1,
         tenantsSkipped: 0,
         messagesExpired: 2,
+        mediaDeleted: 0,
+        mediaRetained: 0,
+        mediaDeleteFailed: 0,
         errors: [],
       });
     });
@@ -246,10 +253,268 @@ describe('InboxMediaRetentionService', () => {
         tenantsProcessed: 0,
         tenantsSkipped: 0,
         messagesExpired: 0,
+        mediaDeleted: 0,
+        mediaRetained: 0,
+        mediaDeleteFailed: 0,
         errors: [],
       });
       expect(queryRawUnsafe).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('chat-origin media deletion (reference-count-safe)', () => {
+  const TENANT = '11111111-1111-4111-8111-111111111111';
+  const OTHER_TENANT = '22222222-2222-4222-8222-222222222222';
+
+  function candidate(overrides: Record<string, unknown> = {}) {
+    const id =
+      (overrides.id as string) ??
+      'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+    const filename = `tenants/${TENANT}/inbox/images/${id}.jpg`;
+    return {
+      id,
+      filename,
+      url: `/api/files?key=${filename.replace(/\//g, '%2F')}`,
+      folder: 'inbox',
+      uploadedBy: 'visitor:conv-1',
+      derivativeManifest: {
+        thumbnail: `/api/files?key=tenants%2F${TENANT}%2Fderivatives%2F${id}%2Fthumbnail.webp`,
+      },
+      blurUrl: 'data:image/webp;base64,AAAA',
+      createdAt: '2026-10-01 00:00:00',
+      ...overrides,
+    };
+  }
+
+  function buildMediaService(opts: {
+    candidates?: unknown[][];
+    referencedIds?: string[];
+    referencedError?: Error;
+    storageError?: Error;
+    withStorage?: boolean;
+  } = {}) {
+    const pages = opts.candidates ?? [[candidate()], []];
+    let page = 0;
+    const queryRawUnsafe = jest.fn(async (sql: string) => {
+      if (sql.includes('UPDATE "InboxMessage"')) return [];
+      if (sql.includes('inbox_refs')) {
+        if (opts.referencedError) throw opts.referencedError;
+        return (opts.referencedIds ?? []).map((id) => ({ id }));
+      }
+      if (sql.includes('FROM "Media"')) return pages[page++] ?? [];
+      throw new Error(`unexpected SQL: ${sql.slice(0, 60)}`);
+    });
+    const deleteMany = jest.fn(async () => ({ count: 1 }));
+    const prisma = {
+      $queryRawUnsafe: queryRawUnsafe,
+      media: { deleteMany },
+      systemSetting: { findFirst: jest.fn(async () => null) },
+    } as any;
+    const config = { get: () => 'true' } as any;
+    const storageDelete = jest.fn(async (_key: string) => {
+      if (opts.storageError) throw opts.storageError;
+    });
+    const storage =
+      opts.withStorage === false
+        ? undefined
+        : ({ delete: storageDelete } as any);
+    return {
+      queryRawUnsafe,
+      deleteMany,
+      storageDelete,
+      service: new InboxMediaRetentionService(
+        prisma,
+        config,
+        undefined,
+        undefined,
+        storage,
+      ),
+    };
+  }
+
+  it('provenance + tenant-key guards identify only chat-origin rows', () => {
+    expect(isChatOriginMedia({ folder: 'inbox', uploadedBy: 'staff' })).toBe(true);
+    expect(
+      isChatOriginMedia({ folder: '', uploadedBy: 'visitor:conv-1' }),
+    ).toBe(true);
+    expect(
+      isChatOriginMedia({ folder: 'products', uploadedBy: 'staff:u1' }),
+    ).toBe(false);
+    expect(
+      isChatOriginMedia({ folder: 'inbox', uploadedBy: 'user-uuid' }),
+    ).toBe(false);
+    expect(isChatOriginMedia({ folder: 'inbox', uploadedBy: null })).toBe(false);
+    expect(
+      mediaKeyBelongsToTenant(`tenants/${TENANT}/inbox/images/x.jpg`, TENANT),
+    ).toBe(true);
+    expect(mediaKeyBelongsToTenant(`t/${TENANT}/x.jpg`, TENANT)).toBe(true);
+    expect(
+      mediaKeyBelongsToTenant(
+        `tenants/${OTHER_TENANT}/inbox/images/x.jpg`,
+        TENANT,
+      ),
+    ).toBe(false);
+    expect(mediaKeyBelongsToTenant('flat-legacy.jpg', TENANT)).toBe(false);
+  });
+
+  it('reference SQL covers every audited holder', () => {
+    for (const holder of [
+      '"MediaAttachment"',
+      '"InboxMessage"',
+      '"Product"',
+      '"ProductVariant"',
+      '"Combo"',
+      '"Category"',
+      '"Brand"',
+      '"AttributeValue"',
+      '"SizeChart"',
+      '"CmsPage"',
+      '"StoreLocation"',
+      '"Employee"',
+      '"Warehouse"',
+      '"PaymentGateway"',
+      '"Store"',
+      '"SalesChannelEntity"',
+      '"Expense"',
+      '"SystemSetting"',
+    ]) {
+      expect(MEDIA_REFERENCED_SQL).toContain(holder);
+    }
+    // Catalog snapshots + clone rows sharing the object are holders.
+    expect(MEDIA_REFERENCED_SQL).toContain("'catalog'");
+    expect(MEDIA_REFERENCED_SQL).toContain('m.filename = c.filename');
+    expect(MEDIA_CANDIDATE_SQL).toContain('tenant_id = $1::uuid');
+    expect(MEDIA_REFERENCED_SQL).not.toMatch(/\btenantId\b/);
+  });
+
+  it('deletes derivatives, object, then row for unshared expired media', async () => {
+    const row = candidate();
+    const { service, storageDelete, deleteMany } = buildMediaService({
+      candidates: [[row], []],
+    });
+    const result = await service.expireForTenantDetailed(TENANT, 30, NOW);
+    expect(result.mediaDeleted).toBe(1);
+    expect(result.mediaRetained).toBe(0);
+    expect(result.mediaDeleteFailed).toBe(0);
+    // Derivatives first, original next, row last (retryable ordering).
+    expect(storageDelete.mock.calls.map((c) => c[0])).toEqual([
+      `tenants/${TENANT}/derivatives/${row.id}/thumbnail.webp`,
+      row.filename,
+    ]);
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: { id: row.id, tenantId: TENANT },
+    });
+    expect(storageDelete.mock.invocationCallOrder[1]).toBeLessThan(
+      deleteMany.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('shared media survives: a remaining reference retains row + object', async () => {
+    const row = candidate();
+    const { service, storageDelete, deleteMany } = buildMediaService({
+      candidates: [[row], []],
+      referencedIds: [row.id as string],
+    });
+    const result = await service.expireForTenantDetailed(TENANT, 30, NOW);
+    expect(result.mediaDeleted).toBe(0);
+    expect(result.mediaRetained).toBe(1);
+    expect(storageDelete).not.toHaveBeenCalled();
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('catalogue/library-referenced media survives alongside a deletable row', async () => {
+    const kept = candidate({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000002',
+    });
+    const gone = candidate({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000003',
+    });
+    const { service, deleteMany } = buildMediaService({
+      candidates: [[kept, gone], []],
+      referencedIds: [kept.id as string],
+    });
+    const result = await service.expireForTenantDetailed(TENANT, 30, NOW);
+    expect(result.mediaDeleted).toBe(1);
+    expect(result.mediaRetained).toBe(1);
+    expect(deleteMany).toHaveBeenCalledTimes(1);
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: { id: gone.id, tenantId: TENANT },
+    });
+  });
+
+  it('cross-tenant key and library provenance survive (JS guard)', async () => {
+    const crossTenant = candidate({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000004',
+      filename: `tenants/${OTHER_TENANT}/inbox/images/x.jpg`,
+    });
+    const library = candidate({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000005',
+      folder: 'products',
+      uploadedBy: 'user-uuid',
+    });
+    const { service, storageDelete, deleteMany } = buildMediaService({
+      candidates: [[crossTenant, library], []],
+    });
+    const result = await service.expireForTenantDetailed(TENANT, 30, NOW);
+    expect(result.mediaDeleted).toBe(0);
+    expect(result.mediaRetained).toBe(2);
+    expect(storageDelete).not.toHaveBeenCalled();
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('storage failure is fail-closed: row kept for next-sweep retry', async () => {
+    const row = candidate();
+    const { service, deleteMany } = buildMediaService({
+      candidates: [[row], []],
+      storageError: new Error('R2 unavailable'),
+    });
+    const result = await service.expireForTenantDetailed(TENANT, 30, NOW);
+    expect(result.mediaDeleted).toBe(0);
+    expect(result.mediaDeleteFailed).toBe(1);
+    // Row delete never attempted: the row stays discoverable.
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('reference-check failure retains every candidate (fail-closed)', async () => {
+    const row = candidate();
+    const { service, storageDelete, deleteMany } = buildMediaService({
+      candidates: [[row], []],
+      referencedError: new Error('db down'),
+    });
+    const result = await service.expireForTenantDetailed(TENANT, 30, NOW);
+    expect(result.mediaDeleted).toBe(0);
+    expect(result.mediaRetained).toBe(1);
+    expect(result.mediaDeleteFailed).toBe(1);
+    expect(storageDelete).not.toHaveBeenCalled();
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('without a storage service, messages expire but media is retained', async () => {
+    const { service, queryRawUnsafe } = buildMediaService({
+      withStorage: false,
+    });
+    const result = await service.expireForTenantDetailed(TENANT, 30, NOW);
+    expect(result.mediaDeleted).toBe(0);
+    // Only the message-expiry UPDATE ran; no candidate query.
+    expect(
+      queryRawUnsafe.mock.calls.every(([sql]) =>
+        String(sql).includes('UPDATE "InboxMessage"'),
+      ),
+    ).toBe(true);
+  });
+
+  it('already-expired leaked rows are rediscovered without new expiries', async () => {
+    // No messages expire this sweep (UPDATE returns []), yet the
+    // orphaned chat-origin row from a past sweep is still cleaned.
+    const row = candidate({ uploadedBy: 'staff:u1', folder: '' });
+    const { service, deleteMany } = buildMediaService({
+      candidates: [[row], []],
+    });
+    const result = await service.expireForTenantDetailed(TENANT, 30, NOW);
+    expect(result.messagesExpired).toBe(0);
+    expect(result.mediaDeleted).toBe(1);
+    expect(deleteMany).toHaveBeenCalledTimes(1);
   });
 });
 

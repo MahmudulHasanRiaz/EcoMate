@@ -11,11 +11,21 @@ import { schedulersEnabled } from '../common/worker-mode';
 import { runPerTenant } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 import {
+  ChatMediaCandidate,
   DEFAULT_INBOX_MEDIA_RETENTION_DAYS,
+  INBOX_MEDIA_DELETE_MAX_EXAMINED_PER_SWEEP,
+  INBOX_MEDIA_DELETE_MAX_PER_SWEEP,
+  INBOX_MEDIA_DELETE_PAGE_SIZE,
   INBOX_MEDIA_RETENTION_BATCH_SIZE,
+  MEDIA_CANDIDATE_SQL,
+  MEDIA_REFERENCED_SQL,
   inboxMediaCutoff,
+  isChatOriginMedia,
+  mediaKeyBelongsToTenant,
 } from './inbox-media-retention';
 import { PlatformRetentionClient } from './platform-retention.client';
+import { StorageService } from '../storage/storage.service';
+import { storageKeyFromUrl } from '../storage/storage-keys';
 
 /** Cadence of the scheduled sweep (matches the tracking retention sweep). */
 const RUN_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -24,8 +34,24 @@ export interface InboxMediaRetentionSummary {
   tenantsProcessed: number;
   tenantsSkipped: number;
   messagesExpired: number;
+  /** Chat-origin Media rows (+ objects) deleted as unreferenced. */
+  mediaDeleted: number;
+  /** Candidates examined but kept (referenced or ineligible). */
+  mediaRetained: number;
+  /** Candidates whose deletion failed; row kept for next-sweep retry. */
+  mediaDeleteFailed: number;
   errors: string[];
 }
+
+export interface InboxMediaRetentionTenantResult {
+  messagesExpired: number;
+  mediaDeleted: number;
+  mediaRetained: number;
+  mediaDeleteFailed: number;
+}
+
+/** Bounded parallelism for storage deletes within one tenant sweep. */
+const MEDIA_DELETE_CONCURRENCY = 5;
 
 /**
  * Inbox media retention cleanup (Slice 3, 2026-12-07) — the scheduled,
@@ -43,6 +69,20 @@ export interface InboxMediaRetentionSummary {
  *   the full expiry condition (tenant + createdAt cutoff +
  *   `mediaStatus != EXPIRED` + expirable attachment), so a double run
  *   — or a row a concurrent run already handled — matches nothing.
+ * - Storage lifecycle: after expiring messages, chat-origin Media
+ *   rows past retention are deleted (derivatives + object + row)
+ *   only when the authoritative reference check
+ *   (MEDIA_REFERENCED_SQL) proves zero holders — other messages,
+ *   MediaAttachment catalogue links, clone rows sharing the object,
+ *   catalog snapshots and every URL-only holder. Candidates are
+ *   rediscovered from the Media table each sweep, so rows leaked by
+ *   past sweeps, crash-interrupted deletions and storage failures
+ *   are all retried the same way. Deletion order is objects first,
+ *   row last: a failure leaves the row discoverable for retry,
+ *   whereas row-first would orphan the object with nothing pointing
+ *   at it. (The row briefly pointing at a deleted object is safe:
+ *   its attachment is already expired / unreferenced, and readers
+ *   stamp a missing Media row as the 'expired' placeholder.)
  * - `INBOX_MEDIA_RETENTION_ENABLED=false` disables the whole sweep
  *   (default: enabled). `OnModuleInit` runs one sweep at boot, then
  *   every 6h; in `WORKER_MODE=worker` the api process owns scheduling
@@ -63,6 +103,12 @@ export class InboxMediaRetentionService
     private readonly tenantRegistry?: TenantRegistryService,
     @Optional()
     private readonly retentionClient?: PlatformRetentionClient,
+    // Optional so contexts that instantiate this service without the
+    // storage provider still boot; without it the sweep expires
+    // messages but deletes no Media rows (fail-closed, logged).
+    // InboxModule registers StorageService, so production has it.
+    @Optional()
+    private readonly storage?: StorageService,
   ) {
     this.enabled =
       String(
@@ -74,13 +120,24 @@ export class InboxMediaRetentionService
   async runCleanup(now = new Date()): Promise<InboxMediaRetentionSummary> {
     if (!this.enabled) {
       this.logger.warn('Inbox media retention skipped: INBOX_MEDIA_RETENTION_ENABLED=false');
-      return { tenantsProcessed: 0, tenantsSkipped: 0, messagesExpired: 0, errors: [] };
+      return {
+        tenantsProcessed: 0,
+        tenantsSkipped: 0,
+        messagesExpired: 0,
+        mediaDeleted: 0,
+        mediaRetained: 0,
+        mediaDeleteFailed: 0,
+        errors: [],
+      };
     }
     const started = Date.now();
     const summary: InboxMediaRetentionSummary = {
       tenantsProcessed: 0,
       tenantsSkipped: 0,
       messagesExpired: 0,
+      mediaDeleted: 0,
+      mediaRetained: 0,
+      mediaDeleteFailed: 0,
       errors: [],
     };
     await runPerTenant(
@@ -104,9 +161,16 @@ export class InboxMediaRetentionService
           );
           return;
         }
-        const expired = await this.expireForTenant(tenant.id, days, now);
+        const result = await this.expireForTenantDetailed(
+          tenant.id,
+          days,
+          now,
+        );
         summary.tenantsProcessed += 1;
-        summary.messagesExpired += expired;
+        summary.messagesExpired += result.messagesExpired;
+        summary.mediaDeleted += result.mediaDeleted;
+        summary.mediaRetained += result.mediaRetained;
+        summary.mediaDeleteFailed += result.mediaDeleteFailed;
       },
       (tenantId, error) => {
         summary.tenantsSkipped += 1;
@@ -166,6 +230,16 @@ export class InboxMediaRetentionService
     days: number = DEFAULT_INBOX_MEDIA_RETENTION_DAYS,
     now = new Date(),
   ): Promise<number> {
+    const result = await this.expireForTenantDetailed(tenantId, days, now);
+    return result.messagesExpired;
+  }
+
+  /** expireForTenant plus the media-deletion counts for the summary. */
+  async expireForTenantDetailed(
+    tenantId: string,
+    days: number = DEFAULT_INBOX_MEDIA_RETENTION_DAYS,
+    now = new Date(),
+  ): Promise<InboxMediaRetentionTenantResult> {
     const cutoff = inboxMediaCutoff(days, now);
     let total = 0;
     let cursor = '';
@@ -217,7 +291,224 @@ export class InboxMediaRetentionService
         `Inbox media retention: expired ${total} attachment(s) for tenant ${tenantId} (older than ${days}d)`,
       );
     }
-    return total;
+    const media = await this.deleteExpiredMedia(tenantId, cutoff);
+    return { messagesExpired: total, ...media };
+  }
+
+  /**
+   * Delete chat-origin Media rows past the cutoff that have zero
+   * remaining references. Bounded per sweep (see
+   * INBOX_MEDIA_DELETE_*): pages of candidates are examined oldest
+   * first, paging past referenced rows; the remainder is
+   * rediscovered next sweep. Every failure is fail-closed — the row
+   * is kept and retried — and never aborts the tenant's sweep.
+   */
+  private async deleteExpiredMedia(
+    tenantId: string,
+    cutoff: Date,
+  ): Promise<Omit<InboxMediaRetentionTenantResult, 'messagesExpired'>> {
+    const counts = { mediaDeleted: 0, mediaRetained: 0, mediaDeleteFailed: 0 };
+    if (!this.storage) {
+      this.logger.warn(
+        `Inbox media retention: no StorageService for tenant ${tenantId}; ` +
+          'messages expired but Media rows retained (fail-closed)',
+      );
+      return counts;
+    }
+    const r2Base = await this.r2PublicBase();
+    let examined = 0;
+    let cursorCreatedAt = '1970-01-01T00:00:00.000Z';
+    let cursorId = '';
+    while (
+      examined < INBOX_MEDIA_DELETE_MAX_EXAMINED_PER_SWEEP &&
+      counts.mediaDeleted + counts.mediaDeleteFailed <
+        INBOX_MEDIA_DELETE_MAX_PER_SWEEP
+    ) {
+      const pageSize = Math.min(
+        INBOX_MEDIA_DELETE_PAGE_SIZE,
+        INBOX_MEDIA_DELETE_MAX_EXAMINED_PER_SWEEP - examined,
+      );
+      let page: ChatMediaCandidate[];
+      try {
+        page = await this.prisma.$queryRawUnsafe<ChatMediaCandidate[]>(
+          MEDIA_CANDIDATE_SQL,
+          tenantId,
+          cutoff.toISOString(),
+          cursorCreatedAt,
+          cursorId,
+          pageSize,
+        );
+      } catch (err) {
+        // Uncertain candidate set: delete nothing this sweep.
+        this.logger.warn(
+          `Inbox media retention: candidate query failed for tenant ${tenantId}, ` +
+            `media deletion skipped: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        counts.mediaDeleteFailed += 1;
+        break;
+      }
+      if (page.length === 0) break;
+      examined += page.length;
+      const last = page[page.length - 1];
+      // createdAt is naive-UTC text; pin it as UTC for the cursor bind.
+      cursorCreatedAt = `${String(last.createdAt).replace(' ', 'T')}Z`;
+      cursorId = last.id;
+
+      // Defense in depth: re-validate provenance, tenant key and age
+      // in JS — a row the SQL should not have returned is retained.
+      const eligible = page.filter((row) => {
+        const createdMs = Date.parse(
+          `${String(row.createdAt).replace(' ', 'T')}Z`,
+        );
+        const ok =
+          !!row.id &&
+          !!row.url &&
+          !!row.filename &&
+          isChatOriginMedia(row) &&
+          mediaKeyBelongsToTenant(row.filename, tenantId) &&
+          Number.isFinite(createdMs) &&
+          createdMs < cutoff.getTime();
+        if (!ok) counts.mediaRetained += 1;
+        return ok;
+      });
+      if (eligible.length === 0) continue;
+
+      let referenced: Set<string>;
+      try {
+        const rows = await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
+          MEDIA_REFERENCED_SQL,
+          tenantId,
+          eligible.map((row) => row.id),
+          eligible.map((row) => row.url),
+          eligible.map((row) => row.filename),
+        );
+        referenced = new Set(rows.map((row) => row.id));
+      } catch (err) {
+        // Uncertain reference state: keep every candidate in the page.
+        this.logger.warn(
+          `Inbox media retention: reference check failed for tenant ${tenantId}, ` +
+            `retaining ${eligible.length} candidate(s): ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+        );
+        counts.mediaRetained += eligible.length;
+        counts.mediaDeleteFailed += 1;
+        break;
+      }
+
+      const deletable = eligible.filter((row) => {
+        if (referenced.has(row.id)) {
+          counts.mediaRetained += 1;
+          return false;
+        }
+        return true;
+      });
+      const budget =
+        INBOX_MEDIA_DELETE_MAX_PER_SWEEP -
+        (counts.mediaDeleted + counts.mediaDeleteFailed);
+      const batch = deletable.slice(0, Math.max(budget, 0));
+      counts.mediaRetained += deletable.length - batch.length;
+
+      // Bounded-concurrency deletes; each candidate is independent
+      // and idempotent (storage delete tolerates a missing object,
+      // row delete is tenant-scoped deleteMany).
+      let next = 0;
+      const workers = Array.from(
+        { length: Math.min(MEDIA_DELETE_CONCURRENCY, batch.length) },
+        async () => {
+          while (next < batch.length) {
+            const row = batch[next++];
+            try {
+              await this.deleteMediaRowAndObjects(tenantId, row, r2Base);
+              counts.mediaDeleted += 1;
+            } catch (err) {
+              counts.mediaDeleteFailed += 1;
+              this.logger.warn(
+                `Inbox media retention: deleting media ${row.id} for tenant ${tenantId} ` +
+                  `failed, row retained for retry: ${
+                    err instanceof Error ? err.message : String(err)
+                  }`,
+              );
+            }
+          }
+        },
+      );
+      await Promise.all(workers);
+      if (page.length < pageSize) break;
+    }
+    if (counts.mediaDeleted > 0 || counts.mediaDeleteFailed > 0) {
+      this.logger.log(
+        `Inbox media retention: media deleted=${counts.mediaDeleted} ` +
+          `retained=${counts.mediaRetained} failed=${counts.mediaDeleteFailed} ` +
+          `for tenant ${tenantId}`,
+      );
+    }
+    return counts;
+  }
+
+  /**
+   * Delete one Media row's derivative objects, original object, then
+   * the row itself — in that order, so any failure leaves the row
+   * discoverable for the next sweep (storage deletes are idempotent:
+   * S3 DeleteObject and local ENOENT both succeed on a missing
+   * object). Throws on the first failure; the caller retains+counts.
+   * Derivative keys come from the manifest URLs via the shared
+   * parser (same as MediaQueueService.deleteDerivatives, except
+   * failures propagate instead of being swallowed). A manifest entry
+   * that does not resolve to a storage key (data:/foreign URL) holds
+   * no object of ours and is skipped, matching deleteDerivatives.
+   */
+  private async deleteMediaRowAndObjects(
+    tenantId: string,
+    row: ChatMediaCandidate,
+    r2Base: string | null,
+  ): Promise<void> {
+    const storage = this.storage;
+    if (!storage) throw new Error('StorageService unavailable');
+    const derivativeKeys = new Set<string>();
+    const manifest = row.derivativeManifest;
+    if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
+      for (const value of Object.values(manifest)) {
+        if (typeof value !== 'string' || !value) continue;
+        const found = storageKeyFromUrl(value, { r2PublicUrl: r2Base });
+        if (found) derivativeKeys.add(found.key);
+      }
+    }
+    if (row.blurUrl && !row.blurUrl.startsWith('data:')) {
+      const found = storageKeyFromUrl(row.blurUrl, { r2PublicUrl: r2Base });
+      if (found) derivativeKeys.add(found.key);
+    }
+    // Never delete another tenant's object via a stray manifest entry.
+    for (const key of derivativeKeys) {
+      const keyTenant =
+        /^(?:tenants|t)\/([0-9a-f-]{36})\//i.exec(key)?.[1];
+      if (keyTenant && keyTenant.toLowerCase() !== tenantId.toLowerCase()) {
+        throw new Error(
+          `derivative key belongs to another tenant, retaining media ${row.id}`,
+        );
+      }
+    }
+    for (const key of derivativeKeys) {
+      if (key !== row.filename) await storage.delete(key);
+    }
+    await storage.delete(row.filename);
+    await this.prisma.media.deleteMany({
+      where: { id: row.id, tenantId },
+    });
+  }
+
+  /** Legacy R2 public base for parsing old derivative manifest URLs. */
+  private async r2PublicBase(): Promise<string | null> {
+    try {
+      const row = await this.prisma.systemSetting.findFirst({
+        where: { key: 'storage_r2_public_url' },
+      });
+      if (row?.value) return row.value.replace(/\/$/, '') + '/';
+    } catch {
+      // Parse aid only; /api/files and /uploads manifest URLs resolve
+      // without it. A lookup failure must not block deletion.
+    }
+    return null;
   }
 
   /** Start the 6h sweep loop (no-op when disabled or already running). */

@@ -17,6 +17,7 @@ import { EncryptionService } from '../common/utils/encryption';
 import { processorsEnabled } from '../common/worker-mode';
 import { OrdersModule } from '../orders/orders.module';
 import { MediaModule } from '../media/media.module';
+import { StorageService } from '../storage/storage.service';
 
 @Module({
   imports: [
@@ -32,6 +33,11 @@ import { MediaModule } from '../media/media.module';
     InboxEventsService,
     InboxMediaRetentionService,
     PlatformRetentionClient,
+    // Retention deletes expired chat-media objects through the same
+    // storage service as the media library (per-module provider,
+    // same pattern as MediaModule/UploadModule). No new route or
+    // authorization surface: only the scheduled sweep uses it.
+    StorageService,
     InboxRealtimeGateway,
     EncryptionService,
     ...(processorsEnabled() ? [InboxSendProcessor] : []),
