@@ -211,7 +211,7 @@ func (s *Server) Handler() http.Handler {
 // not flap on dependency outages (Docker/Portainer restart loops).
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "ok", "service": "inbox-intake", "version": "1",
+		"status": "ok", "service": "go-api", "version": "1",
 	})
 }
 
@@ -244,7 +244,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		state = "not_ready"
 	}
 	writeJSON(w, status, map[string]any{
-		"status": state, "service": "inbox-intake", "checks": checks,
+		"status": state, "service": "go-api", "checks": checks,
 	})
 }
 

@@ -1,4 +1,4 @@
-# inbox-intake — Go realtime / webhook intake for Unified Inbox
+# go-api — Go realtime / webhook service (folder: apps/inbox-intake)
 
 Go front door for Unified Inbox (Round 2): it receives provider
 webhooks and Socket.IO-compatible realtime traffic, validates the
@@ -294,13 +294,13 @@ env/Portainer config at deploy time; never commit them.
 cd apps/inbox-intake
 # Go 1.27.4 (see Dockerfile: golang:1.27.4-alpine; go.mod pins 1.27.4)
 go run ./cmd/inbox-intake
-# or: go build -o /tmp/inbox-intake ./cmd/inbox-intake
-OAUTH_STATE_SECRET=<secret> PORT=4100 /tmp/inbox-intake
+# or: go build -o /tmp/go-api ./cmd/inbox-intake
+OAUTH_STATE_SECRET=<secret> PORT=4100 /tmp/go-api
 curl localhost:4300/api/health
 # Docker (build context is the REPO ROOT, like every other service —
 # shared CI uses context "." + file "apps/<service>/Dockerfile"):
 cd ../..   # repo root
-docker build -f apps/inbox-intake/Dockerfile -t ecomate-saas-inbox-intake .
+docker build -f apps/inbox-intake/Dockerfile -t ecomate-saas-go-api .
 ```
 
 Without Redis it starts in memory-publisher mode and logs a warning;

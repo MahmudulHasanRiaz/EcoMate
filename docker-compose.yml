@@ -189,7 +189,7 @@ services:
       TENANT_APP_DB_PASSWORD: ${TENANT_APP_DB_PASSWORD:-}
       REDIS_URL: redis://redis:6379
       # Round 2 send canary: comma-separated tenant UUIDs whose staff
-      # sends enqueue to the Go sender (inbox-intake) instead of
+      # sends enqueue to the Go sender (go-api) instead of
       # BullMQ; '*' = all tenants. Empty (default) = BullMQ for all,
       # no behaviour change. Flip per runbook Stage 4; exactly one
       # enqueue target per tenant, never both.
@@ -489,8 +489,8 @@ services:
   # numbers, not a default. NO published host port — Caddy routes to it
   # over ecomate-network at cutover; /internal/* and /metrics (loopback
   # 127.0.0.1:4301 by default) must never get a public route.
-  inbox-intake:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-inbox-intake:${INBOX_INTAKE_IMAGE_TAG:-latest}
+  go-api:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-go-api:${INBOX_INTAKE_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network

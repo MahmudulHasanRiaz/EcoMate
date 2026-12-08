@@ -10,9 +10,14 @@ on:
   workflow_call:
     inputs:
       service:
-        description: Service directory under apps/ and GHCR image suffix
+        description: GHCR image suffix (and apps/ directory unless dockerfile overrides)
         required: true
         type: string
+      dockerfile:
+        description: Dockerfile path override (default apps/<service>/Dockerfile)
+        required: false
+        type: string
+        default: ''
       timeout-minutes:
         description: Job timeout; backend pushes ~230MB over a slow uplink
         required: false
@@ -67,7 +72,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: apps/${{ inputs.service }}/Dockerfile
+          file: ${{ inputs.dockerfile != '' && inputs.dockerfile || format('apps/{0}/Dockerfile', inputs.service) }}
           push: true
           # Production runs on an amd64 VPS. This runner is arm64, so buildx
           # emulates the target architecture instead of producing a native

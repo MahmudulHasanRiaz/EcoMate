@@ -50,11 +50,11 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
       ['tenant-worker', '2774e17'],
     ],
   );
-  // inbox-intake (Round 2 Go front door) has its own image/tag var.
-  const intake = parseArgs(['--set', 'inbox-intake=2774e17']);
+  // go-api (Round 2 Go front door) has its own image/tag var.
+  const intake = parseArgs(['--set', 'go-api=2774e17']);
   assert.deepEqual(
     [...intake.updates.entries()],
-    [['inbox-intake', '2774e17']],
+    [['go-api', '2774e17']],
   );
   const intakeEnv = mergeStackEnv([], intake.updates);
   assert.equal(

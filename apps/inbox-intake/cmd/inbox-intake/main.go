@@ -1,4 +1,4 @@
-// Command inbox-intake is the Go realtime/webhook intake service for
+// Command go-api (apps/inbox-intake) is the Go realtime/webhook intake service for
 // Unified Inbox. It serves provider webhooks and the
 // Socket.IO-compatible realtime gateway on one port, validates the
 // same signed tickets as the Node backend, enforces tenant isolation,
@@ -68,7 +68,7 @@ import (
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(log); err != nil {
-		log.Error("inbox-intake failed", "error", err)
+		log.Error("go-api failed", "error", err)
 		os.Exit(1)
 	}
 }
@@ -91,10 +91,10 @@ func run(log *slog.Logger) error {
 		}
 		defer func() { _ = pgStore.Close() }()
 		st = pgStore
-		log.Info("inbox-intake store: postgres (transactional ingest, RLS tenant context)")
+		log.Info("go-api store: postgres (transactional ingest, RLS tenant context)")
 	} else {
 		st = store.NewMemoryStore()
-		log.Warn("inbox-intake store: MEMORY (INBOX_ALLOW_MEMORY_STORE) — not durable, dev only")
+		log.Warn("go-api store: MEMORY (INBOX_ALLOW_MEMORY_STORE) — not durable, dev only")
 	}
 
 	// One Redis client shared by the emitter publisher and the rate
@@ -110,11 +110,11 @@ func run(log *slog.Logger) error {
 	var remote publish.Publisher
 	if cfg.UseRedisPublisher() && redisConn != nil {
 		remote = publish.NewRedisPublisher(redisConn)
-		log.Info("inbox-intake publisher: redis emitter",
+		log.Info("go-api publisher: redis emitter",
 			"channel", "socket.io#/inbox#", "envelope", "inbox.events.v1")
 	} else {
 		remote = publish.NewMemoryPublisher()
-		log.Warn("inbox-intake publisher: memory (no Redis configured) — events stay in-process")
+		log.Warn("go-api publisher: memory (no Redis configured) — events stay in-process")
 	}
 
 	platformClient := platform.NewClient(cfg.PlatformAPIURL, cfg.InternalServiceSecret)
@@ -141,12 +141,12 @@ func run(log *slog.Logger) error {
 		subscriber := publish.NewSubscriber(redisConn, gw.DeliverRemote, log)
 		go func() {
 			if err := subscriber.Run(subCtx); err != nil {
-				log.Error("inbox-intake emitter subscriber stopped", "error", err)
+				log.Error("go-api emitter subscriber stopped", "error", err)
 			}
 		}()
-		log.Info("inbox-intake presence/locks: redis (Lua CAS viewer locks, hash presence)")
+		log.Info("go-api presence/locks: redis (Lua CAS viewer locks, hash presence)")
 	} else {
-		log.Warn("inbox-intake presence/locks: MEMORY (no Redis configured) — single-replica only, no Node→Go cross-delivery")
+		log.Warn("go-api presence/locks: MEMORY (no Redis configured) — single-replica only, no Node→Go cross-delivery")
 	}
 
 	// Outbound sender (Step 4), dark by default: Node's BullMQ
@@ -174,7 +174,7 @@ func run(log *slog.Logger) error {
 			// Dev only (config refuses this without memory store).
 			queue = sendqueue.NewMemoryQueue()
 			fairness = sender.NewMemoryFairness(cfg.SenderPerTenantCap)
-			log.Warn("inbox-intake sender queue: MEMORY (dev only) — jobs are not durable")
+			log.Warn("go-api sender queue: MEMORY (dev only) — jobs are not durable")
 		}
 		worker := &sender.Worker{
 			Store:     sendStore,
@@ -196,13 +196,13 @@ func run(log *slog.Logger) error {
 		stopSender = cancelSender
 		go func() {
 			if err := worker.Run(senderCtx); err != nil {
-				log.Error("inbox-intake sender stopped", "error", err)
+				log.Error("go-api sender stopped", "error", err)
 			}
 		}()
-		log.Info("inbox-intake sender: ENABLED (Go provider sends; BullMQ drain/rollback per SENDS.md)",
+		log.Info("go-api sender: ENABLED (Go provider sends; BullMQ drain/rollback per SENDS.md)",
 			"concurrency", cfg.SenderConcurrency, "perTenantCap", cfg.SenderPerTenantCap)
 	} else {
-		log.Info("inbox-intake sender: disabled (Node BullMQ inbox-send owns provider sends)")
+		log.Info("go-api sender: disabled (Node BullMQ inbox-send owns provider sends)")
 	}
 
 	api := httpapi.New(svc, signer, cfg.InternalServiceSecret, cfg.MaxWebhookBodyBytes, gw, log)
@@ -228,9 +228,9 @@ func run(log *slog.Logger) error {
 			ReadHeaderTimeout: 5 * time.Second,
 		}
 		go func() {
-			log.Info("inbox-intake metrics listening (internal)", "addr", cfg.MetricsAddr)
+			log.Info("go-api metrics listening (internal)", "addr", cfg.MetricsAddr)
 			if err := metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Error("inbox-intake metrics listen failed", "error", err)
+				log.Error("go-api metrics listen failed", "error", err)
 			}
 		}()
 	}
@@ -245,11 +245,11 @@ func run(log *slog.Logger) error {
 	}
 	if redisConn != nil {
 		api.SetLimiter(ratelimit.NewRedisLimiter(redisConn, policy, log))
-		log.Info("inbox-intake rate limiter: redis token bucket (store_webhook parity, post-signature)",
+		log.Info("go-api rate limiter: redis token bucket (store_webhook parity, post-signature)",
 			"capacity", policy.Capacity, "refillPerMinute", policy.RefillPerMinute)
 	} else {
 		api.SetLimiter(ratelimit.NewMemoryLimiter(policy))
-		log.Warn("inbox-intake rate limiter: MEMORY bucket (no Redis configured) — per-replica only, not for multi-replica traffic",
+		log.Warn("go-api rate limiter: MEMORY bucket (no Redis configured) — per-replica only, not for multi-replica traffic",
 			"capacity", policy.Capacity, "refillPerMinute", policy.RefillPerMinute)
 	}
 
@@ -263,9 +263,9 @@ func run(log *slog.Logger) error {
 		IdleTimeout:       60 * time.Second,
 	}
 	go func() {
-		log.Info("inbox-intake listening", "addr", addr)
+		log.Info("go-api listening", "addr", addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Error("inbox-intake listen failed", "error", err)
+			log.Error("go-api listen failed", "error", err)
 			os.Exit(1)
 		}
 	}()
@@ -277,7 +277,7 @@ func run(log *slog.Logger) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
-	log.Info("inbox-intake shutting down")
+	log.Info("go-api shutting down")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	stopSubscriber()

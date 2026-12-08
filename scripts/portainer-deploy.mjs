@@ -66,7 +66,7 @@ export const SERVICE_TAG_VARS = {
   'auth': 'AUTH_SERVICE_IMAGE_TAG',
   // Go inbox front door (Round 2): own image, own tag var, deploys dark
   // until the Caddy canary flips route traffic to it.
-  'inbox-intake': 'INBOX_INTAKE_IMAGE_TAG',
+  'go-api': 'INBOX_INTAKE_IMAGE_TAG',
 };
 
 const SHA_TAG = /^[0-9a-f]{7,40}$/;

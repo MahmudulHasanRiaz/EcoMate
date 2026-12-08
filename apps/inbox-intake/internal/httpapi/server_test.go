@@ -108,7 +108,7 @@ func TestHealth(t *testing.T) {
 	}
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	if body["status"] != "ok" || body["service"] != "inbox-intake" {
+	if body["status"] != "ok" || body["service"] != "go-api" {
 		t.Errorf("health body = %v", body)
 	}
 }

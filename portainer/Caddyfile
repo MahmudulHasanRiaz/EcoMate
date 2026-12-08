@@ -197,7 +197,7 @@
 	# tenant-api:4000 (today's Node intake — behaviour unchanged, just
 	# reachable). One handle PER PROVIDER on purpose: the staged canary
 	# (plan §3 Step 6) flips each webhook handle's upstream to
-	# inbox-intake:4300 independently (Meta -> WhatsApp -> TikTok) and
+	# go-api:4300 independently (Meta -> WhatsApp -> TikTok) and
 	# flips it back for rollback; every flip is a Caddy image rebuild +
 	# caddy service redeploy (this file is baked into the image).
 	# The OAuth callbacks STAY on tenant-api permanently (Node owns
@@ -295,7 +295,7 @@
 		# Unified Inbox Socket.IO: WebSocket upgrade + Engine.IO polling.
 		# flush_interval -1 disables proxy buffering so realtime frames
 		# are never held back; long-lived connections stay open.
-		# Round 2: this handle flips to inbox-intake:4300 ONLY at the
+		# Round 2: this handle flips to go-api:4300 ONLY at the
 		# realtime canary stage (plan §3 Step 6.3, WS-only per Boss
 		# decision) — never mixed per tenant, rollback = flip back here.
 		# Do not flip it as part of the webhook stages.
