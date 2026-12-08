@@ -504,7 +504,7 @@ export default function WebsiteChatWidget() {
         if (cancelled) return;
         socket = io("/inbox", {
           path: "/api/socket.io",
-          transports: ["websocket", "polling"],
+          transports: ["websocket"], // WebSocket only (Round 2 Step 3; Go gateway serves WS only)
           withCredentials: true,
           reconnectionDelay: 500,
           reconnectionDelayMax: 5000,

@@ -651,7 +651,10 @@ export function groupChannels(
 }
 
 /**
- * Socket.IO realtime (WebSocket primary, Engine.IO polling fallback).
+ * Socket.IO realtime (WebSocket only — Boss decision, Round 2 Step 3:
+ * polling was never attempted by these clients and the Go
+ * inbox-intake gateway serves WebSocket only; polling is a
+ * fast-follow).
  * A fresh 60s ticket is minted over the guarded HTTP API on every
  * connect/reconnect through the auth callback — no long-lived
  * credential ever sits in a URL. One shared socket per workspace.
@@ -674,7 +677,7 @@ export function getInboxSocket(): Socket {
   const { url, path } = inboxSocketTarget()
   inboxSocket = io(url, {
     path,
-    transports: ['websocket', 'polling'],
+    transports: ['websocket'],
     withCredentials: true,
     reconnectionDelay: 500,
     reconnectionDelayMax: 5000,

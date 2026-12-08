@@ -172,7 +172,7 @@ describe('inboxApi paths', () => {
       '/inbox',
       expect.objectContaining({
         path: '/api/socket.io',
-        transports: ['websocket', 'polling'],
+        transports: ['websocket'],
         withCredentials: true,
       }),
     )

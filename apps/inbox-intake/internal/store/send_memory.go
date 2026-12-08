@@ -1,0 +1,290 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/domain"
+)
+
+// MemoryStore send-path implementation (Step 4). Same semantics as
+// PostgresStore under one mutex: atomic claim with lease, owner-
+// guarded progress/finalize, single-flight token refresh. The
+// refresh callback runs WITHOUT the store mutex held (it makes a
+// provider HTTP call) but under a per-connection refresh lock, so
+// concurrent sends still cause exactly one refresh.
+
+// SeedConnection registers a channel connection (tests/dev;
+// Postgres reads the real InboxChannelConnection row).
+func (s *MemoryStore) SeedConnection(conn *Connection) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := *conn
+	s.connections[conn.TenantID+"|"+conn.ID] = &cp
+}
+
+// ConnectionSnapshot returns a copy of a seeded connection (tests).
+func (s *MemoryStore) ConnectionSnapshot(tenantID, connectionID string) *Connection {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conn := s.connections[tenantID+"|"+connectionID]
+	if conn == nil {
+		return nil
+	}
+	cp := *conn
+	return &cp
+}
+
+func cloneSendStamp(st *domain.SendStamp) *domain.SendStamp {
+	if st == nil {
+		return nil
+	}
+	cp := *st
+	cp.Parts = append([]domain.SendPartRecord(nil), st.Parts...)
+	return &cp
+}
+
+func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, stamp ClaimStamp) (SendContext, ClaimOutcome, error) {
+	if err := requireTenant(tenantID); err != nil {
+		return SendContext{}, "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.messages[messageID]
+	if !ok || m.TenantID != tenantID {
+		return SendContext{}, ClaimNotFound, nil
+	}
+	if m.Status != domain.StatusQueued || m.Direction != domain.DirectionOutbound {
+		return SendContext{}, ClaimNotQueued, nil
+	}
+	now := nowMS()
+	if m.Send != nil && m.Send.ClaimOwner != "" && m.Send.ClaimOwner != stamp.Owner &&
+		m.Send.ClaimUntil != nil && m.Send.ClaimUntil.After(now) {
+		return SendContext{}, ClaimAlreadyClaimed, nil
+	}
+	conv := s.conversations[m.ConversationID]
+	if conv == nil || conv.TenantID != tenantID {
+		return SendContext{}, ClaimNotFound, nil
+	}
+	// Stamp/refresh the claim, preserving delivered-part progress.
+	prev := m.Send
+	next := &domain.SendStamp{
+		Version:        1,
+		IdempotencyKey: domain.IdempotencyKeyFor(m.ID),
+		Actor:          stamp.Actor,
+		ApprovalState:  stamp.ApprovalState,
+		ClaimOwner:     stamp.Owner,
+		ClaimUntil:     &stamp.LeaseUntil,
+		UpdatedAt:      &now,
+	}
+	if prev != nil {
+		next.Parts = prev.Parts
+		if next.Actor.Kind == "" {
+			next.Actor = prev.Actor
+		}
+		if next.ApprovalState == "" {
+			next.ApprovalState = prev.ApprovalState
+		}
+	}
+	m.Send = next
+	m.UpdatedAt = &now
+
+	ctx := SendContext{
+		Message:      s.namedLocked(cloneMessage(m)),
+		Conversation: cloneConversation(conv),
+	}
+	ctx.Message.Send = cloneSendStamp(next)
+	if conn := s.connections[tenantID+"|"+conv.ConnectionID]; conn != nil {
+		cp := *conn
+		ctx.Connection = &cp
+	}
+	for _, id := range s.order {
+		other := s.messages[id]
+		if other.TenantID != tenantID || other.ConversationID != conv.ID {
+			continue
+		}
+		if other.Direction == domain.DirectionInbound {
+			if ctx.LastInboundAt == nil || other.CreatedAt.After(*ctx.LastInboundAt) {
+				at := other.CreatedAt
+				ctx.LastInboundAt = &at
+			}
+		}
+	}
+	if ctx.LastInboundAt != nil {
+		for _, id := range s.order {
+			other := s.messages[id]
+			if other.TenantID != tenantID || other.ConversationID != conv.ID || other.ID == m.ID {
+				continue
+			}
+			if other.Direction == domain.DirectionOutbound &&
+				(other.Status == domain.StatusSent || other.Status == domain.StatusDelivered || other.Status == domain.StatusRead) &&
+				other.CreatedAt.After(*ctx.LastInboundAt) {
+				ctx.OutboundSinceInbound++
+			}
+		}
+	}
+	return ctx, ClaimWon, nil
+}
+
+func (s *MemoryStore) ownedQueuedLocked(tenantID, messageID, owner string) (*domain.Message, bool) {
+	m, ok := s.messages[messageID]
+	if !ok || m.TenantID != tenantID || m.Status != domain.StatusQueued {
+		return nil, false
+	}
+	if m.Send == nil || m.Send.ClaimOwner != owner {
+		return nil, false
+	}
+	return m, true
+}
+
+func (s *MemoryStore) RecordSendPart(_ context.Context, tenantID, messageID, owner string, partIndex int, externalID string, leaseUntil time.Time) error {
+	if err := requireTenant(tenantID); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.ownedQueuedLocked(tenantID, messageID, owner)
+	if !ok {
+		return errors.New("send claim lost")
+	}
+	found := false
+	for i, p := range m.Send.Parts {
+		if p.Index == partIndex {
+			m.Send.Parts[i].ExternalID = externalID
+			found = true
+		}
+	}
+	if !found {
+		m.Send.Parts = append(m.Send.Parts, domain.SendPartRecord{Index: partIndex, ExternalID: externalID})
+	}
+	m.Send.ClaimUntil = &leaseUntil
+	now := nowMS()
+	m.Send.UpdatedAt = &now
+	m.UpdatedAt = &now
+	return nil
+}
+
+func (s *MemoryStore) CompleteSend(_ context.Context, tenantID, messageID, owner, externalID string) (*domain.Message, bool, error) {
+	if err := requireTenant(tenantID); err != nil {
+		return nil, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.ownedQueuedLocked(tenantID, messageID, owner)
+	if !ok {
+		return nil, false, nil
+	}
+	now := nowMS()
+	m.Status = domain.StatusSent
+	if externalID != "" {
+		m.ExternalMessageID = &externalID
+		s.msgByExternal[tenantID+"|"+externalID] = m.ID
+	}
+	m.Attempts++
+	m.LastError = nil
+	m.Send.ClaimOwner = ""
+	m.Send.ClaimUntil = nil
+	m.Send.Outcome = "sent"
+	m.Send.Reason = ""
+	m.Send.NextAttemptAt = nil
+	m.Send.UpdatedAt = &now
+	m.UpdatedAt = &now
+	out := s.namedLocked(cloneMessage(m))
+	out.Send = cloneSendStamp(m.Send)
+	return out, true, nil
+}
+
+func (s *MemoryStore) FailSend(_ context.Context, tenantID, messageID, owner, reason string, countAttempt bool) (*domain.Message, bool, error) {
+	if err := requireTenant(tenantID); err != nil {
+		return nil, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.ownedQueuedLocked(tenantID, messageID, owner)
+	if !ok {
+		return nil, false, nil
+	}
+	now := nowMS()
+	m.Status = domain.StatusFailed
+	m.LastError = &reason
+	if countAttempt {
+		m.Attempts++
+	}
+	m.Send.ClaimOwner = ""
+	m.Send.ClaimUntil = nil
+	m.Send.Outcome = "failed"
+	m.Send.Reason = reason
+	m.Send.NextAttemptAt = nil
+	m.Send.UpdatedAt = &now
+	m.UpdatedAt = &now
+	out := s.namedLocked(cloneMessage(m))
+	out.Send = cloneSendStamp(m.Send)
+	return out, true, nil
+}
+
+func (s *MemoryStore) ReleaseSendForRetry(_ context.Context, tenantID, messageID, owner, reason string, nextAttemptAt time.Time) error {
+	if err := requireTenant(tenantID); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.ownedQueuedLocked(tenantID, messageID, owner)
+	if !ok {
+		return errors.New("send claim lost")
+	}
+	now := nowMS()
+	m.Attempts++
+	m.LastError = &reason
+	m.Send.ClaimOwner = ""
+	m.Send.ClaimUntil = nil
+	m.Send.Reason = reason
+	m.Send.NextAttemptAt = &nextAttemptAt
+	m.Send.UpdatedAt = &now
+	m.UpdatedAt = &now
+	return nil
+}
+
+func (s *MemoryStore) RefreshConnectionToken(ctx context.Context, tenantID, connectionID string, refreshBefore time.Time, refresh TokenRefreshFunc) (*Connection, error) {
+	if err := requireTenant(tenantID); err != nil {
+		return nil, err
+	}
+	// Per-connection single-flight via a dedicated mutex map would
+	// need its own lock; the refresh lock is a second mutex field
+	// guarded by s.mu. Simpler and correct for tests/dev: serialize
+	// refreshes on one mutex (production Postgres locks per row).
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	s.mu.Lock()
+	conn := s.connections[tenantID+"|"+connectionID]
+	if conn == nil {
+		s.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	current := *conn
+	s.mu.Unlock()
+
+	if current.TokenExpiresAt != nil && !current.TokenExpiresAt.Before(refreshBefore) {
+		return &current, nil // another worker already refreshed
+	}
+	accessEnc, refreshEnc, expiresAt, err := refresh(ctx, &current)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored := s.connections[tenantID+"|"+connectionID]
+	if stored == nil {
+		return nil, ErrNotFound
+	}
+	stored.AccessTokenEnc = &accessEnc
+	if refreshEnc != nil {
+		stored.RefreshTokenEnc = refreshEnc
+	}
+	stored.TokenExpiresAt = expiresAt
+	cp := *stored
+	return &cp, nil
+}
+
+var _ SendStore = (*MemoryStore)(nil)

@@ -473,6 +473,80 @@ services:
         reservations:
           memory: 512M
 
+  # Unified Inbox Go front door (Round 2): provider webhook intake,
+  # Socket.IO-compatible realtime gateway and (dark by default) outbound
+  # sender. Lands DARK — no Caddy route points here until the staged
+  # canary flips providers/tenants one at a time (see
+  # round2-cutover-runbook.md in the review workspace; plan §3 Step 6).
+  # Single replica: Redis presence/viewer locks + subscriber make more
+  # replicas safe, but replica count is a scaling decision with load
+  # numbers, not a default. NO published host port — Caddy routes to it
+  # over ecomate-network at cutover; /internal/* and /metrics (loopback
+  # 127.0.0.1:4301 by default) must never get a public route.
+  inbox-intake:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-inbox-intake:${INBOX_INTAKE_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - ecomate-network
+    environment:
+      PORT: 4300
+      # Same construction as tenant-api: runtime connects as ecomate_app
+      # (LOGIN, NOSUPERUSER, NOBYPASSRLS) so FORCE RLS binds every query;
+      # the service refuses to boot on an owner/superuser DSN. No default
+      # password — the stack fails closed without TENANT_APP_DB_PASSWORD.
+      TENANT_DATABASE_URL: postgresql://ecomate_app:${TENANT_APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-ecomate}
+      REDIS_URL: redis://redis:6379
+      # Channel-app secrets + account bindings come from saas-api (console
+      # DB is the source of truth — never env). The /api suffix is
+      # load-bearing; the service also appends it to a bare origin.
+      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://saas-api:4100/api}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      # Ticket signing chain, identical to tenant-api: OAUTH_STATE_SECRET
+      # first, APP_ENCRYPTION_KEY fallback (also the token-decrypt key for
+      # the sender). Both empty = fail closed at boot.
+      OAUTH_STATE_SECRET: ${OAUTH_STATE_SECRET:-}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:-}
+      # Absolutizes same-origin media/product URLs for provider fetches
+      # (sender). Same stack value tenant-api advertises to providers.
+      PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-}
+      # Outbound sender stays DARK until the send canary (plan §3 Step
+      # 6.4): Node's BullMQ inbox-send remains the only live send path.
+      # Enabling requires the encryption key + Redis (fail-closed boot).
+      INBOX_SENDER_ENABLED: ${INBOX_SENDER_ENABLED:-false}
+      # X-Forwarded-For-appending proxies in front (1 = Caddy only,
+      # 2 = Cloudflare + Caddy). Wrong value = spoofable or shared
+      # rate-limit buckets; verify against the live edge before the
+      # webhook canary (runbook trusted-proxy check).
+      INBOX_TRUSTED_PROXY_COUNT: ${INBOX_TRUSTED_PROXY_COUNT:-1}
+    depends_on:
+      # List form only (Swarm schema, see header). Ordering is advisory —
+      # the service retries/fails closed on briefly-unavailable deps:
+      # readiness (/api/readyz) reports DB/Redis, liveness never flaps.
+      - postgres
+      - redis
+      - saas-api
+    healthcheck:
+      # Runner image is alpine + wget (apps/inbox-intake/Dockerfile).
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:4300/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Static Go binary, no migrations/seeds: healthy in seconds.
+      start_period: 15s
+    deploy:
+      # Single replica until the canary proves out (see service comment).
+      replicas: 1
+      resources:
+        limits:
+          # Deliberately far below tenant-api (1.0 CPU / 2560M): no
+          # per-tenant Prisma clients, pgxpool capped at 16 conns,
+          # webhook concurrency 12. 512M is headroom for WS fan-out;
+          # re-tune from the connection load smoke, not by guess.
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          memory: 128M
+
   # backend-migrate is removed — migrations run automatically in backend service startup.sh
 
   tenant-storefront:

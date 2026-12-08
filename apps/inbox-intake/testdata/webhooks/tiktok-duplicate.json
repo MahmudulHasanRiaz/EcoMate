@@ -1,0 +1,11 @@
+{
+  "event": "im_receive_msg",
+  "data": {
+    "business_id": "biz-fixture-1",
+    "conversation_id": "tt-conv-fixture-1",
+    "message_id": "tt-msg-fixture-dup",
+    "text": {
+      "body": "Synthetic duplicate"
+    }
+  }
+}

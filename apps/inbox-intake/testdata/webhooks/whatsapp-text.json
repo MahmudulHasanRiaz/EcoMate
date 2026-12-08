@@ -1,0 +1,39 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "waba-fixture-1",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "8801700000000",
+              "phone_number_id": "pn-fixture-1"
+            },
+            "contacts": [
+              {
+                "profile": {
+                  "name": "Synthetic Customer"
+                },
+                "wa_id": "8801700000001"
+              }
+            ],
+            "messages": [
+              {
+                "from": "8801700000001",
+                "id": "wamid.fixture.1",
+                "timestamp": "1780000000",
+                "type": "text",
+                "text": {
+                  "body": "Synthetic WhatsApp hello"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

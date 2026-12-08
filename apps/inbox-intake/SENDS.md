@@ -1,0 +1,257 @@
+# Outbound sends in Go (Round 2 Step 4)
+
+Status: implemented + tested, **dark by default**
+(`INBOX_SENDER_ENABLED=false`). Node's BullMQ `inbox-send` worker
+remains the live send path until the send canary (plan §3 Step 6.4)
+flips tenants to the Go queue. Nothing here is pushed/deployed by
+this step.
+
+## What changed vs Node today
+
+Node `attemptSend` sends **text only**: attachments/catalog on an
+outbound message are accepted by `postMessage` and silently not
+delivered, the 24h window is a comment, there is no provider
+idempotency key, no claim (read `QUEUED` → send), no concurrency or
+fairness config, and TikTok token refresh races. Boss decisions for
+this round: media/catalog provider sends **in**, window enforcement
+**in** with a clear FAILED reason.
+
+Go sender (`internal/sender` + `internal/provider` +
+`internal/sendqueue` + store send ops):
+
+- Bounded concurrency (default 8) + per-tenant fairness cap
+  (default 2, Node `tenant-fairness.ts` semantics: over-cap jobs
+  defer ~1s+jitter, never fail; same Redis key/Lua
+  `fairness:inbox-send:inflight:{tenant}` so Node and Go share one
+  cap during canary; fail-open to a memory counter on Redis trouble).
+- Retry parity: 5 attempts, exponential backoff 5/10/20/40s,
+  jobId `inbox-send-{messageId}`, 15s provider timeout, retryable =
+  network/429/5xx, `attempts` + `lastError` recorded per attempt.
+- Atomic claim: row lock + `QUEUED` check + claim lease stamped in
+  `metadata.send` (existing jsonb, no schema fork/migration). Two
+  workers racing one message: exactly one sends. Finalize is atomic
+  `QUEUED → SENT` + external id, or `QUEUED → FAILED` + reason in
+  `lastError` (also carried on the realtime payload as `lastError`,
+  additive over Node's allow-list, so staff can see *why*).
+- Multi-part sends (text + media + catalog = several provider
+  calls) persist per-part progress in `metadata.send.parts`; a retry
+  resumes after the last delivered part instead of re-sending it.
+- Actor + approval state on every job and stamped at claim
+  (`metadata.send.actor/approvalState`): staff = approved; V2 AI
+  drafts enqueue as `actor.kind=ai, approvalState=pending` into the
+  **same** queue and never reach a provider until a human approval
+  re-enqueues them approved (plan §2.5 seam; no second AI send path).
+
+## Handoff contract (Node `postMessage` → Go)
+
+Chosen: **Redis list + delayed sorted set** (`internal/sendqueue`),
+not a Postgres poll and not BullMQ.
+
+Why not poll `QUEUED` rows: under FORCE RLS the `ecomate_app` role
+sees no rows without a tenant GUC, and enumerating tenants would
+need a SECURITY DEFINER function or a new non-RLS table — a schema
+fork + migration for a wake-up signal. Why not BullMQ: Go would have
+to speak BullMQ's Redis protocol exactly (job hashes, stalled-job
+semantics) for zero benefit once Node stops enqueueing there.
+
+The job carries the tenant, exactly like today's BullMQ job:
+
+```jsonc
+// RPUSH inbox:send:queue
+{
+  "tenantId": "<uuid>",
+  "messageId": "<InboxMessage.id>",
+  "actor": { "kind": "staff", "userId": "<staff user id>" },
+  "approvalState": "approved",          // staff default
+  "idempotencyKey": "inbox-send-<messageId>",
+  "attempt": 1,
+  "enqueuedAt": "<RFC3339>"
+}
+```
+
+Keys: `inbox:send:queue` (list, FIFO), `inbox:send:processing`
+(list, visibility/reaper), `inbox:send:delayed` (zset, retry/defer,
+score = due ms), `inbox:send:enqueued:{messageId}` (SET NX 24h
+dedupe = BullMQ jobId parity).
+
+Rules:
+
+1. **Exactly one enqueue target per tenant.** Node enqueues to
+   BullMQ (today) *or* to `inbox:send:queue` (canary tenant), never
+   both. Node's `attemptSend` does not claim atomically, so a
+   message present in both queues could double-send; the Go claim
+   cannot stop the Node worker. The flip is a Node-side flag/config
+   change in `postMessage` (spec below) — not implemented in this
+   step (backend files are Chunk 4's surface; see "Node side" ).
+2. The `InboxMessage` row is the source of truth. Losing a job
+   never loses the message: the row stays `QUEUED` and can be
+   re-enqueued to either queue under the same idempotency key.
+3. Delivery is at-least-once (processing list + reaper after the
+   visibility timeout; claim lease 2m extended per part). Duplicate
+   delivery is a no-op via the claim + `QUEUED` check.
+4. Go realtime sends already enqueue here when the sender is
+   enabled (`ingest.Service.SetSendQueue`).
+
+**Rollback/drain:** flip the tenant back to BullMQ enqueue; Go
+drains its list (or is disabled — leftover jobs sit in Redis and
+rows stay `QUEUED`); re-enqueue any still-`QUEUED` rows to BullMQ
+under `inbox-send-{messageId}`. No data migration either way.
+
+### Node side (spec, not implemented this step)
+
+In `InboxService.postMessage`, replace the unconditional BullMQ add
+with a per-tenant target choice (console/flag config, canary list):
+for Go tenants, `RPUSH inbox:send:queue <job json>` with the
+`SET NX inbox:send:enqueued:{messageId}` dedupe first; actor =
+`{kind:'staff', userId}`, approvalState `approved`. Everything else
+in `postMessage` (connection gate, catalog snapshot, publish) is
+unchanged. Also add `lastError` to Node's `realtimeMessage`
+allow-list so Node-published FAILED events carry the reason like
+Go's do, and render it in admin thread view (today admin shows only
+"Failed").
+
+## Provider capability matrix
+
+| Channel | Text | Image / video / voice / file | Catalog (`metadata.catalog`) |
+| --- | --- | --- | --- |
+| Messenger | text ≤2000 (split) | attachment by URL (voice→audio, file→file) | generic template cards, ≤10/part |
+| Instagram | text ≤1000 (split) | attachment by URL (voice→audio) | generic template cards, ≤10/part |
+| WhatsApp | text ≤4096 (split) | media by link; body as caption ≤1024 (audio: separate text) | product image+caption cards (text card when no image) |
+| TikTok | text ≤6000 (split) | **image only**, via media upload (JPG/PNG ≤3MB); video/voice/file → text part with link | text cards in one text part |
+
+Notes / best equivalents (never a silent drop):
+
+- WhatsApp interactive product/catalog messages need a Meta
+  `catalog_id` + retailer ids; the snapshot carries neither (it is
+  the tenant's own product snapshot: name/price/image/`/product/slug`),
+  so catalog sends as product cards with name, variant, price and
+  link. If a Meta catalog sync lands later, this is the seam.
+- Catalog price has no currency in the snapshot; cards show a plain
+  grouped number (`Price: 1,250`) rather than inventing a currency.
+- Relative attachment/product URLs are absolutized with
+  `PUBLIC_API_BASE_URL`. Media links must end up https (providers
+  fetch them); if they cannot, the send FAILs with a clear reason
+  instead of dropping the attachment. A catalog image/link that
+  cannot be absolutized is omitted from that card, not the card.
+- TikTok image bytes are fetched by Go (https only, no
+  localhost/private-IP literal hosts, 3MB cap, JPG/PNG sniffed from
+  magic bytes) and uploaded for a `media_id`. Residual SSRF surface:
+  redirects and DNS rebinding are not fully pinned; the URL comes
+  from a validated attachment (upload-issued or staff-supplied https
+  link). Harden before production if staff can attach arbitrary URLs.
+- TikTok send payload includes both `recipient` (current docs) and
+  `conversation_id` (what Node sends today) — unverified against
+  the real API which one it requires.
+- TikTok HTTP 200 with `code != 0` is treated as an error (Node's
+  `jsonFetch` missed this and read failures as success with an
+  empty id). Non-zero codes are non-retryable (no verified retryable
+  code list; do not invent one).
+
+## Messaging-window enforcement
+
+Checked under the claim, **before any provider call**, from the
+last inbound customer message in the conversation:
+
+- Messenger / Instagram / WhatsApp: **24h**. Outside (or no inbound
+  ever) → `FAILED`, reason e.g. *"Outside the 24-hour messaging
+  window: the customer last messaged more than 24 hours ago, so
+  WhatsApp does not allow this reply. Ask the customer to message
+  again first."* No attempt counted, no provider call.
+- TikTok: **48h and max 10 outbound replies** since the last
+  inbound (TikTok Business Messaging docs). Same FAILED treatment
+  with the specific reason.
+- **No template exception**: Node has no template/tag send support,
+  so none is invented here. A future template feature plugs in at
+  this gate (approved template → skip window check for that part).
+
+## Duplicate-send safety
+
+No provider here offers a client idempotency key for sends
+(verified against current Meta/WhatsApp/TikTok docs, Dec 2026), so
+a lost response after the provider accepted **can duplicate** on
+retry. What bounds it:
+
+- Atomic claim: only one Go worker ever sends a given message.
+- Per-part progress: a retry resumes after delivered parts; at most
+  the single in-flight part can duplicate.
+- Ambiguous failures (network/timeout on a send POST) are logged
+  and metered (`inbox_send_ambiguous_total`) instead of hidden.
+- The external id of the last part becomes `externalMessageId`, so
+  provider status webhooks reconcile the row afterwards.
+
+## Tokens
+
+- Decrypt: AES-256-GCM exactly like Node `EncryptionService`
+  (`hex(iv16):hex(tag16):hex(ct)`, 16-byte nonce, key
+  `APP_ENCRYPTION_KEY` else `LICENSE_ENCRYPTION_KEY`), pinned by
+  `testdata/aes256gcm/token.json`. Refresh write-back encrypts in
+  the same format so Node can still read Go-written tokens.
+- TikTok refresh (expiry <5m, Node parity) is single-flight per
+  connection: `SELECT … FOR UPDATE` on the connection row, expiry
+  re-checked inside the lock, refresh + write-back in one
+  transaction. Concurrent sends cause exactly one provider refresh;
+  no last-write-wins older token. (The refresh HTTP call runs while
+  the row lock is held, bounded by the 15s provider timeout.)
+- A token that cannot decrypt FAILs immediately with a reconnect
+  reason (Node would burn 5 BullMQ retries first). Channel-app
+  config outage during a needed TikTok refresh is retryable, never
+  a FAILED send.
+
+## `inbox.events.v1` envelope + Node consumer spec
+
+Every event Go publishes (received/sent/failed/typing/presence/…)
+already goes out as `{"version":1,"event":{...}}` JSON on Redis
+channel `inbox.events.v1`, alongside the Socket.IO emitter frame.
+Message lifecycle mapping for consumers:
+
+- received: `event.type=inbox.message`, `message.direction=INBOUND`
+- sent: `inbox.message`, `direction=OUTBOUND`, `message.status=SENT`
+  (also `DELIVERED`/`READ` via status webhooks)
+- failed: `inbox.message`, `status=FAILED`, `message.lastError` =
+  staff-visible reason
+
+**Node consumer: specified here, not implemented in this step.**
+Staging parity of the backend mirror could not be verified from
+this environment, and wiring a consumer touches `inbox.module.ts`
+plus a new provider while Chunk 4 owns backend read-path files —
+per the step brief, overlap risk means spec + flag instead of a
+blind edit. Consumer spec for the Node round:
+
+1. New `InboxEventsConsumerService` (ioredis `SUBSCRIBE
+   inbox.events.v1`, same Redis config as `InboxEventsService`),
+   registered in `InboxModule` providers; start/stop with module
+   lifecycle; reconnect with backoff; never throw into the app.
+2. Validate `version === 1` and `event.tenantId` present; ignore
+   (log + metric) anything else. Dedupe on `event.id` with a short
+   Redis `SET NX` window if the handler is not idempotent.
+3. Handler seam: `onInboxEvent(event)` dispatch by `event.type` —
+   first consumers are audit/cost metering and the V2 AI service
+   boundary; the consumer must NOT re-publish to Socket.IO rooms
+   (the emitter frame already does that; double-delivery otherwise).
+4. Tests: envelope decode, version/tenant rejection, dedupe,
+   handler dispatch for received/sent/failed.
+
+## Config
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `INBOX_SENDER_ENABLED` | `false` | Dark until send canary; enabling requires key + Redis (fail-closed at boot) |
+| `INBOX_SEND_CONCURRENCY` | `8` | Bounded in-flight provider sends |
+| `INBOX_SEND_PER_TENANT_CONCURRENCY` | `2` | Fairness cap; `<=0` disables |
+| `APP_ENCRYPTION_KEY` / `LICENSE_ENCRYPTION_KEY` | — | Token decrypt key (Node chain); required when sender enabled |
+| `PUBLIC_API_BASE_URL` | — | Absolutizes same-origin media/product URLs for provider fetches |
+
+Metrics: `inbox_send_total{channel,outcome}`,
+`inbox_send_window_blocked_total{channel}`,
+`inbox_send_ambiguous_total{channel}` (internal `/metrics`).
+
+## Unverified
+
+Real provider APIs are **untested** — all provider tests run
+against fake HTTP servers asserting payload shapes from Node's
+`providers.ts` + current provider docs. Specifically unverified:
+Instagram generic-template/file acceptance, TikTok
+`recipient` vs `conversation_id`, TikTok media-upload field names,
+WhatsApp media-by-link acceptance for tenant media URLs, and every
+provider's real error shapes. First live proof is the staging send
+canary (plan §3 Step 6.4), one channel at a time.

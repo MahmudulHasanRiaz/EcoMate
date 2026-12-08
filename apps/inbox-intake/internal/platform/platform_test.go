@@ -1,0 +1,134 @@
+package platform
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// ResolveBinding must distinguish unbound (404 → drop) from
+// resolution failure (error → webhook 5xx), so a platform-api outage
+// never silently loses verified webhooks.
+func TestResolveBindingOutcomes(t *testing.T) {
+	ctx := context.Background()
+
+	unbound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer unbound.Close()
+	binding, err := NewClient(unbound.URL, "secret").ResolveBinding(ctx, "MESSENGER", "page-1")
+	if binding != nil || err != nil {
+		t.Errorf("404 = (%v, %v), want (nil, nil) unbound", binding, err)
+	}
+
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer broken.Close()
+	if _, err := NewClient(broken.URL, "secret").ResolveBinding(ctx, "MESSENGER", "page-1"); err == nil {
+		t.Error("500 = nil error, want resolution failure")
+	}
+
+	bound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-platform-service-token") != "secret" {
+			t.Errorf("missing service token header")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tenantId":"tenant-1","connectionId":"conn-1","status":"ACTIVE"}`))
+	}))
+	defer bound.Close()
+	binding, err = NewClient(bound.URL, "secret").ResolveBinding(ctx, "MESSENGER", "page-1")
+	if err != nil || binding == nil || binding.TenantID != "tenant-1" || binding.ConnectionID != "conn-1" {
+		t.Errorf("200 = (%+v, %v)", binding, err)
+	}
+
+	// Unconfigured client is a failure, not an unbound drop.
+	if _, err := NewClient("", "").ResolveBinding(ctx, "MESSENGER", "page-1"); err == nil {
+		t.Error("unconfigured client = nil error, want failure")
+	}
+	// Empty account id is unbound (nothing to resolve).
+	if binding, err := NewClient(bound.URL, "secret").ResolveBinding(ctx, "MESSENGER", ""); binding != nil || err != nil {
+		t.Errorf("empty account = (%v, %v), want (nil, nil)", binding, err)
+	}
+}
+
+const appsJSON = `{"stored":true,"meta":{"enabled":true,"appId":"app-1","appSecret":"meta-secret","configId":"cfg-1","verifyToken":"verify-me","graphVersion":"v23.0"},"tiktok":{"enabled":true,"clientId":"tt-1","clientSecret":"tt-secret","authUrl":"https://example.com"}}`
+
+// Channel secrets: 60s cache, outage = error (webhook 5xx, never a
+// bad-signature drop), stale secrets never served past TTL, short
+// negative-cache so recovery is near-immediate.
+func TestGetAppsCacheAndOutage(t *testing.T) {
+	ctx := context.Background()
+	var calls atomic.Int32
+	var down atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/api/internal/settings/inbox-channel-apps" {
+			t.Errorf("path = %q, want /api/internal/settings/inbox-channel-apps", r.URL.Path)
+		}
+		if down.Load() {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(appsJSON))
+	}))
+	defer srv.Close()
+
+	now := time.Unix(1_700_000_000, 0)
+	client := NewClient(srv.URL+"/api", "secret")
+	client.now = func() time.Time { return now }
+
+	apps, err := client.GetApps(ctx)
+	if err != nil || apps.Meta.AppSecret == nil || *apps.Meta.AppSecret != "meta-secret" {
+		t.Fatalf("first GetApps = %+v, %v", apps, err)
+	}
+	now = now.Add(59 * time.Second)
+	if _, err := client.GetApps(ctx); err != nil || calls.Load() != 1 {
+		t.Fatalf("within 60s cache: err=%v calls=%d, want cached", err, calls.Load())
+	}
+
+	// Cache expires during an outage: error, NOT stale secrets and
+	// NOT an empty config.
+	down.Store(true)
+	now = now.Add(2 * time.Second)
+	if _, err := client.GetApps(ctx); err == nil {
+		t.Fatal("GetApps during outage after cache expiry = nil error, want fail-closed error")
+	}
+	// Negative cache: immediate retry does not hammer platform-api.
+	before := calls.Load()
+	if _, err := client.GetApps(ctx); err == nil || calls.Load() != before {
+		t.Fatalf("negative cache: err=%v calls %d->%d", err, before, calls.Load())
+	}
+	// Recovery after the 2s backoff, without waiting 60s.
+	down.Store(false)
+	now = now.Add(3 * time.Second)
+	apps, err = client.GetApps(ctx)
+	if err != nil || apps.Meta.AppSecret == nil {
+		t.Fatalf("GetApps after recovery = %+v, %v", apps, err)
+	}
+}
+
+// Unconfigured client and legitimately-unconfigured channel are
+// different outcomes: the first is an error (5xx), the second is a
+// fetched empty config (signature fails closed with 401).
+func TestGetAppsUnconfiguredVsEmpty(t *testing.T) {
+	ctx := context.Background()
+	if _, err := NewClient("", "").GetApps(ctx); err == nil {
+		t.Error("unconfigured client = nil error, want failure")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"stored":false,"meta":{"enabled":false},"tiktok":{"enabled":false}}`))
+	}))
+	defer srv.Close()
+	apps, err := NewClient(srv.URL+"/api", "secret").GetApps(ctx)
+	if err != nil {
+		t.Fatalf("stored=false fetch = error %v, want empty config", err)
+	}
+	if apps.Stored || apps.Meta.AppSecret != nil {
+		t.Errorf("apps = %+v, want unconfigured", apps)
+	}
+}

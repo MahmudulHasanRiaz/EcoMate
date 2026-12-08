@@ -170,6 +170,38 @@
 		reverse_proxy tenant-api:4000
 	}
 
+	# Unified Inbox provider webhooks + channel OAuth callbacks (Round 2
+	# baseline fix): the console advertises these exact paths on THIS api
+	# host ({PUBLIC_API_BASE_URL}/api/webhooks/inbox/{meta,whatsapp,
+	# tiktok} and /api/inbox/oauth/{messenger,instagram,whatsapp,
+	# tiktok}/callback — inbox-channel-apps.ts), but no handle existed,
+	# so they fell through to the saas-api catch-all below and never
+	# reached the tenant backend that owns them. Baseline routes them to
+	# tenant-api:4000 (today's Node intake — behaviour unchanged, just
+	# reachable). One handle PER PROVIDER on purpose: the staged canary
+	# (plan §3 Step 6) flips each webhook handle's upstream to
+	# inbox-intake:4300 independently (Meta -> WhatsApp -> TikTok) and
+	# flips it back for rollback; every flip is a Caddy image rebuild +
+	# caddy service redeploy (this file is baked into the image).
+	# The OAuth callbacks STAY on tenant-api permanently (Node owns
+	# channel connection management; Go never serves them).
+	@inbox_webhook_meta path /api/webhooks/inbox/meta
+	handle @inbox_webhook_meta {
+		reverse_proxy tenant-api:4000
+	}
+	@inbox_webhook_whatsapp path /api/webhooks/inbox/whatsapp
+	handle @inbox_webhook_whatsapp {
+		reverse_proxy tenant-api:4000
+	}
+	@inbox_webhook_tiktok path /api/webhooks/inbox/tiktok
+	handle @inbox_webhook_tiktok {
+		reverse_proxy tenant-api:4000
+	}
+	@inbox_oauth_callbacks path /api/inbox/oauth/messenger/callback /api/inbox/oauth/instagram/callback /api/inbox/oauth/whatsapp/callback /api/inbox/oauth/tiktok/callback
+	handle @inbox_oauth_callbacks {
+		reverse_proxy tenant-api:4000
+	}
+
 	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
 	# auth service. Placed AFTER the store handlers above (they keep their
 	# precedence — none of them overlap /api/better-auth/*) and BEFORE the
@@ -244,6 +276,10 @@
 		# Unified Inbox Socket.IO: WebSocket upgrade + Engine.IO polling.
 		# flush_interval -1 disables proxy buffering so realtime frames
 		# are never held back; long-lived connections stay open.
+		# Round 2: this handle flips to inbox-intake:4300 ONLY at the
+		# realtime canary stage (plan §3 Step 6.3, WS-only per Boss
+		# decision) — never mixed per tenant, rollback = flip back here.
+		# Do not flip it as part of the webhook stages.
 		@inbox_socket path /api/socket.io /api/socket.io/*
 		handle @inbox_socket {
 			reverse_proxy tenant-api:4000 {

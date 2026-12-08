@@ -1,0 +1,41 @@
+{
+  "description": "Node-signed inbox socket tickets (inbox-state.ts signInboxSocketTicket). Synthetic secret; exp far-future so the fixture does not rot. Go must verify admin+visitor and reject expired.",
+  "secret": "synthetic-fixture-ticket-secret-do-not-use",
+  "admin": {
+    "claims": {
+      "kind": "inbox-socket",
+      "tenantId": "tenant-fixture-1",
+      "actor": "admin",
+      "userId": "user-fixture-1",
+      "permissions": [
+        "view_inbox",
+        "create_inbox"
+      ],
+      "nonce": "00000000-0000-4000-8000-000000000001",
+      "exp": 4102444800000
+    },
+    "token": "eyJraW5kIjoiaW5ib3gtc29ja2V0IiwidGVuYW50SWQiOiJ0ZW5hbnQtZml4dHVyZS0xIiwiYWN0b3IiOiJhZG1pbiIsInVzZXJJZCI6InVzZXItZml4dHVyZS0xIiwicGVybWlzc2lvbnMiOlsidmlld19pbmJveCIsImNyZWF0ZV9pbmJveCJdLCJub25jZSI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.ESzWRi2F0nJs8UAHKVL6WwNnEghKnH9FJK_fLEdFVzg"
+  },
+  "visitor": {
+    "claims": {
+      "kind": "inbox-socket",
+      "tenantId": "tenant-fixture-1",
+      "actor": "visitor",
+      "conversationId": "conv-fixture-1",
+      "nonce": "00000000-0000-4000-8000-000000000002",
+      "exp": 4102444800000
+    },
+    "token": "eyJraW5kIjoiaW5ib3gtc29ja2V0IiwidGVuYW50SWQiOiJ0ZW5hbnQtZml4dHVyZS0xIiwiYWN0b3IiOiJ2aXNpdG9yIiwiY29udmVyc2F0aW9uSWQiOiJjb252LWZpeHR1cmUtMSIsIm5vbmNlIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.4gMC5UsWegC_t966biNwXI4iQBuq_QdzHAcPINLb9qg"
+  },
+  "expired": {
+    "claims": {
+      "kind": "inbox-socket",
+      "tenantId": "tenant-fixture-1",
+      "actor": "visitor",
+      "conversationId": "conv-fixture-1",
+      "nonce": "00000000-0000-4000-8000-000000000003",
+      "exp": 1577836800000
+    },
+    "token": "eyJraW5kIjoiaW5ib3gtc29ja2V0IiwidGVuYW50SWQiOiJ0ZW5hbnQtZml4dHVyZS0xIiwiYWN0b3IiOiJ2aXNpdG9yIiwiY29udmVyc2F0aW9uSWQiOiJjb252LWZpeHR1cmUtMSIsIm5vbmNlIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIiwiZXhwIjoxNTc3ODM2ODAwMDAwfQ.XT9WwB8t8c0clzGtZjJrniJVFUr4OUz5Gj-zn9vKkYo"
+  }
+}
