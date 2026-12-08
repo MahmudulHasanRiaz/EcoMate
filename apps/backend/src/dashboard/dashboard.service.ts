@@ -124,7 +124,7 @@ export class DashboardService {
    * Dashboard cache key. Deliberately under the `analytics:` prefix so the
    * existing `invalidateAnalytics()` hooks cover dashboard entries without
    * touching orders/payments/dispatch/refunds. CacheService adds the
-   * tenant scope (`t:<tenantId>:`), so one tenant can never read another's.
+   * tenant scope (t:<tenantId>:), so one tenant can never read another's.
    */
   private dashboardCacheKey(
     endpoint: string,

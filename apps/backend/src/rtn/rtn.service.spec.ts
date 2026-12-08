@@ -180,6 +180,19 @@ function makePrismaFake(state: {
     },
     dispatch: {
       findFirst: async ({ where }: any) => dispatches.find((d) => d.id === where.id) ?? null,
+      // Round 1 (Piece A): refreshOrderRecognition (called by every
+      // timeline append via order-timeline.util) reads MAX(deliveredAt)
+      // over the order's dispatches. Mirror the real aggregate shape so
+      // the derivation's dispatch fallback works against this fake.
+      aggregate: async ({ where }: any) => {
+        const rows = dispatches.filter((d) => !where?.orderId || d.orderId === where.orderId);
+        const max = rows.reduce<Date | null>((acc, d) => {
+          const v = d.deliveredAt ? new Date(d.deliveredAt) : null;
+          if (!v || Number.isNaN(v.getTime())) return acc;
+          return acc === null || v > acc ? v : acc;
+        }, null);
+        return { _max: { deliveredAt: max } };
+      },
       updateMany: async ({ where, data }: any) => {
         const target = dispatches.find((d) => d.id === where.id);
         if (!target || target.status !== where.status) return { count: 0 };

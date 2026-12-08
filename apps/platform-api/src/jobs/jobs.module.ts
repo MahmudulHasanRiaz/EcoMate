@@ -12,6 +12,7 @@ import { TenantsModule } from '../tenants/tenants.module';
 import { BillingJobsService } from './billing-jobs.service';
 import { JobFailureWatcherService } from './job-failure-watcher.service';
 import { JobsController } from './jobs.controller';
+import { QuotesService } from '../billing/quotes.service';
 import { TlsHealthService } from './tls-health.service';
 
 @Module({
@@ -28,7 +29,16 @@ import { TlsHealthService } from './tls-health.service';
     RetentionModule,
   ],
   controllers: [JobsController],
-  providers: [BillingJobsService, TlsHealthService, JobFailureWatcherService],
+  // QuotesService is provided here (not in BillingModule): its deps are
+  // PlatformPrismaService + AuditService (both @Global()), TenantsService
+  // (TenantsModule) and PricingService (PricingModule) — all already
+  // imported by this module. BillingModule cannot provide it: it imports
+  // neither TenantsModule nor PricingModule, and both of those import
+  // BillingModule, so providing it there would need a forwardRef cycle.
+  // Without this provider the full app graph does not compile
+  // (BillingJobsService injects QuotesService for the expire-due job) —
+  // the boot spec fails and the production container cannot start.
+  providers: [BillingJobsService, TlsHealthService, JobFailureWatcherService, QuotesService],
   exports: [BillingJobsService, TlsHealthService],
 })
 export class JobsModule {}

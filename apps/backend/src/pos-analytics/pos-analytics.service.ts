@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import * as ExcelJS from 'exceljs';
+import * as ExcelJS from 'exceljs-hardened';
 import { PrismaService } from '../prisma/prisma.service';
 import { SALE_ORDER_KIND, saleOrderOnlyWhere } from '../orders/order-scope';
 import {

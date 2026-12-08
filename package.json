@@ -36,9 +36,6 @@
     "guard:tenancy": "node scripts/saas/ci-guards.mjs"
   },
   "overrides": {
-    "exceljs": {
-      "uuid": "^11.1.1"
-    },
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "@nestjs/platform-express": {
@@ -126,5 +123,8 @@
     "@rollup/rollup-linux-x64-musl": "^4.0.0",
     "@tailwindcss/oxide-linux-x64-gnu": "^4.0.0",
     "@tailwindcss/oxide-linux-x64-musl": "^4.0.0"
+  },
+  "dependencies": {
+    "exceljs-hardened": "5.1.1"
   }
 }

@@ -184,6 +184,17 @@ function makePrismaDoubles(opts: DoubleOptions = {}) {
       get(_target, prop) {
         if (typeof prop !== 'string') return undefined;
         if (prop === 'then') return undefined; // never a thenable
+        // `constructor` is NOT a Prisma delegate and must never be recorded
+        // as an accessed one. NestJS's own metadata discovery reads it:
+        // DiscoverableMetaHostCollection.getMetaKeysByInstanceWrapper()
+        // (@nestjs/core) resolves `wrapper.instance?.constructor` for every
+        // `useValue` provider (metatype is null there) — twice per
+        // Test.createTestingModule(...).compile(), at scan time and again at
+        // instance-load time, before any service method runs. That probe is
+        // framework bookkeeping, not a delegate read by the report path, so
+        // recording it here is a false positive. Return the target's real
+        // constructor (Object, for the `{}` target) without recording it.
+        if (prop === 'constructor') return Reflect.get(_target, prop);
         accessed.push(prop);
         if (forbidden.has(prop)) {
           throw new Error(`AnalyticsPnL must never read the ${prop} delegate`);

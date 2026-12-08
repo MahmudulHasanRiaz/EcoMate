@@ -50,7 +50,15 @@ describe('CourierWebhookService — return lock on Delivered (2026-10-23)', () =
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        // Chunk 1, Piece A: refreshOrderRecognition reads MAX(deliveredAt).
+        aggregate: jest.fn().mockResolvedValue({ _max: { deliveredAt: null } }),
       },
+      // Chunk 1, Piece A: upsertDispatch re-derives the order's recognition
+      // columns in a short transaction after stamping deliveredAt. The
+      // callback receives the prisma mock itself (same pattern as
+      // courier-webhook-task5.spec); the order fixture carries timeline: []
+      // and no stored dates, so the refresh is a no-op skip here.
+      $transaction: jest.fn((cb: any) => cb(prisma)),
       return: {
         findFirst: jest.fn().mockResolvedValue(null),
       },

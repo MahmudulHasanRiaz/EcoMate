@@ -329,7 +329,7 @@ describe('PosAnalyticsService', () => {
       const over = await svc.getOverview(req());
       (prisma.order.findMany as jest.Mock).mockResolvedValueOnce(rows).mockResolvedValue([]);
       const { buffer } = await svc.buildExport(req());
-      const ExcelJS = require('exceljs');
+      const ExcelJS = require('exceljs-hardened');
       const wb = new ExcelJS.Workbook();
       await wb.xlsx.load(buffer);
       const ws = wb.worksheets[0];
@@ -369,7 +369,7 @@ describe('PosAnalyticsService', () => {
       (prisma.order.findMany as jest.Mock).mockResolvedValueOnce(rows).mockResolvedValue([]);
       const { buffer } = await svc.buildExport(req());
 
-      const ExcelJS = require('exceljs');
+      const ExcelJS = require('exceljs-hardened');
       const wb = new ExcelJS.Workbook();
       await wb.xlsx.load(buffer);
       const ws = wb.worksheets[0];

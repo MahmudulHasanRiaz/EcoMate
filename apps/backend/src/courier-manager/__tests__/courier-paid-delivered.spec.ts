@@ -76,12 +76,21 @@ describe('Courier Task 1 — paid means delivered + money recording', () => {
         findFirst: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        // Round 1 (Piece A): refreshOrderRecognition (called by
+        // upsertDispatch's transaction via the timeline append) reads
+        // MAX(deliveredAt) over the order's dispatches.
+        aggregate: jest.fn().mockResolvedValue({ _max: { deliveredAt: null } }),
       },
       payment: {
         create: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
       },
-      $transaction: jest.fn((cb: any) => cb({})),
+      // The transaction callback must receive the mocked client itself:
+      // refreshOrderRecognition runs inside upsertDispatch's $transaction
+      // and reads tx.order / tx.dispatch. Passing {} (the pre-Round-1
+      // stub) makes every paid→Delivered test throw
+      // "Cannot read properties of undefined (reading 'findFirst')".
+      $transaction: jest.fn((cb: any) => cb(prisma)),
     };
     ordersService = { updateStatus: jest.fn().mockResolvedValue({}) };
 
