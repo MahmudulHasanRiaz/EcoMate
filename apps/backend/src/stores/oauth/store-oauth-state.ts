@@ -83,15 +83,27 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(ba, bb);
 }
 
-/** Resolve the state-signing secret (same key chain as EncryptionService). */
+/**
+ * Resolve the state-signing secret (same key chain as EncryptionService
+ * and inbox-state.ts): first NON-BLANK of OAUTH_STATE_SECRET,
+ * APP_ENCRYPTION_KEY, LICENSE_ENCRYPTION_KEY. Compose passes
+ * OAUTH_STATE_SECRET as an empty string when the stack env does not set
+ * it, so a nullish chain would sign state with an empty (forgeable)
+ * HMAC key — blank values must fall through, and no secret at all
+ * fails closed instead of using a known default.
+ */
 export function resolveOAuthStateSecret(
   env: Record<string, string | undefined> = process.env,
 ): string {
-  return (
-    env.OAUTH_STATE_SECRET ??
-    env.APP_ENCRYPTION_KEY ??
-    env.LICENSE_ENCRYPTION_KEY ??
-    'default-key'
+  for (const candidate of [
+    env.OAUTH_STATE_SECRET,
+    env.APP_ENCRYPTION_KEY,
+    env.LICENSE_ENCRYPTION_KEY,
+  ]) {
+    if (candidate && candidate.trim()) return candidate;
+  }
+  throw new Error(
+    'OAUTH_STATE_SECRET / APP_ENCRYPTION_KEY is not configured; OAuth state cannot be signed',
   );
 }
 
@@ -112,10 +124,17 @@ export function signOAuthState(
  */
 export function verifyOAuthState(
   token: string | undefined,
-  secret: string = resolveOAuthStateSecret(),
+  secret?: string,
   nowMs: number = Date.now(),
 ): OAuthStatePayload | null {
   if (!token) return null;
+  // Unconfigured secret = verification failure (generic 401 upstream),
+  // never a 500 and never a forgeable empty-key check.
+  try {
+    secret = secret ?? resolveOAuthStateSecret();
+  } catch {
+    return null;
+  }
   const dot = token.lastIndexOf('.');
   if (dot <= 0) return null;
   const encoded = token.slice(0, dot);

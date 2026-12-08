@@ -465,3 +465,45 @@ describe('StoreOAuthService — WooCommerce authorize + callback (D18)', () => {
     );
   });
 });
+
+describe('resolveOAuthStateSecret — blank env must not sign (Stage 0 finding)', () => {
+  it('empty OAUTH_STATE_SECRET falls through to APP_ENCRYPTION_KEY', () => {
+    expect(
+      resolveOAuthStateSecret({
+        OAUTH_STATE_SECRET: '',
+        APP_ENCRYPTION_KEY: 'app-key',
+      }),
+    ).toBe('app-key');
+  });
+
+  it('whitespace-only values fall through the whole chain', () => {
+    expect(
+      resolveOAuthStateSecret({
+        OAUTH_STATE_SECRET: '  ',
+        APP_ENCRYPTION_KEY: '',
+        LICENSE_ENCRYPTION_KEY: 'license-key',
+      }),
+    ).toBe('license-key');
+  });
+
+  it('no secret configured throws instead of using a known default', () => {
+    expect(() => resolveOAuthStateSecret({})).toThrow(
+      'OAUTH_STATE_SECRET / APP_ENCRYPTION_KEY is not configured',
+    );
+    expect(() =>
+      resolveOAuthStateSecret({ OAUTH_STATE_SECRET: '' }),
+    ).toThrow('not configured');
+  });
+
+  it('state signed with an empty key does not verify against the real secret', () => {
+    const payload = {
+      provider: 'shopify' as const,
+      tenantId: TENANT_ID,
+      shop: SHOP,
+      nonce: 'nonce-forged',
+      exp: Date.now() + OAUTH_STATE_TTL_MS,
+    };
+    const forged = signOAuthState(payload, '');
+    expect(verifyOAuthState(forged, 'app-key')).toBeNull();
+  });
+});

@@ -76,9 +76,24 @@
 	email {$ACME_EMAIL:support@ecomate.bd}
 }
 
+
+# Prometheus /metrics on tenant-api/saas-api is private-network only
+# (scraper has no auth; controllers rely on the edge never proxying
+# it). Stage 0 proof found the api host catch-all serving saas-api's
+# /metrics publicly — block it on every public host. Internal
+# /api/internal/* stays routed: those controllers are token-guarded
+# (PlatformServiceTokenGuard / InternalServiceGuard) by design.
+(internal_metrics_block) {
+	@internal_metrics path /metrics /metrics/*
+	handle @internal_metrics {
+		respond 404
+	}
+}
+
 # --- Platform hosts (exact matches; plain automatic TLS) ---
 
 {$PLATFORM_LANDING_HOST:www.ecomate.bd} {
+	import internal_metrics_block
 	# App downloads served from OUR domain (downloads-data volume via
 	# media-static); GitHub is only the CI publish target, never the
 	# public download source (Boss rule 2026-12-03).
@@ -103,6 +118,7 @@
 }
 
 {$PLATFORM_ADMIN_HOST:console.em.commercians.com} {
+	import internal_metrics_block
 	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
 	# auth service, BEFORE the catch-all /api/* below (first-match-wins).
 	# Host is forwarded unchanged; X-Forwarded-For is Caddy's default
@@ -129,6 +145,7 @@
 }
 
 {$PLATFORM_API_HOST:api.ecomate.bd} {
+	import internal_metrics_block
 	# Platform API + webhooks (master plan §13 item 2: webhooks use api.
 	# unless a dedicated webhooks. host is decided later).
 	#
@@ -221,6 +238,7 @@
 # whole host IS the auth service. AUTH_HOST comes from the caddy service
 # env in compose (staging: auth.staging.em.commercians.com).
 {$AUTH_HOST:auth.em.commercians.com} {
+	import internal_metrics_block
 	handle {
 		reverse_proxy auth:4200
 	}
@@ -245,6 +263,7 @@
 	}
 
 	route {
+		import internal_metrics_block
 		# Domain-verification probe (proxied Cloudflare): must answer on
 		# the tenant host itself, before redirect/auth handling.
 		@domain_probe path /.well-known/ecomate-domain-probe
