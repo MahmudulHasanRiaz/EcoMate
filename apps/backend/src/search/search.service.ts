@@ -74,19 +74,28 @@ export class SearchService {
       customerName: string | null;
       phone: string | null;
     };
+    // Tenant scoping: this service receives no tenant id; isolation is RLS.
+    // PrismaService resolves the request tenant and its pool sets
+    // app.tenant_id, so the tenant_isolation policy filters every table
+    // below (Order, CustomerProfile, Product) — same mechanism the
+    // products branch already relies on. ci-guards raw-sql-tenant-column
+    // only forbids the wrong column name in raw SQL; it does not require
+    // an explicit tenant_id predicate here.
+    // Identity collapse: Order.customerId references CustomerProfile
+    // (name/phone/email), not the dropped staff "User" identity.
     const rows = await this.prisma.$queryRawUnsafe<OrderRow[]>(
       `SELECT o.id, o."displayId" AS "displayId", o.total::text AS total,
               os.name AS status,
-              COALESCE(u."firstName" || ' ' || u."lastName", o."guestName") AS "customerName",
-              COALESCE(u."phoneNumber", o."guestPhone") AS phone
+              COALESCE(cp.name, o."guestName") AS "customerName",
+              COALESCE(cp.phone, o."guestPhone") AS phone
        FROM "Order" o
        LEFT JOIN "OrderStatus" os ON os.id = o."statusId"
-       LEFT JOIN "User" u ON u.id = o."customerId"
+       LEFT JOIN "CustomerProfile" cp ON cp.id = o."customerId"
        WHERE o."displayId" ILIKE $1
           OR o."guestName" ILIKE $1
           OR o."guestPhone" ILIKE $1
-          OR u."phoneNumber" ILIKE $1
-          OR (u."firstName" || ' ' || u."lastName") ILIKE $1
+          OR cp.phone ILIKE $1
+          OR cp.name ILIKE $1
        ORDER BY o."createdAt" DESC
        LIMIT $2::int`,
       pattern,
@@ -125,19 +134,19 @@ export class SearchService {
       phone: string;
       email: string;
     };
+    // CustomerProfile is the canonical customer identity (name/phone are
+    // NOT NULL, email is nullable — COALESCE keeps the string shape).
+    // Tenant isolation via RLS, as documented in searchOrders.
     const rows = await this.prisma.$queryRawUnsafe<CustomerRow[]>(
       `SELECT id,
-              "firstName" || ' ' || "lastName" AS name,
-              "phoneNumber" AS phone,
-              email
-       FROM "User"
-       WHERE role = 'customer'
-         AND ("firstName" ILIKE $1
-          OR "lastName" ILIKE $1
-          OR ("firstName" || ' ' || "lastName") ILIKE $1
+              name,
+              phone,
+              COALESCE(email, '') AS email
+       FROM "CustomerProfile"
+       WHERE (name ILIKE $1
           OR email ILIKE $1
-          OR "phoneNumber" ILIKE $1)
-       ORDER BY "firstName" ASC
+          OR phone ILIKE $1)
+       ORDER BY name ASC
        LIMIT $2::int`,
       pattern,
       limit,
