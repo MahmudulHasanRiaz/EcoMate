@@ -177,6 +177,50 @@ describe('AnalyticsDailyRollupRefreshService', () => {
     expect(r.dayKeys).toHaveLength(2);
   });
 
+  it('coverageReport spans full history and reports missing days honestly', async () => {
+    mockPrisma.analyticsDailyRollup.groupBy = jest.fn(async () => [
+      { date: new Date(Date.UTC(2026, 8, 10)) },
+    ]);
+    mockPrisma.analyticsDailyRollup.aggregate = jest.fn(async () => ({
+      _min: { date: new Date(Date.UTC(2026, 8, 10)) },
+      _max: { date: new Date(Date.UTC(2026, 8, 10)) },
+      _count: { _all: 1 },
+    }));
+    // Defaults: earliest order day (Aug 20) → toDay override Sep 10.
+    const r = await service.coverageReport(TENANT, { toDay: '2026-09-10' });
+    expect(r.fromDay).toBe('2026-08-20');
+    expect(r.toDay).toBe('2026-09-10');
+    expect(r.totalDays).toBe(22);
+    expect(r.daysWithRows).toBe(1);
+    expect(r.missingDays).toHaveLength(21);
+    expect(r.missingDays).not.toContain('2026-09-10');
+    // Missing days are reported, never claimed as covered/zero.
+    expect(r.fullyCovered).toBe(false);
+    expect(r.earliestRollupDay).toBe('2026-09-10');
+    expect(r.latestRollupDay).toBe('2026-09-10');
+    expect(r.totalRows).toBe(1);
+  });
+
+  it('coverageReport on an empty table reports no rollup days', async () => {
+    mockPrisma.analyticsDailyRollup.groupBy = jest.fn(async () => []);
+    mockPrisma.analyticsDailyRollup.aggregate = jest.fn(async () => ({
+      _min: { date: null },
+      _max: { date: null },
+      _count: { _all: 0 },
+    }));
+    const r = await service.coverageReport(TENANT, {
+      fromDay: '2026-09-09',
+      toDay: '2026-09-10',
+    });
+    expect(r.totalDays).toBe(2);
+    expect(r.daysWithRows).toBe(0);
+    expect(r.missingDays).toEqual(['2026-09-09', '2026-09-10']);
+    expect(r.fullyCovered).toBe(false);
+    expect(r.earliestRollupDay).toBeNull();
+    expect(r.latestRollupDay).toBeNull();
+    expect(r.totalRows).toBe(0);
+  });
+
   it('does not start the scheduler when disabled', async () => {
     process.env.ANALYTICS_ROLLUP_REFRESH_ENABLED = 'false';
     try {

@@ -97,6 +97,17 @@ Partial orders are unaffected and foot exactly.
   per transaction, resumable via `fromDay`, starting at the earliest
   of `min(revenueDate)` / `min(createdAt)`. Run once after the
   migration, before any reader trusts the table.
+- **Operator trigger:** `POST /api/internal/analytics-rollups/backfill?tenantId=<uuid>&slug=<slug>`
+  (optional JSON body `{ fromDay, toDay }`; omitted = full history)
+  and `GET /api/internal/analytics-rollups/coverage?tenantId=<uuid>&slug=<slug>`
+  (optional `fromDay`/`toDay` query). Both are platform/operator-only:
+  header `x-platform-service-token: $INTERNAL_SERVICE_SECRET` (same
+  guard as internal media); tenant users cannot reach them. Backfill
+  is idempotent and its response carries the coverage report for the
+  processed range (`daysProcessed`, `rowsWritten`, earliest/latest
+  rollup day, missing days). Missing days are days with no rows —
+  including legitimately empty days — never proven zeros; the proof a
+  range was processed is `daysProcessed` over that range.
 - **COD settlement:** the refresh service takes
   `AnalyticsFulfillmentService` as `@Optional()`. When wired, settled
   COD orders foot exactly like `computePnl`; when absent, COD
@@ -119,10 +130,10 @@ import { AnalyticsDailyRollupReadService } from './rollups/rollup-read.service';
 Registration starts the 6h scheduler (`OnModuleInit`, api-owned) and
 makes the read service injectable for Pieces B/C. Env flag:
 `ANALYTICS_ROLLUP_REFRESH_ENABLED=false` disables the scheduler
-(service methods still work as manual triggers). A future admin
-trigger is a thin controller endpoint over `refreshRange()` /
-`refreshOrder()` / `backfillTenant()` — not built here (no controller
-edits in this piece).
+(service methods still work as manual triggers). The operator
+backfill/coverage trigger (`internal-rollup.controller.ts`) is
+registered in the same module; there is deliberately no
+tenant-facing trigger.
 
 ## Reading (Pieces B/C contract)
 

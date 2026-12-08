@@ -157,6 +157,37 @@ export interface RollupBackfillResult extends RollupRefreshSummary {
   toDay: string;
 }
 
+/**
+ * Operator coverage report over an inclusive Dhaka-day range.
+ *
+ * `missingDays` are days with no rollup rows. That includes days that
+ * were backfilled but had no activity at all (an empty day derives zero
+ * rows), so a missing day is "no rows", NEVER a proven zero — readers
+ * must keep treating it as not-covered (see rollup-read.service.ts).
+ * The proof that a range was processed is the backfill result's
+ * days-processed count over the same range, read together with
+ * earliest/latestRollupDay here.
+ */
+export interface RollupCoverageReport {
+  tenantId: string;
+  fromDay: string;
+  toDay: string;
+  /** Inclusive Dhaka days in [fromDay, toDay]. */
+  totalDays: number;
+  /** Days in range with at least one rollup row. */
+  daysWithRows: number;
+  /** Days in range with no rollup rows (see docblock — never zero). */
+  missingDays: string[];
+  /** True only when every day in range has rows. */
+  fullyCovered: boolean;
+  /** Earliest rollup day for the tenant overall, null when table empty. */
+  earliestRollupDay: string | null;
+  /** Latest rollup day for the tenant overall, null when table empty. */
+  latestRollupDay: string | null;
+  /** Total rollup rows for the tenant overall. */
+  totalRows: number;
+}
+
 /** Resolve an order row to its rollup channel string (never null). */
 export function resolveRollupChannel(order: {
   channel?: string | null;
@@ -483,28 +514,34 @@ export class AnalyticsDailyRollupRefreshService
    * resumable by passing fromDay). Covers booked/cash-only days too by
    * starting at the earliest of min(revenueDate) / min(createdAt).
    */
+  /**
+   * Earliest Dhaka day any rollup contribution can land on: the earlier
+   * of min(revenueDate) / min(createdAt) over non-trashed SALE orders
+   * (booked/cash-only days count too). Null when the tenant has no
+   * orders. Caller must already be inside the tenant context.
+   */
+  private async earliestOrderDay(): Promise<string | null> {
+    const agg = await this.prisma.order.aggregate({
+      where: { trashedAt: null, kind: 'SALE' },
+      _min: { revenueDate: true, createdAt: true },
+    });
+    const candidates = [agg._min.revenueDate, agg._min.createdAt].filter(
+      Boolean,
+    ) as Date[];
+    return candidates.length > 0
+      ? dhakaDateString(
+          new Date(Math.min(...candidates.map((d) => d.getTime()))),
+        )
+      : null;
+  }
+
   async backfillTenant(
     tenantId: string,
     opts: { fromDay?: string; toDay?: string; slug?: string } = {},
   ): Promise<RollupBackfillResult> {
     return runWithTenant({ tenantId, slug: opts.slug ?? '' }, async () => {
       const toDay = opts.toDay ?? dhakaDateString(new Date());
-      let fromDay = opts.fromDay;
-      if (!fromDay) {
-        const agg = await this.prisma.order.aggregate({
-          where: { trashedAt: null, kind: 'SALE' },
-          _min: { revenueDate: true, createdAt: true },
-        });
-        const candidates = [agg._min.revenueDate, agg._min.createdAt].filter(
-          Boolean,
-        ) as Date[];
-        fromDay =
-          candidates.length > 0
-            ? dhakaDateString(
-                new Date(Math.min(...candidates.map((d) => d.getTime()))),
-              )
-            : toDay;
-      }
+      const fromDay = opts.fromDay ?? (await this.earliestOrderDay()) ?? toDay;
       const days = enumerateDays(fromDay, toDay);
       let rowsWritten = 0;
       for (let i = 0; i < days.length; i++) {
@@ -524,6 +561,62 @@ export class AnalyticsDailyRollupRefreshService
         dayKeys: days,
         fromDay,
         toDay,
+      };
+    });
+  }
+
+  /**
+   * Coverage report for the operator trigger: which days in the range
+   * have rollup rows, plus the tenant's overall earliest/latest rollup
+   * day and row count. Defaults span the full history (earliest order
+   * day → today, Dhaka), matching backfillTenant's defaults, so a
+   * backfill followed by this report proves the processed range.
+   * Missing days are reported, never silently read as zero.
+   */
+  async coverageReport(
+    tenantId: string,
+    opts: { fromDay?: string; toDay?: string; slug?: string } = {},
+  ): Promise<RollupCoverageReport> {
+    return runWithTenant({ tenantId, slug: opts.slug ?? '' }, async () => {
+      const toDay = opts.toDay ?? dhakaDateString(new Date());
+      const fromDay = opts.fromDay ?? (await this.earliestOrderDay()) ?? toDay;
+      const days = enumerateDays(fromDay, toDay);
+
+      const [grouped, agg] = await Promise.all([
+        this.prisma.analyticsDailyRollup.groupBy({
+          by: ['date'],
+          where: {
+            date: {
+              gte: dhakaDayDateFromKey(fromDay),
+              lte: dhakaDayDateFromKey(toDay),
+            },
+          },
+        }),
+        this.prisma.analyticsDailyRollup.aggregate({
+          _min: { date: true },
+          _max: { date: true },
+          _count: { _all: true },
+        }),
+      ]);
+
+      // date is stored as UTC midnight of the Dhaka day; the ISO date
+      // part IS the Dhaka day key by construction (see dhakaDayDate).
+      const dayKeyOf = (d: Date | string): string =>
+        d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10);
+      const withRows = new Set(grouped.map((g: any) => dayKeyOf(g.date)));
+      const missingDays = days.filter((d) => !withRows.has(d));
+
+      return {
+        tenantId,
+        fromDay,
+        toDay,
+        totalDays: days.length,
+        daysWithRows: days.length - missingDays.length,
+        missingDays,
+        fullyCovered: missingDays.length === 0,
+        earliestRollupDay: agg._min.date ? dayKeyOf(agg._min.date) : null,
+        latestRollupDay: agg._max.date ? dayKeyOf(agg._max.date) : null,
+        totalRows: agg._count._all,
       };
     });
   }
