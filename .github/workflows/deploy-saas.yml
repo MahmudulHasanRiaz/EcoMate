@@ -22,7 +22,7 @@ on:
         required: true
         type: string
       services:
-        description: 'Comma-separated services to deploy (e.g. backend,storefront)'
+        description: 'Comma-separated services to deploy (e.g. tenant-api,tenant-storefront)'
         required: true
         type: string
       confirm:
