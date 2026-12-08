@@ -1,24 +1,24 @@
 {
   "dependencies": {
-    "@better-auth/core": "1.7.28",
-    "@better-auth/prisma-adapter": "1.7.28",
-    "@better-auth/utils": "0.5.1",
+    "@better-auth/core": "1.7.30",
+    "@better-auth/prisma-adapter": "1.7.30",
+    "@better-auth/utils": "0.5.2",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "@prisma/client-runtime-utils": "^7.10.1",
     "@prisma/debug": "^7.10.1",
     "bcryptjs": "^3.0.3",
-    "better-auth": "1.7.28",
-    "dotenv": "^17.4.1",
-    "pg": "^8.21.0",
+    "better-auth": "1.7.30",
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1",
     "prisma": "^7.10.1"
   },
   "description": "Central Better Auth service for EcoMate (one Better Auth + organization plugin for all tenants and the SaaS console).",
   "devDependencies": {
-    "@types/bcryptjs": "^2.4.6",
-    "@types/node": "^24.0.0",
-    "tsx": "^4.22.1",
-    "typescript": "^5.7.3"
+    "@types/bcryptjs": "^3.0.0",
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
   },
   "engines": {
     "node": ">=24.22.1"

@@ -10,12 +10,12 @@
   },
   "dependencies": {
     "@ecomate/shared-types": "*",
-    "@nestjs/common": "^11.0.1",
-    "@nestjs/core": "^11.0.1"
+    "@nestjs/common": "^12.6.3",
+    "@nestjs/core": "^12.6.3"
   },
   "devDependencies": {
-    "@types/node": "^25",
-    "typescript": "^5.7.3",
-    "vitest": "^4.1.4"
+    "@types/node": "^26",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
   }
 }
