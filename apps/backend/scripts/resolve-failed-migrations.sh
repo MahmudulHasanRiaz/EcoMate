@@ -35,6 +35,8 @@
 # v5: Probe for 20261204040000_external_order_channel_backfill (data-only,
 #     idempotent). Leftover rows -> rolled back so the corrected migration
 #     (tenant-guard-safe) re-applies; none left -> applied.
+# v6: Probe for 20261208180000_trigram_like_leakproof + ensure_trgm_leakproof
+#     boot re-assert (pg_dump/restore drops proleakproof on built-ins).
 
 set -e
 
@@ -52,6 +54,38 @@ ensure_pgcrypto() {
   else
     echo "[Startup] FATAL: could not ensure pgcrypto extension."
     exit 1
+  fi
+}
+
+# --- Step 0b: trigram LIKE/ILIKE leakproof (idempotent; re-asserted per boot) ---
+# Migration 20261208180000_trigram_like_leakproof marks
+# pg_catalog.textlike/texticlike LEAKPROOF so the planner can use the
+# gin_trgm_ops indexes under FORCE RLS for the ecomate_app runtime role.
+# pg_dump/restore does NOT carry proleakproof for built-in functions, so a
+# restored database silently loses the marking and search falls back to
+# seq scans. Re-asserting on every boot (same pattern as ensure_pgcrypto)
+# heals that. ALTER FUNCTION ... LEAKPROOF needs superuser: DATABASE_URL
+# is the postgres bootstrap superuser, so this normally applies. If a
+# deployment ever migrates as a non-superuser, warn loudly and continue —
+# search still works (seq scan, as before this change); never brick boot
+# over a performance marking.
+ensure_trgm_leakproof() {
+  echo "[Startup] Ensuring textlike/texticlike LEAKPROOF (trigram indexes under RLS)..."
+  if psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolsuper) THEN
+    ALTER FUNCTION pg_catalog.textlike(text, text) LEAKPROOF;
+    ALTER FUNCTION pg_catalog.texticlike(text, text) LEAKPROOF;
+  ELSE
+    RAISE WARNING 'not superuser: textlike/texticlike left NOT LEAKPROOF; trigram indexes unused under RLS (seq scan)';
+  END IF;
+END $$;
+SQL
+  then
+    echo "[Startup] Trigram leakproof marking ensured."
+  else
+    echo "[Startup] WARN: could not ensure trigram leakproof marking (non-fatal; search uses seq scan under RLS)."
   fi
 }
 
@@ -887,6 +921,32 @@ probe_ddl() {
       fi
       ;;
 
+    20261208180000_trigram_like_leakproof)
+      # No DDL: flips proleakproof on pg_catalog.textlike/texticlike so
+      # gin_trgm_ops indexes are usable under FORCE RLS. The migration is
+      # a single transactional DO block, so partial state (exactly one
+      # marked) cannot come from it -> UNKNOWN (manual). Both marked ->
+      # APPLIED. Neither -> NOT_APPLIED (re-applies; if the migration
+      # role lacks superuser it warns and succeeds without marking, and
+      # ensure_trgm_leakproof re-asserts on boot — never a boot FATAL).
+      leakproof_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+           WHERE n.nspname = 'pg_catalog'
+             AND p.proname IN ('textlike', 'texticlike')
+             AND p.proargtypes = '25 25'::oidvector
+             AND p.proleakproof;"
+      )"
+      if [ "$leakproof_count" = "2" ]; then
+        echo "APPLIED"
+      elif [ "$leakproof_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
     *)
       echo "UNKNOWN"
       ;;
@@ -1019,6 +1079,9 @@ recover_type_conflict() {
 resolve_failed() {
   # Step 0a: pgcrypto must exist before any migration DDL runs.
   ensure_pgcrypto
+
+  # Step 0b: re-assert trigram leakproof marking (lost on pg_dump/restore).
+  ensure_trgm_leakproof
 
   # Fresh database (no migration history yet): there is nothing to heal —
   # `migrate deploy` builds the schema from the baseline migration. The
