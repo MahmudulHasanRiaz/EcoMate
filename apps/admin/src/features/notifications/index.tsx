@@ -5,6 +5,7 @@ import { format } from 'date-fns'
 import { Plus, Pencil, Trash2, Send, Bell } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { notifApi, type NotificationSettingResponse, type NotificationLogResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -59,6 +60,7 @@ export function Notifications() {
 
   const [showCreate, setShowCreate] = useState(false)
   const [editing, setEditing] = useState<NotificationSettingResponse | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<NotificationSettingResponse | null>(null)
   const [settingForm, setSettingForm] = useState({ channel: 'email', type: 'order_confirmation', enabled: true })
 
   const [sendForm, setSendForm] = useState({ channel: 'email', eventType: '', recipient: '', subject: '', content: '' })
@@ -105,7 +107,8 @@ export function Notifications() {
 
   const deleteMut = useMutation({
     mutationFn: notifApi.deleteSetting,
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['notif-settings'] }); toast.success('Deleted') },
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['notif-settings'] }); setDeleteTarget(null); toast.success('Deleted') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
   })
 
   const sendMut = useMutation({
@@ -205,7 +208,7 @@ export function Notifications() {
                               <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(s)}>
                                 <Pencil className='h-3.5 w-3.5' />
                               </Button>
-                              <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => deleteMut.mutate(s.id)}>
+                              <Button variant='ghost' size='icon' className='h-7 w-7' aria-label={`Delete ${s.type.replace(/_/g, ' ')} ${s.channel} setting`} onClick={() => setDeleteTarget(s)}>
                                 <Trash2 className='h-3.5 w-3.5 text-destructive' />
                               </Button>
                             </div>
@@ -377,6 +380,17 @@ export function Notifications() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
+        title='Delete notification setting'
+        desc={deleteTarget ? `Delete the ${deleteTarget.type.replace(/_/g, ' ')} ${deleteTarget.channel} setting? Notifications using it will stop.` : ''}
+        confirmText='Delete'
+        destructive
+        isLoading={deleteMut.isPending}
+        handleConfirm={() => deleteTarget && deleteMut.mutate(deleteTarget.id)}
+      />
     </>
   )
 }
