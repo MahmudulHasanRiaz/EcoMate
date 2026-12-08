@@ -1,3 +1,4 @@
+import { EventEmitter } from 'events';
 import {
   attachSenderNames,
   InboxEventsService,
@@ -72,6 +73,98 @@ describe('inbox realtime event routing', () => {
     ).toEqual(
       expect.objectContaining({ clientMessageId: 'client-123', body: 'hi' }),
     );
+  });
+});
+
+describe('inbox redis emitter resilience', () => {
+  function fakeRedis() {
+    const redis: any = new EventEmitter();
+    redis.status = 'ready';
+    redis.publish = jest.fn().mockResolvedValue(1);
+    redis.disconnect = jest.fn();
+    return redis;
+  }
+  function localServer() {
+    const emit = jest.fn();
+    const to = jest.fn(() => ({ emit }));
+    return { server: { to } as never, to, emit };
+  }
+
+  it('retries emitter init after a failed first attempt instead of latching', () => {
+    jest.useFakeTimers();
+    try {
+      const redis = fakeRedis();
+      const factory = jest
+        .fn()
+        .mockImplementationOnce(() => {
+          throw new Error('redis down at boot');
+        })
+        .mockReturnValue(redis);
+      const events = new InboxEventsService(factory as never, 30_000);
+      const local = localServer();
+      events.attachServer(local.server);
+
+      events.publish({ type: 'inbox.updated', tenantId: TENANT, conversationId: 'c1' });
+      expect(local.emit).toHaveBeenCalledTimes(1); // local fallback
+      expect(redis.publish).not.toHaveBeenCalled();
+
+      // Inside the retry interval: no hammering, still local.
+      events.publish({ type: 'inbox.updated', tenantId: TENANT, conversationId: 'c1' });
+      expect(factory).toHaveBeenCalledTimes(1);
+      expect(local.emit).toHaveBeenCalledTimes(2);
+
+      jest.setSystemTime(Date.now() + 31_000);
+      events.publish({ type: 'inbox.updated', tenantId: TENANT, conversationId: 'c1' });
+      expect(factory).toHaveBeenCalledTimes(2);
+      expect(redis.publish).toHaveBeenCalledTimes(1); // cross-replica again
+      expect(local.emit).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('falls back to local and retries after an emitter connection error', () => {
+    jest.useFakeTimers();
+    try {
+      const first = fakeRedis();
+      const second = fakeRedis();
+      const factory = jest
+        .fn()
+        .mockReturnValueOnce(first)
+        .mockReturnValue(second);
+      const events = new InboxEventsService(factory as never, 30_000);
+      const local = localServer();
+      events.attachServer(local.server);
+
+      events.publish({ type: 'inbox.updated', tenantId: TENANT, conversationId: 'c1' });
+      expect(first.publish).toHaveBeenCalledTimes(1);
+      expect(local.emit).not.toHaveBeenCalled();
+
+      first.emit('error', new Error('connection lost'));
+      expect(first.disconnect).toHaveBeenCalled();
+
+      // Dead emitter must not silently swallow the next event.
+      events.publish({ type: 'inbox.updated', tenantId: TENANT, conversationId: 'c1' });
+      expect(local.emit).toHaveBeenCalledTimes(1);
+
+      jest.setSystemTime(Date.now() + 31_000);
+      events.publish({ type: 'inbox.updated', tenantId: TENANT, conversationId: 'c1' });
+      expect(second.publish).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('broadcastViewer initializes the emitter instead of local-only', () => {
+    const redis = fakeRedis();
+    const factory = jest.fn().mockReturnValue(redis);
+    const events = new InboxEventsService(factory as never, 30_000);
+    const local = localServer();
+    events.attachServer(local.server);
+    events.broadcastViewer(TENANT, 'c1', null);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(redis.publish).toHaveBeenCalledTimes(1);
+    expect(local.emit).not.toHaveBeenCalled();
   });
 });
 
@@ -384,6 +477,51 @@ describe('inbox realtime gateway', () => {
     const ack = await gateway.sendMessage(socket, { body: 'reply' });
     expect(ack.ok).toBe(false);
     expect(inbox.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('admin catalog-only send reaches postMessage (not empty_message)', async () => {
+    const { gateway, inbox } = makeGateway();
+    const socket = socketFor(
+      signInboxSocketTicket({
+        tenantId: TENANT,
+        actor: 'admin',
+        userId: 'u1',
+        permissions: ['view_inbox', 'create_inbox'],
+      }),
+    );
+    let middleware: any;
+    gateway.afterInit({ use: (fn: any) => (middleware = fn) } as never);
+    middleware(socket, jest.fn());
+    socket.data.joinedConversationId = 'c1';
+    const ack = await gateway.sendMessage(socket, {
+      body: '',
+      catalogProductIds: ['p1', 'p2'],
+    });
+    expect(ack.ok).toBe(true);
+    expect(inbox.postMessage).toHaveBeenCalledWith(
+      'c1',
+      expect.objectContaining({
+        body: '',
+        direction: 'OUTBOUND',
+        catalogProductIds: ['p1', 'p2'],
+      }),
+      'u1',
+    );
+    // Truly empty (and visitor catalog-only) stays empty_message.
+    const empty = await gateway.sendMessage(socket, {
+      body: '  ',
+      catalogProductIds: [],
+    });
+    expect(empty).toEqual({ ok: false, error: 'empty_message' });
+    const visitorSocket = socketFor(
+      signInboxSocketTicket({ tenantId: TENANT, actor: 'visitor', conversationId: 'c1' }),
+    );
+    middleware(visitorSocket, jest.fn());
+    const visitorAck = await gateway.sendMessage(visitorSocket, {
+      body: '',
+      catalogProductIds: ['p1'],
+    });
+    expect(visitorAck).toEqual({ ok: false, error: 'empty_message' });
   });
 
   it('resume returns missed messages after the cursor', async () => {

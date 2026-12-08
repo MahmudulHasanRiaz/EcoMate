@@ -165,10 +165,16 @@ afterEach(() => {
 });
 
 describe('G-13 header recognition helpers', () => {
-  it('recognizes all three provider signature headers', () => {
+  it('recognizes all provider signature headers', () => {
     expect(hasWebhookSignature({ 'x-wc-webhook-signature': 'abc' })).toBe(true);
     expect(hasWebhookSignature({ 'x-shopify-hmac-sha256': 'abc' })).toBe(true);
     expect(hasWebhookSignature({ 'x-ecomate-signature': 'abc' })).toBe(true);
+    // Unified Inbox webhooks (Round 2 Step 8): Meta/WhatsApp + TikTok.
+    expect(hasWebhookSignature({ 'x-hub-signature-256': 'sha256=abc' })).toBe(true);
+    expect(hasWebhookSignature({ 'tiktok-signature': 't=1,s=abc' })).toBe(true);
+    expect(hasWebhookSignature({ 'x-hub-signature-256': '' })).toBe(false);
+    expect(isWebhookIdentified({ 'x-hub-signature-256': 'sha256=abc' })).toBe(true);
+    expect(isWebhookIdentified({ 'tiktok-signature': 't=1,s=abc' })).toBe(true);
     expect(hasWebhookSignature({ 'x-wc-webhook-topic': 'order.created' })).toBe(false);
     expect(hasWebhookSignature({})).toBe(false);
     expect(hasWebhookSignature(undefined)).toBe(false);

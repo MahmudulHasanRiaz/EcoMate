@@ -41,6 +41,15 @@ export const WEBHOOK_SIGNATURE_HEADERS = [
   'x-wc-webhook-signature',
   'x-shopify-hmac-sha256',
   'x-ecomate-signature',
+  // Unified Inbox provider webhooks (Round 2 Step 8): Meta/WhatsApp
+  // send `x-hub-signature-256`, TikTok sends `tiktok-signature` —
+  // exact names read by inbox/inbox-webhooks.controller.ts. Without
+  // these, verified inbox deliveries still consumed the per-IP
+  // `store_webhook` token bucket and could be 429'd from shared
+  // provider egress IPs. Same claim-only recognition as above: the
+  // HMAC is verified downstream in the webhook controller.
+  'x-hub-signature-256',
+  'tiktok-signature',
 ] as const;
 
 export const WEBHOOK_IDENTITY_HEADERS = [

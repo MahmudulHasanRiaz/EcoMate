@@ -29,7 +29,13 @@
  * the AI service. Tenant-configured auto-reply rules in V1 stay
  * exactly that — tenant-configured, never AI-generated.
  */
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  Optional,
+} from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import Redis from 'ioredis';
 import { Emitter } from '@socket.io/redis-emitter';
@@ -341,7 +347,25 @@ export class InboxEventsService implements OnModuleDestroy {
   private server: Server | null = null;
   private emitter: Emitter | null = null;
   private emitterRedis: Redis | null = null;
-  private emitterTried = false;
+  /**
+   * Earliest time the next emitter init attempt may run. A failed or
+   * unconfigured first attempt must NOT latch forever (the old
+   * `emitterTried` boolean did): one transient Redis/config failure at
+   * first publish silently pinned every later event to the local
+   * server for the life of the process, so other replicas (and the Go
+   * gateway) never saw them. Retry on a bounded interval instead.
+   */
+  private emitterNextAttemptAt = 0;
+
+  constructor(
+    // Test seam only; production uses the shared inbox Redis config.
+    @Optional()
+    @Inject('INBOX_EMITTER_REDIS_FACTORY')
+    private readonly redisFactory: () => Redis | null = createInboxRedis,
+    @Optional()
+    @Inject('INBOX_EMITTER_RETRY_MS')
+    private readonly emitterRetryMs: number = 30_000,
+  ) {}
 
   /**
    * Conversation presence locks: one staff viewer per conversation.
@@ -488,18 +512,46 @@ export class InboxEventsService implements OnModuleDestroy {
       viewer,
       at: new Date().toISOString(),
     };
-    if (this.emitter) {
-      try {
-        this.emitter
-          .of(INBOX_NAMESPACE)
-          .to(inboxAdminRoom(tenantId))
-          .emit('inbox.viewer', payload);
-        return;
-      } catch {
-        // fall through to the local server
+    this.emitToRooms([inboxAdminRoom(tenantId)], 'inbox.viewer', payload);
+  }
+
+  /**
+   * Emit via the Redis emitter when available, else the local server.
+   * The emitter library discards the Redis publish promise, so a dead
+   * connection would otherwise drop events silently with no fallback:
+   * a closed/ended client is torn down here (scheduling a retry) and
+   * the event goes to the local server instead.
+   */
+  private emitToRooms(rooms: string[], type: string, payload: unknown): void {
+    this.ensureEmitter();
+    if (this.emitter && this.emitterRedis) {
+      const status = this.emitterRedis.status;
+      if (status === 'end' || status === 'close') {
+        this.logger.warn(
+          `Inbox Redis emitter connection ${status}, using local server`,
+        );
+        this.dropEmitter();
+      } else {
+        try {
+          this.emitter.of(INBOX_NAMESPACE).to(rooms).emit(type, payload);
+          return;
+        } catch (error) {
+          this.logger.warn(
+            `Inbox Redis emitter failed, using local server: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          this.dropEmitter();
+        }
       }
     }
-    this.server?.to(inboxAdminRoom(tenantId)).emit('inbox.viewer', payload);
+    this.server?.to(rooms).emit(type, payload);
+  }
+
+  private dropEmitter(): void {
+    const redis = this.emitterRedis;
+    this.emitter = null;
+    this.emitterRedis = null;
+    this.emitterNextAttemptAt = Date.now() + this.emitterRetryMs;
+    redis?.disconnect();
   }
 
   publish(input: InboxEventInput): void {
@@ -510,18 +562,7 @@ export class InboxEventsService implements OnModuleDestroy {
     };
     const rooms = this.roomsFor(event);
     if (rooms.length === 0) return;
-    this.ensureEmitter();
-    if (this.emitter) {
-      try {
-        this.emitter.of(INBOX_NAMESPACE).to(rooms).emit(event.type, event);
-        return;
-      } catch (error) {
-        this.logger.warn(
-          `Inbox Redis emitter failed, using local server: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    }
-    this.server?.to(rooms).emit(event.type, event);
+    this.emitToRooms(rooms, event.type, event);
   }
 
   publishMessage(input: {
@@ -565,13 +606,25 @@ export class InboxEventsService implements OnModuleDestroy {
   }
 
   private ensureEmitter(): void {
-    if (this.emitterTried) return;
-    this.emitterTried = true;
+    if (this.emitter) return;
+    const now = Date.now();
+    if (now < this.emitterNextAttemptAt) return;
+    this.emitterNextAttemptAt = now + this.emitterRetryMs;
     try {
-      this.emitterRedis = createInboxRedis();
-      if (!this.emitterRedis) return;
-      this.emitterRedis.on('error', () => undefined);
-      this.emitter = new Emitter(this.emitterRedis);
+      const redis = this.redisFactory();
+      if (!redis) return; // Redis unconfigured; retry after the interval
+      redis.on('error', (error: Error) => {
+        // Never silent: a dead emitter connection drops cross-replica
+        // events. Tear down so publish falls back to the local server
+        // and a fresh client is attempted after the retry interval.
+        if (this.emitterRedis !== redis) return;
+        this.logger.warn(
+          `Inbox Redis emitter connection error, using local server: ${error.message}`,
+        );
+        this.dropEmitter();
+      });
+      this.emitterRedis = redis;
+      this.emitter = new Emitter(redis);
     } catch (error) {
       this.logger.warn(
         `Inbox Redis emitter unavailable: ${error instanceof Error ? error.message : String(error)}`,
@@ -583,6 +636,9 @@ export class InboxEventsService implements OnModuleDestroy {
 
   onModuleDestroy(): void {
     this.emitterRedis?.disconnect();
+    this.emitter = null;
+    this.emitterRedis = null;
+    this.emitterNextAttemptAt = 0;
     this.server = null;
   }
 }

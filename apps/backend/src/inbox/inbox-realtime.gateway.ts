@@ -298,7 +298,19 @@ export class InboxRealtimeGateway
     const attachment = asRecord(input.attachment);
     const attachmentInput =
       Object.keys(attachment).length > 0 ? attachment : undefined;
-    if (!text && !attachmentInput) return { ok: false, error: 'empty_message' };
+    const catalogProductIds = Array.isArray(input.catalogProductIds)
+      ? (input.catalogProductIds as unknown[]).filter(
+          (v): v is string => typeof v === 'string' && v.length > 0,
+        )
+      : undefined;
+    // Match postMessage semantics: body, attachment OR catalog makes a
+    // non-empty admin message (catalog-only sends are valid). Visitors
+    // have no catalog path, so catalog ids alone stay empty for them.
+    const hasCatalog =
+      ticket.actor === 'admin' && (catalogProductIds?.length ?? 0) > 0;
+    if (!text && !attachmentInput && !hasCatalog) {
+      return { ok: false, error: 'empty_message' };
+    }
     try {
       const message = await this.inTenant(ticket, async () => {
         if (ticket.actor === 'visitor') {
@@ -317,11 +329,6 @@ export class InboxRealtimeGateway
           asString(input.conversationId) || data.joinedConversationId || '';
         if (!conversationId) throw new Error('conversation_required');
         const direction = input.kind === 'note' ? 'INTERNAL_NOTE' : 'OUTBOUND';
-        const catalogProductIds = Array.isArray(input.catalogProductIds)
-          ? (input.catalogProductIds as unknown[]).filter(
-              (v): v is string => typeof v === 'string',
-            )
-          : undefined;
         return this.inbox.postMessage(
           conversationId,
           {
