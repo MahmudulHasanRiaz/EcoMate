@@ -409,8 +409,8 @@ jobs:
           npx prisma generate
           npx tsc -p ../../packages/shared-types/tsconfig.json
           npx nest build
-# Nest 12 ships ESM-only, so Jest needs --experimental-vm-modules
-NODE_OPTIONS=--experimental-vm-modules npx jest --no-coverage
+          # Nest 12 ships ESM-only, so Jest needs --experimental-vm-modules
+          NODE_OPTIONS=--experimental-vm-modules npx jest --no-coverage
 
       - name: Platform admin unit tests
         if: inputs.all == true || inputs.platform-admin == true
