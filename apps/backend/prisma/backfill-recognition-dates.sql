@@ -1,11 +1,28 @@
 -- Chunk 1, Piece A (2026-12-08): backfill Order.firstDeliveredAt /
 -- revenueDate / revenueDateSource from timeline JSONB + Dispatch.deliveredAt.
 --
--- RUN THIS, NOT the migration, to populate the columns:
---   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f prisma/backfill-recognition-dates.sql
--- Repeat until the trailing count reaches 0 (see the loop below).
--- Run on staging first; verify with prisma/verify-recognition-dates.sql
--- before any analytics reader switches to revenueDate.
+-- RUN THIS, NOT the migration, to populate the columns — PER TENANT,
+-- via the tenant connection (TENANT_DATABASE_URL, role ecomate_app,
+-- NOBYPASSRLS) with the tenant context set:
+--   PGOPTIONS="-c app.tenant_id=<tenant-uuid>" \
+--     psql "$TENANT_DATABASE_URL" -v ON_ERROR_STOP=1 \
+--     -f prisma/backfill-recognition-dates.sql
+-- Repeat until the trailing count reaches 0 (see the loop below), then
+-- repeat the whole procedure for every tenant. Run on staging first;
+-- verify with prisma/verify-recognition-dates.sql (same per-tenant
+-- connection) before any analytics reader switches to revenueDate.
+--
+-- ⚠️ NEVER run this as the migrator/bypass-RLS role (DATABASE_URL).
+-- That role bypasses RLS and sees ALL tenants' orders in one batch,
+-- while the tenant_id_guard trigger overwrites NEW.tenant_id from
+-- app.tenant_id on every UPDATE — a cross-tenant run would rewrite
+-- tenant_id across tenants, corrupting ownership. The per-tenant
+-- ecomate_app connection is the only safe route (proven on staging
+-- 2026-12-08). Before the first batch for a tenant, prove RLS scoping
+-- on that connection (exactly one visible tenant):
+--   SELECT COUNT(DISTINCT tenant_id) AS visible_tenants FROM "Order";
+-- (expect 1; if the tenant has no orders yet, check another tenant
+-- table). If it is not 1, STOP — the connection/context is wrong.
 --
 -- WHY A SCRIPT, NOT MIGRATION SQL (latest-practice, 2026-12-08 research):
 -- a single full-table UPDATE inside Prisma Migrate's transaction holds row
@@ -38,8 +55,17 @@
 -- CONCURRENCY: the writers stamp these columns for new transitions from
 -- the deploy onward; this script only touches revenueDate IS NULL rows,
 -- so a row stamped by a writer mid-backfill is skipped, never clobbered.
--- RLS: run as a role that bypasses RLS (migrator/superuser, same as the
--- other cross-tenant backfills) or SET app.tenant_id per tenant.
+-- RLS: per-tenant ecomate_app connection ONLY (see the warning at the
+-- top) — never a bypass-RLS/migrator role.
+--
+-- TIMESTAMP CONVENTION (proven on staging 2026-12-08): the target
+-- columns are `timestamp without time zone` storing UTC wall time
+-- (Prisma convention). Timeline timestamps parse to timestamptz, so the
+-- UPDATE converts them with AT TIME ZONE 'UTC' (timestamptz -> naive
+-- UTC wall time) explicitly — assigning a timestamptz to a naive column
+-- directly would convert via the SESSION TimeZone and shift the stored
+-- value on any non-UTC session. Dispatch.deliveredAt is already naive
+-- UTC wall time and is stored as-is.
 
 -- One batch (5,000 rows). Re-run until the trailing count is 0.
 WITH batch AS (
@@ -97,8 +123,11 @@ derived AS (
   ) tl ON true
 )
 UPDATE "Order" o
-SET "firstDeliveredAt" = d.first_delivered,
-    "revenueDate" = COALESCE(d.latest_delivered, d.dispatch_max),
+SET "firstDeliveredAt" = d.first_delivered AT TIME ZONE 'UTC',
+    "revenueDate" = COALESCE(
+      d.latest_delivered AT TIME ZONE 'UTC',
+      d.dispatch_max
+    ),
     "revenueDateSource" = CASE
       WHEN d.latest_delivered IS NOT NULL THEN 'timeline'
       WHEN d.dispatch_max IS NOT NULL THEN 'dispatch'
@@ -107,10 +136,11 @@ SET "firstDeliveredAt" = d.first_delivered,
 FROM derived d
 WHERE o."id" = d."id";
 
--- Remaining rows that still have a derivable date (0 = backfill complete).
--- Loop until this is 0:
+-- Remaining rows that still have a derivable date (0 = backfill complete
+-- FOR THIS TENANT). Loop until this is 0, per tenant:
 --   for i in $(seq 1 500); do
---     remaining=$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qAt \
+--     remaining=$(PGOPTIONS="-c app.tenant_id=<tenant-uuid>" \
+--       psql "$TENANT_DATABASE_URL" -v ON_ERROR_STOP=1 -qAt \
 --       -f prisma/backfill-recognition-dates.sql | tail -n 1)
 --     echo "batch $i: $remaining pending"
 --     [ "$remaining" = "0" ] && break

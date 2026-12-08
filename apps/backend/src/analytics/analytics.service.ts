@@ -63,16 +63,21 @@ export class AnalyticsService {
 
     const { start, end } = this.getDateRange(startDate, endDate);
     type Row = { date: string; revenue: string };
+    // Payment.createdAt is `timestamp without time zone` storing UTC wall
+    // time (Prisma convention), so pin it to UTC before reading the Dhaka
+    // day: a bare `createdAt AT TIME ZONE 'Asia/Dhaka'` treats the UTC
+    // wall time AS Dhaka wall time and shifts the bucket by -6h. Range
+    // comparisons pin the same way instead of relying on session TimeZone.
     const rows = await this.prisma.$queryRawUnsafe<Row[]>(
-      `SELECT DATE(p."createdAt" AT TIME ZONE 'Asia/Dhaka')::text AS date,
+      `SELECT ((p."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date::text AS date,
               SUM(p.amount)::text AS revenue
        FROM "Payment" p
        JOIN "Order" o ON o.id = p."orderId"
        WHERE p.status = 'PAID'
          AND ${SALE_ORDER_SQL_FILTER}
-         AND ($1::timestamptz IS NULL OR p."createdAt" >= $1)
-         AND ($2::timestamptz IS NULL OR p."createdAt" <= $2)
-       GROUP BY DATE(p."createdAt" AT TIME ZONE 'Asia/Dhaka')
+         AND ($1::timestamptz IS NULL OR (p."createdAt" AT TIME ZONE 'UTC') >= $1)
+         AND ($2::timestamptz IS NULL OR (p."createdAt" AT TIME ZONE 'UTC') <= $2)
+       GROUP BY ((p."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date
        ORDER BY date ASC`,
       start,
       end,
@@ -97,24 +102,24 @@ export class AnalyticsService {
     const [pageViews, visitors, sessionsRaw] = await Promise.all([
       this.prisma.$queryRawUnsafe<CountRow[]>(
         `SELECT COUNT(*)::text AS count FROM "PageView"
-         WHERE ($1::timestamptz IS NULL OR "timestamp" >= $1)
-           AND ($2::timestamptz IS NULL OR "timestamp" <= $2)`,
+         WHERE ($1::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') >= $1)
+           AND ($2::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') <= $2)`,
         start,
         end,
       ),
       this.prisma.$queryRawUnsafe<CountRow[]>(
         `SELECT COUNT(DISTINCT "sessionId")::text AS count FROM "PageView"
          WHERE "sessionId" IS NOT NULL
-           AND ($1::timestamptz IS NULL OR "timestamp" >= $1)
-           AND ($2::timestamptz IS NULL OR "timestamp" <= $2)`,
+           AND ($1::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') >= $1)
+           AND ($2::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') <= $2)`,
         start,
         end,
       ),
       this.prisma.$queryRawUnsafe<SessionsRow[]>(
         `SELECT "sessionId", COUNT(*)::text AS cnt FROM "PageView"
          WHERE "sessionId" IS NOT NULL
-           AND ($1::timestamptz IS NULL OR "timestamp" >= $1)
-           AND ($2::timestamptz IS NULL OR "timestamp" <= $2)
+           AND ($1::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') >= $1)
+           AND ($2::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') <= $2)
          GROUP BY "sessionId"`,
         start,
         end,
@@ -152,8 +157,8 @@ export class AnalyticsService {
     const rows = await this.prisma.$queryRawUnsafe<Row[]>(
       `SELECT COALESCE("source", 'direct') AS source, COUNT(*)::text AS visits
        FROM "PageView"
-       WHERE ($1::timestamptz IS NULL OR "timestamp" >= $1)
-         AND ($2::timestamptz IS NULL OR "timestamp" <= $2)
+       WHERE ($1::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') >= $1)
+         AND ($2::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') <= $2)
        GROUP BY "source"
        ORDER BY visits DESC`,
       start,
