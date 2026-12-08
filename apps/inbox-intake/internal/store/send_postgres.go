@@ -317,7 +317,7 @@ func (s *PostgresStore) ReleaseSendForRetry(ctx context.Context, tenantID, messa
 	return nil
 }
 
-// RefreshConnectionToken: SELECT ... FOR UPDATE on the connection
+// RefreshConnectionToken runs SELECT ... FOR UPDATE on the connection
 // row is the single-flight. The refresh HTTP call runs while the
 // row lock is held (caller bounds it with the provider timeout);
 // waiters re-check expiry after acquiring the lock and skip their

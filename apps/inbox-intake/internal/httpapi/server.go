@@ -57,13 +57,13 @@ import (
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/token"
 )
 
-// Server is the HTTP API server.
 // DefaultMaxWebhookBodyBytes is the Boss-decided 3MiB webhook cap.
 const DefaultMaxWebhookBodyBytes = 3 << 20
 
 // DefaultWebhookConcurrency bounds in-flight ingest jobs per POST.
 const DefaultWebhookConcurrency = 12
 
+// Server is the HTTP API server.
 type Server struct {
 	ingest        *ingest.Service
 	signer        *token.Signer

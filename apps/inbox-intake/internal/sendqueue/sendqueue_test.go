@@ -49,7 +49,7 @@ func TestRedisQueueDedupeDeferPromoteReap(t *testing.T) {
 	if err != nil || moved != 1 {
 		t.Fatalf("promote = %d %v", moved, err)
 	}
-	job, raw, ok, err = q.Dequeue(ctx, time.Second)
+	job, _, ok, err = q.Dequeue(ctx, time.Second)
 	if err != nil || !ok || job.MessageID != "m2" {
 		t.Fatalf("dequeue promoted = %+v ok=%v err=%v", job, ok, err)
 	}

@@ -46,7 +46,11 @@ func newHarness(t *testing.T, graphURL, tiktokURL string) *harness {
 		queue:  sendqueue.NewMemoryQueue(),
 		pub:    publish.NewMemoryPublisher(),
 		cipher: cipher,
-		now:    time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC),
+		// Real clock, not a fixed date: MemoryStore claim leases are
+		// compared against real time, so a fixed harness "now" turns
+		// into a time bomb once wall time passes it (lease already
+		// expired → duplicate-claim test sends twice).
+		now: time.Now().UTC(),
 	}
 	h.worker = &Worker{
 		Store:     h.store,

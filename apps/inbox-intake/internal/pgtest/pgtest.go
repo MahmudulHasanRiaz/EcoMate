@@ -21,10 +21,12 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -296,6 +298,8 @@ CREATE TABLE "Media" (
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+GRANT USAGE ON SCHEMA public TO ecomate_app;
+
 DO $$
 DECLARE t TEXT;
 BEGIN
@@ -357,13 +361,48 @@ func provisionOnCluster(t *testing.T, baseDSN string) (string, string) {
 		defer func() { _ = conn.Close(context.Background()) }()
 		_, _ = conn.Exec(context.Background(), `DROP DATABASE IF EXISTS `+dbName+` WITH (FORCE)`)
 	})
-	adminCfg := cfg.Copy()
-	adminCfg.Database = dbName
-	appCfg := cfg.Copy()
-	appCfg.Database = dbName
-	appCfg.User = "ecomate_app"
-	appCfg.Password = ""
-	return adminCfg.ConnString(), appCfg.ConnString()
+	// Build the DSNs as strings — do NOT mutate a parsed ConnConfig
+	// and call ConnString(): pgx returns the ORIGINAL connection
+	// string from ConnString(), silently ignoring User/Database
+	// mutations. That bug made AppDSN connect as the postgres
+	// superuser to the shared postgres database (OpenPostgres
+	// correctly refused the BYPASSRLS role, and parallel tests
+	// collided on one schema) — Build #215.
+	adminDSN := dsnFor(baseDSN, cfg, cfg.User, cfg.Password, dbName)
+	appDSN := dsnFor(baseDSN, cfg, "ecomate_app", "", dbName)
+	return adminDSN, appDSN
+}
+
+// dsnFor derives a DSN for user/database from the admin base DSN,
+// preserving host, port and query parameters (sslmode etc.).
+func dsnFor(baseDSN string, cfg *pgx.ConnConfig, user, password, database string) string {
+	if u, err := url.Parse(baseDSN); err == nil &&
+		(u.Scheme == "postgres" || u.Scheme == "postgresql") && u.Host != "" {
+		if password != "" {
+			u.User = url.UserPassword(user, password)
+		} else {
+			u.User = url.User(user)
+		}
+		u.Path = "/" + database
+		return u.String()
+	}
+	// Keyword/value base DSN: rebuild a URL from the parsed fields.
+	u := &url.URL{
+		Scheme: "postgres",
+		Host:   net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port))),
+		Path:   "/" + database,
+	}
+	if password != "" {
+		u.User = url.UserPassword(user, password)
+	} else {
+		u.User = url.User(user)
+	}
+	if cfg.TLSConfig == nil {
+		q := u.Query()
+		q.Set("sslmode", "disable")
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
 }
 
 func findPGBin() string {
