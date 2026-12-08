@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   type ColumnDef,
   flexRender,
-  getCoreRowModel,
-  useReactTable,
+  useTable,
 } from '@tanstack/react-table'
+import { adminTableFeatures, type AdminTableFeatures} from '@/components/data-table'
 import { toast } from 'sonner'
 import { Package, Pencil } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
@@ -70,7 +70,7 @@ export function ProductAvailability() {
 
   const rows = useMemo(() => view?.stores ?? [], [view])
 
-  const columns = useMemo<ColumnDef<StoreAvailabilityRow>[]>(() => [
+  const columns = useMemo<ColumnDef<AdminTableFeatures, StoreAvailabilityRow>[]>(() => [
     {
       accessorKey: 'name',
       header: 'Store',
@@ -133,13 +133,13 @@ export function ProductAvailability() {
     },
   ], [])
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data: rows,
     columns,
     // The server returns the complete per-product store list (store counts
     // are small); pagination is manual with a single server-backed page.
     manualPagination: true,
-    getCoreRowModel: getCoreRowModel(),
   })
 
   const pickProduct = (id: string, name: string) => {

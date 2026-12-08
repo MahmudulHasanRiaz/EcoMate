@@ -239,6 +239,13 @@ export default defineConfig(({ mode }) => {
         enabled: true,
         provider: playwright(),
         instances: [{ browser: 'chromium' }],
+        // Vitest 5 made locators exact by default; this suite was written
+        // for Vitest 4 substring matching (getByText('Save') finding
+        // "Save draft", getByRole name substrings, ...). Restoring the
+        // Vitest 4 default keeps all 1000+ existing locators behaving
+        // exactly as before the upgrade. (toHaveTextContent strictness is
+        // separate — regex/partial assertions moved to toMatchTextContent.)
+        locators: { exact: false },
       },
       coverage: {
         // include: ['src/**/*.{js,jsx,ts,tsx}'], // Uncomment to expand the report to all src/**/* so untested modules appear as 0% coverage.

@@ -138,8 +138,8 @@ describe('ValueBasisBanner', () => {
     expect(container.querySelector('[data-testid="value-basis"]')).not.toBeNull()
     await expect.element(getByText(/worked out from past records/)).toBeInTheDocument()
     await userEvent.click(getByRole('button', { name: 'About inventory coverage' }))
-    await expect.element(getByTestId('value-coverage')).toHaveTextContent(/Worked out on 2026-09-21/)
-    await expect.element(getByTestId('value-coverage')).toHaveTextContent(/Last 30 day\(s\)/)
+    await expect.element(getByTestId('value-coverage')).toMatchTextContent(/Worked out on 2026-09-21/)
+    await expect.element(getByTestId('value-coverage')).toMatchTextContent(/Last 30 day\(s\)/)
   })
 
   it('is a flattened section — no nested Card around the value KpiCards', async () => {
@@ -214,7 +214,7 @@ describe('MovementTable', () => {
     expect(policy?.textContent).toContain(MOVEMENT_POLICY_LABEL)
     expect(policy?.querySelector('[title]')).toBeNull()
     await userEvent.click(getByRole('button', { name: 'About movement policy' }))
-    await expect.element(getByTestId('movement-policy-notes')).toHaveTextContent(/Default 30\/90-day policy rationale/)
+    await expect.element(getByTestId('movement-policy-notes')).toMatchTextContent(/Default 30\/90-day policy rationale/)
   })
 
   it('drill links carry productId and variantId to the ledger view', async () => {

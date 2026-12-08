@@ -43,10 +43,10 @@ describe('FeaturesProvider session gating', () => {
     )
 
     // No session → no call, no loading spinner stuck on, no features.
-    await expect.element(screen.getByTestId('loading')).toHaveTextContent(/^false$/)
+    await expect.element(screen.getByTestId('loading')).toMatchTextContent(/^false$/)
     expect(apiGet).not.toHaveBeenCalled()
-    await expect.element(screen.getByTestId('features')).toHaveTextContent(/^$/)
-    await expect.element(screen.getByTestId('has-storefront')).toHaveTextContent(/^false$/)
+    await expect.element(screen.getByTestId('features')).toMatchTextContent(/^$/)
+    await expect.element(screen.getByTestId('has-storefront')).toMatchTextContent(/^false$/)
   })
 
   it('fetches entitlements when signed in', async () => {
@@ -62,8 +62,8 @@ describe('FeaturesProvider session gating', () => {
     )
     await expect
       .element(screen.getByTestId('features'))
-      .toHaveTextContent(/^storefront,pos_system$/)
-    await expect.element(screen.getByTestId('has-storefront')).toHaveTextContent(/^true$/)
+      .toMatchTextContent(/^storefront,pos_system$/)
+    await expect.element(screen.getByTestId('has-storefront')).toMatchTextContent(/^true$/)
   })
 
   it('fetches when sign-in happens after mount (login)', async () => {
@@ -72,7 +72,7 @@ describe('FeaturesProvider session gating', () => {
         <Probe />
       </FeaturesProvider>,
     )
-    await expect.element(screen.getByTestId('loading')).toHaveTextContent(/^false$/)
+    await expect.element(screen.getByTestId('loading')).toMatchTextContent(/^false$/)
     expect(apiGet).not.toHaveBeenCalled()
 
     useAuthStore.getState().auth.setSignedIn(true)
@@ -82,7 +82,7 @@ describe('FeaturesProvider session gating', () => {
     )
     await expect
       .element(screen.getByTestId('features'))
-      .toHaveTextContent(/^storefront,pos_system$/)
+      .toMatchTextContent(/^storefront,pos_system$/)
   })
 
   it('clears entitlements when signed out (logout)', async () => {
@@ -97,11 +97,11 @@ describe('FeaturesProvider session gating', () => {
     )
     await expect
       .element(screen.getByTestId('features'))
-      .toHaveTextContent(/^storefront,pos_system$/)
+      .toMatchTextContent(/^storefront,pos_system$/)
 
     useAuthStore.getState().auth.reset()
 
-    await expect.element(screen.getByTestId('features')).toHaveTextContent(/^$/)
-    await expect.element(screen.getByTestId('has-storefront')).toHaveTextContent(/^false$/)
+    await expect.element(screen.getByTestId('features')).toMatchTextContent(/^$/)
+    await expect.element(screen.getByTestId('has-storefront')).toMatchTextContent(/^false$/)
   })
 })

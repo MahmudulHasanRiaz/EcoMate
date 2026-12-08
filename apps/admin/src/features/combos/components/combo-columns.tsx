@@ -1,4 +1,5 @@
 import { type ColumnDef } from '@tanstack/react-table'
+import { type AdminTableFeatures } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Pencil, Trash2, Gift } from 'lucide-react'
@@ -11,7 +12,7 @@ const imgUrl = appUrl
 export function combosColumns(
   onEdit: (row: ComboResponse) => void,
   onDelete: (row: ComboResponse) => void,
-): ColumnDef<ComboResponse>[] {
+): ColumnDef<AdminTableFeatures, ComboResponse>[] {
   return [
     {
       id: 'image',

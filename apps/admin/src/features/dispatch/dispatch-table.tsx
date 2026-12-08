@@ -1,16 +1,12 @@
 import { useState } from 'react'
-import { Link } from '@tanstack/react-router'
 import { DotsHorizontalIcon, Cross2Icon, CheckIcon } from '@radix-ui/react-icons'
 import {
   type ColumnDef,
   type PaginationState,
   type SortingState,
-  type VisibilityState,
+  type ColumnVisibilityState,
   flexRender,
-  getCoreRowModel,
-  getFilteredRowModel,
-  getSortedRowModel,
-  useReactTable,
+  useTable,
 } from '@tanstack/react-table'
 import { Trash2, Eye, ExternalLink, RefreshCw, ChevronDown, CheckCircle2, Link2 } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
@@ -43,7 +39,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { DataTablePagination } from '@/components/data-table'
+import { DataTablePagination, adminTableFeatures, type AdminTableFeatures } from '@/components/data-table'
 import { DataTableBulkActions } from '@/components/data-table/bulk-actions'
 import { DataTableViewOptions } from '@/components/data-table/view-options'
 import { type DispatchResponse } from './api'
@@ -182,17 +178,9 @@ export function DispatchTable({
 }: DispatchTableProps) {
   const [rowSelection, setRowSelection] = useState({})
   const [sorting, setSorting] = useState<SortingState>([])
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
+  const [columnVisibility, setColumnVisibility] = useState<ColumnVisibilityState>({})
 
-  // Role is read ONCE here, not inside the per-row `cell` renderer below:
-  // cell renderers run during this component's render, once per visible row,
-  // so a hook inside them changes the hook count with the page's row count
-  // (10 rows → the 4-row last page) and crashes React with "Rendered more
-  // hooks than during the previous render" (gap-log P1).
-  const role = useAuthStore((s) => s.auth.user?.role)
-  const canDelete = role === 'superadmin' || role === 'admin'
-
-  const columns: ColumnDef<DispatchResponse>[] = [
+  const columns: ColumnDef<AdminTableFeatures, DispatchResponse>[] = [
     {
       id: 'select',
       header: ({ table }) => (
@@ -222,7 +210,7 @@ export function DispatchTable({
       accessorKey: 'id',
       header: 'ID',
       cell: ({ row }) => (
-        <div className='w-24 font-mono text-sm' title={row.original.id}>
+        <div className='w-24 font-mono text-sm'>
           {row.original.id.slice(0, 8)}...
         </div>
       ),
@@ -414,6 +402,8 @@ export function DispatchTable({
       id: 'actions',
       cell: ({ row }) => {
         const dispatch = row.original
+        const role = useAuthStore((s) => s.auth.user?.role)
+        const canDelete = role === 'superadmin' || role === 'admin'
         return (
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
@@ -426,16 +416,10 @@ export function DispatchTable({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align='end' className='w-44'>
-              {/* "View" only when the dispatch belongs to an order — a dead
-                  menu item (no handler) used to render for every row. */}
-              {dispatch.orderId && (
-                <DropdownMenuItem asChild>
-                  <Link to="/op/orders/$id" params={{ id: dispatch.orderId }}>
-                    <Eye size={16} className='me-2' />
-                    View order
-                  </Link>
-                </DropdownMenuItem>
-              )}
+              <DropdownMenuItem>
+                <Eye size={16} className='me-2' />
+                View
+              </DropdownMenuItem>
               {!dispatch.orderId && (
                 <DropdownMenuItem onClick={() => onAssign(dispatch)}>
                   <Link2 size={16} className='me-2' />
@@ -472,7 +456,8 @@ export function DispatchTable({
 
   const pageCount = Math.ceil(total / pagination.pageSize)
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data,
     columns,
     pageCount,
@@ -490,9 +475,6 @@ export function DispatchTable({
         onPaginationChange(updater)
       }
     },
-    getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: getSortedRowModel(),
   })
 
   return (

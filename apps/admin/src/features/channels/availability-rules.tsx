@@ -3,9 +3,9 @@ import { useQuery } from '@tanstack/react-query'
 import {
   type ColumnDef,
   flexRender,
-  getCoreRowModel,
-  useReactTable,
+  useTable,
 } from '@tanstack/react-table'
+import { adminTableFeatures, type AdminTableFeatures} from '@/components/data-table'
 import { toast } from 'sonner'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
@@ -86,7 +86,7 @@ export function AvailabilityRules() {
     return flattenCategories(roots.map(toNode))
   }, [allCats])
 
-  const columns = useMemo<ColumnDef<AvailabilityRuleResponse>[]>(() => [
+  const columns = useMemo<ColumnDef<AdminTableFeatures, AvailabilityRuleResponse>[]>(() => [
     {
       accessorKey: 'categoryPath',
       header: 'Category',
@@ -135,13 +135,13 @@ export function AvailabilityRules() {
     },
   ], [])
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data: rules ?? [],
     columns,
     // Server-backed facet: the store filter is a server query (?storeId=);
     // the rule list for one store is complete, rendered as a single page.
     manualPagination: true,
-    getCoreRowModel: getCoreRowModel(),
   })
 
   const save = () => {

@@ -125,7 +125,7 @@ describe('RecordRefundModal (Part 4: config-sourced destination)', () => {
 
   it('preselects the latest verified payment gateway + mapped account', async () => {
     const ui = await renderModal()
-    await expect.element(ui.getByLabelText('Gateway')).toHaveTextContent(/bKash/)
+    await expect.element(ui.getByLabelText('Gateway')).toMatchTextContent(/bKash/)
     // D7: no account picker — the destination is the gateway's mapped
     // account, shown as a settles-to line; the payload still carries it.
     await expect.element(ui.getByText(/Settles to bKash Wallet \(1001\)/)).toBeInTheDocument()
@@ -163,7 +163,7 @@ describe('RecordRefundModal (Part 4: config-sourced destination)', () => {
 
   it('posts cancelToo=false when No is chosen (refund only)', async () => {
     const ui = await renderModal()
-    await expect.element(ui.getByLabelText('Gateway')).toHaveTextContent(/bKash/)
+    await expect.element(ui.getByLabelText('Gateway')).toMatchTextContent(/bKash/)
     await userEvent.fill(ui.getByLabelText(/Amount/), '400')
     await userEvent.fill(ui.getByLabelText(/Reason/), 'partial adjustment')
     await userEvent.click(ui.getByText(/No, later/))
@@ -224,7 +224,7 @@ describe('RecordRefundModal (Part 4: config-sourced destination)', () => {
       ],
     })
     await expect.element(ui.getByText(/Refunding from 2 payment rows/)).toBeInTheDocument()
-    await expect.element(ui.getByLabelText('Gateway')).toHaveTextContent(/Cash/)
+    await expect.element(ui.getByLabelText('Gateway')).toMatchTextContent(/Cash/)
     await expect.element(ui.getByText(/Settles to Cash \(1000\)/)).toBeInTheDocument()
     await userEvent.fill(ui.getByLabelText(/Reason/), 'bulk return')
     await userEvent.click(ui.getByRole('button', { name: /^Record refund$/ }))

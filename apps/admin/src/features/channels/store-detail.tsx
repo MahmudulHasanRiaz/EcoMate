@@ -12,9 +12,9 @@ import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstac
 import {
   type ColumnDef,
   flexRender,
-  getCoreRowModel,
-  useReactTable,
+  useTable,
 } from '@tanstack/react-table'
+import { adminTableFeatures, type AdminTableFeatures } from '@/components/data-table'
 import { healthTone, storesApi, webhookEnsureOf, type OrderSyncRow, type StoreProductRow, type StoreResponse } from './api'
 import { useStoreDetail, useStoreHealth, STORES_KEYS } from './hooks'
 import { CapabilityNotice } from './components/capability-notice'
@@ -460,7 +460,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
     return map
   }, [availabilityTargets, availabilityQueries, storeId])
 
-  const columns = useMemo<ColumnDef<StoreProductRow>[]>(() => [
+  const columns = useMemo<ColumnDef<AdminTableFeatures, StoreProductRow>[]>(() => [
     { id: 'select', header: () => <input type="checkbox" className="h-4 w-4" aria-label="Select all"
         checked={visibleProducts.length > 0 && visibleProducts.every(pr => sel[pr.id])}
         onChange={e => setSel(Object.fromEntries(visibleProducts.map(pr => [pr.id, e.target.checked])))} />,
@@ -541,7 +541,8 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
     },
   ], [cellByProduct, store.kind, sel, visibleProducts])
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data: visibleProducts,
     columns,
     // Server-backed facet: products paginate on the server (?page&?perPage);
@@ -556,7 +557,6 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       setPage(next.pageIndex + 1)
       setPerPage(next.pageSize)
     },
-    getCoreRowModel: getCoreRowModel(),
   })
 
   return (
@@ -847,7 +847,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
     }
   }
 
-  const columns = useMemo<ColumnDef<OrderResponse>[]>(() => [
+  const columns = useMemo<ColumnDef<AdminTableFeatures, OrderResponse>[]>(() => [
     { id: 'select', header: () => <input type="checkbox" className="h-4 w-4" aria-label="Select all"
         checked={visibleOrders.length > 0 && visibleOrders.every(o => sel[o.id])}
         onChange={e => setSel(Object.fromEntries(visibleOrders.map(o => [o.id, e.target.checked])))} />,
@@ -916,7 +916,8 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
     },
   ], [sel, visibleOrders])
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data: visibleOrders,
     columns,
     // Server-backed facet: storeId + page + search filter on the server.
@@ -930,7 +931,6 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
       setPage(next.pageIndex + 1)
       setPerPage(next.pageSize)
     },
-    getCoreRowModel: getCoreRowModel(),
   })
 
   return (
@@ -1186,7 +1186,7 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
     }
   }
 
-  const columns = useMemo<ColumnDef<SyncRunResponse>[]>(() => [
+  const columns = useMemo<ColumnDef<AdminTableFeatures, SyncRunResponse>[]>(() => [
     {
       accessorKey: 'status',
       header: 'Status',
@@ -1225,13 +1225,13 @@ function StoreSyncTab({ storeId, store }: { storeId: string; store: StoreRespons
     },
   ], [])
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data: list.slice((runPage-1)*25,runPage*25),
     columns,
     // Server-backed facet: the store filter is a server query (?storeId=);
     // the run list for one store is complete, rendered as a single page.
     manualPagination: true,
-    getCoreRowModel: getCoreRowModel(),
   })
 
   return (
@@ -1394,7 +1394,7 @@ function StoreActivityTab({ storeId, storeName }: { storeId: string; storeName?:
     return [...seen.values()]
   }, [attempts])
 
-  const issueColumns = useMemo<ColumnDef<SyncIssueResponse>[]>(() => [
+  const issueColumns = useMemo<ColumnDef<AdminTableFeatures, SyncIssueResponse>[]>(() => [
     {
       accessorKey: 'code',
       header: 'Issue',
@@ -1429,7 +1429,7 @@ function StoreActivityTab({ storeId, storeName }: { storeId: string; storeName?:
     },
   ], [])
 
-  const historyColumns = useMemo<ColumnDef<OverrideAuditItem>[]>(() => [
+  const historyColumns = useMemo<ColumnDef<AdminTableFeatures, OverrideAuditItem>[]>(() => [
     {
       accessorKey: 'status',
       header: 'Status',
@@ -1460,7 +1460,7 @@ function StoreActivityTab({ storeId, storeName }: { storeId: string; storeName?:
     },
   ], [])
 
-  const attemptColumns = useMemo<ColumnDef<{ id: string; status: string; objectType: string; objectKey: string; errorCategory?: string | null; createdAt: string }>[]>(
+  const attemptColumns = useMemo<ColumnDef<AdminTableFeatures, { id: string; status: string; objectType: string; objectKey: string; errorCategory?: string | null; createdAt: string }>[]>(
     () => [
       {
         accessorKey: 'status',
@@ -1498,23 +1498,23 @@ function StoreActivityTab({ storeId, storeName }: { storeId: string; storeName?:
     [],
   )
 
-  const issueTable = useReactTable({
+  const issueTable = useTable({
+    features: adminTableFeatures,
     data: issueRows,
     columns: issueColumns,
     manualPagination: true,
-    getCoreRowModel: getCoreRowModel(),
   })
-  const historyTable = useReactTable({
+  const historyTable = useTable({
+    features: adminTableFeatures,
     data: historyRows,
     columns: historyColumns,
     manualPagination: true,
-    getCoreRowModel: getCoreRowModel(),
   })
-  const attemptTable = useReactTable({
+  const attemptTable = useTable({
+    features: adminTableFeatures,
     data: attemptRows,
     columns: attemptColumns,
     manualPagination: true,
-    getCoreRowModel: getCoreRowModel(),
   })
 
   return (

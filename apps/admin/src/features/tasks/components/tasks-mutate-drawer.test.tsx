@@ -72,7 +72,7 @@ describe('TasksMutateDrawer', () => {
     await expect.element(titleInput).toHaveValue(MOCK_TASK.title)
     await expect
       .element(statusSelect)
-      .toHaveTextContent(new RegExp(MOCK_TASK.status, 'i'))
+      .toMatchTextContent(new RegExp(MOCK_TASK.status, 'i'))
     await expect.element(labelRadio).toBeChecked()
     await expect.element(priorityRadio).toBeChecked()
   })
@@ -160,7 +160,7 @@ describe('TasksMutateDrawer', () => {
     const statusSelect = getByRole('combobox')
     await userEvent.click(statusSelect)
     await userEvent.click(getByRole('option', { name: /Todo/i }))
-    await expect.element(statusSelect).toHaveTextContent(/Todo/i)
+    await expect.element(statusSelect).toMatchTextContent(/Todo/i)
 
     const labelRadio = getByRole('radio', { name: /^Documentation$/i })
     await userEvent.click(labelRadio)
@@ -181,7 +181,7 @@ describe('TasksMutateDrawer', () => {
     await userEvent.click(reopenButton)
 
     await expect.element(titleInput).toHaveValue('')
-    await expect.element(statusSelect).not.toHaveTextContent(/Todo/i)
+    await expect.element(statusSelect).not.toMatchTextContent(/Todo/i)
     await expect.element(labelRadio).not.toBeChecked()
     await expect.element(priorityRadio).not.toBeChecked()
   })

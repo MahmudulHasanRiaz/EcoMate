@@ -6,9 +6,9 @@ import { fmtDateTime } from './channel-pages'
 import {
   type ColumnDef,
   flexRender,
-  getCoreRowModel,
-  useReactTable,
+  useTable,
 } from '@tanstack/react-table'
+import { adminTableFeatures, type AdminTableFeatures} from '@/components/data-table'
 import {
   FIELD_MAPPING_ROWS,
   applyCatalogDefaults,
@@ -759,7 +759,7 @@ function ReviewStep(props: ReviewStepProps) {
     ...props.remoteCategories.map((c) => ({ id: c.id ?? c.slug ?? c.name, label: c.path ?? c.name })),
   ], [props.remoteCategories])
 
-  const columns = useMemo<ColumnDef<RemoteCatalogProduct>[]>(() => [
+  const columns = useMemo<ColumnDef<AdminTableFeatures, RemoteCatalogProduct>[]>(() => [
     {
       id: 'select',
       header: () => (
@@ -947,7 +947,8 @@ function ReviewStep(props: ReviewStepProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   ], [rows, decisions, pageAllSelected, pageSomeSelected])
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data: rows,
     columns,
     manualPagination: true,
@@ -960,7 +961,6 @@ function ReviewStep(props: ReviewStepProps) {
       props.onPageChange(next.pageIndex + 1)
       props.onPerPageChange(next.pageSize)
     },
-    getCoreRowModel: getCoreRowModel(),
   })
 
   const matchedOnPage = rows.filter((r) => r.match && !r.alreadyLinked).length

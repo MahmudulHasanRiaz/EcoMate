@@ -1,4 +1,4 @@
-import { type Table } from '@tanstack/react-table'
+import { type Table, type RowData} from '@tanstack/react-table'
 import { UserX, UserCheck, Mail } from 'lucide-react'
 import { toast } from 'sonner'
 import { sleep } from '@/lib/utils'
@@ -8,15 +8,15 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { DataTableBulkActions as BulkActionsToolbar } from '@/components/data-table'
+import { DataTableBulkActions as BulkActionsToolbar, type AdminTableFeatures} from '@/components/data-table'
 import { type User } from '../data/schema'
 import { useUserMutations } from '../hooks'
 
-type DataTableBulkActionsProps<TData> = {
-  table: Table<TData>
+type DataTableBulkActionsProps<TData extends RowData> = {
+  table: Table<AdminTableFeatures, TData>
 }
 
-export function DataTableBulkActions<TData>({
+export function DataTableBulkActions<TData extends RowData>({
   table,
 }: DataTableBulkActionsProps<TData>) {
   const { bulkUpdateUsers } = useUserMutations()

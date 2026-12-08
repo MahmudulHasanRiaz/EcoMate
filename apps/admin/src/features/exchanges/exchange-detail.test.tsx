@@ -200,8 +200,13 @@ describe('ExchangeDetail (composed shared order page)', () => {
   it('links the original order and the linked return', async () => {
     const { container, getByText } = await renderDetail()
     await expect.element(getByText('Courier Dispatch History')).toBeInTheDocument()
-    expect(container.querySelector('a[href="/op/orders/order-1"]')).not.toBeNull()
-    expect(container.querySelector('a[href="/op/returns/ret-9"]')).not.toBeNull()
+    // The linked return arrives via a second, dependent query that only
+    // starts after the order loads — wait for it instead of asserting
+    // synchronously (Vitest 5 runs the assertion before the query lands).
+    await vi.waitFor(() => {
+      expect(container.querySelector('a[href="/op/orders/order-1"]')).not.toBeNull()
+      expect(container.querySelector('a[href="/op/returns/ret-9"]')).not.toBeNull()
+    })
   })
 })
 

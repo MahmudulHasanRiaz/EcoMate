@@ -1,4 +1,5 @@
 import { type ColumnDef } from '@tanstack/react-table'
+import { type AdminTableFeatures } from '@/components/data-table'
 import { Link } from '@tanstack/react-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,7 +20,7 @@ export function productsColumns(
   imEnabled?: boolean,
   onPublish?: (row: ProductResponse) => void,
   onPush?: (row: ProductResponse) => void,
-): ColumnDef<ProductResponse>[] {
+): ColumnDef<AdminTableFeatures, ProductResponse>[] {
   return [
     {
       id: 'select',

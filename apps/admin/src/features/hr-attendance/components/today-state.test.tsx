@@ -74,24 +74,9 @@ function StatefulTodayState() {
   return <TodayState employeeId={employeeId} onEmployeeIdChange={setEmployeeId} />
 }
 
-/**
- * Pick an employee from the `SearchableSelect` picker. Its options render as
- * plain buttons inside a Popover (not an ARIA listbox), so an option is
- * located by its visible name rather than `role="option"`. The trigger is
- * clicked through its role locator: a raw element click re-locates by the
- * element's text snapshot, which is transient while the loading spinner is
- * mounted in the trigger.
- */
-async function selectEmployee(getByRole: any, label: string) {
-  await getByRole('combobox').click()
-  await vi.waitFor(() => {
-    expect(document.querySelector('[data-slot="popover-content"]')).toBeTruthy()
-  })
-  const option = [...document.querySelectorAll('[data-slot="popover-content"] button')].find(
-    (b) => (b.textContent || '').includes(label),
-  ) as HTMLElement
-  expect(option).toBeTruthy()
-  await userEvent.click(option)
+async function selectEmployee(screen: any) {
+  await screen.getByRole('combobox').click()
+  await screen.getByRole('button', { name: /EMP-001 · John Doe/i }).click()
 }
 
 describe('TodayState', () => {
@@ -113,7 +98,7 @@ describe('TodayState', () => {
   it('renders before_work state with a Check In button and calls POST on click', async () => {
     const { getByRole, getByText } = await wrap(<StatefulTodayState />)
 
-    await selectEmployee(getByRole, 'EMP-001 · John Doe')
+    await selectEmployee({ getByText, getByRole })
 
     await expect.element(getByText('Not Checked In')).toBeInTheDocument()
 
@@ -191,7 +176,8 @@ describe('TodayState', () => {
   it('shows the attendance method chip for the selected employee', async () => {
     const { getByRole, getByText } = await wrap(<StatefulTodayState />)
 
-    await selectEmployee(getByRole, 'EMP-002 · Jane Roe')
+    await getByRole('combobox').click()
+    await getByRole('button', { name: /EMP-002 · Jane Roe/i }).click()
 
     await expect.element(getByText('Machine attendance')).toBeInTheDocument()
   })
@@ -223,7 +209,7 @@ describe('TodayState', () => {
     ]
     const { getByRole, getByText } = await wrap(<StatefulTodayState />)
 
-    await selectEmployee(getByRole, 'EMP-001 · John Doe')
+    await selectEmployee({ getByText, getByRole })
 
     await expect.element(getByText('MISSING CHECKOUT')).toBeInTheDocument()
     await userEvent.click(getByRole('button', { name: /Close Session/i }))
@@ -251,7 +237,7 @@ describe('TodayState', () => {
     ]
     const { getByRole, getByText } = await wrap(<StatefulTodayState />)
 
-    await selectEmployee(getByRole, 'EMP-001 · John Doe')
+    await selectEmployee({ getByText, getByRole })
     await userEvent.click(getByRole('button', { name: /Close Session/i }))
 
     await userEvent.type(getByRole('textbox'), 'Missed logout')

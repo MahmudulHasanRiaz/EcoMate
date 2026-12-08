@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react'
-import { type SortingState, type VisibilityState, type PaginationState, type RowSelectionState, flexRender, getCoreRowModel, getSortedRowModel, useReactTable } from '@tanstack/react-table'
+import { type SortingState, type ColumnVisibilityState, type PaginationState, type RowSelectionState, flexRender, useTable } from '@tanstack/react-table'
 import { cn } from '@/lib/utils'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { DataTablePagination } from '@/components/data-table'
+import { DataTablePagination, adminTableFeatures } from '@/components/data-table'
 import { type ProductResponse } from '../api'
 import { productsColumns } from './products-columns'
 import { useInventoryManagement } from '@/features/inventory/hooks/use-inventory-management'
@@ -22,7 +22,7 @@ type Props = {
 export function ProductsTable({ data, pageCount, totalCount, pagination, onPaginationChange, isLoading, onEdit, onDelete, onToggleActive, onDuplicate, onPublish, onPush, selectedIds, onSelectionChange, pageSizeOptions }: Props) {
   const { data: imEnabled = true } = useInventoryManagement()
   const [sorting, setSorting] = useState<SortingState>([])
-  const [columnVisibility] = useState<VisibilityState>({})
+  const [columnVisibility] = useState<ColumnVisibilityState>({})
   const [rowSelection, setRowSelection] = useState<RowSelectionState>(() => {
     const sel: RowSelectionState = {};
     selectedIds.forEach(id => { sel[id] = true });
@@ -37,7 +37,8 @@ export function ProductsTable({ data, pageCount, totalCount, pagination, onPagin
 
   const columns = productsColumns(onEdit, onDelete, onToggleActive, onDuplicate, imEnabled, onPublish, onPush)
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data, columns, pageCount, state: { sorting, pagination, columnVisibility, rowSelection },
     enableRowSelection: true,
     getRowId: (row) => row.id,
@@ -50,7 +51,7 @@ export function ProductsTable({ data, pageCount, totalCount, pagination, onPagin
       const newState = typeof updater === 'function' ? updater(pagination) : updater;
       onPaginationChange(newState);
     },
-    onSortingChange: setSorting, getCoreRowModel: getCoreRowModel(), getSortedRowModel: getSortedRowModel(),
+    onSortingChange: setSorting,
   })
 
   return (

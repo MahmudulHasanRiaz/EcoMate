@@ -117,8 +117,8 @@ describe('KpiCard states', () => {
     )
     await expect.element(getByText('Estimated', { exact: true })).toBeInTheDocument()
     await userEvent.click(getByRole('button', { name: 'About Net Profit' }))
-    await expect.element(getByTestId('kpi-meta-detail')).toHaveTextContent(/Note: undated spend/)
-    await expect.element(getByTestId('kpi-meta-detail')).toHaveTextContent(/Not counted in the total/)
+    await expect.element(getByTestId('kpi-meta-detail')).toMatchTextContent(/Note: undated spend/)
+    await expect.element(getByTestId('kpi-meta-detail')).toMatchTextContent(/Not counted in the total/)
   })
 
   it('renders unavailable as words — never ৳0', async () => {
@@ -173,8 +173,8 @@ describe('KpiCard info disclosure', () => {
     )
     // Reason + counted-by + worked-out-as open on tap (popover path — 3 lines).
     await userEvent.click(getByRole('button', { name: 'About Net Sales' }))
-    await expect.element(getByTestId('kpi-meta-detail')).toHaveTextContent(/Counted by: Delivered-transition-basis-xyz/)
-    await expect.element(getByTestId('kpi-meta-detail')).toHaveTextContent(/Worked out as v9/)
+    await expect.element(getByTestId('kpi-meta-detail')).toMatchTextContent(/Counted by: Delivered-transition-basis-xyz/)
+    await expect.element(getByTestId('kpi-meta-detail')).toMatchTextContent(/Worked out as v9/)
   })
 
   it('renders no info control when there is nothing to disclose', async () => {
@@ -204,7 +204,7 @@ describe('ContributionBridge', () => {
     )
     await expect.element(getByText(/Fulfillment Margin ৳1,000/)).toBeInTheDocument()
     await userEvent.click(getByRole('button', { name: 'About Fulfillment Margin' }))
-    await expect.element(getByTestId('bridge-fm-diagnostic')).toHaveTextContent(/Not added to Total Business Contribution/)
+    await expect.element(getByTestId('bridge-fm-diagnostic')).toMatchTextContent(/Not added to Total Business Contribution/)
   })
 })
 
@@ -224,7 +224,7 @@ const codFulfillment: FulfillmentCompact = {
 describe('FulfillmentEconomicsPanel (compact)', () => {
   it('renders the verbatim gap banner when COD orders exist', async () => {
     const { getByRole } = await renderWithClient(<FulfillmentEconomicsPanel fulfillment={codFulfillment} />)
-    await expect.element(getByRole('alert')).toHaveTextContent(/COD settlement data is not captured/)
+    await expect.element(getByRole('alert')).toMatchTextContent(/COD settlement data is not captured/)
   })
 
   it('marks collection figures unavailable for COD with online-only labelling', async () => {
@@ -402,8 +402,8 @@ describe('RecognitionStrip', () => {
       />,
     )
     await userEvent.click(getByRole('button', { name: 'About date sources' }))
-    await expect.element(getByTestId('strip-date-sources')).toHaveTextContent(/Order history: 85/)
-    await expect.element(getByTestId('strip-date-sources')).toHaveTextContent(/2 deliveries have no date/)
+    await expect.element(getByTestId('strip-date-sources')).toMatchTextContent(/Order history: 85/)
+    await expect.element(getByTestId('strip-date-sources')).toMatchTextContent(/2 deliveries have no date/)
   })
 })
 
@@ -492,8 +492,8 @@ describe('PnlWaterfall', () => {
     const { getByTestId } = await renderWithClient(
       <PnlWaterfall pnl={{ ...pnl, costNotSet: { units: 1, amount: 150, lines: 1 } }} />,
     )
-    await expect.element(getByTestId('pnl-cost-not-set')).toHaveTextContent(/Cost not set: ৳150 across 1 manual line \(1 unit\)/)
-    await expect.element(getByTestId('pnl-cost-not-set')).toHaveTextContent(/COGS counts the full price and these lines add ৳0 profit/)
+    await expect.element(getByTestId('pnl-cost-not-set')).toMatchTextContent(/Cost not set: ৳150 across 1 manual line \(1 unit\)/)
+    await expect.element(getByTestId('pnl-cost-not-set')).toMatchTextContent(/COGS counts the full price and these lines add ৳0 profit/)
   })
 
   it('hides the cost-not-set note when no manual line lacks a cost', async () => {

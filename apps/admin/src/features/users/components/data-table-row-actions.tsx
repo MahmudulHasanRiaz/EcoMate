@@ -1,5 +1,6 @@
 import { DotsHorizontalIcon } from '@radix-ui/react-icons'
 import { type Row } from '@tanstack/react-table'
+import { type AdminTableFeatures } from '@/components/data-table'
 import { UserCheck, UserPen, UserX } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -15,7 +16,7 @@ import { useUserMutations } from '../hooks'
 import { useUsers } from './users-provider'
 
 type DataTableRowActionsProps = {
-  row: Row<UserResponse>
+  row: Row<AdminTableFeatures, UserResponse>
 }
 
 export function DataTableRowActions({ row }: DataTableRowActionsProps) {

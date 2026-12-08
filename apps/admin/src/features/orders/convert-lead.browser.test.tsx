@@ -202,7 +202,7 @@ describe('ConvertLead — configured payment gateway selection', () => {
 
     const trigger = ui.getByLabelText('Method')
     await expect.element(trigger).toBeEnabled()
-    await expect.element(trigger).toHaveTextContent(/^Cash$/)
+    await expect.element(trigger).toMatchTextContent(/^Cash$/)
     await expect.element(trigger).not.toHaveTextContent('CASH_ON_DELIVERY')
   })
 })
