@@ -14,46 +14,51 @@ describe('StorageGaugeScheduler', () => {
     jest.restoreAllMocks();
   });
 
-  function makeScheduler(repeatables: Array<{ name: string }> = []) {
+  function makeScheduler() {
     const queue = {
-      getRepeatableJobs: jest.fn().mockResolvedValue(repeatables),
-      add: jest.fn().mockResolvedValue({}),
+      getRepeatableJobs: jest.fn().mockResolvedValue([]),
+      upsertJobScheduler: jest.fn().mockResolvedValue({}),
     } as any;
     return { scheduler: new StorageGaugeScheduler(queue), queue };
   }
 
-  it('registers the daily repeatable when missing', async () => {
+  it('registers the daily scheduler via upsertJobScheduler', async () => {
     const { scheduler, queue } = makeScheduler();
     await scheduler.onModuleInit();
-    expect(queue.add).toHaveBeenCalledWith(
+    // BullMQ 6 Job Scheduler: scheduler id is the job name, pattern + tz
+    // carry the daily cadence, data carries fanOut, opts carry retention.
+    expect(queue.upsertJobScheduler).toHaveBeenCalledTimes(1);
+    expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
       STORAGE_GAUGE_JOB,
-      { fanOut: true },
+      { pattern: STORAGE_GAUGE_CRON, tz: STORAGE_GAUGE_TZ },
       {
-        repeat: { pattern: STORAGE_GAUGE_CRON, tz: STORAGE_GAUGE_TZ },
-        removeOnComplete: 20,
-        removeOnFail: 20,
+        name: STORAGE_GAUGE_JOB,
+        data: { fanOut: true },
+        opts: { removeOnComplete: 20, removeOnFail: 20 },
       },
     );
     expect(STORAGE_GAUGE_CRON).toBe('5 0 * * *');
     expect(STORAGE_GAUGE_TZ).toBe('Asia/Dhaka');
   });
 
-  it('does not re-register when the repeatable already exists', async () => {
-    const { scheduler, queue } = makeScheduler([{ name: STORAGE_GAUGE_JOB }]);
+  it('does not check for existing jobs first (upsert is idempotent)', async () => {
+    const { scheduler, queue } = makeScheduler();
     await scheduler.onModuleInit();
-    expect(queue.add).not.toHaveBeenCalled();
+    // The v5 getRepeatableJobs existence check is gone: registration is a
+    // single idempotent upsert, so no probe may run before it.
+    expect(queue.getRepeatableJobs).not.toHaveBeenCalled();
+    expect(queue.upsertJobScheduler).toHaveBeenCalledTimes(1);
   });
 
   it('never throws when Redis is unavailable', async () => {
     const queue = {
-      getRepeatableJobs: jest
+      upsertJobScheduler: jest
         .fn()
         .mockRejectedValue(new Error('ECONNREFUSED')),
-      add: jest.fn(),
     } as any;
     const scheduler = new StorageGaugeScheduler(queue);
     await expect(scheduler.onModuleInit()).resolves.toBeUndefined();
-    expect(queue.add).not.toHaveBeenCalled();
+    expect(queue.upsertJobScheduler).toHaveBeenCalledTimes(1);
   });
 
   it('skips registration in worker mode (api owns scheduling)', async () => {
@@ -61,6 +66,6 @@ describe('StorageGaugeScheduler', () => {
     const { scheduler, queue } = makeScheduler();
     await scheduler.onModuleInit();
     expect(queue.getRepeatableJobs).not.toHaveBeenCalled();
-    expect(queue.add).not.toHaveBeenCalled();
+    expect(queue.upsertJobScheduler).not.toHaveBeenCalled();
   });
 });
