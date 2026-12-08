@@ -13,6 +13,8 @@ import { InboxMediaRetentionService } from './inbox-media-retention.service';
 import { PlatformRetentionClient } from './platform-retention.client';
 import { InboxRealtimeGateway } from './inbox-realtime.gateway';
 import { InboxSendProcessor } from './inbox-send.processor';
+import { InboxSendEnqueueService } from './inbox-send-enqueue';
+import { InboxEventsConsumerService } from './inbox-events-consumer.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { processorsEnabled } from '../common/worker-mode';
 import { OrdersModule } from '../orders/orders.module';
@@ -39,6 +41,8 @@ import { StorageService } from '../storage/storage.service';
     // authorization surface: only the scheduled sweep uses it.
     StorageService,
     InboxRealtimeGateway,
+    InboxSendEnqueueService,
+    InboxEventsConsumerService,
     EncryptionService,
     ...(processorsEnabled() ? [InboxSendProcessor] : []),
   ],

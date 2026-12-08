@@ -456,6 +456,31 @@ describe('rich message normalisation', () => {
     expect(voiceMsg.attachment?.kind).toBe('voice')
   })
 
+  it('marks server FAILED messages failed and keeps lastError', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'm9',
+            body: 'Hello',
+            direction: 'OUTBOUND',
+            status: 'FAILED',
+            lastError: 'Outside the 24-hour messaging window',
+          },
+          { id: 'm10', body: 'Hi', direction: 'OUTBOUND', status: 'SENT' },
+        ],
+        nextCursor: null,
+      },
+    })
+    const page = await inboxApi.messages('c1', {})
+    expect(page.items[0].failed).toBe(true)
+    expect(page.items[0].lastError).toBe(
+      'Outside the 24-hour messaging window',
+    )
+    expect(page.items[1].failed).toBeUndefined()
+    expect(page.items[1].lastError).toBeNull()
+  })
+
   it('keeps sender name/role on messages and response time on conversations', async () => {
     mockApi.get.mockResolvedValue({
       data: {

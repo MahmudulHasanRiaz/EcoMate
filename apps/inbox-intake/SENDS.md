@@ -97,18 +97,19 @@ drains its list (or is disabled — leftover jobs sit in Redis and
 rows stay `QUEUED`); re-enqueue any still-`QUEUED` rows to BullMQ
 under `inbox-send-{messageId}`. No data migration either way.
 
-### Node side (spec, not implemented this step)
+### Node side (implemented, dark by default)
 
-In `InboxService.postMessage`, replace the unconditional BullMQ add
-with a per-tenant target choice (console/flag config, canary list):
-for Go tenants, `RPUSH inbox:send:queue <job json>` with the
-`SET NX inbox:send:enqueued:{messageId}` dedupe first; actor =
-`{kind:'staff', userId}`, approvalState `approved`. Everything else
-in `postMessage` (connection gate, catalog snapshot, publish) is
-unchanged. Also add `lastError` to Node's `realtimeMessage`
-allow-list so Node-published FAILED events carry the reason like
-Go's do, and render it in admin thread view (today admin shows only
-"Failed").
+`InboxService.postMessage` chooses exactly one enqueue target per
+tenant (`apps/backend/src/inbox/inbox-send-enqueue.ts`): tenants in
+`INBOX_GO_SEND_TENANT_IDS` (comma-separated UUIDs, `*` = all; empty
+default = BullMQ for everyone, no behaviour change on deploy)
+enqueue via one atomic Lua step (SET NX
+`inbox:send:enqueued:{messageId}` 24h + RPUSH `inbox:send:queue`),
+actor `{kind:'staff', userId}`, approvalState `approved`. No
+fallback between queues on failure (double-send risk); the QUEUED
+row stays re-enqueueable under the same idempotency key.
+`lastError` is in Node's `realtimeMessage` allow-list and the admin
+thread renders the FAILED reason (meta line + message detail).
 
 ## Provider capability matrix
 
@@ -210,12 +211,10 @@ Message lifecycle mapping for consumers:
 - failed: `inbox.message`, `status=FAILED`, `message.lastError` =
   staff-visible reason
 
-**Node consumer: specified here, not implemented in this step.**
-Staging parity of the backend mirror could not be verified from
-this environment, and wiring a consumer touches `inbox.module.ts`
-plus a new provider while Chunk 4 owns backend read-path files —
-per the step brief, overlap risk means spec + flag instead of a
-blind edit. Consumer spec for the Node round:
+**Node consumer: implemented**
+(`apps/backend/src/inbox/inbox-events-consumer.service.ts`,
+registered in `InboxModule`; disable with
+`INBOX_EVENTS_CONSUMER_ENABLED=false`). It follows this spec:
 
 1. New `InboxEventsConsumerService` (ioredis `SUBSCRIBE
    inbox.events.v1`, same Redis config as `InboxEventsService`),
@@ -240,6 +239,8 @@ blind edit. Consumer spec for the Node round:
 | `INBOX_SEND_PER_TENANT_CONCURRENCY` | `2` | Fairness cap; `<=0` disables |
 | `APP_ENCRYPTION_KEY` / `LICENSE_ENCRYPTION_KEY` | — | Token decrypt key (Node chain); required when sender enabled |
 | `PUBLIC_API_BASE_URL` | — | Absolutizes same-origin media/product URLs for provider fetches |
+| `INBOX_GO_SEND_TENANT_IDS` | empty | Node side: tenant UUIDs (or `*`) whose staff sends enqueue to the Go queue instead of BullMQ |
+| `INBOX_EVENTS_CONSUMER_ENABLED` | `true` | Node side: `inbox.events.v1` consumer kill switch |
 
 Metrics: `inbox_send_total{channel,outcome}`,
 `inbox_send_window_blocked_total{channel}`,

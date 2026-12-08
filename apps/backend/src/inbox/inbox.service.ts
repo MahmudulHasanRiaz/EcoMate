@@ -15,6 +15,7 @@ import {
   responseTimeStats,
 } from './inbox-events.service';
 import { fetchResponseTimeStats } from './response-time-stats';
+import { InboxSendEnqueueService } from './inbox-send-enqueue';
 import { PrismaService } from '../prisma/prisma.service';
 import { CentralAuthClient, mapOrgRoleToUserRole } from '../auth/central-auth.client';
 import { requireTenantId } from '../tenancy/tenant-context';
@@ -103,6 +104,7 @@ export class InboxService {
     // staff candidates come from org membership.
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
+    @Optional() private readonly sendEnqueue?: InboxSendEnqueueService,
   ) {}
 
   // ── Overview ────────────────────────────────────────────────────────
@@ -997,18 +999,30 @@ export class InboxService {
       },
     });
 
-    if (dto.direction === 'OUTBOUND' && status === 'QUEUED' && this.sendQueue) {
-      await this.sendQueue.add(
-        'send',
-        { tenantId, messageId: message.id },
-        {
-          jobId: `inbox-send-${message.id}`,
-          attempts: 5,
-          backoff: { type: 'exponential', delay: 5000 },
-          removeOnComplete: 100,
-          removeOnFail: 100,
-        },
-      );
+    if (dto.direction === 'OUTBOUND' && status === 'QUEUED') {
+      // Exactly one enqueue target per tenant (SENDS.md rule 1):
+      // canary tenants go to the Go sender queue, everyone else
+      // BullMQ. No fallback between them — a message in both queues
+      // could double-send. Default config = BullMQ for all.
+      if (this.sendEnqueue?.usesGoSender(tenantId)) {
+        await this.sendEnqueue.enqueueGoSend({
+          tenantId,
+          messageId: message.id,
+          userId,
+        });
+      } else if (this.sendQueue) {
+        await this.sendQueue.add(
+          'send',
+          { tenantId, messageId: message.id },
+          {
+            jobId: `inbox-send-${message.id}`,
+            attempts: 5,
+            backoff: { type: 'exponential', delay: 5000 },
+            removeOnComplete: 100,
+            removeOnFail: 100,
+          },
+        );
+      }
     }
     if (dto.direction === 'OUTBOUND') {
       await this.prisma.inboxConversation.update({

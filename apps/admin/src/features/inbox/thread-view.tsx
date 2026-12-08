@@ -112,7 +112,7 @@ function MessageDetail({
       </span>
     )],
     ['Sent', sent ? sent.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'],
-    ['Status', message.failed ? 'Failed' : message.pending ? 'Sending…' : message.status ?? 'Sent'],
+    ['Status', message.failed ? (message.lastError ? `Failed — ${message.lastError}` : 'Failed') : message.pending ? 'Sending…' : message.status ?? 'Sent'],
     ['Channel', conversation.channel],
     ['Type', type],
     ['Replies', String(replyCount)],
@@ -948,8 +948,12 @@ export function ThreadView({
                       </PopoverContent>
                     </Popover>
                     {showMeta && (
-                      <span className='mt-0.5 px-1 text-[10px] text-muted-foreground'>
-                        {message.failed ? 'Failed · ' : message.pending ? 'Sending… · ' : ''}
+                      <span className={cn('mt-0.5 max-w-[85%] px-1 text-[10px] break-words sm:max-w-[70%]', message.failed ? 'text-destructive' : 'text-muted-foreground')}>
+                        {message.failed
+                          ? `Failed${message.lastError ? ` — ${message.lastError}` : ''} · `
+                          : message.pending
+                            ? 'Sending… · '
+                            : ''}
                         {relativeTime(message.createdAt)}
                         {!inbound && !note && seenByVisitor && index === visibleMessages.length - 1 ? ' · Seen' : ''}
                       </span>

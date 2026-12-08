@@ -143,6 +143,35 @@ describe('message author attribution', () => {
     );
   });
 
+  it('realtimeMessage carries lastError for FAILED sends', () => {
+    expect(
+      realtimeMessage({
+        id: 'm1',
+        conversationId: 'c1',
+        direction: 'OUTBOUND',
+        body: 'hi',
+        status: 'FAILED',
+        lastError: 'Outside the 24-hour messaging window',
+        createdAt: new Date(),
+      }),
+    ).toEqual(
+      expect.objectContaining({
+        status: 'FAILED',
+        lastError: 'Outside the 24-hour messaging window',
+      }),
+    );
+    expect(
+      realtimeMessage({
+        id: 'm2',
+        conversationId: 'c1',
+        direction: 'OUTBOUND',
+        body: 'hi',
+        status: 'SENT',
+        createdAt: new Date(),
+      }).lastError,
+    ).toBeNull();
+  });
+
   it('resolveQuote labels a quoted staff reply with the staff name', async () => {
     prisma.inboxMessage.findFirst.mockResolvedValue({
       id: 'q1',

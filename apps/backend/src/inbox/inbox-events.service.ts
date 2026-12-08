@@ -63,6 +63,8 @@ export interface InboxRealtimeMessage {
   direction: string;
   body: string;
   status: string;
+  /** Staff-visible failure reason for FAILED sends (e.g. 24h window). */
+  lastError?: string | null;
   /**
    * Media retention (Slice 3): 'ACTIVE' until the cleanup job nulls the
    * attachment, then 'EXPIRED' (attachment is null, body stays). The
@@ -159,6 +161,7 @@ export function realtimeMessage(row: {
   direction: string;
   body: string;
   status: string;
+  lastError?: string | null;
   senderUserId?: string | null;
   senderName?: string | null;
   senderRole?: string | null;
@@ -182,6 +185,7 @@ export function realtimeMessage(row: {
     direction: row.direction,
     body: row.body,
     status: row.status,
+    lastError: row.lastError ?? null,
     mediaStatus: row.mediaStatus ?? 'ACTIVE',
     mediaExpiredAt: row.mediaExpiredAt
       ? row.mediaExpiredAt instanceof Date

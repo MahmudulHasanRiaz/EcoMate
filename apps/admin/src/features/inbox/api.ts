@@ -215,6 +215,8 @@ export interface InboxMessage {
   senderRole?: string | null
   createdAt?: string
   status?: string
+  /** Staff-visible failure reason when status is FAILED (e.g. 24h window). */
+  lastError?: string | null
   clientMessageId?: string
   replyToMessageId?: string | null
   quoted?: MessageQuote | null
@@ -456,6 +458,10 @@ function normalizeMessage(rawInput: unknown): InboxMessage {
       asString(pick(raw, ['senderRole', 'authorRole'])) ?? asString(sender.role) ?? null,
     createdAt: asString(pick(raw, ['createdAt', 'sentAt'])),
     status: asString(raw.status),
+    // Server-side FAILED (e.g. 24h window) must render as failed in
+    // the thread, not only optimistic-send failures.
+    failed: asString(raw.status) === 'FAILED' ? true : undefined,
+    lastError: asString(raw.lastError) ?? null,
     clientMessageId:
       asString(raw.clientMessageId) ??
       asString(asRecord(raw.metadata).clientMessageId),

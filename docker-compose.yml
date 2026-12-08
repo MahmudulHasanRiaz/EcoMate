@@ -188,6 +188,12 @@ services:
       TENANT_DATABASE_URL: postgresql://ecomate_app:${TENANT_APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-ecomate}
       TENANT_APP_DB_PASSWORD: ${TENANT_APP_DB_PASSWORD:-}
       REDIS_URL: redis://redis:6379
+      # Round 2 send canary: comma-separated tenant UUIDs whose staff
+      # sends enqueue to the Go sender (inbox-intake) instead of
+      # BullMQ; '*' = all tenants. Empty (default) = BullMQ for all,
+      # no behaviour change. Flip per runbook Stage 4; exactly one
+      # enqueue target per tenant, never both.
+      INBOX_GO_SEND_TENANT_IDS: ${INBOX_GO_SEND_TENANT_IDS:-}
       # Platform control-plane link (registry sync, billing proxy,
       # impersonation bootstrap, plan-change refresh). Without BOTH vars
       # the backend runs with the control-plane link disabled by

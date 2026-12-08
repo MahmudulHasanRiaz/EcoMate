@@ -154,7 +154,12 @@ function mockPrisma() {
 
 function makeService(
   prisma = mockPrisma(),
-  extras: { channels?: unknown; events?: unknown } = {},
+  extras: {
+    channels?: unknown;
+    events?: unknown;
+    sendQueue?: unknown;
+    sendEnqueue?: unknown;
+  } = {},
 ) {
   return {
     prisma,
@@ -162,6 +167,9 @@ function makeService(
       prisma as never,
       extras.channels as never,
       extras.events as never,
+      extras.sendQueue as never,
+      undefined,
+      extras.sendEnqueue as never,
     ),
   };
 }
@@ -492,6 +500,56 @@ describe('InboxService messages', () => {
       svc.postMessage('conv-1', { direction: 'OUTBOUND', body: 'Hello' }),
     );
     expect(msg.status).toBe('QUEUED');
+  });
+
+  it('enqueues to BullMQ only for non-canary tenants (default)', async () => {
+    const sendQueue = { add: jest.fn().mockResolvedValue({}) };
+    const sendEnqueue = {
+      usesGoSender: jest.fn().mockReturnValue(false),
+      enqueueGoSend: jest.fn(),
+    };
+    const { prisma, svc } = makeService(mockPrisma(), {
+      sendQueue,
+      sendEnqueue,
+    });
+    prisma.inboxConversation.findFirst.mockResolvedValue(conversation);
+    prisma.inboxChannelConnection.findFirst.mockResolvedValue({
+      status: 'CONNECTED',
+    });
+    await inTenant(() =>
+      svc.postMessage('conv-1', { direction: 'OUTBOUND', body: 'Hello' }, 'user-1'),
+    );
+    expect(sendQueue.add).toHaveBeenCalledWith(
+      'send',
+      { tenantId: TENANT, messageId: 'msg-1' },
+      expect.objectContaining({ jobId: 'inbox-send-msg-1', attempts: 5 }),
+    );
+    expect(sendEnqueue.enqueueGoSend).not.toHaveBeenCalled();
+  });
+
+  it('enqueues to the Go queue only for canary tenants, never both', async () => {
+    const sendQueue = { add: jest.fn() };
+    const sendEnqueue = {
+      usesGoSender: jest.fn().mockReturnValue(true),
+      enqueueGoSend: jest.fn().mockResolvedValue({ enqueued: true }),
+    };
+    const { prisma, svc } = makeService(mockPrisma(), {
+      sendQueue,
+      sendEnqueue,
+    });
+    prisma.inboxConversation.findFirst.mockResolvedValue(conversation);
+    prisma.inboxChannelConnection.findFirst.mockResolvedValue({
+      status: 'CONNECTED',
+    });
+    await inTenant(() =>
+      svc.postMessage('conv-1', { direction: 'OUTBOUND', body: 'Hello' }, 'user-1'),
+    );
+    expect(sendEnqueue.enqueueGoSend).toHaveBeenCalledWith({
+      tenantId: TENANT,
+      messageId: 'msg-1',
+      userId: 'user-1',
+    });
+    expect(sendQueue.add).not.toHaveBeenCalled();
   });
 });
 
