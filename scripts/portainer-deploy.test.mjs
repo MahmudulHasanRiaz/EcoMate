@@ -24,7 +24,7 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
     '--tag',
     '2774e17',
     '--services',
-    'backend,storefront',
+    'tenant-api,tenant-storefront',
     '--set',
     'caddy=957e35c',
   ]);
@@ -32,8 +32,8 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
     [...updates.entries()],
     [
       ['caddy', '957e35c'],
-      ['backend', '2774e17'],
-      ['storefront', '2774e17'],
+      ['tenant-api', '2774e17'],
+      ['tenant-storefront', '2774e17'],
     ],
   );
   assert.throws(
@@ -49,7 +49,7 @@ test('merge preserves unrelated env and records previous tags', () => {
       { name: 'JWT_SECRET', value: 'keep-me' },
       { name: 'STOREFRONT_IMAGE_TAG', value: '39221f1' },
     ],
-    new Map([['storefront', '2774e17']]),
+    new Map([['tenant-storefront', '2774e17']]),
   );
   assert.deepEqual(seeded, []);
   assert.equal(env.find((i) => i.name === 'JWT_SECRET').value, 'keep-me');
@@ -59,7 +59,7 @@ test('merge preserves unrelated env and records previous tags', () => {
   );
   assert.deepEqual(changes, [
     {
-      service: 'storefront',
+      service: 'tenant-storefront',
       varName: 'STOREFRONT_IMAGE_TAG',
       previous: '39221f1',
       next: '2774e17',
@@ -70,7 +70,7 @@ test('merge preserves unrelated env and records previous tags', () => {
 test('legacy IMAGE_TAG seeds missing per-service vars (no silent :latest)', () => {
   const { env, seeded } = mergeStackEnv(
     [{ name: 'IMAGE_TAG', value: 'abc1234' }],
-    new Map([['backend', '2774e17']]),
+    new Map([['tenant-api', '2774e17']]),
   );
   assert.ok(seeded.includes('STOREFRONT_IMAGE_TAG'));
   assert.equal(
@@ -130,7 +130,7 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
     apiKey: 'test-key',
     stackId: '51',
     endpointId: '6',
-    updates: new Map([['backend', '2774e17']]),
+    updates: new Map([['tenant-api', '2774e17']]),
     fetchImpl: flaky,
     log: () => {},
     sleep: () => Promise.resolve(),
@@ -149,7 +149,7 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
       apiKey: 'bad-key',
       stackId: '51',
       endpointId: '6',
-      updates: new Map([['backend', '2774e17']]),
+      updates: new Map([['tenant-api', '2774e17']]),
       fetchImpl: unauthorised,
       log: () => {},
       sleep: () => Promise.resolve(),
@@ -186,7 +186,7 @@ test('deploy refuses the wrong stack and sends merged env on the right one', asy
     apiKey: 'test-key',
     stackId: '51',
     endpointId: '6',
-    updates: new Map([['storefront', '2774e17']]),
+    updates: new Map([['tenant-storefront', '2774e17']]),
     fetchImpl,
     log: () => {},
   };

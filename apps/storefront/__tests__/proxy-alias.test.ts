@@ -92,7 +92,7 @@ describe('storefront proxy unknown/custom hosts (production)', () => {
     Object.assign(process.env, { NODE_ENV: 'production' });
     process.env.SAAS_PRIMARY_DOMAIN = 'ecomate.bd';
     process.env.SAAS_BASE_DOMAINS = 'ecomate.bd,alias.example';
-    process.env.API_URL = 'http://backend:4000/api';
+    process.env.API_URL = 'http://tenant-api:4000/api';
     delete process.env.INTERNAL_SHARED_SECRET;
     clearHostResolutionCache();
     fetchMock.mockReset();

@@ -49,7 +49,7 @@ export const DOWNLOAD_PLATFORMS: Array<{ platform: string; label: string }> = [
 function manifestUrl(): string {
   const configured = (process.env.DOWNLOADS_MANIFEST_URL ?? '').trim();
   if (configured) return configured;
-  return 'http://media-static:80/downloads/downloads.json';
+  return 'http://media:80/downloads/downloads.json';
 }
 
 function isBuild(value: unknown): value is DownloadBuild {

@@ -178,7 +178,7 @@ describe('CentralAuthClient', () => {
   it('WITHOUT the tenant Host the call 500s (unknown host fails closed) — so the guard must forward it', async () => {
     const client = new CentralAuthClient();
     // No host forwarded: the fake service sees 127.0.0.1:port and 500s,
-    // exactly like the real service does for auth-service:4200.
+    // exactly like the real service does for auth:4200.
     await expect(
       client.getSession(sessionCookie('tok-host-2'), undefined),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);

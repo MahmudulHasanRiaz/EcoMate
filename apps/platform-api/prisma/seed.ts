@@ -150,7 +150,7 @@ async function ensureCentralSuperadmin(input: {
   name: string;
   password: string;
 }): Promise<string> {
-  const base = (process.env.AUTH_INTERNAL_URL || 'http://auth-service:4200').replace(
+  const base = (process.env.AUTH_INTERNAL_URL || 'http://auth:4200').replace(
     /\/+$/,
     '',
   );

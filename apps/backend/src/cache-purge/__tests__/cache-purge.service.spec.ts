@@ -279,7 +279,7 @@ describe('CachePurgeService', () => {
 
   it('revalidates via STOREFRONT_INTERNAL_URL when set, tenant-scoped', async () => {
     process.env['STOREFRONT_URL'] = 'https://shop.example.com';
-    process.env['STOREFRONT_INTERNAL_URL'] = 'http://storefront:3000/';
+    process.env['STOREFRONT_INTERNAL_URL'] = 'http://tenant-storefront:3000/';
     process.env['REVALIDATION_SECRET'] = 'reval-secret';
     const { calls } = mockFetchOnce([
       { ok: true, status: 200, body: { revalidated: true } },
@@ -293,7 +293,7 @@ describe('CachePurgeService', () => {
     // …but the fetch goes server-to-server, not via the public edge
     // (where /api/* routes to the backend and 404s this route).
     expect(calls[0].url).toBe(
-      `http://storefront:3000/api/revalidate?tags=products,config&tenantId=${TENANT_ID}`,
+      `http://tenant-storefront:3000/api/revalidate?tags=products,config&tenantId=${TENANT_ID}`,
     );
     expect(calls[0].init.headers['x-revalidation-secret']).toBe(
       'reval-secret',

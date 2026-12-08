@@ -93,7 +93,7 @@ image rollback — if the bad deploy migrated, restore from backup.
   There is no compose monitoring profile on purpose: Swarm ignores
   profiles, so a profiled Prometheus would deploy unconditionally.
   Run Prometheus/Alertmanager as a separate stack scraping
-  `backend:4000/metrics` and `platform-api:4100/metrics`.
+  `tenant-api:4000/metrics` and `saas-api:4100/metrics`.
 
 ## Smoke checks after restore
 

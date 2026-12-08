@@ -123,7 +123,7 @@ describe('TenantLifecycleService', () => {
   beforeEach(() => {
     process.env = { ...OLD_ENV };
     process.env.INTERNAL_SERVICE_SECRET = 'secret';
-    process.env.TENANT_BACKEND_URL = 'http://backend:4000/api';
+    process.env.TENANT_BACKEND_URL = 'http://tenant-api:4000/api';
     delete process.env.TENANT_RETENTION_DAYS;
     (global as any).fetch = jest.fn();
     for (const fn of [
@@ -162,7 +162,7 @@ describe('TenantLifecycleService', () => {
     const result = await service.resetOwnerPassword('tenant-1', 'admin-1');
 
     expect(global.fetch).toHaveBeenCalledWith(
-      'http://backend:4000/api/internal/provisioning/owner-password-reset',
+      'http://tenant-api:4000/api/internal/provisioning/owner-password-reset',
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({
@@ -244,7 +244,7 @@ describe('TenantLifecycleService', () => {
     const result = await service.exportToFile('tenant-1', 'admin-1');
 
     expect(global.fetch).toHaveBeenCalledWith(
-      'http://backend:4000/api/internal/provisioning/export/manifest',
+      'http://tenant-api:4000/api/internal/provisioning/export/manifest',
       expect.objectContaining({
         method: 'POST',
         headers: expect.objectContaining({
@@ -253,7 +253,7 @@ describe('TenantLifecycleService', () => {
       }),
     );
     expect(global.fetch).toHaveBeenCalledWith(
-      'http://backend:4000/api/internal/provisioning/export/chunk',
+      'http://tenant-api:4000/api/internal/provisioning/export/chunk',
       expect.objectContaining({
         method: 'POST',
         body: expect.stringContaining('"table":"Product"'),
@@ -483,12 +483,12 @@ describe('TenantLifecycleService', () => {
 
     expect(global.fetch).toHaveBeenCalledTimes(3);
     expect((global.fetch as jest.Mock).mock.calls[1][0]).toBe(
-      'http://backend:4000/api/internal/provisioning/purge',
+      'http://tenant-api:4000/api/internal/provisioning/purge',
     );
     // Third call: the registry-refresh push so the backend stops routing
     // the purged tenant without waiting for the 60s poll.
     expect((global.fetch as jest.Mock).mock.calls[2]).toEqual([
-      'http://backend:4000/api/internal/tenants/registry/refresh',
+      'http://tenant-api:4000/api/internal/tenants/registry/refresh',
       expect.objectContaining({
         method: 'POST',
         headers: expect.objectContaining({

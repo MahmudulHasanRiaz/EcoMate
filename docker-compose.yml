@@ -141,7 +141,7 @@ services:
         reservations:
           memory: 64M
 
-  backend:
+  tenant-api:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${BACKEND_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
@@ -152,15 +152,15 @@ services:
       - uploads-data:/app/uploads
       - backup-data:/app/backup-storage
       - license-data:/app/app-data
-    # &backend-env: the `worker` service merges this whole env block
-    # (WORKER_MODE overridden to `worker`). One source of truth — a flag
+    # &tenant-api-env: the `tenant-worker` service merges this whole env block
+    # (WORKER_MODE overridden to `tenant-worker`). One source of truth — a flag
     # added here reaches both processes, so the worker can never run with
     # a kill switch the API considers off (or vice versa).
-    environment: &backend-env
+    environment: &tenant-api-env
       NODE_ENV: production
       DEPLOYMENT_ENV: ${DEPLOYMENT_ENV:-staging}
       # Worker split (WORKER_MODE): this service is the HTTP API — it runs
-      # schedulers but NO queue processors (see the `worker` service below).
+      # schedulers but NO queue processors (see the `tenant-worker` service below).
       WORKER_MODE: api
       CLIENT_DOMAIN: ${CLIENT_DOMAIN}
       # SaaS domain config: tenant subdomains on every base domain, canonical
@@ -192,7 +192,7 @@ services:
       # impersonation bootstrap, plan-change refresh). Without BOTH vars
       # the backend runs with the control-plane link disabled by
       # configuration — no tenant registry feed at all.
-      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://platform-api:4100/api}
+      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://saas-api:4100/api}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
       # Tenant registry poll interval (how often the backend re-reads the
       # tenant registry from the platform API).
@@ -240,7 +240,7 @@ services:
       # the legacy DualModeAuthGuard are deleted — central-ba is the only
       # mode; there is no legacy-jwt rollback. AUTH_INTERNAL_URL must be
       # present — without it the guard has no auth service to call.
-      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth-service:4200}
+      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth:4200}
       # Social providers (login round 3): the backend reports which of
       # Google / GitHub / Facebook are actually configured, from the
       # SAME stack env vars the auth service reads (empty = disabled —
@@ -266,7 +266,7 @@ services:
       # Server-to-server origin for POST /api/revalidate (Purge Cache).
       # The public tenant host routes /api/* to the backend at the edge,
       # so the backend must not call its own public URL for this.
-      STOREFRONT_INTERNAL_URL: ${STOREFRONT_INTERNAL_URL:-http://storefront:3000}
+      STOREFRONT_INTERNAL_URL: ${STOREFRONT_INTERNAL_URL:-http://tenant-storefront:3000}
       BACKUP_MAX_UPLOAD_BYTES: ${BACKUP_MAX_UPLOAD_BYTES:-107374182400}
       BACKUP_MAX_RESTORE_BYTES: ${BACKUP_MAX_RESTORE_BYTES:-107374182400}
       BACKUP_STORAGE_DIR: ${BACKUP_STORAGE_DIR:-/app/backup-storage}
@@ -389,7 +389,7 @@ services:
       # (registry sync keeps last-known-good). Hard-gating tenant boot on
       # the control plane would couple tenant availability to platform
       # availability.
-      - platform-api
+      - saas-api
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:4000/api/health"]
       interval: 30s
@@ -416,13 +416,13 @@ services:
         reservations:
           memory: 512M
 
-  worker:
+  tenant-worker:
     # Queue worker (Phase 9 P1 "separate worker service(s)") — same backend
-    # image as `backend`, no HTTP port. Runs the BullMQ processors only
-    # (WORKER_MODE=worker); schedulers and HTTP stay on `backend`. Takes
+    # image as `tenant-api`, no HTTP port. Runs the BullMQ processors only
+    # (WORKER_MODE=worker); schedulers and HTTP stay on `tenant-api`. Takes
     # effect at the next deploy (no live topology change until then).
     # Never runs startup.sh: migrations/seeds/role provisioning belong to
-    # `backend` alone — two processes running `prisma migrate deploy`
+    # `tenant-api` alone — two processes running `prisma migrate deploy`
     # concurrently would fight over the migration lock.
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${BACKEND_IMAGE_TAG:-latest}
     restart: unless-stopped
@@ -440,7 +440,7 @@ services:
       - backup-data:/app/backup-storage
       - license-data:/app/app-data
     environment:
-      <<: *backend-env
+      <<: *tenant-api-env
       # The worker IS the queue consumer: processors only, no HTTP, no
       # schedulers. (Overrides the backend-env WORKER_MODE=api above.)
       WORKER_MODE: worker
@@ -450,7 +450,7 @@ services:
       # Ordering only (service_started, NOT service_healthy): same
       # reasoning as backend — the worker keeps consuming with its
       # last-known-good registry if the platform API is briefly down.
-      - platform-api
+      - saas-api
     healthcheck:
       # No HTTP here — the image HEALTHCHECK (wget /api/health) would fail
       # forever, so override it with a process-liveness probe (PID 1 is the
@@ -475,7 +475,7 @@ services:
 
   # backend-migrate is removed — migrations run automatically in backend service startup.sh
 
-  storefront:
+  tenant-storefront:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-storefront:${STOREFRONT_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
@@ -488,7 +488,7 @@ services:
       SAAS_BASE_DOMAINS: ${SAAS_BASE_DOMAINS:-}
       SAAS_FALLBACK_DOMAIN: ${SAAS_FALLBACK_DOMAIN:-}
       SAAS_PRIMARY_UNHEALTHY: ${SAAS_PRIMARY_UNHEALTHY:-false}
-      API_URL: ${API_URL:-http://backend:4000/api}
+      API_URL: ${API_URL:-http://tenant-api:4000/api}
       INTERNAL_SHARED_SECRET: ${INTERNAL_SHARED_SECRET:-}
       # Guards POST /api/revalidate (on-demand cache invalidation, P4).
       # Leave empty to keep the endpoint disabled (401 for every call).
@@ -502,14 +502,14 @@ services:
       STORE_NEXT_PUBLIC_STOREFRONT_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
       NEXT_PUBLIC_GA_MEASUREMENT_ID: ${NEXT_PUBLIC_GA_MEASUREMENT_ID:-}
       NEXT_PUBLIC_GA_ADS_CONVERSION_ID: ${NEXT_PUBLIC_GA_ADS_CONVERSION_ID:-}
-      POS_URL: ${POS_URL:-http://pos:80}
+      POS_URL: ${POS_URL:-http://tenant-pos:80}
       # Round-3 perf: /uploads bytes are served by the media-static nginx
       # container (sendfile), not proxied through the backend Node process.
-      # Rollback knob: set UPLOADS_URL=http://backend:4000 in the stack env
+      # Rollback knob: set UPLOADS_URL=http://tenant-api:4000 in the stack env
       # to restore the previous behaviour (backend serves the bytes).
-      UPLOADS_URL: ${UPLOADS_URL:-http://media-static:80}
+      UPLOADS_URL: ${UPLOADS_URL:-http://media:80}
     depends_on:
-      - backend
+      - tenant-api
         # NOTE: no health gating — Swarm ignores depends_on entirely.
         # This only orders startup under plain compose; dependants must
         # tolerate a briefly-unavailable backend (retries + restarts).
@@ -527,7 +527,7 @@ services:
         reservations:
           memory: 256M
 
-  admin:
+  tenant-admin:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-admin:${ADMIN_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
@@ -541,7 +541,7 @@ services:
       # auto-detect (admin.* host -> pos.* host, localhost -> :5174).
       VITE_POS_URL: ${ADMIN_VITE_POS_URL:-}
     depends_on:
-      - backend
+      - tenant-api
         # NOTE: no health gating — Swarm ignores depends_on entirely.
         # This only orders startup under plain compose; dependants must
         # tolerate a briefly-unavailable backend (retries + restarts).
@@ -559,7 +559,7 @@ services:
         reservations:
           memory: 64M
 
-  pos:
+  tenant-pos:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-pos:${POS_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
@@ -567,7 +567,7 @@ services:
     ports:
       - "${POS_PORT:-8081}:80"
     depends_on:
-      - backend
+      - tenant-api
         # NOTE: no health gating — Swarm ignores depends_on entirely.
         # This only orders startup under plain compose; dependants must
         # tolerate a briefly-unavailable backend (retries + restarts).
@@ -590,7 +590,7 @@ services:
   # production — Caddy + landing + backend reach it on the internal
   # network. For staging debugging, a temporary
   # "${PLATFORM_PORT:-4100}:4100" mapping can be enabled.
-  platform-api:
+  saas-api:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-api:${PLATFORM_API_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
@@ -663,11 +663,11 @@ services:
       # per environment; the literal ecomate.bd default is production only.
       PLATFORM_LANDING_URL: ${PLATFORM_LANDING_URL:-https://www.ecomate.bd}
       PLATFORM_ADMIN_URL: ${PLATFORM_ADMIN_URL:-https://console.em.commercians.com}
-      TENANT_BACKEND_URL: ${TENANT_BACKEND_URL:-http://backend:4000/api}
+      TENANT_BACKEND_URL: ${TENANT_BACKEND_URL:-http://tenant-api:4000/api}
       # Landing cache purge (Batch 1): the internal landing URL the
       # platform API calls to revalidate the landing cache. The shared
       # INTERNAL_SERVICE_SECRET above authenticates the call.
-      LANDING_INTERNAL_URL: ${LANDING_INTERNAL_URL:-http://landing:3002}
+      LANDING_INTERNAL_URL: ${LANDING_INTERNAL_URL:-http://saas-landing:3002}
       # Search-engine indexing kill-switch (Batch 1): 'false' hides the
       # landing from search engines (noindex + robots disallow-all +
       # empty sitemap) and wins over the console toggle. Set 'false' on
@@ -719,7 +719,7 @@ services:
       # AUTH_INTERNAL_URL is the auth service internal URL (same value
       # the backend uses). The flag flip takes effect without a restart.
       CONSOLE_AUTH_MODE: ${CONSOLE_AUTH_MODE:-custom-jwt}
-      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth-service:4200}
+      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth:4200}
       # First deploy only: seeds the superadmin + feature catalog + free
       # trial plan. The seed is idempotent (upserts), but leave it false
       # after the first deploy.
@@ -791,10 +791,10 @@ services:
   # checklist: createdb ecomate_auth first).
   # CORRECTIONS vs the Phase 1 README snippet (verified against this
   # file, 2026-11-26): AUTH_PLATFORM_API_URL is
-  # http://platform-api:4100/api — the README's :4000 without /api is
+  # http://saas-api:4100/api — the README's :4000 without /api is
   # wrong (platform-api listens on 4100 with the /api global prefix;
   # see PLATFORM_API_URL at the backend/worker env, same value).
-  auth-service:
+  auth:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-auth-service:${AUTH_SERVICE_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
@@ -809,7 +809,7 @@ services:
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
       AUTH_DB_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_auth
       AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-https://auth.em.commercians.com}
-      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth-service:4200}
+      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth:4200}
       # Central-redirect OAuth (plan §1/§2): the central auth host
       # itself must resolve a baseURL and be a trusted origin —
       # *.em.commercians.com covers auth.em.commercians.com and
@@ -826,7 +826,7 @@ services:
       # deploy checklist. Comma-separated.
       AUTH_TRUSTED_PROXIES: ${AUTH_TRUSTED_PROXIES:-}
       AUTH_ORG_LIMIT: ${AUTH_ORG_LIMIT:-5}
-      AUTH_PLATFORM_API_URL: ${AUTH_PLATFORM_API_URL:-http://platform-api:4100/api}
+      AUTH_PLATFORM_API_URL: ${AUTH_PLATFORM_API_URL:-http://saas-api:4100/api}
       AUTH_SMS_MODE: ${AUTH_SMS_MODE:-test}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
       IMPERSONATION_TTL_SECONDS: ${IMPERSONATION_TTL_SECONDS:-900}
@@ -855,7 +855,7 @@ services:
       AUTH_FACEBOOK_SECRET: ${AUTH_FACEBOOK_SECRET:-}
     depends_on:
       - postgres
-      - platform-api
+      - saas-api
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:4200/health"]
       interval: 30s
@@ -873,13 +873,13 @@ services:
   # SaaS platform console (Vite SPA). Served at the root of its own host
   # (console.em.commercians.com) by Caddy; no published port, no runtime env (the
   # VITE_* vars are build-time, baked in by CI).
-  platform-admin:
+  saas-console-admin:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-admin:${PLATFORM_ADMIN_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
     depends_on:
-      - platform-api
+      - saas-api
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:80/"]
       interval: 30s
@@ -896,14 +896,14 @@ services:
 
   # Public SaaS front door (Next.js): landing + signup + email verify.
   # Browser /api/* calls are rewritten server-side to the platform API.
-  landing:
+  saas-landing:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-landing:${LANDING_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
     environment:
       NODE_ENV: production
-      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://platform-api:4100/api}
+      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://saas-api:4100/api}
       # Cache purge guard (Batch 1): the landing's POST /api/revalidate
       # accepts only requests carrying this shared secret (same value
       # as platform-api's INTERNAL_SERVICE_SECRET).
@@ -911,7 +911,7 @@ services:
       # NEXT_PUBLIC_TURNSTILE_SITE_KEY is build-time (baked into the JS
       # bundle by CI) — NOT a runtime var, do not put it here.
     depends_on:
-      - platform-api
+      - saas-api
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3002/api/health"]
       interval: 30s
@@ -962,10 +962,10 @@ services:
       # Staging: auth.staging.em.commercians.com.
       AUTH_HOST: ${AUTH_HOST:-auth.em.commercians.com}
     depends_on:
-      - backend
-      - storefront
-      - platform-api
-      - auth-service
+      - tenant-api
+      - tenant-storefront
+      - saas-api
+      - auth
     healthcheck:
       # Admin API on localhost only — port 2019 is NOT published.
       # Probe /config/, NOT /: the admin API root is a 404 in Caddy 2
@@ -1004,7 +1004,7 @@ services:
   #   * other originals: max-age=3600 (a restore can replace an original's
   #     bytes at the same URL — never pin those)
   # In the config below, $$ is compose escaping for a literal $.
-  media-static:
+  media:
     image: nginx:stable-alpine
     restart: unless-stopped
     networks:

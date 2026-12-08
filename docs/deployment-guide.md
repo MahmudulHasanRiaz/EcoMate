@@ -54,27 +54,27 @@ manual step per deploy. Repeat this only if the branch is renamed again.
 
 ## 2. Architecture being deployed
 
-Services in `docker-compose.yml` (13): `postgres`, `redis`, `backend`,
-`worker`, `storefront`, `admin`, `pos`, `platform-api`, `auth-service`,
-`platform-admin`, `landing`, `caddy`, `media-static`.
+Services in `docker-compose.yml` (13): `postgres`, `redis`, `tenant-api`,
+`tenant-worker`, `tenant-storefront`, `tenant-admin`, `tenant-pos`, `saas-api`, `auth`,
+`saas-console-admin`, `saas-landing`, `caddy`, `media`.
 
-- `backend` = tenant API (NestJS); `worker` = same image, queue processors
-  only (`WORKER_MODE=worker`). Migrations run in `backend` startup only —
+- `tenant-api` = tenant API (NestJS); `tenant-worker` = same image, queue processors
+  only (`WORKER_MODE=worker`). Migrations run in `tenant-api` startup only —
   never run two migrators at once.
-- `platform-api` + `platform-admin` = SaaS control plane (console:
+- `saas-api` + `saas-console-admin` = SaaS control plane (console:
   staging `saas.staging.em.commercians.com`, production canonical
   `console.em.commercians.com`). `saas.em.commercians.com` is only a legacy production
   alias: at production DNS/Caddy setup, point it at the edge and let
   Caddy permanently redirect it to `console.em.commercians.com`; never use it
   as the canonical console URL/host in config, links, or OAuth returns.
   The public landing domain `ecomate.bd` must not host the SaaS console.
-- `auth-service` = central Better Auth (own database `ecomate_auth`, org
+- `auth` = central Better Auth (own database `ecomate_auth`, org
   plugin, 7-day sessions, TOTP, email-OTP). Central redirect hosts:
   staging `auth.staging.em.commercians.com`, production
   `auth.em.commercians.com`. One central OAuth redirect for all tenants —
   per-tenant redirect listing does not scale.
-- `landing` = public front door + signup (staging
-  `www.staging.ecomate.bd`). `media-static` = nginx serving the uploads
+- `saas-landing` = public front door + signup (staging
+  `www.staging.ecomate.bd`). `media` = nginx serving the uploads
   volume so image bytes never occupy the backend CPU.
 - Databases in one Postgres: `ecomate` (tenants, RLS), `ecomate_platform`,
   `ecomate_auth`. Runtime connects as `ecomate_app` (NOSUPERUSER,
@@ -87,7 +87,7 @@ Compose constraints (proven live; do not "fix" them):
 - No nested `${...:-...${...}...}` expressions — Portainer's git-stack
   substitution mangles them.
 - Never bind-mount repo files into services (broke the whole stack
-  2026-11-03); inline config instead (see `media-static`).
+  2026-11-03); inline config instead (see `media`).
 - Swarm ignores `depends_on` ordering: every service must tolerate
   briefly-unavailable dependencies.
 
@@ -308,7 +308,7 @@ refresher — no restart.
 - [ ] **Caddy OAuth callback routing:** the api-host block must route
       `/api/stores/oauth/shopify/callback`,
       `/api/stores/oauth/woocommerce/callback` and
-      `/api/stores/oauth/woocommerce/return` to `backend:4000`
+      `/api/stores/oauth/woocommerce/return` to `tenant-api:4000`
       (`@store_oauth_callbacks` handle). Without it callbacks fall through
       to platform-api and 404. Authenticated authorize endpoints stay on
       the tenant host.
@@ -328,7 +328,7 @@ refresher — no restart.
 ### 3.5 First-boot ordering (must-do, in order)
 
 1. [ ] Create database **`ecomate_auth`** in Postgres **before**
-       `auth-service` first starts — `migrate deploy` does not create it.
+       `auth` first starts — `migrate deploy` does not create it.
 2. [ ] `RUN_PLATFORM_SEED=true` for the first deploy only (seeds
        superadmin, feature catalog, free trial plan; idempotent), then set
        back to `false`.
@@ -435,9 +435,9 @@ Build rules:
   manifest every 5 min (`DOWNLOADS_SYNC_INTERVAL_SECONDS`), downloads
   changed assets into the `downloads-data` volume with sha256
   verification + atomic rename (manifest written last), and
-  `media-static` + the Caddy landing-host `/downloads/*` route serve
+  `media` + the Caddy landing-host `/downloads/*` route serve
   them on our domain. Landing **`/download`** reads the mirrored
-  manifest internally (`http://media-static:80/downloads/downloads.json`,
+  manifest internally (`http://media:80/downloads/downloads.json`,
   60 s cache/ISR; `DOWNLOADS_MANIFEST_URL` env overrides) and links
   same-origin `/downloads/<file>` — the manifest's GitHub URL is only
   the sync source. A new build appears automatically — no redeploy,

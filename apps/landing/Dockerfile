@@ -6,14 +6,14 @@ ENV NEXT_PUBLIC_TURNSTILE_SITE_KEY=${NEXT_PUBLIC_TURNSTILE_SITE_KEY}
 # routes-manifest.json during `next build`; the standalone server does NOT
 # re-read next.config at boot, so a runtime PLATFORM_API_URL cannot move
 # the rewrite (proven live 2026-11-17 — a runtime override was ignored and
-# the baked platform-api:4100 target was used). To point the rewrite at a
+# the baked saas-api:4100 target was used). To point the rewrite at a
 # different platform API, rebuild with a different ARG value. The default
 # is the deployed topology's internal address, which resolves on the
 # compose network. (Runtime PLATFORM_API_URL is still read by server code
 # — lib/plans.ts fetches plans through it — just not by the rewrite.)
 # In production the rewrite is a fallback anyway: Caddy routes /api/* on
 # the www host straight to platform-api before the landing sees it.
-ARG PLATFORM_API_URL=http://platform-api:4100/api
+ARG PLATFORM_API_URL=http://saas-api:4100/api
 ENV PLATFORM_API_URL=${PLATFORM_API_URL}
 WORKDIR /app
 COPY package*.json ./

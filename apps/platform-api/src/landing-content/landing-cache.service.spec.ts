@@ -28,7 +28,7 @@ describe('LandingCacheService', () => {
 
   it('posts to the landing revalidate route with the shared secret', async () => {
     process.env.INTERNAL_SERVICE_SECRET = 'secret-1';
-    process.env.LANDING_INTERNAL_URL = 'http://landing:3002';
+    process.env.LANDING_INTERNAL_URL = 'http://saas-landing:3002';
     const fetchMock = mockFetch({
       ok: true,
       status: 200,
@@ -41,7 +41,7 @@ describe('LandingCacheService', () => {
       revalidated: ['landing-content', 'branding'],
     });
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://landing:3002/api/revalidate',
+      'http://saas-landing:3002/api/revalidate',
       expect.objectContaining({
         method: 'POST',
         headers: expect.objectContaining({

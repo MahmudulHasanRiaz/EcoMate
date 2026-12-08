@@ -4,7 +4,7 @@ const REFRESH_TIMEOUT_MS = 5_000;
 
 function apiBase(): string {
   return (
-    process.env.TENANT_BACKEND_URL || 'http://backend:4000/api'
+    process.env.TENANT_BACKEND_URL || 'http://tenant-api:4000/api'
   ).replace(/\/+$/, '');
 }
 

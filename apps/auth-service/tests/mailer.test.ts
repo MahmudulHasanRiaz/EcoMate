@@ -14,7 +14,7 @@ import {
   type Mailer,
 } from '../src/mailer.js';
 
-const PLATFORM_API_URL = 'http://platform-api:4100/api';
+const PLATFORM_API_URL = 'http://saas-api:4100/api';
 const SECRET = 'test-internal-secret';
 
 function makeConfig(

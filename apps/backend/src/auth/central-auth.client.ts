@@ -7,13 +7,13 @@
 // resolves its baseURL against an allowed host (an unknown Host makes
 // the service fail closed with 500 `auth_handler_error` — proven live in
 // the Phase 3 probe; the guard therefore always sends the tenant Host,
-// never `auth-service:4200`).
+// never `auth:4200`).
 //
 // Session verification uses `node:http(s)` rather than fetch because the
 // Host header must be set explicitly and undici forbids setting it.
 //
 // Env: AUTH_INTERNAL_URL first, AUTH_SERVICE_URL fallback, default
-// `http://auth-service:4200` (the compose service name). INTERNAL_SERVICE_SECRET
+// `http://auth:4200` (the compose service name). INTERNAL_SERVICE_SECRET
 // is the shared service secret, reused for the /internal/* calls.
 import { createHash } from 'node:crypto';
 import * as http from 'node:http';
@@ -184,7 +184,7 @@ export class CentralAuthClient {
     const raw =
       process.env['AUTH_INTERNAL_URL'] ||
       process.env['AUTH_SERVICE_URL'] ||
-      'http://auth-service:4200';
+      'http://auth:4200';
     return raw.replace(/\/+$/, '');
   }
 

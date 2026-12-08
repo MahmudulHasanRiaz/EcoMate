@@ -160,7 +160,7 @@
     },
     {
       "default": "",
-      "label": "Platform API base for backend + landing (empty = http://platform-api:4100/api)",
+      "label": "Platform API base for backend + landing (empty = http://saas-api:4100/api)",
       "name": "PLATFORM_API_URL"
     },
     {
@@ -170,11 +170,11 @@
     },
     {
       "default": "",
-      "label": "Tenant backend for the provisioning job (empty = http://backend:4000/api)",
+      "label": "Tenant backend for the provisioning job (empty = http://tenant-api:4000/api)",
       "name": "TENANT_BACKEND_URL"
     },
     {
-      "default": "http://landing:3002",
+      "default": "http://saas-landing:3002",
       "label": "Internal landing URL for the cache purge",
       "name": "LANDING_INTERNAL_URL"
     },
@@ -415,7 +415,7 @@
     },
     {
       "default": "",
-      "label": "Media static server URL (optional — empty = default http://media-static:80 nginx; set http://backend:4000 to roll back to backend-served images)",
+      "label": "Media static server URL (optional — empty = default http://media:80 nginx; set http://tenant-api:4000 to roll back to backend-served images)",
       "name": "UPLOADS_URL"
     },
     {

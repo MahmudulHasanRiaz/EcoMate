@@ -27,9 +27,9 @@
 //   PORTAINER_URL=https://... PORTAINER_API_KEY=... \
 //   PORTAINER_STACK_ID=51 PORTAINER_ENDPOINT_ID=6 \
 //   node scripts/portainer-deploy.mjs --tag 2774e17 \
-//     --services backend,storefront
-//   node scripts/portainer-deploy.mjs --set backend=2774e17 \
-//     --set storefront=39221f1 [--dry-run]
+//     --services tenant-api,tenant-storefront
+//   node scripts/portainer-deploy.mjs --set tenant-api=2774e17 \
+//     --set tenant-storefront=39221f1 [--dry-run]
 //
 // Secrets come from the environment only — never argv, never the repo.
 // PORTAINER_STACK_NAME (optional): refuse to deploy if the stack's name
@@ -51,18 +51,18 @@
 import { pathToFileURL } from 'node:url';
 import dns from 'node:dns/promises';
 
-// Compose service -> stack env var pinning its image tag. `worker`
-// shares the backend image, so it shares BACKEND_IMAGE_TAG.
+// Compose service -> stack env var pinning its image tag. `tenant-worker`
+// shares the tenant-api image, so it shares BACKEND_IMAGE_TAG.
 export const SERVICE_TAG_VARS = {
-  backend: 'BACKEND_IMAGE_TAG',
-  storefront: 'STOREFRONT_IMAGE_TAG',
-  admin: 'ADMIN_IMAGE_TAG',
-  pos: 'POS_IMAGE_TAG',
-  'platform-api': 'PLATFORM_API_IMAGE_TAG',
-  'platform-admin': 'PLATFORM_ADMIN_IMAGE_TAG',
-  landing: 'LANDING_IMAGE_TAG',
+  'tenant-api': 'BACKEND_IMAGE_TAG',
+  'tenant-storefront': 'STOREFRONT_IMAGE_TAG',
+  'tenant-admin': 'ADMIN_IMAGE_TAG',
+  'tenant-pos': 'POS_IMAGE_TAG',
+  'saas-api': 'PLATFORM_API_IMAGE_TAG',
+  'saas-console-admin': 'PLATFORM_ADMIN_IMAGE_TAG',
+  'saas-landing': 'LANDING_IMAGE_TAG',
   caddy: 'CADDY_IMAGE_TAG',
-  'auth-service': 'AUTH_SERVICE_IMAGE_TAG',
+  'auth': 'AUTH_SERVICE_IMAGE_TAG',
 };
 
 const SHA_TAG = /^[0-9a-f]{7,40}$/;

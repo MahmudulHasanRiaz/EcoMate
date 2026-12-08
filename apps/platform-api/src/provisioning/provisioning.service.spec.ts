@@ -131,7 +131,7 @@ describe('ProvisioningService', () => {
   beforeEach(() => {
     process.env = { ...OLD_ENV };
     process.env.INTERNAL_SERVICE_SECRET = 'platform-secret';
-    process.env.TENANT_BACKEND_URL = 'http://backend:4000/api';
+    process.env.TENANT_BACKEND_URL = 'http://tenant-api:4000/api';
     delete process.env.DEFAULT_PLAN_VERSION_ID;
     (global as any).fetch = jest.fn().mockResolvedValue({
       ok: true,
@@ -180,7 +180,7 @@ describe('ProvisioningService', () => {
     });
 
     expect(global.fetch).toHaveBeenCalledWith(
-      'http://backend:4000/api/internal/provisioning',
+      'http://tenant-api:4000/api/internal/provisioning',
       expect.objectContaining({
         method: 'POST',
         headers: expect.objectContaining({
@@ -226,7 +226,7 @@ describe('ProvisioningService', () => {
     // update so the new host is routable without the 60s poll wait.
     expect(global.fetch).toHaveBeenCalledTimes(2);
     expect((global.fetch as jest.Mock).mock.calls[1]).toEqual([
-      'http://backend:4000/api/internal/tenants/registry/refresh',
+      'http://tenant-api:4000/api/internal/tenants/registry/refresh',
       expect.objectContaining({
         method: 'POST',
         headers: expect.objectContaining({
@@ -309,7 +309,7 @@ describe('ProvisioningService', () => {
     expect(job).toMatchObject({ status: 'FAILED', step: 'failed' });
     expect(global.fetch).toHaveBeenCalledTimes(2);
     expect((global.fetch as jest.Mock).mock.calls[1][0]).toBe(
-      'http://backend:4000/api/internal/provisioning/rollback',
+      'http://tenant-api:4000/api/internal/provisioning/rollback',
     );
     expect(prisma.provisioningJob.update).toHaveBeenCalledWith(
       expect.objectContaining({

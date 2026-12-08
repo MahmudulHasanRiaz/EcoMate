@@ -11,8 +11,8 @@
 # the stack deploys via Docker Swarm (Compose v3 schema), which does
 # not honour compose profiles — a profiled Prometheus would deploy
 # unconditionally on every stack. Run Prometheus/Alertmanager as a
-# separate stack/host scraping backend:4000/metrics and
-# platform-api:4100/metrics over the overlay network, with this file
+# separate stack/host scraping tenant-api:4000/metrics and
+# saas-api:4100/metrics over the overlay network, with this file
 # as rule_files. See docs/dr-runbook.md (Monitoring).
 groups:
   - name: ecomate-availability

@@ -136,7 +136,7 @@ function buildSyncOperations(
 
 function apiBase(): string {
   const configured = (
-    process.env.TENANT_BACKEND_URL || 'http://backend:4000/api'
+    process.env.TENANT_BACKEND_URL || 'http://tenant-api:4000/api'
   ).replace(/\/+$/, '');
   return configured.endsWith('/api') ? configured : `${configured}/api`;
 }

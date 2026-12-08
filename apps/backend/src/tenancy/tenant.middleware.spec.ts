@@ -107,7 +107,7 @@ describe('TenantMiddleware host resolution', () => {
 
   it('honours x-tenant-host for trusted SSR calls from a private peer', () => {
     const context = resolve(
-      request('backend:4000', {
+      request('tenant-api:4000', {
         'x-tenant-host': 'other.ecomate.bd',
         'x-internal-secret': 'internal-secret',
       }),

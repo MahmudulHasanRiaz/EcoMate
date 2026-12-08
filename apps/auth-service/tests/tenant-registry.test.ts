@@ -194,7 +194,7 @@ test('parseRegistryPayload: derivation only for known single-label non-reserved 
 test('TenantRegistry.getPrimaryBaseDomain exposes the live base (MUST-3: never a hardcoded segment)', async () => {
   // No usable domains section → null, so callers fall back to their env.
   const noDomains = new TenantRegistry({
-    platformApiUrl: 'http://platform-api:4100/api',
+    platformApiUrl: 'http://saas-api:4100/api',
     internalSecret: 's3cret',
     fetchFn: (async () =>
       new Response(JSON.stringify({ tenants: [] }), { status: 200 })) as unknown as typeof fetch,
@@ -203,7 +203,7 @@ test('TenantRegistry.getPrimaryBaseDomain exposes the live base (MUST-3: never a
 
   // The live config (staging segment intact) is exposed as the base.
   const registry = new TenantRegistry({
-    platformApiUrl: 'http://platform-api:4100/api',
+    platformApiUrl: 'http://saas-api:4100/api',
     internalSecret: 's3cret',
     fetchFn: (async () =>
       new Response(

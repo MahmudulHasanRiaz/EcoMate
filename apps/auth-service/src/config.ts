@@ -79,7 +79,7 @@ export interface AuthServiceConfig {
   authDbUrl: string;
   /** Public origin of the auth service (e.g. https://auth.em.commercians.com). */
   publicUrl: string;
-  /** Internal origin the backends call (e.g. http://auth-service:4200). */
+  /** Internal origin the backends call (e.g. http://auth:4200). */
   internalUrl: string;
   /** Hosts Better Auth accepts as the request host (baseURL.allowedHosts). */
   allowedHosts: string[];

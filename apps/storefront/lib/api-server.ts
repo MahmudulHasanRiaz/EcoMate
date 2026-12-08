@@ -4,7 +4,7 @@ const API = process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || "http://lo
 
 /**
  * The backend resolves the tenant from the request Host. Server-side fetches
- * originate from the storefront container (backend:4000), so the tenant host
+ * originate from the storefront container (tenant-api:4000), so the tenant host
  * must be forwarded explicitly. This override is trusted by the backend only
  * together with the internal shared secret from a private peer — never from a
  * browser.

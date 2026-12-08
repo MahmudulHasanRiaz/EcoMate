@@ -8,7 +8,7 @@
 // allowed host (an unknown Host makes the service fail closed with 500
 // `auth_handler_error` — the Phase 3 backend probe proved this; the
 // guard therefore always sends the console Host, never
-// `auth-service:4200`).
+// `auth:4200`).
 //
 // Session verification uses `node:http(s)` rather than fetch because the
 // Host header must be set explicitly and undici forbids setting it.
@@ -17,7 +17,7 @@
 // console-only internal calls (role-sync, impersonation issue, MFA
 // reset, session list/revoke).
 //
-// Env: AUTH_INTERNAL_URL (default `http://auth-service:4200`, the
+// Env: AUTH_INTERNAL_URL (default `http://auth:4200`, the
 // compose service name). INTERNAL_SERVICE_SECRET is the shared service
 // secret, reused for the /internal/* calls.
 import { createHash } from 'node:crypto';
@@ -123,7 +123,7 @@ export class CentralAuthClient {
     const raw =
       process.env['AUTH_INTERNAL_URL'] ||
       process.env['AUTH_SERVICE_URL'] ||
-      'http://auth-service:4200';
+      'http://auth:4200';
     return raw.replace(/\/+$/, '');
   }
 

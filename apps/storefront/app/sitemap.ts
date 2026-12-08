@@ -26,7 +26,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   // Product images are served from the backend (/uploads/…) — resolve them
   // through the ONE public-media helper, never against the API origin:
-  // in production API_URL is the internal http://backend:4000, which
+  // in production API_URL is the internal http://tenant-api:4000, which
   // leaked into every sitemap image URL (unfetchable by any crawler).
   // publicMediaUrl rebases internal hosts and relative /uploads paths
   // onto the public site origin (the PDP og:image path already uses it).
