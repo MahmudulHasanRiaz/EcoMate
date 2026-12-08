@@ -2,6 +2,7 @@ import { correlationIdStorage } from '../common/middleware/correlation-id.middle
 import { runWithTenant, tenantStorage } from '../tenancy/tenant-context';
 import {
   LOG_REDACT_PATHS,
+  SECRET_LOG_HEADERS,
   buildPinoHttpOptions,
   logLevel,
   logMixin,
@@ -88,7 +89,7 @@ describe('buildPinoHttpOptions', () => {
   it('redacts secrets', () => {
     expect(LOG_REDACT_PATHS).toContain('password');
     expect(LOG_REDACT_PATHS).toContain('accessToken');
-    expect(LOG_REDACT_PATHS).toContain('req.headers.authorization');
+    expect(LOG_REDACT_PATHS).toContain('req.headers["authorization"]');
     const options = buildPinoHttpOptions() as Record<string, unknown>;
     const redact = options.redact as { paths: string[]; censor: string };
     expect(redact.paths).toEqual(LOG_REDACT_PATHS);
@@ -108,5 +109,44 @@ describe('buildPinoHttpOptions', () => {
     expect(options.genReqId({ headers: {} })).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     );
+  });
+});
+
+describe('secret header redaction (2026-12-08 plaintext token in logs)', () => {
+  it('covers every secret-bearing header in every log shape', () => {
+    for (const h of SECRET_LOG_HEADERS) {
+      expect(LOG_REDACT_PATHS).toContain(`req.headers["${h}"]`);
+      expect(LOG_REDACT_PATHS).toContain(`headers["${h}"]`);
+      expect(LOG_REDACT_PATHS).toContain(`*.headers["${h}"]`);
+      expect(LOG_REDACT_PATHS).toContain(`["${h}"]`);
+    }
+    expect(SECRET_LOG_HEADERS).toContain('x-platform-service-token');
+    expect(SECRET_LOG_HEADERS).toContain('authorization');
+    expect(SECRET_LOG_HEADERS).toContain('cookie');
+    expect(SECRET_LOG_HEADERS).toContain('x-api-key');
+  });
+
+  it('never emits the token header value in log output', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const pino = require('pino') as typeof import('pino').default;
+    let out = '';
+    const log = pino(
+      { redact: { paths: LOG_REDACT_PATHS, censor: '[REDACTED]' } },
+      { write: (s: string) => { out += s; } },
+    );
+    const secret = 'super-secret-service-token-value';
+    log.info(
+      {
+        req: { method: 'POST', headers: { 'x-platform-service-token': secret, authorization: secret, cookie: secret, host: 'tenant.example' } },
+        headers: { 'x-platform-service-token': secret, 'x-api-key': secret },
+        config: { headers: { 'x-internal-secret': secret } },
+        'x-platform-service-token': secret,
+        user: { password: secret },
+      },
+      'request completed',
+    );
+    expect(out).not.toContain(secret);
+    expect(out).toContain('[REDACTED]');
+    expect(out).toContain('tenant.example');
   });
 });

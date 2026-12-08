@@ -629,14 +629,18 @@ export class CourierCustomerHistoryService {
       body: JSON.stringify({ phone }),
     });
     if (!successRes.ok) {
-      const preview = (await successRes.text()).slice(0, 200);
-      this.logger.warn(`Pathao history: lookup failed (HTTP ${successRes.status}) for ${phone}: ${preview}`);
+      await successRes.text().catch(() => undefined);
+      this.logger.warn(`Pathao history: lookup failed (HTTP ${successRes.status}) for ${phone}`);
       return null;
     }
     const body = await successRes.json();
     const d = (body as any)?.data as Record<string, unknown> | undefined;
     if (!d) {
-      this.logger.warn(`Pathao history: lookup response missing data for ${phone}: ${JSON.stringify(body).slice(0, 200)}`);
+      // Log response shape only — never echo a raw third-party body into
+      // logs (it can carry credential-shaped fields).
+      this.logger.warn(
+        `Pathao history: lookup response missing data for ${phone}: keys=${Object.keys(body ?? {}).join(',')}`,
+      );
       return null;
     }
 
