@@ -147,6 +147,8 @@ function mockPrisma() {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue({ id: 'user-1' }),
     },
+    // Response-time badge (list) + staff first-response aggregate.
+    $queryRawUnsafe: jest.fn().mockResolvedValue([]),
   };
 }
 
@@ -286,6 +288,19 @@ describe('InboxService conversations', () => {
     expect(arg.take).toBe(3); // limit + 1 for nextCursor detection
     expect(result.data).toHaveLength(2);
     expect(result.nextCursor).toBeTruthy();
+    // Response-time badge: ONE SQL aggregate for the page (no 2000-row
+    // message fetch grouped in JS), tenant-scoped, null when the
+    // aggregate returns no row for a conversation.
+    expect(prisma.inboxMessage.findMany).not.toHaveBeenCalled();
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(1);
+    const [statsSql, statsIds, , statsTenant] =
+      prisma.$queryRawUnsafe.mock.calls[0];
+    expect(statsIds).toEqual(['conv-1', 'conv-2']);
+    expect(statsTenant).toBe(TENANT);
+    expect(statsSql).toContain('tenant_id = $3::uuid');
+    expect(statsSql).toContain('LIMIT 2000');
+    expect(result.data[0].responseTime).toBeNull();
+    expect(result.data[1].responseTime).toBeNull();
 
     // Cursor round-trips into a keyset AND clause.
     prisma.inboxConversation.findMany.mockResolvedValue([]);
@@ -295,6 +310,57 @@ describe('InboxService conversations', () => {
     const cursorArg = prisma.inboxConversation.findMany.mock.calls[1][0];
     expect(cursorArg.where.tenantId).toBe(TENANT);
     expect(cursorArg.where.AND[0].OR).toHaveLength(2);
+  });
+
+  it('maps response-time aggregate rows onto list rows (waiting + no-reply stay exact)', async () => {
+    const { prisma, svc } = makeService();
+    prisma.inboxConversation.findMany.mockResolvedValue(
+      [1, 2, 3].map((n) => ({
+        id: `conv-${n}`,
+        updatedAt: new Date(`2026-12-06T1${n}:00:00Z`),
+        tags: [],
+      })),
+    );
+    // conv-1: two completed segments, not waiting. conv-2: one
+    // completed segment + still waiting (pendingMs). conv-3: no
+    // completed segment -> aggregate returns no row -> null, even if
+    // the customer is waiting (JS behaviour preserved).
+    prisma.$queryRawUnsafe.mockResolvedValue([
+      {
+        conversationId: 'conv-1',
+        count: 2,
+        averageMs: 180000,
+        fastestMs: '60000',
+        slowestMs: '300000',
+        pendingMs: null,
+      },
+      {
+        conversationId: 'conv-2',
+        count: 1,
+        averageMs: 60000,
+        fastestMs: 60000,
+        slowestMs: 60000,
+        pendingMs: '600000',
+      },
+    ]);
+    const result = await inTenant(() => svc.listConversations({ limit: 3 }));
+    expect(result.data.map((row: any) => row.responseTime)).toEqual([
+      {
+        count: 2,
+        averageMs: 180000,
+        fastestMs: 60000,
+        slowestMs: 300000,
+        pendingMs: null,
+      },
+      {
+        count: 1,
+        averageMs: 60000,
+        fastestMs: 60000,
+        slowestMs: 60000,
+        pendingMs: 600000,
+      },
+      null,
+    ]);
   });
 
   it('rejects invalid channel/status/cursor', async () => {
@@ -597,16 +663,14 @@ describe('InboxService customer summary + overview + performance', () => {
       { assignedToUserId: 'user-1', status: 'OPEN', _count: { _all: 2 } },
       { assignedToUserId: 'user-1', status: 'RESOLVED', _count: { _all: 3 } },
     ]);
-    prisma.inboxConversation.findMany.mockResolvedValue([
+    // SQL aggregate row for the same fixture the JS version averaged:
+    // first responses at +30min and +10min -> avg 20min over 2 samples.
+    // (AVG may arrive as a numeric string from Postgres.)
+    prisma.$queryRawUnsafe.mockResolvedValue([
       {
         assignedToUserId: 'user-1',
-        createdAt: new Date('2026-12-06T10:00:00Z'),
-        firstResponseAt: new Date('2026-12-06T10:30:00Z'),
-      },
-      {
-        assignedToUserId: 'user-1',
-        createdAt: new Date('2026-12-06T11:00:00Z'),
-        firstResponseAt: new Date('2026-12-06T11:10:00Z'),
+        firstResponseCount: 2,
+        avgFirstResponseMs: '1200000.000000000000',
       },
     ]);
     prisma.userProfile.findMany.mockResolvedValue([
@@ -630,6 +694,38 @@ describe('InboxService customer summary + overview + performance', () => {
         where: { tenantId: TENANT, id: { in: ['user-1'] } },
       }),
     );
+    // No unbounded conversation read: one grouped aggregate instead.
+    expect(prisma.inboxConversation.findMany).not.toHaveBeenCalled();
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(1);
+    const [perfSql, perfTenant] = prisma.$queryRawUnsafe.mock.calls[0];
+    expect(perfTenant).toBe(TENANT);
+    expect(perfSql).toContain('tenant_id = $1::uuid');
+    expect(perfSql).toContain('AVG(EXTRACT(EPOCH FROM ("firstResponseAt" - "createdAt"))');
+    expect(perfSql).toContain('GROUP BY "assignedToUserId"');
+  });
+
+  it('staff performance: no first responses -> null average, zero sample', async () => {
+    const { prisma, svc } = makeService();
+    prisma.inboxConversation.groupBy.mockResolvedValue([
+      { assignedToUserId: 'user-2', status: 'OPEN', _count: { _all: 1 } },
+    ]);
+    prisma.$queryRawUnsafe.mockResolvedValue([]);
+    prisma.userProfile.findMany.mockResolvedValue([
+      { id: 'user-2', firstName: 'No', lastName: 'Reply' },
+    ]);
+    const perf = await inTenant(() => svc.staffPerformance());
+    expect(perf).toEqual([
+      {
+        userId: 'user-2',
+        name: 'No Reply',
+        assigned: 1,
+        open: 1,
+        pending: 0,
+        resolved: 0,
+        avgFirstResponseMinutes: null,
+        firstResponseSampleSize: 0,
+      },
+    ]);
   });
 
   it('tag add/remove are tenant-scoped; removing a missing tag 404s', async () => {

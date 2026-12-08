@@ -39,9 +39,14 @@ export class SearchService {
     }
     const pattern = `%${sanitized}%`;
 
-    const orders = await this.safeFetch(() => this.searchOrders(pattern, limit), 'orders');
-    const products = await this.safeFetch(() => this.searchProducts(pattern, limit), 'products');
-    const customers = await this.safeFetch(() => this.searchCustomers(pattern, limit), 'customers');
+    // The three searches are independent; run them concurrently instead of
+    // serially. safeFetch still isolates failures per entity type, so a
+    // failing branch resolves to [] without rejecting the others.
+    const [orders, products, customers] = await Promise.all([
+      this.safeFetch(() => this.searchOrders(pattern, limit), 'orders'),
+      this.safeFetch(() => this.searchProducts(pattern, limit), 'products'),
+      this.safeFetch(() => this.searchCustomers(pattern, limit), 'customers'),
+    ]);
 
     return { orders, products, customers };
   }

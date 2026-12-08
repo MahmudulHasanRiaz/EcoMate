@@ -78,7 +78,7 @@ describe('inbox realtime event routing', () => {
 describe('message author attribution', () => {
   const prisma: any = {
     userProfile: { findMany: jest.fn(), findFirst: jest.fn() },
-    inboxConversation: { findFirst: jest.fn() },
+    inboxConversation: { findFirst: jest.fn(), findMany: jest.fn() },
     inboxMessage: { findFirst: jest.fn() },
   };
   beforeEach(() => jest.clearAllMocks());
@@ -87,20 +87,36 @@ describe('message author attribution', () => {
     prisma.userProfile.findMany.mockResolvedValue([
       { id: 'u1', firstName: 'Ayesha', lastName: 'Khan', role: 'admin' },
     ]);
-    prisma.inboxConversation.findFirst.mockResolvedValue({ customerName: 'Riaz' });
+    prisma.inboxConversation.findMany.mockResolvedValue([
+      { id: 'c1', customerName: 'Riaz' },
+      { id: 'c2', customerName: null },
+    ]);
     const named = await attachSenderNames(prisma, TENANT, [
       { id: 'm1', conversationId: 'c1', direction: 'OUTBOUND', senderUserId: 'u1' },
       { id: 'm2', conversationId: 'c1', direction: 'INBOUND', senderUserId: null },
       { id: 'm3', conversationId: 'c1', direction: 'INTERNAL_NOTE', senderUserId: 'u1' },
+      { id: 'm4', conversationId: 'c2', direction: 'INBOUND', senderUserId: null },
+      { id: 'm5', conversationId: 'c-gone', direction: 'INBOUND', senderUserId: null },
     ] as never);
     expect(named[0]).toMatchObject({ senderName: 'Ayesha Khan', senderRole: 'admin' });
     expect(named[1]).toMatchObject({ senderName: 'Riaz', senderRole: 'customer' });
     expect(named[2].senderName).toBe('Ayesha Khan');
+    // Null customerName and a missing conversation both fall back.
+    expect(named[3].senderName).toBe('Customer');
+    expect(named[4].senderName).toBe('Customer');
+    // ONE tenant-scoped IN query for all distinct conversations
+    // (was one findFirst per conversation).
+    expect(prisma.inboxConversation.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.inboxConversation.findMany).toHaveBeenCalledWith({
+      where: { tenantId: TENANT, id: { in: ['c1', 'c2', 'c-gone'] } },
+      select: { id: true, customerName: true },
+    });
+    expect(prisma.inboxConversation.findFirst).not.toHaveBeenCalled();
   });
 
   it('falls back to Staff / Customer when the author is unknown', async () => {
     prisma.userProfile.findMany.mockResolvedValue([]);
-    prisma.inboxConversation.findFirst.mockResolvedValue(null);
+    prisma.inboxConversation.findMany.mockResolvedValue([]);
     const named = await attachSenderNames(prisma, TENANT, [
       { id: 'm1', conversationId: 'c1', direction: 'OUTBOUND', senderUserId: 'gone' },
       { id: 'm2', conversationId: 'c1', direction: 'INBOUND', senderUserId: null },

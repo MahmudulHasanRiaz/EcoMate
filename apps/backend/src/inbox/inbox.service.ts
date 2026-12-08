@@ -14,6 +14,7 @@ import {
   realtimeMessage,
   responseTimeStats,
 } from './inbox-events.service';
+import { fetchResponseTimeStats } from './response-time-stats';
 import { PrismaService } from '../prisma/prisma.service';
 import { CentralAuthClient, mapOrgRoleToUserRole } from '../auth/central-auth.client';
 import { requireTenantId } from '../tenancy/tenant-context';
@@ -630,28 +631,21 @@ export class InboxService {
       tenantId,
       page.map((row) => row.id),
     );
-    // Response-time badge per row: one bounded query for the page's
-    // most recent messages (newest 2000 across the page, grouped in
-    // memory). Exact for ordinary threads; very long threads are
-    // measured over their recent history.
-    const statsByConversation = new Map<string, ReturnType<typeof responseTimeStats>>();
-    if (page.length) {
-      const recent = await this.prisma.inboxMessage.findMany({
-        where: { tenantId, conversationId: { in: page.map((row) => row.id) } },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: 2000,
-        select: { conversationId: true, direction: true, createdAt: true },
-      } as never);
-      const byConversation = new Map<string, typeof recent>();
-      for (const row of [...recent].reverse()) {
-        const list = byConversation.get(row.conversationId) ?? [];
-        list.push(row);
-        byConversation.set(row.conversationId, list);
-      }
-      for (const [conversationId, messages] of byConversation) {
-        statsByConversation.set(conversationId, responseTimeStats(messages as never));
-      }
-    }
+    // Response-time badge per row: one SQL aggregate over the page's
+    // most recent messages (newest 2000 across the page — the same
+    // window the old fetch-and-group-in-JS path used, so very long
+    // threads are still measured over their recent history and the
+    // numbers do not change; see response-time-stats.ts for the
+    // segment semantics and the ≤1ms rounding note). A conversation
+    // with no completed segment has no entry and maps to null below,
+    // exactly as the JS computation returned null.
+    const statsByConversation = page.length
+      ? await fetchResponseTimeStats(
+          this.prisma,
+          tenantId,
+          page.map((row) => row.id),
+        )
+      : new Map();
     return {
       data: page.map((row) => ({
         ...this.conversationView(row),
@@ -1374,24 +1368,36 @@ export class InboxService {
 
   async staffPerformance() {
     const tenantId = requireTenantId();
+    // First-response average as one SQL aggregate grouped by assignee
+    // (was: every assigned conversation with a first response read
+    // into memory and averaged in JS — unbounded as history grows).
+    // Same rows counted: assigned + firstResponseAt present, explicit
+    // tenant_id predicate on top of RLS (raw SQL names the column
+    // tenant_id, per ci-guards). AVG over the interval keeps negative
+    // values if data ever has firstResponseAt before createdAt, as
+    // the JS subtraction did.
+    type FirstResponseRow = {
+      assignedToUserId: string;
+      firstResponseCount: number;
+      avgFirstResponseMs: string | number | null;
+    };
     const [counts, responded] = await Promise.all([
       this.prisma.inboxConversation.groupBy({
         by: ['assignedToUserId', 'status'],
         where: { tenantId, assignedToUserId: { not: null } },
         _count: { _all: true },
       }),
-      this.prisma.inboxConversation.findMany({
-        where: {
-          tenantId,
-          assignedToUserId: { not: null },
-          firstResponseAt: { not: null },
-        },
-        select: {
-          assignedToUserId: true,
-          createdAt: true,
-          firstResponseAt: true,
-        },
-      }),
+      this.prisma.$queryRawUnsafe<FirstResponseRow[]>(
+        `SELECT "assignedToUserId" AS "assignedToUserId",
+                COUNT(*)::int AS "firstResponseCount",
+                AVG(EXTRACT(EPOCH FROM ("firstResponseAt" - "createdAt")) * 1000) AS "avgFirstResponseMs"
+         FROM "InboxConversation"
+         WHERE tenant_id = $1::uuid
+           AND "assignedToUserId" IS NOT NULL
+           AND "firstResponseAt" IS NOT NULL
+         GROUP BY "assignedToUserId"`,
+        tenantId,
+      ),
     ]);
 
     interface Perf {
@@ -1400,7 +1406,7 @@ export class InboxService {
       open: number;
       pending: number;
       resolved: number;
-      firstResponseTotalMs: number;
+      avgFirstResponseMs: number | null;
       firstResponseCount: number;
     }
     const byUser = new Map<string, Perf>();
@@ -1413,7 +1419,7 @@ export class InboxService {
           open: 0,
           pending: 0,
           resolved: 0,
-          firstResponseTotalMs: 0,
+          avgFirstResponseMs: null,
           firstResponseCount: 0,
         };
         byUser.set(userId, e);
@@ -1428,12 +1434,15 @@ export class InboxService {
       if (row.status === 'PENDING') e.pending += row._count._all;
       if (row.status === 'RESOLVED') e.resolved += row._count._all;
     }
-    for (const row of responded) {
-      if (!row.assignedToUserId || !row.firstResponseAt) continue;
+    for (const row of responded ?? []) {
+      if (!row.assignedToUserId) continue;
       const e = entry(row.assignedToUserId);
-      e.firstResponseTotalMs +=
-        row.firstResponseAt.getTime() - row.createdAt.getTime();
-      e.firstResponseCount += 1;
+      e.avgFirstResponseMs =
+        row.avgFirstResponseMs === null ||
+        row.avgFirstResponseMs === undefined
+          ? null
+          : Number(row.avgFirstResponseMs);
+      e.firstResponseCount = Number(row.firstResponseCount) || 0;
     }
 
     const userIds = [...byUser.keys()];
@@ -1456,10 +1465,8 @@ export class InboxService {
         pending: e.pending,
         resolved: e.resolved,
         avgFirstResponseMinutes:
-          e.firstResponseCount > 0
-            ? Math.round(
-                (e.firstResponseTotalMs / e.firstResponseCount / 60000) * 10,
-              ) / 10
+          e.firstResponseCount > 0 && e.avgFirstResponseMs !== null
+            ? Math.round((e.avgFirstResponseMs / 60000) * 10) / 10
             : null,
         firstResponseSampleSize: e.firstResponseCount,
       }))

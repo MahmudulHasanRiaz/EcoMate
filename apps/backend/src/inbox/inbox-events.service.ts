@@ -34,6 +34,9 @@ import { randomUUID } from 'crypto';
 import Redis from 'ioredis';
 import { Emitter } from '@socket.io/redis-emitter';
 import type { Server } from 'socket.io';
+import type { ResponseTimeStats } from './response-time-stats';
+
+export type { ResponseTimeStats } from './response-time-stats';
 
 export type InboxRealtimeType =
   | 'inbox.updated'
@@ -239,7 +242,9 @@ export async function attachSenderNames<T extends {
       >;
     };
     inboxConversation: {
-      findFirst: (args: unknown) => Promise<{ customerName?: string | null } | null>;
+      findMany: (args: unknown) => Promise<
+        Array<{ id: string; customerName?: string | null }>
+      >;
     };
   },
   tenantId: string,
@@ -247,6 +252,7 @@ export async function attachSenderNames<T extends {
 ): Promise<Array<T & { senderName: string | null; senderRole: string | null }>> {
   if (!rows.length) return [];
   const staffIds = [...new Set(rows.filter((r) => r.senderUserId).map((r) => r.senderUserId as string))];
+  const conversationIds = [...new Set(rows.map((r) => r.conversationId))];
   const [staff, conversations] = await Promise.all([
     staffIds.length
       ? prisma.userProfile.findMany({
@@ -254,20 +260,21 @@ export async function attachSenderNames<T extends {
           select: { id: true, firstName: true, lastName: true, role: true },
         } as never)
       : Promise.resolve([]),
-    Promise.all(
-      [...new Set(rows.map((r) => r.conversationId))].map(async (conversationId) => {
-        const c = await prisma.inboxConversation.findFirst({
-          where: { tenantId, id: conversationId },
-          select: { customerName: true },
-        } as never);
-        return [conversationId, c?.customerName ?? null] as const;
-      }),
-    ),
+    // One IN query for the page's conversations (was one findFirst per
+    // distinct conversation). Same rows: id is the PK, tenantId is in
+    // the where either way; a missing/other-tenant conversation simply
+    // has no entry and falls back to 'Customer' below, as before.
+    prisma.inboxConversation.findMany({
+      where: { tenantId, id: { in: conversationIds } },
+      select: { id: true, customerName: true },
+    } as never),
   ]);
   const staffById = new Map(
     staff.map((u) => [u.id, { name: `${u.firstName} ${u.lastName}`.trim() || 'Staff', role: u.role }]),
   );
-  const customerByConversation = new Map(conversations);
+  const customerByConversation = new Map(
+    conversations.map((c) => [c.id, c.customerName ?? null] as const),
+  );
   return rows.map((row) => {
     if (row.direction === 'INBOUND') {
       return {
@@ -290,19 +297,10 @@ export async function attachSenderNames<T extends {
  * while waiting does not restart the clock; the first unanswered
  * inbound message is what the customer has been waiting since.
  * Internal notes never count as replies. Null when no staff reply
- * has ever been measured yet. */
-export interface ResponseTimeStats {
-  /** Answered customer messages counted. */
-  count: number;
-  averageMs: number;
-  /** Shortest reply (fastest). */
-  fastestMs: number;
-  /** Longest reply (slowest / max delay). */
-  slowestMs: number;
-  /** Ms the latest unanswered customer message has been waiting, else null. */
-  pendingMs: number | null;
-}
-
+ * has ever been measured yet. The shape is defined once in
+ * response-time-stats.ts and shared with the SQL aggregate the
+ * conversation list uses; this JS version remains for the thread
+ * view, which already holds its 200 messages in memory. */
 export function responseTimeStats(
   messages: Array<{ direction: string; createdAt: Date | string }>,
   now: Date = new Date(),

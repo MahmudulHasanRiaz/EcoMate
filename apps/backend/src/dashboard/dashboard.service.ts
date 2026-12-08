@@ -47,6 +47,13 @@ import { analyticsCacheTtlMs } from '../business-analytics/analytics-envelope.ut
 import { revenueWhere } from '../business-analytics/analytics-filter.service';
 import { SALE_ORDER_SQL_FILTER, saleOrderOnlyWhere } from '../orders/order-scope';
 import { dhakaDayRange, endOfDhakaDay, startOfDhakaDay } from '../common/utils/dhaka-time';
+import {
+  fetchResponseTimeStats,
+  type ResponseTimeStats,
+} from '../inbox/response-time-stats';
+import { requireTenantId } from '../tenancy/tenant-context';
+
+export type { ResponseTimeStats } from '../inbox/response-time-stats';
 
 /**
  * One order-status tile: how many orders sit in (Pipeline) or entered
@@ -80,19 +87,6 @@ export interface StatusCount {
  *   provisioning rollback), so switching the lifecycle query would silently
  *   zero the KPIs. Cache + parallelisation + revenueWhere shipped instead.
  */
-/** Response-time insight for one conversation (mirrors inbox `responseTimeStats`). */
-export interface ResponseTimeStats {
-  /** Answered customer messages counted. */
-  count: number;
-  averageMs: number;
-  /** Shortest reply (fastest). */
-  fastestMs: number;
-  /** Longest reply (slowest / max delay). */
-  slowestMs: number;
-  /** Ms the latest unanswered customer message has been waiting, else null. */
-  pendingMs: number | null;
-}
-
 /**
  * Pre-confirmation statuses awaiting action — including the call-center pair
  * (Recall = called once, No Response = retry also unanswered); both exit via
@@ -1077,118 +1071,28 @@ export class DashboardService {
   /**
    * Response-time badge as ONE SQL aggregate (Round 1 Piece C).
    *
-   * Replaces the inbox list path that fetched the newest 2000 messages
-   * across the page and grouped them in JS
-   * (`inbox/inbox.service.ts` listConversations → `responseTimeStats` in
-   * `inbox/inbox-events.service.ts`). This helper lives here because the
-   * dashboard piece owns the aggregate pattern — the inbox call-site
-   * itself is NOT edited here (different module owner): wire
-   * `listConversations` to call this method instead of the 2000-row fetch.
-   *
-   * Semantics are the JS function's, exactly:
-   * - A "segment" is the messages since the previous OUTBOUND (a staff
-   *   reply). A segment's latency is (its OUTBOUND time − its FIRST
-   *   INBOUND time): a second customer message while waiting does NOT
-   *   restart the clock, and an OUTBOUND with no prior INBOUND counts
-   *   nothing. INTERNAL_NOTE rows are neither (filtered by direction).
-   * - count / averageMs / fastestMs / slowestMs run over completed
-   *   segments only. A conversation with no completed segment returns no
-   *   row (the caller maps it to null, as the JS version returns null).
-   * - pendingMs is the wait of the still-open final segment, if any:
-   *   `now − first INBOUND since the last OUTBOUND`, else null.
-   * - The 2000-newest-messages window across the given conversations is
-   *   preserved, with the same ordering as the JS fetch (createdAt DESC,
-   *   id DESC), so very long threads are measured over recent history
-   *   exactly as before.
-   * - Latencies are clamped at 0 (JS `Math.max(0, …)`) and rounded to
-   *   whole ms; JS truncates sub-ms timestamps via Date.getTime while SQL
-   *   rounds, so a single latency can differ by at most 1ms — immaterial
-   *   for a badge, but stated here so nobody "fixes" it into a mismatch.
-   * - `now` is a bound parameter (not NOW()) so callers/tests control it.
-   *   Dispatch `createdAt` columns are timestamp-without-time-zone holding
-   *   UTC wall clock, so `now` and the open segment's first INBOUND are
-   *   both pinned to UTC before subtracting (same trap as the lifecycle
-   *   query); the two plain timestamps in a completed segment subtract
-   *   directly with no timezone involvement.
-   * - Tenant scoping rides on RLS like every other raw query in this
-   *   service — callers pass only conversation ids of the current tenant.
+   * The aggregate itself now lives in inbox/response-time-stats.ts,
+   * shared with the inbox conversation list (wired in Round 2
+   * Chunk 4) so the segment semantics exist in exactly one place;
+   * this wrapper keeps the dashboard call-site and its error
+   * contract. Tenant scoping is explicit there (tenant_id predicate
+   * on top of RLS): pass tenantId, or it is read from the request
+   * tenant context. An empty id list still returns an empty map
+   * without querying — and without needing a tenant context.
    */
   async getResponseTimeStats(
     conversationIds: string[],
     now: Date = new Date(),
+    tenantId?: string,
   ): Promise<Map<string, ResponseTimeStats>> {
-    const result = new Map<string, ResponseTimeStats>();
-    if (conversationIds.length === 0) return result;
+    if (conversationIds.length === 0) return new Map();
     try {
-      type ResponseTimeRow = {
-        conversationId: string;
-        count: number;
-        averageMs: number;
-        fastestMs: number;
-        slowestMs: number;
-        pendingMs: string | number | null;
-      };
-      const rows = await this.prisma.$queryRawUnsafe<ResponseTimeRow[]>(
-        `WITH recent AS (
-           SELECT "conversationId", direction, "createdAt", id
-           FROM "InboxMessage"
-           WHERE "conversationId" = ANY($1::text[])
-           ORDER BY "createdAt" DESC, id DESC
-           LIMIT 2000
-         ),
-         segmented AS (
-           SELECT "conversationId", direction, "createdAt",
-                  COUNT(*) FILTER (WHERE direction = 'OUTBOUND') OVER (
-                    PARTITION BY "conversationId"
-                    ORDER BY "createdAt" ASC, id ASC
-                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-                  ) AS seg
-           FROM recent
-         ),
-         segments AS (
-           SELECT "conversationId", seg,
-                  MIN("createdAt") FILTER (WHERE direction = 'INBOUND') AS first_inbound,
-                  MAX("createdAt") FILTER (WHERE direction = 'OUTBOUND') AS reply_at
-           FROM segmented
-           GROUP BY "conversationId", seg
-         ),
-         latencies AS (
-           SELECT "conversationId",
-                  ROUND(GREATEST(0, EXTRACT(EPOCH FROM (reply_at - first_inbound)) * 1000))::bigint AS latency_ms
-           FROM segments
-           WHERE first_inbound IS NOT NULL AND reply_at IS NOT NULL
-         ),
-         pending AS (
-           SELECT "conversationId",
-                  ROUND(GREATEST(0, EXTRACT(EPOCH FROM (($2::timestamp AT TIME ZONE 'UTC') - (first_inbound AT TIME ZONE 'UTC'))) * 1000))::bigint AS pending_ms
-           FROM segments
-           WHERE first_inbound IS NOT NULL AND reply_at IS NULL
-         )
-         SELECT l."conversationId" AS "conversationId",
-                COUNT(*)::int AS count,
-                ROUND(AVG(l.latency_ms))::int AS "averageMs",
-                MIN(l.latency_ms)::bigint AS "fastestMs",
-                MAX(l.latency_ms)::bigint AS "slowestMs",
-                p.pending_ms AS "pendingMs"
-         FROM latencies l
-         LEFT JOIN pending p ON p."conversationId" = l."conversationId"
-         GROUP BY l."conversationId", p.pending_ms`,
+      return await fetchResponseTimeStats(
+        this.prisma,
+        tenantId ?? requireTenantId(),
         conversationIds,
         now,
       );
-      for (const row of rows ?? []) {
-        result.set(row.conversationId, {
-          count: row.count,
-          averageMs: Number(row.averageMs),
-          fastestMs: Number(row.fastestMs),
-          slowestMs: Number(row.slowestMs),
-          pendingMs:
-            row.pendingMs === null || row.pendingMs === undefined
-              ? null
-              : Number(row.pendingMs),
-        });
-      }
-      return result;
     } catch (error) {
       this.logger.error(
         `getResponseTimeStats failed: ${(error as Error).message}`,

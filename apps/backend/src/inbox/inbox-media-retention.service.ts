@@ -13,9 +13,7 @@ import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 import {
   DEFAULT_INBOX_MEDIA_RETENTION_DAYS,
   INBOX_MEDIA_RETENTION_BATCH_SIZE,
-  hasExpirableAttachment,
   inboxMediaCutoff,
-  stripAttachment,
 } from './inbox-media-retention';
 import { PlatformRetentionClient } from './platform-retention.client';
 
@@ -41,11 +39,10 @@ export interface InboxMediaRetentionSummary {
  * - Only `metadata.attachment` is removed. The message row stays, its
  *   text `body`, quotes, catalogs and delivery `status` are untouched;
  *   expiry is recorded as `mediaStatus: 'EXPIRED'` + `mediaExpiredAt`.
- * - Idempotent: the read selects `mediaStatus != EXPIRED` rows with an
- *   attachment, and every write re-applies the full predicate
- *   (id + mediaStatus + createdAt cutoff), so a double run — or a row
- *   that changed between read and write — is a no-op (updateMany
- *   returns count 0 for an already-handled row).
+ * - Idempotent: each batch is ONE UPDATE whose predicate re-applies
+ *   the full expiry condition (tenant + createdAt cutoff +
+ *   `mediaStatus != EXPIRED` + expirable attachment), so a double run
+ *   — or a row a concurrent run already handled — matches nothing.
  * - `INBOX_MEDIA_RETENTION_ENABLED=false` disables the whole sweep
  *   (default: enabled). `OnModuleInit` runs one sweep at boot, then
  *   every 6h; in `WORKER_MODE=worker` the api process owns scheduling
@@ -127,10 +124,42 @@ export class InboxMediaRetentionService
   }
 
   /**
-   * Expire one tenant's attachments older than `days`. Reads in
-   * id-ascending cursor pages; writes one row at a time because the
-   * stripped metadata differs per row. Returns the expired count.
-   * No retention client is needed here: `days` is already resolved.
+   * Expire one tenant's attachments older than `days`, one UPDATE per
+   * id-ascending cursor batch of INBOX_MEDIA_RETENTION_BATCH_SIZE
+   * (Chunk 4 item 5: this used to read 500-row pages and issue one
+   * updateMany per expired row — up to 500 sequential round-trips per
+   * page). Returns the expired count. No retention client is needed
+   * here: `days` is already resolved.
+   *
+   * The SQL mirrors hasExpirableAttachment/stripAttachment exactly:
+   * - expirable = `metadata.attachment` is a JSON object whose `url`
+   *   is a string (jsonb_typeof, not merely `-> 'attachment' IS NOT
+   *   NULL`, which would also match attachment:null / {kind} without
+   *   a url / a bare string — rows the old code never expired);
+   * - `metadata - 'attachment'` strips only that key, and the CASE
+   *   stores SQL NULL when nothing remains, matching
+   *   stripAttachment's null-instead-of-{} column convention (raw SQL
+   *   NULL is a real DB NULL, no Prisma Json-null sentinel involved);
+   * - `updatedAt` is set explicitly because raw SQL bypasses Prisma's
+   *   @updatedAt, which the old updateMany applied.
+   *
+   * Tenant scoping is explicit (`tenant_id`, the real column name —
+   * ci-guards raw-sql-tenant-column) AND rides on RLS: this runs on
+   * the tenant-scoped PrismaService inside runPerTenant's tenant
+   * context, so a mismatched tenantId argument intersects to zero
+   * rows instead of expiring another tenant's messages.
+   *
+   * Timestamps: `createdAt`/`mediaExpiredAt`/`updatedAt` are
+   * timestamp-without-time-zone holding UTC wall time (Prisma
+   * convention). Cutoff/now are bound as ISO strings and pinned with
+   * `::timestamptz AT TIME ZONE 'UTC'`, yielding the naive UTC wall
+   * time regardless of the session TimeZone — the same instant the
+   * old Prisma `createdAt: { lt: cutoff }` comparison used.
+   *
+   * The full predicate is repeated on the outer UPDATE (not only in
+   * the LIMIT subquery) so a row changed by a concurrent run between
+   * subquery snapshot and row lock is re-checked and skipped.
+   * RETURNING id gives both the batch count and the next cursor.
    */
   async expireForTenant(
     tenantId: string,
@@ -139,44 +168,49 @@ export class InboxMediaRetentionService
   ): Promise<number> {
     const cutoff = inboxMediaCutoff(days, now);
     let total = 0;
-    let cursor: string | undefined;
+    let cursor = '';
     while (true) {
-      const rows = await this.prisma.inboxMessage.findMany({
-        where: {
-          createdAt: { lt: cutoff },
-          mediaStatus: { not: 'EXPIRED' },
-        },
-        select: { id: true, metadata: true },
-        orderBy: { id: 'asc' },
-        take: INBOX_MEDIA_RETENTION_BATCH_SIZE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      });
+      const rows = await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
+        `UPDATE "InboxMessage"
+         SET metadata = CASE
+               WHEN (metadata - 'attachment') = '{}'::jsonb THEN NULL
+               ELSE metadata - 'attachment'
+             END,
+             "mediaStatus" = 'EXPIRED',
+             "mediaExpiredAt" = ($3::timestamptz AT TIME ZONE 'UTC'),
+             "updatedAt" = ($3::timestamptz AT TIME ZONE 'UTC')
+         WHERE tenant_id = $1::uuid
+           AND "createdAt" < ($2::timestamptz AT TIME ZONE 'UTC')
+           AND "mediaStatus" <> 'EXPIRED'
+           AND jsonb_typeof(metadata -> 'attachment') = 'object'
+           AND jsonb_typeof(metadata -> 'attachment' -> 'url') = 'string'
+           AND id IN (
+             SELECT id FROM "InboxMessage"
+             WHERE tenant_id = $1::uuid
+               AND "createdAt" < ($2::timestamptz AT TIME ZONE 'UTC')
+               AND "mediaStatus" <> 'EXPIRED'
+               AND jsonb_typeof(metadata -> 'attachment') = 'object'
+               AND jsonb_typeof(metadata -> 'attachment' -> 'url') = 'string'
+               AND id > $4
+             ORDER BY id ASC
+             LIMIT $5
+           )
+         RETURNING id`,
+        tenantId,
+        cutoff.toISOString(),
+        now.toISOString(),
+        cursor,
+        INBOX_MEDIA_RETENTION_BATCH_SIZE,
+      );
+      total += rows.length;
+      // Stop only on an empty batch: a short batch can also mean a
+      // concurrent run expired part of the subquery range, with more
+      // rows still beyond the cursor. The cursor strictly increases
+      // on every non-empty batch, so this terminates; the cost is one
+      // extra empty UPDATE per tenant per sweep.
       if (rows.length === 0) break;
-      for (const row of rows) {
-        if (!hasExpirableAttachment(row.metadata)) continue;
-        // updateMany (not update): the re-check predicate needs the
-        // full where filter, which update's unique-only where cannot
-        // express. count 0 = another run already handled this row.
-        const res = await this.prisma.inboxMessage.updateMany({
-          where: {
-            id: row.id,
-            mediaStatus: { not: 'EXPIRED' },
-            createdAt: { lt: cutoff },
-          },
-          data: {
-            // `as never`: stripped metadata is plain JSON; the generated
-            // client types the Json column as InputJsonValue, which a
-            // Record<string, unknown> is not assignable to without a cast
-            // (same cast the send path uses for metadata at create time).
-            metadata: stripAttachment(row.metadata) as never,
-            mediaStatus: 'EXPIRED',
-            mediaExpiredAt: now,
-          },
-        });
-        total += res.count;
-      }
-      if (rows.length < INBOX_MEDIA_RETENTION_BATCH_SIZE) break;
-      cursor = rows[rows.length - 1].id;
+      // RETURNING order is not guaranteed; the cursor is the max id.
+      cursor = rows.reduce((max, row) => (row.id > max ? row.id : max), cursor);
     }
     if (total > 0) {
       this.logger.log(

@@ -41,6 +41,8 @@ function makeService(
       upsert: jest.fn().mockResolvedValue({ id: 'conv-1' }),
       create: jest.fn().mockResolvedValue({ id: 'conv-1' }),
       findFirst: jest.fn().mockResolvedValue({ id: 'conv-1', channel: 'WEBSITE' }),
+      // attachSenderNames: one IN query for customer names.
+      findMany: jest.fn().mockResolvedValue([]),
       update: jest.fn().mockResolvedValue({}),
     },
     inboxMessage: {

@@ -96,42 +96,59 @@ export class AnalyticsService {
     if (cached) return cached;
 
     const { start, end } = this.getDateRange(startDate, endDate);
-    type CountRow = { count: string };
-    type SessionsRow = { sessionId: string; cnt: string };
+    type KpiRow = {
+      pageViews: string;
+      uniqueVisitors: string;
+      sessions: string;
+      bounceSessions: string;
+    };
 
-    const [pageViews, visitors, sessionsRaw] = await Promise.all([
-      this.prisma.$queryRawUnsafe<CountRow[]>(
-        `SELECT COUNT(*)::text AS count FROM "PageView"
-         WHERE ($1::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') >= $1)
-           AND ($2::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') <= $2)`,
-        start,
-        end,
-      ),
-      this.prisma.$queryRawUnsafe<CountRow[]>(
-        `SELECT COUNT(DISTINCT "sessionId")::text AS count FROM "PageView"
-         WHERE "sessionId" IS NOT NULL
-           AND ($1::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') >= $1)
-           AND ($2::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') <= $2)`,
-        start,
-        end,
-      ),
-      this.prisma.$queryRawUnsafe<SessionsRow[]>(
-        `SELECT "sessionId", COUNT(*)::text AS cnt FROM "PageView"
-         WHERE "sessionId" IS NOT NULL
-           AND ($1::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') >= $1)
-           AND ($2::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') <= $2)
-         GROUP BY "sessionId"`,
-        start,
-        end,
-      ),
-    ]);
+    // One query instead of three (the third used to ship every
+    // (sessionId, count) group to JS just to count single-view sessions).
+    // Semantics are identical to the three-query version, proven old-vs-new
+    // on fixture data across null/start-only/end-only/empty/inverted ranges:
+    //   pageViews      = SUM(cnt) over all groups, NULL-session group
+    //                    included (COALESCE covers the empty range);
+    //   uniqueVisitors = sessions = number of non-NULL session groups
+    //                    (COUNT(DISTINCT "sessionId") counts exactly those);
+    //   bounceSessions = non-NULL groups with cnt = 1.
+    // "timestamp" is `timestamp without time zone` storing UTC wall time
+    // (Prisma convention). The old predicate pinned each row to UTC —
+    // ("timestamp" AT TIME ZONE 'UTC') >= $1 — which is the same comparison
+    // as "timestamp" >= ($1 AT TIME ZONE 'UTC') (the bound's UTC wall time),
+    // but the row-side expression cannot use the
+    // (tenant_id, "timestamp", "sessionId") index, so every call seq-scanned
+    // PageView. Converting the bound instead keeps the identical instant
+    // comparison and lets the planner range-scan that index (EXPLAIN-proven:
+    // parallel seq scan -> index-only scan). Tenant scoping is unchanged:
+    // no tenant predicate in SQL, RLS via app.tenant_id is the boundary,
+    // exactly as before.
+    const rows = await this.prisma.$queryRawUnsafe<KpiRow[]>(
+      `SELECT COALESCE(SUM(cnt), 0)::text AS "pageViews",
+              COUNT(*) FILTER (WHERE "sessionId" IS NOT NULL)::text
+                AS "uniqueVisitors",
+              COUNT(*) FILTER (WHERE "sessionId" IS NOT NULL)::text
+                AS sessions,
+              COUNT(*) FILTER (
+                WHERE "sessionId" IS NOT NULL AND cnt = 1
+              )::text AS "bounceSessions"
+       FROM (
+         SELECT "sessionId", COUNT(*) AS cnt
+         FROM "PageView"
+         WHERE ($1::timestamptz IS NULL
+                OR "timestamp" >= ($1::timestamptz AT TIME ZONE 'UTC'))
+           AND ($2::timestamptz IS NULL
+                OR "timestamp" <= ($2::timestamptz AT TIME ZONE 'UTC'))
+         GROUP BY "sessionId"
+       ) per_session`,
+      start,
+      end,
+    );
 
-    const pv = Number(pageViews[0]?.count || 0);
-    const uv = Number(visitors[0]?.count || 0);
-    const sessions = sessionsRaw.length;
-    const bounceSessions = sessionsRaw.filter(
-      (s) => Number(s.cnt) === 1,
-    ).length;
+    const pv = Number(rows[0]?.pageViews || 0);
+    const uv = Number(rows[0]?.uniqueVisitors || 0);
+    const sessions = Number(rows[0]?.sessions || 0);
+    const bounceSessions = Number(rows[0]?.bounceSessions || 0);
     const bounceRate =
       sessions > 0 ? Math.round((bounceSessions / sessions) * 10000) / 100 : 0;
     const pagesPerSession =

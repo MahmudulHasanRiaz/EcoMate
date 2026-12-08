@@ -454,13 +454,17 @@ describe('DashboardService — Round 1 Piece C', () => {
     it('runs ONE query with the conversation ids + now as bound params', async () => {
       prisma.$queryRawUnsafe.mockResolvedValue([]);
       const now = new Date('2025-06-15T10:00:00.000Z');
+      const tenantId = '11111111-1111-4111-8111-111111111111';
 
-      await service.getResponseTimeStats(['conv-1', 'conv-2'], now);
+      await service.getResponseTimeStats(['conv-1', 'conv-2'], now, tenantId);
 
       expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(1);
-      const [sql, ids, at] = prisma.$queryRawUnsafe.mock.calls[0];
+      const [sql, ids, at, tenant] = prisma.$queryRawUnsafe.mock.calls[0];
       expect(ids).toEqual(['conv-1', 'conv-2']);
       expect(at).toBe(now);
+      // Explicit tenant predicate on top of RLS (Round 2 Chunk 4).
+      expect(tenant).toBe(tenantId);
+      expect(sql).toContain('tenant_id = $3::uuid');
       // The 2000-newest window across the page, same ordering as the old fetch.
       expect(sql).toContain('LIMIT 2000');
       expect(sql).toContain('ORDER BY "createdAt" DESC, id DESC');
@@ -497,7 +501,11 @@ describe('DashboardService — Round 1 Piece C', () => {
         },
       ]);
 
-      const result = await service.getResponseTimeStats(['conv-1', 'conv-2']);
+      const result = await service.getResponseTimeStats(
+        ['conv-1', 'conv-2'],
+        new Date('2025-06-15T10:00:00.000Z'),
+        '11111111-1111-4111-8111-111111111111',
+      );
 
       expect(result.get('conv-1')).toEqual({
         count: 2,

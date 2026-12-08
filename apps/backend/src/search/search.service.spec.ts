@@ -95,6 +95,29 @@ describe('SearchService', () => {
     expect(result.customers).toHaveLength(0);
   });
 
+  it('starts all three searches before any of them resolves (parallel)', async () => {
+    const resolvers: Array<(rows: unknown[]) => void> = [];
+    prisma.$queryRawUnsafe.mockImplementation(
+      () =>
+        new Promise<unknown[]>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    const pending = service.search('test');
+    // Flush microtasks: with sequential awaits only the first query would
+    // have started by now; Promise.all starts all three immediately.
+    await Promise.resolve();
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(3);
+
+    resolvers.forEach((resolve) => resolve([]));
+    await expect(pending).resolves.toEqual({
+      orders: [],
+      products: [],
+      customers: [],
+    });
+  });
+
   it('unwraps scanned QR code tracking URLs and searches with extracted order ID', async () => {
     const mockOrder = {
       id: '1',

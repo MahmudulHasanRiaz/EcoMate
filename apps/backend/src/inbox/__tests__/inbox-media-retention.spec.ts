@@ -59,34 +59,19 @@ describe('inbox media retention helpers', () => {
 });
 
 function buildService(opts: {
-  rows?: Array<{ id: string; metadata: unknown }>;
+  /** Id batches each UPDATE ... RETURNING yields, in order. */
+  batches?: string[][];
   retentionDays?: number | null;
   enabled?: boolean;
 } = {}) {
-  const rows = opts.rows ?? [
-    {
-      id: 'm-old-media',
-      metadata: {
-        attachment: { kind: 'image', url: 'https://cdn.example.com/old.jpg' },
-        clientMessageId: 'c-old',
-      },
-    },
-    {
-      id: 'm-old-text-only',
-      metadata: { clientMessageId: 'c-text' },
-    },
-    {
-      id: 'm-old-media-only',
-      metadata: {
-        attachment: { kind: 'voice', url: 'https://cdn.example.com/old.ogg' },
-      },
-    },
-  ];
-  const findMany = jest.fn(async () => rows);
-  const updateMany = jest.fn(async () => ({ count: 1 }));
-  const prisma = {
-    inboxMessage: { findMany, updateMany },
-  } as any;
+  // Default: one batch expiring the two attachment rows (the text-only
+  // row never matches the UPDATE predicate), then an empty batch.
+  const batches = opts.batches ?? [['m-old-media', 'm-old-media-only'], []];
+  let call = 0;
+  const queryRawUnsafe = jest.fn(async () =>
+    (batches[call++] ?? []).map((id) => ({ id })),
+  );
+  const prisma = { $queryRawUnsafe: queryRawUnsafe } as any;
   const config = {
     get: (key: string) =>
       key === 'INBOX_MEDIA_RETENTION_ENABLED'
@@ -111,8 +96,7 @@ function buildService(opts: {
   } as unknown as PlatformRetentionClient;
   return {
     prisma,
-    findMany,
-    updateMany,
+    queryRawUnsafe,
     retentionClient,
     service: new InboxMediaRetentionService(
       prisma,
@@ -125,74 +109,108 @@ function buildService(opts: {
 
 describe('InboxMediaRetentionService', () => {
   describe('expireForTenant', () => {
-    it('nulls attachments on old messages and marks them EXPIRED, keeping text', async () => {
-      const { service, updateMany } = buildService();
+    it('expires a batch with a single UPDATE, not one write per row', async () => {
+      const { service, queryRawUnsafe } = buildService();
       const expired = await service.expireForTenant('tenant-1', 30, NOW);
-      // Two rows carry attachments; the text-only row is untouched.
+      // Two rows carry attachments; the text-only row never matches.
       expect(expired).toBe(2);
-      expect(updateMany).toHaveBeenCalledTimes(2);
-      expect(updateMany).toHaveBeenCalledWith({
-        where: {
-          id: 'm-old-media',
-          mediaStatus: { not: 'EXPIRED' },
-          createdAt: { lt: inboxMediaCutoff(30, NOW) },
-        },
-        data: {
-          metadata: { clientMessageId: 'c-old' },
-          mediaStatus: 'EXPIRED',
-          mediaExpiredAt: NOW,
-        },
-      });
-      expect(updateMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ id: 'm-old-media-only' }),
-          data: expect.objectContaining({
-            metadata: null,
-            mediaStatus: 'EXPIRED',
-          }),
-        }),
+      // One UPDATE for the batch + one empty UPDATE that ends the loop.
+      expect(queryRawUnsafe).toHaveBeenCalledTimes(2);
+      const [sql, tenantId, cutoff, now, cursor, limit] =
+        queryRawUnsafe.mock.calls[0] as unknown as [
+          string,
+          string,
+          string,
+          string,
+          string,
+          number,
+        ];
+      expect(tenantId).toBe('tenant-1');
+      expect(cutoff).toBe(inboxMediaCutoff(30, NOW).toISOString());
+      expect(now).toBe(NOW.toISOString());
+      expect(cursor).toBe('');
+      expect(limit).toBe(500);
+      // Tenant predicate uses the real column name (ci-guards), the
+      // expiry predicate is exact, and text/body are never touched.
+      expect(sql).toContain('UPDATE "InboxMessage"');
+      expect(sql).toContain('tenant_id = $1::uuid');
+      expect(sql).not.toMatch(/\btenantId\b/);
+      expect(sql).toContain('"mediaStatus" <> \'EXPIRED\'');
+      expect(sql).toContain('"mediaStatus" = \'EXPIRED\'');
+      expect(sql).toContain(
+        "jsonb_typeof(metadata -> 'attachment') = 'object'",
+      );
+      expect(sql).toContain(
+        "jsonb_typeof(metadata -> 'attachment' -> 'url') = 'string'",
+      );
+      expect(sql).not.toContain('body');
+      // Second call resumes after the last expired id.
+      expect(queryRawUnsafe.mock.calls[1][4]).toBe('m-old-media-only');
+    });
+
+    it('stores NULL (not {}) when stripping leaves empty metadata', async () => {
+      const { service, queryRawUnsafe } = buildService();
+      await service.expireForTenant('tenant-1', 30, NOW);
+      const sql = queryRawUnsafe.mock.calls[0][0] as string;
+      // Exact stripAttachment semantics: rest preserved, empty -> NULL.
+      expect(sql).toContain(
+        "WHEN (metadata - 'attachment') = '{}'::jsonb THEN NULL",
+      );
+      expect(sql).toContain("ELSE metadata - 'attachment'");
+      // Raw SQL must also apply @updatedAt, which Prisma used to set.
+      expect(sql).toContain('"updatedAt" =');
+      expect(sql).toContain('"mediaExpiredAt" =');
+    });
+
+    it('only expires messages past the cutoff for the resolved retention', async () => {
+      const { service, queryRawUnsafe } = buildService();
+      await service.expireForTenant('tenant-1', 90, NOW);
+      expect(queryRawUnsafe.mock.calls[0][2]).toBe(
+        inboxMediaCutoff(90, NOW).toISOString(),
+      );
+      const sql = queryRawUnsafe.mock.calls[0][0] as string;
+      expect(sql).toContain(
+        '"createdAt" < ($2::timestamptz AT TIME ZONE \'UTC\')',
       );
     });
 
-    it('only reads messages past the cutoff with unexpired media', async () => {
-      const { service, findMany } = buildService();
-      await service.expireForTenant('tenant-1', 90, NOW);
-      expect(findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: {
-            createdAt: { lt: inboxMediaCutoff(90, NOW) },
-            mediaStatus: { not: 'EXPIRED' },
-          },
-        }),
+    it('walks cursor batches until an empty batch', async () => {
+      const first = Array.from(
+        { length: 500 },
+        (_, i) => `m-${String(i).padStart(4, '0')}`,
       );
+      const { service, queryRawUnsafe } = buildService({
+        batches: [first, ['m-0500', 'm-0501', 'm-0502'], []],
+      });
+      await expect(service.expireForTenant('tenant-1', 30, NOW)).resolves.toBe(
+        503,
+      );
+      expect(queryRawUnsafe).toHaveBeenCalledTimes(3);
+      expect(queryRawUnsafe.mock.calls[1][4]).toBe('m-0499');
+      expect(queryRawUnsafe.mock.calls[2][4]).toBe('m-0502');
     });
 
     it('is idempotent: a second run expires nothing', async () => {
-      const { service, prisma } = buildService();
-      await service.expireForTenant('tenant-1', 30, NOW);
-      prisma.inboxMessage.findMany.mockResolvedValueOnce([]);
-      const second = await service.expireForTenant('tenant-1', 30, NOW);
-      expect(second).toBe(0);
-    });
-
-    it('counts a concurrently-handled row (count 0) as not expired', async () => {
-      const { service, updateMany } = buildService();
-      updateMany.mockResolvedValue({ count: 0 });
+      const { service } = buildService({ batches: [[], []] });
+      await expect(service.expireForTenant('tenant-1', 30, NOW)).resolves.toBe(0);
       await expect(service.expireForTenant('tenant-1', 30, NOW)).resolves.toBe(0);
     });
 
+    it('counts only rows the UPDATE actually expired (concurrent run)', async () => {
+      const { service } = buildService({ batches: [['m-one'], []] });
+      await expect(service.expireForTenant('tenant-1', 30, NOW)).resolves.toBe(1);
+    });
+
     it('defaults to 30 days when no retention is passed', async () => {
-      const { service, findMany } = buildService();
+      const { service, queryRawUnsafe } = buildService();
       await service.expireForTenant('tenant-1');
-      expect(findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            createdAt: {
-              lt: expect.any(Date),
-            },
-          }),
-        }),
-      );
+      const [, , cutoff, now] = queryRawUnsafe.mock.calls[0] as unknown as [
+        string,
+        string,
+        string,
+        string,
+      ];
+      expect(Date.parse(now) - Date.parse(cutoff)).toBe(30 * 86_400_000);
       expect(DEFAULT_INBOX_MEDIA_RETENTION_DAYS).toBe(30);
       expect(OLD < RECENT).toBe(true);
     });
@@ -212,17 +230,17 @@ describe('InboxMediaRetentionService', () => {
     });
 
     it('skips a tenant fail-closed when retention cannot be resolved', async () => {
-      const { service, updateMany } = buildService({ retentionDays: null });
+      const { service, queryRawUnsafe } = buildService({ retentionDays: null });
       const summary = await service.runCleanup(NOW);
       expect(summary.tenantsProcessed).toBe(0);
       expect(summary.tenantsSkipped).toBe(1);
       expect(summary.messagesExpired).toBe(0);
       expect(summary.errors).toHaveLength(1);
-      expect(updateMany).not.toHaveBeenCalled();
+      expect(queryRawUnsafe).not.toHaveBeenCalled();
     });
 
     it('does nothing when disabled', async () => {
-      const { service, updateMany } = buildService({ enabled: false });
+      const { service, queryRawUnsafe } = buildService({ enabled: false });
       const summary = await service.runCleanup(NOW);
       expect(summary).toEqual({
         tenantsProcessed: 0,
@@ -230,7 +248,7 @@ describe('InboxMediaRetentionService', () => {
         messagesExpired: 0,
         errors: [],
       });
-      expect(updateMany).not.toHaveBeenCalled();
+      expect(queryRawUnsafe).not.toHaveBeenCalled();
     });
   });
 });
