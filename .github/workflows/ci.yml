@@ -6,7 +6,9 @@ name: Build Images
 #            github (ubuntu-latest, native amd64 = no emulation, but cold
 #            cache on first run and shared-IP Docker Hub limits can bite)
 #   all + backend/storefront/admin/pos/platform-api/platform-admin/landing/
-#   caddy/auth-service/migration-runner: which images to build.
+#   caddy/auth-service/migration-runner/inbox-intake: which images to build.
+#   inbox-intake is the Go service (apps/inbox-intake): its gate is the
+#   standalone go-quality job, NOT guards/unit (see that job's comment).
 # Deployment stays manual too (Deploy SaaS workflow pulls these images).
 on:
   workflow_dispatch:
@@ -71,6 +73,11 @@ on:
         type: boolean
       migration-runner:
         description: 'Build migration-runner image?'
+        required: false
+        default: false
+        type: boolean
+      inbox-intake:
+        description: 'Build inbox-intake (Go) image?'
         required: false
         default: false
         type: boolean
@@ -470,6 +477,115 @@ jobs:
           npx tsc -b
           npx vite build
 
+  # Go quality gate for inbox-intake (Round 2). STANDALONE job on
+  # purpose: it is NOT folded into guards/unit, and build-inbox-intake
+  # needs ONLY this job. The skipped-need trap: a build whose `needs`
+  # include a job skipped by its `if` is itself skipped — guards/unit
+  # skip on an inbox-intake-only dispatch (their conditions don't list
+  # it), so needing them would silently never build the Go image.
+  # Integration tests run against a real disposable Postgres 16 (docker
+  # run, like rls-gates, so it works on both runners — service
+  # containers are Linux-only and the self-hosted runner is macOS).
+  # pgtest's DSN mode creates a scratch database per test and connects
+  # as the passwordless ecomate_app role, so the container runs with
+  # POSTGRES_HOST_AUTH_METHOD=trust (disposable, loopback port only).
+  # The ecomate_app role is pre-created here: parallel test packages
+  # racing pgtest's CREATE ROLE IF NOT EXISTS could otherwise collide.
+  # Port 55435: 55432 dev cluster, 55433 rls-gates, 55434 auth unit.
+  go-quality:
+    name: go quality (inbox-intake)
+    if: inputs.all == true || inputs.inbox-intake == true
+    runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
+    timeout-minutes: 30
+    env:
+      INBOX_TEST_PG_ADMIN_DSN: postgres://postgres@127.0.0.1:55435/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.27.4
+          cache-dependency-path: apps/inbox-intake/go.sum
+
+      - name: gofmt check
+        working-directory: apps/inbox-intake
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed on:"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "gofmt: clean"
+
+      - name: go vet
+        working-directory: apps/inbox-intake
+        run: go vet ./...
+
+      - name: Start disposable Postgres 16 (trust auth for pgtest)
+        run: |
+          docker rm -f ci-inbox-pg 2>/dev/null || true
+          docker run -d --name ci-inbox-pg -e POSTGRES_HOST_AUTH_METHOD=trust -p 55435:5432 postgres:16-alpine
+          # Same init-race guard as rls-gates: wait for the entrypoint's
+          # temporary init server to finish before probing readiness.
+          for i in $(seq 1 90); do
+            docker logs ci-inbox-pg 2>&1 | grep -q "init process complete" && break
+            sleep 1
+          done
+          for i in $(seq 1 60); do
+            docker exec ci-inbox-pg pg_isready -U postgres && break
+            sleep 1
+          done
+          docker exec ci-inbox-pg pg_isready -U postgres
+          # Pre-create the app role (see job comment: parallel-package
+          # CREATE ROLE race). pgtest grants it per scratch database.
+          docker exec ci-inbox-pg psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE ecomate_app LOGIN NOSUPERUSER NOBYPASSRLS"
+
+      - name: Integration tests actually run (no silent skip)
+        working-directory: apps/inbox-intake
+        # pgtest skips when no Postgres is reachable — a green suite that
+        # skipped the RLS/isolation tests would be fake coverage. Run two
+        # named Postgres tests verbosely and require PASS, forbid SKIP,
+        # before the full race suite.
+        run: |
+          go test -count=1 -v -run 'TestPostgresTenantIsolation' ./internal/store/ | tee /tmp/inbox-pg-guard.log
+          go test -count=1 -v -run 'TestWebhookCorpusReplayPostgres' ./internal/ingest/ | tee -a /tmp/inbox-pg-guard.log
+          if grep -q -- '--- SKIP' /tmp/inbox-pg-guard.log; then
+            echo "::error::Postgres integration tests SKIPPED — INBOX_TEST_PG_ADMIN_DSN wiring is broken"
+            exit 1
+          fi
+          grep -q -- '--- PASS: TestPostgresTenantIsolation' /tmp/inbox-pg-guard.log
+          grep -q -- '--- PASS: TestWebhookCorpusReplayPostgres' /tmp/inbox-pg-guard.log
+          echo "Postgres integration tests: running for real"
+
+      - name: go test -race (full suite incl. Postgres integration)
+        working-directory: apps/inbox-intake
+        run: go test -race -count=1 ./...
+
+      - name: Stop disposable Postgres
+        if: always()
+        run: docker rm -f ci-inbox-pg 2>/dev/null || true
+
+      - name: golangci-lint
+        working-directory: apps/inbox-intake
+        # Pinned to the version .golangci.yml was authored against
+        # (v2.15.0, 0 issues). Installed via go install so the same
+        # pinned binary runs on both runners (no action-version drift).
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          "$(go env GOPATH)/bin/golangci-lint" run ./...
+
+      - name: govulncheck
+        working-directory: apps/inbox-intake
+        # Reachability-aware vuln scan of the Go module (the OSV job
+        # covers go.mod advisories repo-wide; this proves whether any
+        # vulnerable symbol is actually called, tests included).
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          "$(go env GOPATH)/bin/govulncheck" ./...
+          "$(go env GOPATH)/bin/govulncheck" -test ./...
+
   # One caller per image. Each runs only when ticked; the backend keeps the
   # raised 360min timeout (slow ghcr.io uplink from the Mac), frontends 120.
   # All builds wait for the gates, so broken tests can no longer ship.
@@ -573,4 +689,17 @@ jobs:
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: migration-runner
+      runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+
+  build-inbox-intake:
+    # Go front door (Round 2). Gated ONLY by go-quality — deliberately
+    # not guards/unit: those skip on an inbox-intake-only dispatch and a
+    # skipped need would skip this build silently (see go-quality).
+    # Shared pipeline: repo-root context, file
+    # apps/inbox-intake/Dockerfile, image ecomate-saas-inbox-intake.
+    needs: [go-quality]
+    if: inputs.all == true || inputs.inbox-intake == true
+    uses: ./.github/workflows/build-service-image.yml
+    with:
+      service: inbox-intake
       runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
