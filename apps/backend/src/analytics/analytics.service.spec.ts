@@ -98,3 +98,80 @@ describe('AnalyticsService.getMarketingKpi single query', () => {
     });
   });
 });
+
+/**
+ * Regression guard (2026-12-08): getDateRange took BOTH bounds from
+ * dhakaDayRange(startDate) — multi-day ranges truncated to the start day
+ * and end-only ranges had no upper bound. Each bound must come from its
+ * own argument's Dhaka day (start of startDate's day, end of endDate's
+ * day), matching DashboardService.getDateRange. Dhaka = UTC+6, so
+ * 2026-11-25 starts 2026-11-24T18:00:00Z and 2026-11-26 ends
+ * 2026-11-26T17:59:59.999Z.
+ */
+describe('AnalyticsService date-range bounds', () => {
+  function makeService(rows: unknown[] = []) {
+    const queryRawUnsafe = jest.fn().mockResolvedValue(rows);
+    const prisma = { $queryRawUnsafe: queryRawUnsafe } as never;
+    const cache = {
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn().mockResolvedValue(undefined),
+    } as never;
+    return { service: new AnalyticsService(prisma, cache), queryRawUnsafe };
+  }
+
+  function bounds(queryRawUnsafe: jest.Mock) {
+    const [, start, end] = queryRawUnsafe.mock.calls[0] as [
+      string,
+      Date | null,
+      Date | null,
+    ];
+    return {
+      start: start ? start.toISOString() : null,
+      end: end ? end.toISOString() : null,
+    };
+  }
+
+  it('multi-day range spans start of start day to end of end day', async () => {
+    const { service, queryRawUnsafe } = makeService();
+    await service.getRevenueTrend('2026-11-25', '2026-11-26');
+    expect(bounds(queryRawUnsafe)).toEqual({
+      start: '2026-11-24T18:00:00.000Z',
+      end: '2026-11-26T17:59:59.999Z',
+    });
+  });
+
+  it('end-only range has an upper bound and no lower bound', async () => {
+    const { service, queryRawUnsafe } = makeService([
+      { pageViews: '0', uniqueVisitors: '0', sessions: '0', bounceSessions: '0' },
+    ]);
+    await service.getMarketingKpi(undefined, '2026-11-26');
+    expect(bounds(queryRawUnsafe)).toEqual({
+      start: null,
+      end: '2026-11-26T17:59:59.999Z',
+    });
+  });
+
+  it('start-only range has a lower bound and no upper bound', async () => {
+    const { service, queryRawUnsafe } = makeService();
+    await service.getTrafficSources('2026-11-25');
+    expect(bounds(queryRawUnsafe)).toEqual({
+      start: '2026-11-24T18:00:00.000Z',
+      end: null,
+    });
+  });
+
+  it('same-day range is unchanged (one full Dhaka day)', async () => {
+    const { service, queryRawUnsafe } = makeService();
+    await service.getRevenueTrend('2026-11-25', '2026-11-25');
+    expect(bounds(queryRawUnsafe)).toEqual({
+      start: '2026-11-24T18:00:00.000Z',
+      end: '2026-11-25T17:59:59.999Z',
+    });
+  });
+
+  it('no dates means unbounded on both sides', async () => {
+    const { service, queryRawUnsafe } = makeService();
+    await service.getTrafficSources();
+    expect(bounds(queryRawUnsafe)).toEqual({ start: null, end: null });
+  });
+});

@@ -213,11 +213,23 @@ export class AnalyticsService {
     return filter;
   }
 
+  /**
+   * Resolve the [start, end] instants for the raw-SQL range predicates
+   * ($1/$2, NULL = unbounded on that side). Each bound comes from its OWN
+   * argument's Dhaka day: start = start of startDate's day, end = end of
+   * endDate's day — same semantics as DashboardService.getDateRange and
+   * dateFilter above.
+   *
+   * Before (bug, fixed 2026-12-08): both bounds were taken from
+   * dhakaDayRange(startDate), so a multi-day range was truncated to the
+   * start day only, and an end-only range got end = null (no upper bound
+   * at all). Reported numbers for multi-day/end-only ranges therefore
+   * change with this fix — intended. Same-day and start-only ranges are
+   * unchanged.
+   */
   private getDateRange(startDate?: string, endDate?: string) {
-    const { start, end } = dhakaDayRange(startDate || '');
-    return {
-      start: startDate ? start : null,
-      end: endDate ? end : null,
-    };
+    const start = startDate ? dhakaDayRange(startDate).start : null;
+    const end = endDate ? dhakaDayRange(endDate).end : null;
+    return { start, end };
   }
 }
