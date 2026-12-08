@@ -13,7 +13,7 @@ import { processorsEnabled } from '../common/worker-mode';
  * restore/download siblings) dumped and restored the ENTIRE shared
  * database with no tenant filter, so any tenant superadmin could dump
  * every tenant's data. The service stays exported for the ops paths that
- * remain: scheduled backups (repeatable BullMQ job, registered in
+ * remain: scheduled backups (BullMQ Job Scheduler, registered in
  * BackupService.onModuleInit), internal triggers such as the
  * reconciliation safety backup, and the queue processor.
  *

@@ -135,7 +135,10 @@ function deriveInvoiceNo(filename: string, provider: Provider, rawRows: RawRow[]
       const v = r[invoiceHeader.header];
       if (v != null && String(v).trim() !== '') values.add(String(v).trim());
     }
-    if (values.size === 1) return values.values().next().value;
+    if (values.size === 1) {
+      const only = values.values().next();
+      if (!only.done) return only.value;
+    }
   }
   // Fallback: filename stem.
   const stem = filename.replace(/\.[^.]+$/, '');

@@ -29,9 +29,10 @@ function makeService(overrides: {
     },
   } as any;
   const backupQueue = {
-    add: jest.fn().mockResolvedValue({ repeatJobKey: 'new-key' }),
-    getRepeatableJobs: jest.fn().mockResolvedValue([]),
-    removeRepeatableByKey: jest.fn().mockResolvedValue(true),
+    add: jest.fn().mockResolvedValue({}),
+    upsertJobScheduler: jest.fn().mockResolvedValue({}),
+    getJobSchedulers: jest.fn().mockResolvedValue([]),
+    removeJobScheduler: jest.fn().mockResolvedValue(true),
     ...overrides.backupQueue,
   } as any;
   const alerts = overrides.alerts ?? {
@@ -58,25 +59,26 @@ describe('BackupService — Phase 8 Stage 2 item 22 (scheduled defaults)', () =>
     const { service, backupQueue } = makeService({});
     await (service as any).reregisterRepeatableJob();
 
-    expect(backupQueue.add).toHaveBeenCalledTimes(1);
-    expect(backupQueue.add).toHaveBeenCalledWith(
-      'scheduled-backup',
-      { scope: 'db_files', type: 'scheduled' },
+    expect(backupQueue.upsertJobScheduler).toHaveBeenCalledTimes(1);
+    expect(backupQueue.upsertJobScheduler).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
-        repeat: expect.objectContaining({
-          pattern: '0 2 * * *',
-          tz: 'Asia/Dhaka',
-        }),
+        pattern: '0 2 * * *',
+        tz: 'Asia/Dhaka',
+      }),
+      expect.objectContaining({
+        name: 'scheduled-backup',
+        data: { scope: 'db_files', type: 'scheduled' },
       }),
     );
-    expect(backupQueue.removeRepeatableByKey).not.toHaveBeenCalled();
+    expect(backupQueue.removeJobScheduler).not.toHaveBeenCalled();
   });
 
   it('respects an explicit opt-out (backup_schedule_enabled=false)', async () => {
     const { service, backupQueue } = makeService({
       settings: { backup_schedule_enabled: 'false' },
       backupQueue: {
-        getRepeatableJobs: jest.fn().mockResolvedValue([
+        getJobSchedulers: jest.fn().mockResolvedValue([
           { name: 'scheduled-backup', key: 'old-key' },
         ]),
       },
@@ -84,7 +86,8 @@ describe('BackupService — Phase 8 Stage 2 item 22 (scheduled defaults)', () =>
     await (service as any).reregisterRepeatableJob();
 
     expect(backupQueue.add).not.toHaveBeenCalled();
-    expect(backupQueue.removeRepeatableByKey).toHaveBeenCalledWith('old-key');
+    expect(backupQueue.upsertJobScheduler).not.toHaveBeenCalled();
+    expect(backupQueue.removeJobScheduler).toHaveBeenCalledWith('old-key');
   });
 
   it('respects an explicit db_only scope choice', async () => {
@@ -93,10 +96,13 @@ describe('BackupService — Phase 8 Stage 2 item 22 (scheduled defaults)', () =>
     });
     await (service as any).reregisterRepeatableJob();
 
-    expect(backupQueue.add).toHaveBeenCalledWith(
-      'scheduled-backup',
-      { scope: 'db_only', type: 'scheduled' },
+    expect(backupQueue.upsertJobScheduler).toHaveBeenCalledWith(
       expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        name: 'scheduled-backup',
+        data: { scope: 'db_only', type: 'scheduled' },
+      }),
     );
   });
 
@@ -105,11 +111,12 @@ describe('BackupService — Phase 8 Stage 2 item 22 (scheduled defaults)', () =>
       settings: { backup_schedule_cron: '0 3 * * 0' },
     });
     await (service as any).reregisterRepeatableJob();
-    expect(backupQueue.add).toHaveBeenCalledWith(
-      'scheduled-backup',
-      { scope: 'db_files', type: 'scheduled' },
+    expect(backupQueue.upsertJobScheduler).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ pattern: '0 3 * * 0' }),
       expect.objectContaining({
-        repeat: expect.objectContaining({ pattern: '0 3 * * 0' }),
+        name: 'scheduled-backup',
+        data: { scope: 'db_files', type: 'scheduled' },
       }),
     );
   });

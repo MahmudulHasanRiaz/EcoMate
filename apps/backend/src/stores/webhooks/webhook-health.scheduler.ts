@@ -2,10 +2,10 @@
  * Hourly webhook-health check — central-commerce P6 webhook lifecycle
  * (G-05/G-06).
  *
- * Registers the idempotent BullMQ repeatable `webhook-health-tick`
+ * Registers the idempotent BullMQ Job Scheduler `webhook-health-tick`
  * (hourly, Asia/Dhaka) on `store-maintenance`, following the repo
  * convention (backup/stock-audit/order-reconcile/retention-purge:
- * repeatables owned by Redis, not the process — §3.3). The tick only
+ * schedulers owned by Redis, not the process — §3.3). The tick only
  * enqueues; the sweep itself runs in `StoreMaintenanceProcessor`
  * (BR-21: heavy work never in the scheduler), which fans out per tenant
  * and calls `checkTenantStores()` inside each tenant's context.
@@ -53,7 +53,7 @@ export class WebhookHealthScheduler implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    // Worker split (WORKER_MODE): repeatable registration is scheduler work
+    // Worker split (WORKER_MODE): scheduler registration is scheduler work
     // — the api process owns it. In `worker` mode this process only consumes
     // jobs. The class itself STAYS registered in every mode: it is
     // @Optional-injected by StoreMaintenanceProcessor, which calls
@@ -65,23 +65,21 @@ export class WebhookHealthScheduler implements OnModuleInit {
       return;
     }
     try {
-      const repeats = await this.maintenanceQ.getRepeatableJobs();
-      const has = repeats.some((r) => r.name === WEBHOOK_HEALTH_TICK);
-      if (!has) {
-        // SaaS (§3.5): the tick carries { fanOut: true } and NO tenantId —
-        // StoreMaintenanceProcessor intercepts it and sweeps ACTIVE
-        // tenants inline via runPerTenant.
-        await this.maintenanceQ.add(
-          WEBHOOK_HEALTH_TICK,
-          { fanOut: true },
-          {
-            repeat: { pattern: WEBHOOK_HEALTH_CRON, tz: WEBHOOK_HEALTH_TZ },
-            removeOnComplete: 20,
-            removeOnFail: 20,
-          },
-        );
-        this.logger.log('registered hourly webhook-health-tick (Asia/Dhaka)');
-      }
+      // BullMQ 6 Job Scheduler (repeat removed in v6): upsert by the job
+      // name as scheduler id — idempotent, no existence check needed.
+      // SaaS (§3.5): the tick carries { fanOut: true } and NO tenantId —
+      // StoreMaintenanceProcessor intercepts it and sweeps ACTIVE
+      // tenants inline via runPerTenant.
+      await this.maintenanceQ.upsertJobScheduler(
+        WEBHOOK_HEALTH_TICK,
+        { pattern: WEBHOOK_HEALTH_CRON, tz: WEBHOOK_HEALTH_TZ },
+        {
+          name: WEBHOOK_HEALTH_TICK,
+          data: { fanOut: true },
+          opts: { removeOnComplete: 20, removeOnFail: 20 },
+        },
+      );
+      this.logger.log('registered hourly webhook-health-tick (Asia/Dhaka)');
     } catch (err) {
       // Redis unavailable in unit-test context — the tick simply doesn't run.
       this.logger.warn(`webhook health scheduler not registered: ${err}`);

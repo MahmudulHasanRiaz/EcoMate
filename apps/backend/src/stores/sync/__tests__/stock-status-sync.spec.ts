@@ -13,7 +13,7 @@
  * suppressed), unsupported-fidelity zero writes + STOCK_DRIFT_MONITOR_ONLY
  * (the ONLY zero-write path), read-back-or-repair-then-issue per plan kind,
  * combos never pushed, NATIVE guard, notify coalescing/debounce/
- * non-propagation, daily-audit repeatable (0 3 * * * Asia/Dhaka,
+ * non-propagation, daily-audit Job Scheduler (0 3 * * * Asia/Dhaka,
  * paged/bounded/resumable, SyncRun STOCK), above-band status detail
  * ({ref,state} only, no quantity), never-call-provider-from-mutation
  * (status AND quantity methods).
@@ -250,9 +250,10 @@ function setup(overrides: Record<string, unknown> = {}) {
     serializeStore: async (_id: string, work: () => Promise<any>) => work(),
   };
   const stockQueue: any = {
-    getRepeatableJobs: jest.fn(async () => []),
+    getJobSchedulers: jest.fn(async () => []),
+    upsertJobScheduler: jest.fn(async () => undefined),
     add: jest.fn(async () => undefined),
-    removeRepeatableByKey: jest.fn(async () => undefined),
+    removeJobScheduler: jest.fn(async () => undefined),
   };
   const svc = new StockStatusSyncService(
     ctx.prisma,
@@ -977,25 +978,29 @@ describe('combos + isolation (BR-22/BR-20)', () => {
   });
 });
 
-describe('daily audit (BullMQ repeatable, SyncRun STOCK)', () => {
-  it('registers the 0 3 * * * Asia/Dhaka repeatable; flag-off removes it', async () => {
+describe('daily audit (BullMQ Job Scheduler, SyncRun STOCK)', () => {
+  it('registers the 0 3 * * * Asia/Dhaka scheduler; flag-off removes it', async () => {
     const s = setup();
     await s.svc.onModuleInit();
-    expect(s.stockQueue.add).toHaveBeenCalledWith(
+    expect(s.stockQueue.upsertJobScheduler).toHaveBeenCalledWith(
       'stock-audit',
-      // SaaS §3.5: the repeatable fans out per tenant (the stock processor
-      // intercepts fanOut jobs and sweeps ACTIVE tenants via runPerTenant).
-      { fanOut: true },
       expect.objectContaining({
-        repeat: { pattern: '0 3 * * *', tz: 'Asia/Dhaka' },
+        pattern: '0 3 * * *',
+        tz: 'Asia/Dhaka',
+      }),
+      // SaaS §3.5: the scheduler fans out per tenant (the stock processor
+      // intercepts fanOut jobs and sweeps ACTIVE tenants via runPerTenant).
+      expect.objectContaining({
+        name: 'stock-audit',
+        data: { fanOut: true },
       }),
     );
-    (s.stockQueue.getRepeatableJobs as jest.Mock).mockResolvedValue([
+    (s.stockQueue.getJobSchedulers as jest.Mock).mockResolvedValue([
       { name: 'stock-audit', key: 'k1' },
     ]);
     flagsOff();
     await s.svc.onModuleInit();
-    expect(s.stockQueue.removeRepeatableByKey).toHaveBeenCalledWith('k1');
+    expect(s.stockQueue.removeJobScheduler).toHaveBeenCalledWith('k1');
   });
 
   it('paged audit repairs drift and writes exactly one SyncRun(STOCK)', async () => {

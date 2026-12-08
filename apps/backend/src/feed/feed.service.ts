@@ -273,7 +273,7 @@ export class FeedService {
       gzip.write(`</rss>`);
       gzip.end();
     } catch (err) {
-      gzip.destroy(err);
+      gzip.destroy(err instanceof Error ? err : new Error(String(err)));
       throw err;
     }
 

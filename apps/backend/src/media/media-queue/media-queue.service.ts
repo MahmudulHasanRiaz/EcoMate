@@ -37,7 +37,7 @@ export class MediaQueueService implements OnModuleInit {
   ) {}
 
   async onModuleInit(): Promise<void> {
-    // Worker split (WORKER_MODE): pause/resume + the recover repeatable +
+    // Worker split (WORKER_MODE): pause/resume + the recover scheduler +
     // the boot backfill are scheduler work — the api process owns them.
     // In `worker` mode this process only consumes jobs. (This also avoids
     // the multi-replica pause/resume race the comment below warns about:
@@ -99,14 +99,13 @@ export class MediaQueueService implements OnModuleInit {
       await this.mediaQueue.pause();
       this.logger.log('Media queue remains paused for backup maintenance');
     }
-    await this.mediaQueue.removeRepeatable('recover', { every: 300_000 });
-    await this.mediaQueue.add(
+    // BullMQ 6 Job Scheduler (repeat removed in v6): upsert by the job
+    // name as scheduler id — idempotent, replaces the old
+    // removeRepeatable + add pair.
+    await this.mediaQueue.upsertJobScheduler(
       'recover',
-      {},
-      {
-        repeat: { every: 300_000 },
-        attempts: 1,
-      },
+      { every: 300_000 },
+      { name: 'recover', data: {}, opts: { attempts: 1 } },
     );
     this.logger.log('Registered periodic recovery job (every 5 minutes)');
     if (!maintenance && !durableOwner) {

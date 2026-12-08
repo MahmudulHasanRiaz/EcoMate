@@ -1,7 +1,7 @@
 /**
  * Store order reconcile — central-commerce P6 (§8.5, BR-10/BR-11).
  *
- * Hourly BullMQ repeatable per connected non-NATIVE store:
+ * Hourly BullMQ Job Scheduler per connected non-NATIVE store:
  * `fetchOrders({ since: now − windowDays, until: now })`, paginated and
  * bounded (BR-10). Every order funnels through the SAME job identity as the
  * webhook path (StoreOrderIngestService.ingest) so the two paths cannot

@@ -14,9 +14,9 @@ import {
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Prisma } from '@prisma/client';
-import { Queue } from 'bullmq';
+import { Queue, type JobType } from 'bullmq';
 import { Client } from 'pg';
-import { parseExpression } from 'cron-parser';
+import { CronExpressionParser } from 'cron-parser';
 import { execFile } from 'child_process';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { createReadStream, createWriteStream } from 'fs';
@@ -182,6 +182,17 @@ function quotePgIdentifier(value: string): string {
 function quotePgLiteral(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
+
+// BullMQ 6 dropped 'paused' from JobType, but Queue.getJobs still serves
+// the paused set at runtime (bullmq 6.7.13 getJobs-1.lua handles
+// stateType "paused"; sanitizeJobTypes passes types through). Keep
+// 'paused' so lifecycle recovery still sees jobs on a paused queue.
+const QUEUED_JOB_TYPES: JobType[] = [
+  'active',
+  'waiting',
+  'delayed',
+  'paused' as JobType,
+];
 
 function safeErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
@@ -3827,7 +3838,7 @@ export class BackupService implements OnModuleInit {
 
   private validateBackupScheduleCron(cron: string): void {
     try {
-      parseExpression(cron, { currentDate: new Date() });
+      CronExpressionParser.parse(cron, { currentDate: new Date() });
     } catch {
       throw new BadRequestException('Invalid backup schedule cron expression');
     }
@@ -3840,10 +3851,10 @@ export class BackupService implements OnModuleInit {
     // their choice — these are only the defaults when no setting exists.
     const enabled = await this.getSetting('backup_schedule_enabled', 'true');
     if (enabled !== 'true') {
-      const repeats = await this.backupQueue.getRepeatableJobs();
-      for (const repeat of repeats) {
-        if (repeat.name === 'scheduled-backup') {
-          await this.backupQueue.removeRepeatableByKey(repeat.key);
+      const schedulers = await this.backupQueue.getJobSchedulers();
+      for (const scheduler of schedulers) {
+        if (scheduler.name === 'scheduled-backup') {
+          await this.backupQueue.removeJobScheduler(scheduler.key);
         }
       }
       return;
@@ -3864,25 +3875,31 @@ export class BackupService implements OnModuleInit {
       .digest('hex')
       .slice(0, 20)}`;
 
-    // Publish the validated replacement first. If Redis rejects the add, the
-    // previous healthy schedule remains registered. Cron is interpreted in
-    // Asia/Dhaka — the backup schedule setting is expressed in business time.
-    const scheduled = await this.backupQueue.add(
-      'scheduled-backup',
-      { scope, type: 'scheduled' },
+    // Publish the validated replacement first. If Redis rejects the upsert,
+    // the previous healthy schedule remains registered. Cron is interpreted
+    // in Asia/Dhaka — the backup schedule setting is expressed in business
+    // time. BullMQ 6 Job Scheduler: the scheduler id is the scheduleKey
+    // (one scheduler per cron+scope), so upserting replaces the pending run
+    // for the current settings in place.
+    await this.backupQueue.upsertJobScheduler(
+      scheduleKey,
+      { pattern: cron, tz: 'Asia/Dhaka' },
       {
-        repeat: { pattern: cron, key: scheduleKey, tz: 'Asia/Dhaka' },
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 2000 },
+        name: 'scheduled-backup',
+        data: { scope, type: 'scheduled' },
+        opts: {
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 2000 },
+        },
       },
     );
-    const repeats = await this.backupQueue.getRepeatableJobs();
-    for (const repeat of repeats) {
+    const schedulers = await this.backupQueue.getJobSchedulers();
+    for (const scheduler of schedulers) {
       if (
-        repeat.name === 'scheduled-backup' &&
-        repeat.key !== scheduled.repeatJobKey
+        scheduler.name === 'scheduled-backup' &&
+        scheduler.key !== scheduleKey
       ) {
-        await this.backupQueue.removeRepeatableByKey(repeat.key);
+        await this.backupQueue.removeJobScheduler(scheduler.key);
       }
     }
   }
@@ -3890,12 +3907,7 @@ export class BackupService implements OnModuleInit {
   async reconcileLifecycleJobs(): Promise<void> {
     let queuedJobs;
     try {
-      queuedJobs = await this.backupQueue.getJobs([
-        'active',
-        'waiting',
-        'delayed',
-        'paused',
-      ]);
+      queuedJobs = await this.backupQueue.getJobs(QUEUED_JOB_TYPES);
     } catch (error) {
       this.logger.warn(
         `Could not inspect backup queue for lifecycle recovery: ${safeErrorMessage(error)}`,
@@ -3942,12 +3954,7 @@ export class BackupService implements OnModuleInit {
 
       await this.withLifecycleLock(async (tx) => {
         const freshQueueOwner = (
-          await this.backupQueue.getJobs([
-            'active',
-            'waiting',
-            'delayed',
-            'paused',
-          ])
+          await this.backupQueue.getJobs(QUEUED_JOB_TYPES)
         ).some(
           (job) => (job.data as { backupId?: string }).backupId === record.id,
         );
@@ -4011,12 +4018,7 @@ export class BackupService implements OnModuleInit {
 
     for (const operationId of interruptedOperationIds) {
       await this.withOperationFence('restore', async () => {
-        const freshJobs = await this.backupQueue.getJobs([
-          'active',
-          'waiting',
-          'delayed',
-          'paused',
-        ]);
+        const freshJobs = await this.backupQueue.getJobs(QUEUED_JOB_TYPES);
         const queueOwner = freshJobs.some((job) => {
           const data = job.data as Partial<QueuedRestoreData>;
           return data.operation === 'restore' && data.backupId === operationId;
@@ -4067,12 +4069,7 @@ export class BackupService implements OnModuleInit {
 
     await this.withLifecycleLock(
       async (tx) => {
-        const freshJobs = await this.backupQueue.getJobs([
-          'active',
-          'waiting',
-          'delayed',
-          'paused',
-        ]);
+        const freshJobs = await this.backupQueue.getJobs(QUEUED_JOB_TYPES);
         const freshRestoreIds = new Set(
           freshJobs
             .map((job) => job.data as Partial<QueuedRestoreData>)
@@ -4149,7 +4146,7 @@ export class BackupService implements OnModuleInit {
   }
 
   async onModuleInit(): Promise<void> {
-    // Worker split (WORKER_MODE): repeatable registration + boot-time
+    // Worker split (WORKER_MODE): scheduler registration + boot-time
     // enqueueing are scheduler work — the api process owns them. In
     // `worker` mode this process only consumes jobs.
     if (!schedulersEnabled()) {
@@ -4159,15 +4156,17 @@ export class BackupService implements OnModuleInit {
       return;
     }
     await this.reconcileLifecycleJobs();
-    await this.backupQueue.add(
-      'lifecycle-recovery',
-      { operation: 'reconcile' },
+    // BullMQ 6 Job Scheduler (repeat removed in v6): the scheduler id is
+    // the stable identity — upserting is idempotent, replacing the old
+    // jobId-based dedup. Schedulers cannot set a custom jobId; each run
+    // gets `repeat:<scheduler id>:<timestamp>`.
+    await this.backupQueue.upsertJobScheduler(
+      'backup-lifecycle-recovery',
+      { every: 60_000 },
       {
-        repeat: { every: 60_000 },
-        jobId: 'backup-lifecycle-recovery',
-        attempts: 1,
-        removeOnComplete: true,
-        removeOnFail: true,
+        name: 'lifecycle-recovery',
+        data: { operation: 'reconcile' },
+        opts: { attempts: 1, removeOnComplete: true, removeOnFail: true },
       },
     );
     await this.reregisterRepeatableJob().catch((error) => {

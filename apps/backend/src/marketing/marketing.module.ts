@@ -89,7 +89,7 @@ export class MarketingModule implements OnApplicationBootstrap {
     try {
       await this.platforms.ensureDefaults();
 
-      // Worker split (WORKER_MODE): the sync-all enqueue + repeatable are
+      // Worker split (WORKER_MODE): the sync-all enqueue + scheduler are
       // scheduler work — the api process owns them. In `worker` mode this
       // process only consumes jobs. (ensureDefaults above stays: idempotent
       // seeding, harmless in both processes.)
@@ -115,14 +115,16 @@ export class MarketingModule implements OnApplicationBootstrap {
           removeOnFail: 200,
         },
       );
-      await this.marketingQueue.add(
-        'sync-all',
-        { type: 'sync-all' } as any,
+      // BullMQ 6 Job Scheduler (repeat removed in v6): the scheduler id
+      // is the stable identity — upserting is idempotent, replacing the old
+      // jobId-based dedup. Schedulers cannot set a custom jobId.
+      await this.marketingQueue.upsertJobScheduler(
+        'marketing-sync-repeat',
+        { every: intervalMs },
         {
-          jobId: 'marketing-sync-repeat',
-          repeat: { every: intervalMs },
-          removeOnComplete: 1,
-          removeOnFail: 200,
+          name: 'sync-all',
+          data: { type: 'sync-all' } as any,
+          opts: { removeOnComplete: 1, removeOnFail: 200 },
         },
       );
       this.logger.log(`Marketing sync repeat job scheduled every ${intervalMs / 3600 / 1000}h`);

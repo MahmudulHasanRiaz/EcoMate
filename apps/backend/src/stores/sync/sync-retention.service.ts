@@ -16,7 +16,7 @@
  * failure finishes a MAINTENANCE run as FAILED, upserts a
  * `RETENTION_PURGE_FAILED` issue where a store exists, and always logs —
  * it can never fail silently). Additive only: no migration, no schema
- * change. BullMQ repeatable registration lives in `sync-retention.scheduler`.
+ * change. BullMQ scheduler registration lives in `sync-retention.scheduler`.
  *
  * Controlled-clock design: `purge(now)` takes the clock as a parameter (the
  * scheduler passes `new Date()`); tests pass fixed clocks to prove the

@@ -535,9 +535,12 @@ export class MonitoringService {
 
   private async redisConnected(): Promise<boolean> {
     try {
-      // BullMQ exposes the resolved Redis version as a synchronous getter; it
-      // throws when the queue's Redis connection is unavailable.
-      return typeof this.trackingQueue.redisVersion === 'string';
+      // BullMQ 6 removed Queue.redisVersion. isPaused() is a cheap Redis
+      // round-trip on the queue meta, independent of getJobCounts, so a
+      // queue-operation failure does not also read as a Redis outage;
+      // it throws when the queue's Redis connection is unavailable.
+      await this.trackingQueue.isPaused();
+      return true;
     } catch {
       return false;
     }

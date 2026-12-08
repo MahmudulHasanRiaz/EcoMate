@@ -287,11 +287,11 @@ export class StockStatusSyncService implements OnModuleInit {
     @Optional() private readonly entitlements?: TenantEntitlementsService,
   ) {}
 
-  /** Daily audit repeatable `0 3 * * *` `Asia/Dhaka`, fail-closed on the flag. */
+  /** Daily audit Job Scheduler `0 3 * * *` `Asia/Dhaka`, fail-closed on the flag. */
   async onModuleInit(): Promise<void> {
-    // Worker split (WORKER_MODE): repeatable registration is scheduler work
+    // Worker split (WORKER_MODE): scheduler registration is scheduler work
     // — the api process owns it. In `worker` mode this process neither
-    // registers nor removes repeatables; repeatable ownership belongs to
+    // registers nor removes schedulers; scheduler ownership belongs to
     // `api` alone. The guard goes BEFORE the flag-off removal branch below.
     // The service itself STAYS registered in every mode: it is exported and
     // used by HTTP paths (import/inventory/products/stock notifyStockChanged).
@@ -302,26 +302,32 @@ export class StockStatusSyncService implements OnModuleInit {
       return;
     }
     try {
-      const repeats = await this.stockQueue.getRepeatableJobs();
-      const existing = repeats.filter((r) => r.name === 'stock-audit');
+      // BullMQ 6 Job Scheduler (repeat removed in v6): upsert by the job
+      // name as scheduler id — idempotent.
       if (!stockAuditEnabled()) {
-        for (const r of existing) {
-          await this.stockQueue.removeRepeatableByKey(r.key);
+        const schedulers = await this.stockQueue.getJobSchedulers();
+        for (const s of schedulers) {
+          if (s.name === 'stock-audit') {
+            await this.stockQueue.removeJobScheduler(s.key);
+          }
         }
         return;
       }
-      if (existing.length > 0) return;
       // SaaS (§3.5): the tick carries { fanOut: true } and NO tenantId —
       // StoreStockSyncProcessor intercepts it and sweeps ACTIVE tenants
       // inline via runPerTenant.
-      await this.stockQueue.add('stock-audit', { fanOut: true }, {
-        repeat: { pattern: STOCK_AUDIT_CRON, tz: STOCK_AUDIT_TZ },
-        removeOnComplete: 20,
-        removeOnFail: 20,
-      });
+      await this.stockQueue.upsertJobScheduler(
+        'stock-audit',
+        { pattern: STOCK_AUDIT_CRON, tz: STOCK_AUDIT_TZ },
+        {
+          name: 'stock-audit',
+          data: { fanOut: true },
+          opts: { removeOnComplete: 20, removeOnFail: 20 },
+        },
+      );
     } catch (err) {
       this.logger.warn(
-        `stock-audit repeatable registration failed (retried on next boot): ${err}`,
+        `stock-audit scheduler registration failed (retried on next boot): ${err}`,
       );
     }
   }
@@ -868,7 +874,7 @@ export class StockStatusSyncService implements OnModuleInit {
     return { status: 'FAILED', pushed: true, reason: 'STOCK_VERIFY_FAILED' };
   }
 
-  // ── Daily audit (BullMQ repeatable `0 3 * * *` Asia/Dhaka) ────────────
+  // ── Daily audit (BullMQ Job Scheduler `0 3 * * *` Asia/Dhaka) ────────────
 
   /**
    * Manual per-store stock-only sweep (store detail "Sync stock" button).

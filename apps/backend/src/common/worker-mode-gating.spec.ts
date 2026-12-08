@@ -115,7 +115,7 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
     await apiReconciler.stop();
   });
 
-  it('BackupService: no repeatable registration in worker mode', async () => {
+  it('BackupService: no scheduler registration in worker mode', async () => {
     setMode('worker');
     const backupQueue = { add: jest.fn() };
     const service = new BackupService(
@@ -135,7 +135,10 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
   });
 
   it('MarketingModule: no sync enqueue in worker mode, enqueued in api mode', async () => {
-    const queue = { add: jest.fn().mockResolvedValue(undefined) };
+    const queue = {
+      add: jest.fn().mockResolvedValue(undefined),
+      upsertJobScheduler: jest.fn().mockResolvedValue(undefined),
+    };
     const prisma = {
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
@@ -159,16 +162,20 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
       platforms as any,
     );
     await apiModule.onApplicationBootstrap();
-    expect(queue.add).toHaveBeenCalledTimes(2);
+    expect(queue.add).toHaveBeenCalledTimes(1);
     expect(queue.add).toHaveBeenCalledWith(
       'sync-all',
       expect.anything(),
       expect.objectContaining({ jobId: 'marketing-sync-immediate' }),
     );
-    expect(queue.add).toHaveBeenCalledWith(
-      'sync-all',
-      expect.anything(),
-      expect.objectContaining({ jobId: 'marketing-sync-repeat' }),
+    expect(queue.upsertJobScheduler).toHaveBeenCalledTimes(1);
+    expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+      'marketing-sync-repeat',
+      expect.objectContaining({ every: expect.any(Number) }),
+      expect.objectContaining({
+        name: 'sync-all',
+        data: { type: 'sync-all' },
+      }),
     );
   });
 
@@ -280,7 +287,7 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
     await apiService.stop();
   });
 
-  // Stores schedulers (fix-round-1 stores patch): the four repeatable
+  // Stores schedulers (fix-round-1 stores patch): the four Job Scheduler
   // registrations in StoresModule are scheduler work — the api process
   // owns them. The classes STAY registered in every mode (the health
   // scheduler is @Optional-injected by StoreMaintenanceProcessor, the
@@ -289,48 +296,53 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
   function repeatableQueue() {
     return {
       add: jest.fn().mockResolvedValue(undefined),
-      getRepeatableJobs: jest.fn().mockResolvedValue([]),
-      removeRepeatableByKey: jest.fn().mockResolvedValue(undefined),
+      upsertJobScheduler: jest.fn().mockResolvedValue(undefined),
+      getJobSchedulers: jest.fn().mockResolvedValue([]),
+      removeJobScheduler: jest.fn().mockResolvedValue(undefined),
     };
   }
 
-  it('StoreOrderScheduler: no repeatable in worker mode, hourly tick in api mode', async () => {
+  it('StoreOrderScheduler: no scheduler in worker mode, hourly tick in api mode', async () => {
     const workerQueue = repeatableQueue();
     setMode('worker');
     await new StoreOrderScheduler(workerQueue as any).onModuleInit();
-    expect(workerQueue.getRepeatableJobs).not.toHaveBeenCalled();
+    expect(workerQueue.upsertJobScheduler).not.toHaveBeenCalled();
     expect(workerQueue.add).not.toHaveBeenCalled();
 
     const apiQueue = repeatableQueue();
     setMode('api');
     await new StoreOrderScheduler(apiQueue as any).onModuleInit();
-    expect(apiQueue.add).toHaveBeenCalledWith(
+    expect(apiQueue.upsertJobScheduler).toHaveBeenCalledWith(
       'order-reconcile-tick',
-      { fanOut: true },
+      expect.objectContaining({ pattern: '0 * * * *', tz: 'Asia/Dhaka' }),
       expect.objectContaining({
-        repeat: expect.objectContaining({ pattern: '0 * * * *' }),
+        name: 'order-reconcile-tick',
+        data: { fanOut: true },
       }),
     );
   });
 
-  it('SyncRetentionScheduler: no repeatable in worker mode, daily purge in api mode', async () => {
+  it('SyncRetentionScheduler: no scheduler in worker mode, daily purge in api mode', async () => {
     const workerQueue = repeatableQueue();
     setMode('worker');
     await new SyncRetentionScheduler(workerQueue as any).onModuleInit();
-    expect(workerQueue.getRepeatableJobs).not.toHaveBeenCalled();
+    expect(workerQueue.upsertJobScheduler).not.toHaveBeenCalled();
     expect(workerQueue.add).not.toHaveBeenCalled();
 
     const apiQueue = repeatableQueue();
     setMode('api');
     await new SyncRetentionScheduler(apiQueue as any).onModuleInit();
-    expect(apiQueue.add).toHaveBeenCalledWith(
+    expect(apiQueue.upsertJobScheduler).toHaveBeenCalledWith(
       'retention-purge',
-      { fanOut: true },
-      expect.objectContaining({ repeat: expect.anything() }),
+      expect.objectContaining({ pattern: expect.any(String) }),
+      expect.objectContaining({
+        name: 'retention-purge',
+        data: { fanOut: true },
+      }),
     );
   });
 
-  it('WebhookHealthScheduler: no repeatable in worker mode, hourly tick in api mode', async () => {
+  it('WebhookHealthScheduler: no scheduler in worker mode, hourly tick in api mode', async () => {
     const workerQueue = repeatableQueue();
     setMode('worker');
     await new WebhookHealthScheduler(
@@ -338,7 +350,7 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
       {} as any,
       {} as any,
     ).onModuleInit();
-    expect(workerQueue.getRepeatableJobs).not.toHaveBeenCalled();
+    expect(workerQueue.upsertJobScheduler).not.toHaveBeenCalled();
     expect(workerQueue.add).not.toHaveBeenCalled();
 
     const apiQueue = repeatableQueue();
@@ -348,14 +360,17 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
       {} as any,
       {} as any,
     ).onModuleInit();
-    expect(apiQueue.add).toHaveBeenCalledWith(
+    expect(apiQueue.upsertJobScheduler).toHaveBeenCalledWith(
       'webhook-health-tick',
-      { fanOut: true },
-      expect.objectContaining({ repeat: expect.anything() }),
+      expect.objectContaining({ pattern: expect.any(String) }),
+      expect.objectContaining({
+        name: 'webhook-health-tick',
+        data: { fanOut: true },
+      }),
     );
   });
 
-  it('StockStatusSyncService: no repeatable touch in worker mode, stock-audit in api mode', async () => {
+  it('StockStatusSyncService: no scheduler touch in worker mode, stock-audit in api mode', async () => {
     const workerQueue = repeatableQueue();
     setMode('worker');
     const workerSvc = new StockStatusSyncService(
@@ -367,10 +382,10 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
     );
     await workerSvc.onModuleInit();
     // The guard sits BEFORE the flag-off removal branch: in worker mode
-    // the process neither registers nor removes repeatables.
-    expect(workerQueue.getRepeatableJobs).not.toHaveBeenCalled();
+    // the process neither registers nor removes schedulers.
+    expect(workerQueue.getJobSchedulers).not.toHaveBeenCalled();
     expect(workerQueue.add).not.toHaveBeenCalled();
-    expect(workerQueue.removeRepeatableByKey).not.toHaveBeenCalled();
+    expect(workerQueue.removeJobScheduler).not.toHaveBeenCalled();
 
     // stockAuditEnabled() defaults ON (only an explicit 'false' disables);
     // pin the flags to their defaults so the api half is hermetic.
@@ -392,10 +407,13 @@ describe('scheduler bootstrap guards (worker mode skips, api mode runs)', () => 
         apiQueue as any,
       );
       await apiSvc.onModuleInit();
-      expect(apiQueue.add).toHaveBeenCalledWith(
+      expect(apiQueue.upsertJobScheduler).toHaveBeenCalledWith(
         'stock-audit',
-        { fanOut: true },
-        expect.objectContaining({ repeat: expect.anything() }),
+        expect.objectContaining({ pattern: expect.any(String) }),
+        expect.objectContaining({
+          name: 'stock-audit',
+          data: { fanOut: true },
+        }),
       );
     } finally {
       flagKeys.forEach((k, i) => {

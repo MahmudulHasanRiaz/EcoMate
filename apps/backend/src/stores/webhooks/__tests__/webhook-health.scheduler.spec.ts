@@ -1,7 +1,7 @@
 /**
  * Hourly webhook-health check (G-05/G-06) — Phase 9 webhook lifecycle.
  *
- * Proves: the scheduler registers the hourly repeatable; the sweep heals
+ * Proves: the scheduler registers the hourly Job Scheduler; the sweep heals
  * (recreated/deleted counts) and records a RESOLVED issue row per healed
  * store; failures are counted, not thrown; an unset
  * PUBLIC_API_BASE_URL skips the whole sweep with one warning; the
@@ -15,7 +15,8 @@ const BASE = 'https://api.example.test';
 
 function buildQueue() {
   return {
-    getRepeatableJobs: jest.fn().mockResolvedValue([]),
+    getJobSchedulers: jest.fn().mockResolvedValue([]),
+    upsertJobScheduler: jest.fn().mockResolvedValue({}),
     add: jest.fn().mockResolvedValue({}),
   };
 }
@@ -55,25 +56,34 @@ describe('WebhookHealthScheduler', () => {
     jest.clearAllMocks();
   });
 
-  it('registers the hourly repeatable on module init (once)', async () => {
+  it('registers the hourly scheduler on module init (once)', async () => {
     const queue: any = buildQueue();
     const scheduler = new WebhookHealthScheduler(queue, {} as any, {} as any);
     await scheduler.onModuleInit();
-    expect(queue.add).toHaveBeenCalledWith(
+    expect(queue.upsertJobScheduler).toHaveBeenCalledTimes(1);
+    expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
       'webhook-health-tick',
-      { fanOut: true },
+      expect.objectContaining({ pattern: '15 * * * *', tz: 'Asia/Dhaka' }),
       expect.objectContaining({
-        repeat: expect.objectContaining({ pattern: '15 * * * *', tz: 'Asia/Dhaka' }),
+        name: 'webhook-health-tick',
+        data: { fanOut: true },
       }),
     );
   });
 
-  it('does not re-register when the repeatable already exists', async () => {
+  it('upsert is idempotent: re-upserts (same id) when the scheduler already exists', async () => {
     const queue: any = buildQueue();
-    queue.getRepeatableJobs.mockResolvedValue([{ name: 'webhook-health-tick' }]);
+    queue.getJobSchedulers.mockResolvedValue([
+      { name: 'webhook-health-tick', key: 'webhook-health-tick' },
+    ]);
     const scheduler = new WebhookHealthScheduler(queue, {} as any, {} as any);
     await scheduler.onModuleInit();
-    expect(queue.add).not.toHaveBeenCalled();
+    expect(queue.upsertJobScheduler).toHaveBeenCalledTimes(1);
+    expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+      'webhook-health-tick',
+      expect.objectContaining({ pattern: '15 * * * *', tz: 'Asia/Dhaka' }),
+      expect.objectContaining({ name: 'webhook-health-tick' }),
+    );
   });
 
   it('sweep heals + records a RESOLVED issue row per healed store; failures counted', async () => {

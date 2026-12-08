@@ -12,7 +12,7 @@
  * The mode gates REGISTRATION, not execution:
  *   - Processor classes are left out of their module's `providers` in `api`
  *     mode, so @nestjs/bullmq never creates a BullMQ Worker for them.
- *   - Scheduler bootstrap hooks (BullMQ repeatable registration, poll
+ *   - Scheduler bootstrap hooks (BullMQ scheduler registration, poll
  *     loops) early-return in `worker` mode.
  *   - Queue producer registration (BullModule.registerQueue) is NEVER
  *     gated — the API must still enqueue from HTTP handlers.
@@ -63,7 +63,7 @@ export function processorsEnabled(
   return mode !== 'api';
 }
 
-/** Schedulers (repeatable registration + poll loops) run in this mode. */
+/** Schedulers (job-scheduler registration + poll loops) run in this mode. */
 export function schedulersEnabled(
   mode: WorkerMode = parseWorkerMode(),
 ): boolean {

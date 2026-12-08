@@ -30,7 +30,7 @@ export class MarketingSyncProcessor extends TenantWorkerHost<MarketingJob> {
   }
 
   async process(job: Job<MarketingJob>): Promise<any> {
-    // The repeatable system job has no tenant; run the sweep once per tenant.
+    // The scheduled system job has no tenant; run the sweep once per tenant.
     if (job.data.type === 'sync-all' && !job.data.tenantId) {
       const results: any[] = [];
       await runPerTenant(this.tenantRegistry, async () => {

@@ -17,6 +17,10 @@
     "incremental": true,
     "skipLibCheck": true,
     "strictNullChecks": true,
+    // TypeScript 6 defaults `strict` on; this repo never opted into
+    // strictPropertyInitialization (DTOs rely on class-validator
+    // assignment). Restore the pre-upgrade effective setting.
+    "strictPropertyInitialization": false,
     "forceConsistentCasingInFileNames": true,
     "noImplicitAny": false,
     "strictBindCallApply": false,

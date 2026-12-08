@@ -39,8 +39,8 @@
     "exceljs": {
       "uuid": "^11.1.1"
     },
-    "react": "19.2.9",
-    "react-dom": "19.2.9",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "@nestjs/platform-express": {
       "multer": "2.5.0"
     },
@@ -49,7 +49,6 @@
       "glob": "14.0.6"
     },
     "postcss": "8.5.25",
-    "vitest": "4.1.12",
     "vite": "^8.3.3",
     "esbuild": "0.28.2",
     "follow-redirects": "1.16.2",
@@ -63,10 +62,10 @@
     "deepmerge-ts": "^8.0.0",
     "multer": "2.5.0",
     "minimatch": "11.0.10",
-    "fastify": "5.12.6",
-    "@nestjs/common": "11.2.5",
-    "@nestjs/core": "11.2.5",
-    "@nestjs/platform-fastify": "11.2.7",
+    "fastify": "5.12.8",
+    "@nestjs/common": "^12.6.3",
+    "@nestjs/core": "^12.6.3",
+    "@nestjs/platform-fastify": "^12.6.3",
     "qs": "6.17.1",
     "nodemailer": "10.1.4",
     "smol-toml": "1.9.0",
@@ -83,9 +82,24 @@
     },
     "terser": "5.51.4",
     "ws": "8.23.1",
-    "tar": "^8.0.2",
+    "tar": "^8.1.5",
     "happy-dom": "^21.0.4",
-    "glob": "14.0.6"
+    "glob": "14.0.6",
+    "admin": {
+      "vitest": "5.1.2"
+    },
+    "platform-admin": {
+      "vitest": "5.1.2"
+    },
+    "pos": {
+      "vitest": "5.1.2"
+    },
+    "@ecomate/shared-types": {
+      "vitest": "5.1.2"
+    },
+    "@ecomate/feature-flags": {
+      "vitest": "5.1.2"
+    }
   },
   "devDependencies": {
     "concurrently": "^9.2.1",
