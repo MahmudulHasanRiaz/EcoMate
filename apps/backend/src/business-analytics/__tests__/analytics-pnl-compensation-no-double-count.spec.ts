@@ -153,7 +153,14 @@ function makePrismaDoubles(opts: DoubleOptions = {}) {
   const delegates: Record<string, any> = {
     order: { findMany: jest.fn().mockResolvedValue(opts.orders ?? []) },
     payment: { findMany: jest.fn().mockResolvedValue([]) },
-    marketingConsumption: { findMany: jest.fn().mockResolvedValue([]) },
+    marketingConsumption: {
+      findMany: jest.fn().mockResolvedValue([]),
+      // Piece B: undated consumptions are quantified by ONE aggregate
+      // (count + sum), never by fetching every undated row.
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _count: 0, _sum: { calculatedCost: 0 } }),
+    },
     expense: { findMany: jest.fn().mockResolvedValue(opts.expenses ?? []) },
   };
   if (opts.payrollPayments || opts.payslips) {

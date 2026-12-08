@@ -40,6 +40,13 @@ describe('ReturnsService — damaged after receive', () => {
       },
       order: {
         findFirst: jest.fn().mockResolvedValue({ status: { name: 'Delivered' } }),
+        // Chunk 1, Piece A: markDamaged appends a status='Delivered' entry
+        // via appendOrderTimeline, which re-derives the recognition columns
+        // in the same transaction (reads live timeline + dispatch MAX).
+        update: jest.fn().mockResolvedValue({}),
+      },
+      dispatch: {
+        aggregate: jest.fn().mockResolvedValue({ _max: { deliveredAt: null } }),
       },
       $executeRaw: jest.fn().mockResolvedValue(1),
     };

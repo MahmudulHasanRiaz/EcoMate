@@ -3,6 +3,10 @@ import { Injectable, Logger, Inject, forwardRef, BadRequestException, NotFoundEx
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { OrdersService } from '../orders/orders.service';
+import {
+  recognitionPatchFromTimeline,
+  refreshOrderRecognition,
+} from '../orders/recognition-dates';
 import { CourierManagerService } from './courier-manager.service';
 import { CancelReturnStockService } from '../stock/cancel-return-stock.service';
 import { CodMismatchService } from '../cod-mismatch/cod-mismatch.service';
@@ -1270,10 +1274,24 @@ export class CourierWebhookService {
       });
     }
     if (effectiveStatus === 'DELIVERED') {
-      await this.prisma.dispatch.updateMany({
+      const stamped = await this.prisma.dispatch.updateMany({
         where: { courier: courier as any, consignmentId, deliveredAt: null },
         data: { deliveredAt: new Date() },
       });
+      // Chunk 1, Piece A: a fresh deliveredAt stamp creates/updates the
+      // dispatch fallback — re-derive the order's recognition columns.
+      // The order advancement itself runs through updateStatus
+      // (tryAdvanceOrderStatus) in the callers and stamps the timeline
+      // path; this covers orders the advancement could not move
+      // (open-Return guard, Partial lock, flow-index guard). Not in the
+      // callers' transaction: upsertDispatch is itself a sequence of
+      // standalone statements (pre-existing).
+      if (stamped.count > 0 && orderId) {
+        const webhookOrderId: string = orderId;
+        await this.prisma.$transaction((tx) =>
+          refreshOrderRecognition(tx, webhookOrderId),
+        );
+      }
     }
   }
 
@@ -1506,7 +1524,19 @@ export class CourierWebhookService {
     ];
     await this.prisma.order.update({
       where: { id: orderId },
-      data: { timeline: timeline as Prisma.InputJsonValue },
+      data: {
+        timeline: timeline as Prisma.InputJsonValue,
+        // Chunk 1, Piece A: most entries here carry courier-code statuses
+        // ('DELIVERED', 'PICKED_UP', ...) that the contract does NOT match
+        // (it matches canonical 'Delivered' only) — the patch is {} for
+        // them. The exceptions are the canonical-name notes: the
+        // ignored-Delivered-signal note (status = current status name,
+        // which CAN be 'Delivered') and 'Return Pending'/'Partial'. The
+        // patch stamps from the full array in the same statement, so an
+        // ignored signal on an already-Delivered order moves revenueDate
+        // exactly as the JS contract reads it.
+        ...recognitionPatchFromTimeline(timeline),
+      },
     });
   }
 

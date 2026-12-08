@@ -34,6 +34,7 @@ import {
 } from './settlement-source';
 import {
   AnalyticsFilterService,
+  recognisedCohortWhere,
   type ResolvedAnalyticsContext,
 } from './analytics-filter.service';
 import type { AnalyticsFilterDto } from './analytics-filter.dto';
@@ -375,6 +376,17 @@ export function computeFulfillment(
   };
 }
 
+/**
+ * Pre-fetched cohort a composing caller (overview, sales) hands to
+ * getFulfillment so it does not re-fetch the orders the caller already
+ * loaded. Rows are in the fulfillment select shape, or a superset —
+ * extra fields are ignored by the mapping below.
+ */
+export interface FulfillmentSharedInputs {
+  ctx: ResolvedAnalyticsContext;
+  rows: any[];
+}
+
 @Injectable()
 export class AnalyticsFulfillmentService {
   constructor(
@@ -383,20 +395,34 @@ export class AnalyticsFulfillmentService {
     private readonly cache: CacheService,
   ) {}
 
-  async getFulfillment(query: AnalyticsFilterDto): Promise<{
+  /**
+   * Fulfillment endpoint. `shared` is the composing caller's
+   * already-loaded cohort: the fulfillment then skips its own order
+   * fetch (previously a second full-history fetch on every sales
+   * summary / settlement / overview load) and filters the same rows.
+   */
+  async getFulfillment(
+    query: AnalyticsFilterDto,
+    shared?: FulfillmentSharedInputs,
+  ): Promise<{
     data: FulfillmentResult;
     meta: AnalyticsMeta;
   }> {
     const key = analyticsCacheKey('fulfillment', query);
     const cached = await this.cache.get<{ data: FulfillmentResult; meta: AnalyticsMeta }>(key);
     if (cached) return cached;
-    const ctx: ResolvedAnalyticsContext = this.filters.resolveContext(query);
-    const marketingOrderIds = ctx.filters.marketingSource
+    const ctx: ResolvedAnalyticsContext = shared?.ctx ?? this.filters.resolveContext(query);
+    const marketingOrderIds = !shared && ctx.filters.marketingSource
       ? await this.filters.resolveMarketingOrderIds(ctx.filters.marketingSource)
       : undefined;
-    const where = this.filters.buildOrderWhere(ctx.filters, marketingOrderIds);
-    const orders = await this.prisma.order.findMany({
-      where,
+    const where = !shared
+      ? this.filters.buildOrderWhere(ctx.filters, marketingOrderIds)
+      : undefined;
+    const orders = shared?.rows ?? (await this.prisma.order.findMany({
+      // Shared recognised cohort (Piece B): the fulfillment cohort is
+      // recognised-in-range only, so the revenueDate predicate is exact
+      // here — the JS filter below re-gates it, as before.
+      where: recognisedCohortWhere(where ?? {}, ctx.range),
       select: {
         id: true,
         paymentOptionType: true,
@@ -414,17 +440,18 @@ export class AnalyticsFulfillmentService {
           orderBy: { deliveredAt: 'desc' },
         },
       },
-    });
+    }));
     // Range scoping (chosen over dropping the range from the cache key):
     // settlement follows the RECOGNISED revenue cohort — the same
     // Delivered-date basis (timeline, Dispatch.deliveredAt fallback) the P&L
     // uses, so the range-keyed cache matches a range-scoped query. The
-    // recognition date lives in timeline JSONB and cannot be a SQL
-    // predicate, hence in-JS cohort filtering after the column-filter fetch.
-    // Residual: per-row payment/refund sums are per-order lifetime sums for
-    // cohort orders (consistent with the bridge DCR cohort semantics), not
-    // event-dated sums. Undated deliveries stay out of the cohort until
-    // dated — they remain visible via the P&L strip + W4.
+    // cohort fetch above already bounds by the materialised revenueDate
+    // column; the JS filter below re-gates exactly (it is the contract,
+    // SQL is only the bound). Residual: per-row payment/refund sums are
+    // per-order lifetime sums for cohort orders (consistent with the
+    // bridge DCR cohort semantics), not event-dated sums. Undated
+    // deliveries stay out of the cohort until dated — they remain visible
+    // via the P&L strip + W4.
     const { start, end } = ctx.range;
     const cohort = orders.filter((o: any) => {
       const timeline: TimelineEntry[] = Array.isArray(o.timeline)

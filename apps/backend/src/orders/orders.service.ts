@@ -21,6 +21,7 @@ import { CustomerAddressService } from '../customers/customer-address.service';
 import { SalesChannelService } from '../sales-channel/sales-channel.service';
 import { OrdersEventService } from './orders-event.service';
 import { withTimelineSources } from './timeline-source';
+import { recognitionPatchFromTimeline } from './recognition-dates';
 import { resolveEffectivePaymentSettings } from '../payments/payment-settings';
 import {
   findConfiguredGateway,
@@ -3056,6 +3057,32 @@ export class OrdersService {
       // still fails the rollback undoes the mint too — no burned numbers.
       const displayId = await this.generateDisplayIdInTx(tx);
 
+      // Chunk 1, Piece A: the initial timeline is built once here so the
+      // recognition columns can be stamped from the exact same entries in
+      // the create below. A store-ingested order CAN land already Delivered
+      // (STATUS_MAP completed -> Delivered via initialStatusName), so this
+      // is a live path, not defensive.
+      const initialTimeline = [
+        {
+          status: initialStatus.name,
+          timestamp: new Date().toISOString(),
+          note: isExternalIngest
+            ? `Order ingested from external store${internal?.externalOrderId ? ` (external id ${internal.externalOrderId})` : ''}`
+            : 'Order created',
+          // Record WHO created the order — staff email for admin creates,
+          // 'Customer' for guest storefront orders. The admin timeline UI
+          // reads performedBy to render the actor badge.
+          performedBy: user?.email || 'Customer',
+        },
+        // P6 §8.5.1/BR-16: every flag is recorded as a timeline note for
+        // operational visibility. Flags never block anything (BR-15).
+        ...ingestNotes.map((note) => ({
+          status: initialStatus.name,
+          timestamp: new Date().toISOString(),
+          note,
+        })),
+      ];
+
       const created = await tx.order.create({
         data: {
           displayId,
@@ -3206,26 +3233,10 @@ export class OrdersService {
               };
             }),
           },
-          timeline: [
-            {
-              status: initialStatus.name,
-              timestamp: new Date().toISOString(),
-              note: isExternalIngest
-                ? `Order ingested from external store${internal?.externalOrderId ? ` (external id ${internal.externalOrderId})` : ''}`
-                : 'Order created',
-              // Record WHO created the order — staff email for admin creates,
-              // 'Customer' for guest storefront orders. The admin timeline UI
-              // reads performedBy to render the actor badge.
-              performedBy: user?.email || 'Customer',
-            },
-            // P6 §8.5.1/BR-16: every flag is recorded as a timeline note for
-            // operational visibility. Flags never block anything (BR-15).
-            ...ingestNotes.map((note) => ({
-              status: initialStatus.name,
-              timestamp: new Date().toISOString(),
-              note,
-            })),
-          ] as any,
+          timeline: initialTimeline as any,
+          // Chunk 1, Piece A: stamp from the exact initial entries ({} for
+          // every non-Delivered initial status).
+          ...recognitionPatchFromTimeline(initialTimeline),
         },
         include: {
           customer: {
@@ -3601,6 +3612,12 @@ export class OrdersService {
             data: {
               ingestFlags: lateFlags,
               timeline: [...currentTimeline, ...extraNotes] as any,
+              // Chunk 1, Piece A: late shortfall notes carry
+              // status=initialStatus.name — stamp when that is Delivered.
+              ...recognitionPatchFromTimeline([
+                ...currentTimeline,
+                ...extraNotes,
+              ]),
             },
           });
         }
@@ -5229,6 +5246,11 @@ export class OrdersService {
         data: {
           statusId: dto.statusId,
           timeline: timeline as any,
+          // Chunk 1, Piece A: stamp the recognition columns in the SAME
+          // transaction as the timeline write. The patch is {} when the new
+          // timeline has no Delivered entry, so a dispatch-fallback value
+          // is never clobbered by a non-delivery status change.
+          ...recognitionPatchFromTimeline(timeline),
           // First manual mutation takes ownership; an existing assignment is preserved.
           ...(shouldAutoAssign(userId, order.assignedToId)
             ? { assignedToId: userId, assignedAt: new Date() }
@@ -6589,7 +6611,12 @@ export class OrdersService {
           ];
           await tx.order.update({
             where: { id: order.id },
-            data: { timeline: tl as any },
+            data: {
+              timeline: tl as any,
+              // Chunk 1, Piece A: same-transaction recognition stamp (see
+              // updateStatus). {} when the bulk target is not Delivered.
+              ...recognitionPatchFromTimeline(tl),
+            },
           });
 
           if (this.staffPerformance && userId) {
@@ -7171,6 +7198,10 @@ export class OrdersService {
         data: {
           trashedAt: new Date(),
           timeline: timeline as any,
+          // Chunk 1, Piece A: the trash entry carries status=current status
+          // — on a Delivered order that entry IS a Delivered transition
+          // under the contract (latest wins), so re-derive in the same tx.
+          ...recognitionPatchFromTimeline(timeline),
         },
       });
 

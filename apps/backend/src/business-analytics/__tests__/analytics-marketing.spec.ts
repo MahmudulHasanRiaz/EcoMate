@@ -315,13 +315,29 @@ describe('AnalyticsMarketingService fetch wiring', () => {
     );
   });
 
-  it('fetches consumptions by spendDate-or-NULL (allocatedAt never a predicate)', async () => {
+  it('fetches dated consumptions in range; undated rows come from ONE aggregate (allocatedAt never a predicate)', async () => {
     const prisma = mockPrisma();
     await service(prisma).getSummary({ preset: 'last_30_days' } as any);
     const where = prisma.marketingConsumption.findMany.mock.calls[0][0].where;
-    expect(where).toHaveProperty('OR');
+    // Dated-only: no OR, no NULL branch (the old shape fetched every
+    // undated row ever on every load).
+    expect(where).not.toHaveProperty('OR');
+    expect(where.spendDate.gte).toBeInstanceOf(Date);
+    expect(where.spendDate.lte).toBeInstanceOf(Date);
+    expect(where.spendDate.gte.getTime()).toBeLessThan(
+      where.spendDate.lte.getTime(),
+    );
     expect(JSON.stringify(where)).not.toMatch(/allocatedAt/);
     expect(JSON.stringify(where)).not.toMatch(/calculatedAt/);
+    // No unbounded NULL-spendDate branch: the undated fix-list is
+    // quantified by count + sum (Piece B).
+    expect(prisma.marketingConsumption.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { spendDate: null },
+        _count: true,
+        _sum: { calculatedCost: true },
+      }),
+    );
   });
 
   it('keeps the insight amount out of the P&L cost total (insight only, never ladder)', async () => {

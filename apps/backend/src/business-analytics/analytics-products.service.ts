@@ -39,6 +39,7 @@ import {
   AnalyticsFilterService,
   customerKeyOf,
   deriveCustomerSegments,
+  recognisedCohortWhere,
   type ResolvedAnalyticsContext,
 } from './analytics-filter.service';
 import {
@@ -604,9 +605,12 @@ export class AnalyticsProductsService {
     const { range, filters } = ctx;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
     const orders = await this.prisma.order.findMany({
-      // Same wider-window rule as the ladder: recognition dates live in
-      // timeline JSONB; createdAt <= range.end is the only safe SQL bound.
-      where: { ...where, createdAt: { lte: range.end } },
+      // Shared recognised cohort (Piece B): revenueDate in range plus
+      // the return-event fallback for earlier deliveries (computeProductPnl
+      // reverses a delivered-then-returned order in the return period).
+      // Precise recognition stays in JS (resolveRevenueEvent /
+      // resolveReturn); SQL only bounds which rows are shipped.
+      where: recognisedCohortWhere(where, range),
       select: {
         id: true,
         subtotal: true,

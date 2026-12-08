@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CustomersService } from '../customers/customers.service';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { randomUUID } from 'node:crypto';
+import { recognitionPatchFromTimeline } from '../orders/recognition-dates';
 import * as Papa from 'papaparse';
 import type {
   OrderImportRow,
@@ -449,6 +450,14 @@ export class OrderImportService {
           paymentStatus: paymentStatus as any,
           viewToken: randomUUID(),
           timeline: timeline as any,
+          // Chunk 1, Piece A: stamp from the imported timeline. NOTE the
+          // imported first entry carries status=row.status.toUpperCase()
+          // ('COMPLETED', not 'Delivered') and notes carry status 'Note',
+          // so an imported Delivered order normally yields {} here — it
+          // stays unrecognised unless a dispatch delivers, exactly as the
+          // JS contract reads it. The patch is applied anyway so any
+          // 'Delivered' entry in the timeline is never missed.
+          ...recognitionPatchFromTimeline(timeline),
           createdAt: orderDate,
         },
       });

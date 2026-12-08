@@ -21,6 +21,10 @@ import {
 } from '../courier-manager/courier-status-mapper';
 import { Prisma } from '@prisma/client';
 import { appendOrderTimeline } from '../orders/order-timeline.util';
+import {
+  recognitionPatchFromTimeline,
+  refreshOrderRecognition,
+} from '../orders/recognition-dates';
 import { CreateDispatchDto } from './dto/create-dispatch.dto';
 import { DispatchQueryDto } from './dto/dispatch-query.dto';
 import { impliesPickup } from './dispatch-timestamps';
@@ -643,6 +647,17 @@ export class DispatchService {
         result.dispatch.courier,
         performedBy,
       );
+      // Chunk 1, Piece A: DELIVERED stamps Dispatch.deliveredAt and
+      // RETURNED retracts it — re-derive the order's recognition columns.
+      // The sync above already stamps the timeline path; this refresh
+      // covers the dispatch-fallback path (incl. orders the sync could not
+      // advance: open-Return guard, Partial lock, flow-index guard) and
+      // the retraction case, where the MAX over remaining dispatches drops.
+      if (status === 'DELIVERED' || status === 'RETURNED') {
+        await this.prisma.$transaction((tx) =>
+          refreshOrderRecognition(tx, claimedOrderId),
+        );
+      }
       // deliveredAt (Delivered-date fallback) and the synced order status are
       // recognition inputs — drop cached analytics like create() does.
       await this.invalidateAnalytics();
@@ -756,6 +771,9 @@ export class DispatchService {
           data: {
             statusId: targetStatus.id,
             timeline: timeline as any,
+            // Chunk 1, Piece A: same-transaction recognition stamp ({} for
+            // every target except Delivered).
+            ...recognitionPatchFromTimeline(timeline),
           },
         });
         await this.cancelReturnStock.releaseForCancellation({
@@ -770,6 +788,10 @@ export class DispatchService {
         data: {
           statusId: targetStatus.id,
           timeline: timeline as any,
+          // Chunk 1, Piece A: same-statement recognition stamp — this is
+          // the direct order.write path (not updateStatus), so the stamp
+          // must ride here. {} for every target except Delivered.
+          ...recognitionPatchFromTimeline(timeline),
         },
       });
     }
@@ -1168,6 +1190,22 @@ export class DispatchService {
             dispatch,
             rawStatus,
             nextDispatchStatus,
+          );
+        }
+
+        // Chunk 1, Piece A: this branch just stamped Dispatch.deliveredAt
+        // (first-write-wins above) — re-derive the order's recognition
+        // columns so the dispatch fallback lands even when the order
+        // advancement above could not move (guards). Runs in its own short
+        // transaction: the sync loop itself is not transactional (pre-existing).
+        if (
+          effectiveStatus === 'DELIVERED' &&
+          !dispatch.deliveredAt &&
+          dispatch.orderId
+        ) {
+          const syncOrderId: string = dispatch.orderId;
+          await this.prisma.$transaction((tx) =>
+            refreshOrderRecognition(tx, syncOrderId),
           );
         }
 
@@ -1802,6 +1840,12 @@ export class DispatchService {
           performedBy: performedBy || 'system',
         },
       ]);
+      // Chunk 1, Piece A: the linked dispatch may already carry
+      // deliveredAt (webhook-stamped while unmatched) — re-derive in the
+      // same transaction so the order gains the dispatch-fallback date.
+      // (The append above also re-derives when the entry status is
+      // 'Delivered'; this covers the fallback side.)
+      await refreshOrderRecognition(tx, orderId);
       return row;
     });
     return updated;
@@ -1812,6 +1856,15 @@ export class DispatchService {
     // Dispatch rows feed the Delivered-date fallback — dropping one changes
     // recognition inputs, so drop cached analytics too.
     await this.invalidateAnalytics();
+    if (deleted.orderId) {
+      // Chunk 1, Piece A: dropping the dispatch can lower the MAX
+      // deliveredAt (or clear it entirely) — re-derive the order's
+      // recognition columns.
+      const removedOrderId: string = deleted.orderId;
+      await this.prisma.$transaction((tx) =>
+        refreshOrderRecognition(tx, removedOrderId),
+      );
+    }
     return deleted;
   }
 

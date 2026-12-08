@@ -44,6 +44,7 @@ import {
   AnalyticsFilterService,
   customerKeyOf,
   deriveCustomerSegments,
+  revenueWhere,
   type ResolvedAnalyticsContext,
 } from './analytics-filter.service';
 import type { AnalyticsFilterDto } from './analytics-filter.dto';
@@ -1049,6 +1050,8 @@ export class AnalyticsSalesService {
     ctx: ResolvedAnalyticsContext;
     candidates: SalesOrderInput[];
     cash: SalesCashInput[];
+    /** Raw Prisma rows, shared with fulfillment so it does not re-fetch. */
+    rawOrders: any[];
   }> {
     const ctx = this.filters.resolveContext(query);
     const { range, filters } = ctx;
@@ -1059,10 +1062,18 @@ export class AnalyticsSalesService {
     const { payments: _strippedPaymentsFilter, ...orderPart } = where;
     void _strippedPaymentsFilter;
 
-    // One round-trip per logical group (§6 performance). Orders carry no SQL
-    // date predicate: recognition lives in timeline JSONB (Delivered
-    // transition) and cross-period cohorts (delivered in range, created
-    // earlier) must stay visible — dating happens in JS, as in P2/P3.
+    // One round-trip per logical group (§6 performance). Orders carry no
+    // SQL date predicate, DELIBERATELY — the recognised cohort alone
+    // cannot serve this endpoint: the pipeline is a current-status
+    // snapshot over ALL filtered orders, the settlement table covers all
+    // filtered orders (recognised or not), and cancellations are dated by
+    // timeline transition (JSONB). Narrowing this fetch to revenueDate
+    // would change pipeline/settlement/cancellation totals — the same
+    // reason the audit excludes a createdAt lower bound. The shared
+    // cohort still pays off here: fetchContext's rows are handed to
+    // fulfillment (getSummary/getSettlement) instead of fulfillment
+    // re-fetching the same history. Dating of the recognised lens
+    // happens in JS, as in P2/P3.
     const [orders, cash] = await Promise.all([
       this.prisma.order.findMany({
         where,
@@ -1125,9 +1136,10 @@ export class AnalyticsSalesService {
         },
       }),
       this.prisma.payment.findMany({
+        // Shared revenue predicate (revenueWhere): PAID + live SALE order,
+        // plus this endpoint's column filters via orderPart.
         where: {
-          status: PaymentStatus.PAID,
-          createdAt: { gte: range.start, lte: range.end },
+          ...revenueWhere(range),
           ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}),
           order: orderPart,
         },
@@ -1231,6 +1243,7 @@ export class AnalyticsSalesService {
         gatewayCode: p.gatewayCode,
         createdAt: new Date(p.createdAt),
       })),
+      rawOrders: orders,
     };
   }
 
@@ -1379,7 +1392,7 @@ export class AnalyticsSalesService {
     const key = analyticsCacheKey('sales-summary', query);
     const cached = await this.cache.get<SalesSummaryResponse>(key);
     if (cached) return cached;
-    const { ctx, candidates, cash } = await this.fetchContext(query);
+    const { ctx, candidates, cash, rawOrders } = await this.fetchContext(query);
     const { range, filters } = ctx;
     const partial = this.buildSummaryData(
       candidates,
@@ -1388,7 +1401,12 @@ export class AnalyticsSalesService {
       query.granularity ?? range.granularity,
     );
     // FULL P2 fulfillment payload — reused, never recomputed (§2.10).
-    const fulfillment = await this.fulfillment.getFulfillment(query);
+    // Shared rows: fulfillment filters the cohort fetchContext already
+    // loaded instead of re-fetching the full order history itself.
+    const fulfillment = await this.fulfillment.getFulfillment(query, {
+      ctx,
+      rows: rawOrders,
+    });
     const data: SalesSummaryData = {
       ...partial,
       economics: {
@@ -1478,12 +1496,16 @@ export class AnalyticsSalesService {
     const key = analyticsCacheKey('sales-settlement', query);
     const cached = await this.cache.get(key);
     if (cached) return cached;
-    const { ctx, candidates } = await this.fetchContext(query);
+    const { ctx, candidates, rawOrders } = await this.fetchContext(query);
     const { page, pageSize } = salesPagination(query);
     const rows = candidates.map(toSettlementTableRow);
     const paged = paginateSettlementTable(rows, page, pageSize);
     const coverage = computeDeliveryCoverage(candidates);
-    const fulfillment = await this.fulfillment.getFulfillment(query);
+    // Shared rows (see getSummary): no second full-history fetch.
+    const fulfillment = await this.fulfillment.getFulfillment(query, {
+      ctx,
+      rows: rawOrders,
+    });
     const response = {
       data: {
         ...paged,

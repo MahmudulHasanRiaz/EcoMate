@@ -15,7 +15,6 @@
  * processedAt ?? createdAt. Undated deliveries never enter any bucket.
  */
 import { Injectable } from '@nestjs/common';
-import { PaymentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import {
@@ -29,6 +28,8 @@ import {
   AnalyticsFilterService,
   customerKeyOf,
   deriveCustomerSegments,
+  recognisedCohortWhere,
+  revenueWhere,
 } from './analytics-filter.service';
 import type { AnalyticsFilterDto } from './analytics-filter.dto';
 import {
@@ -252,12 +253,22 @@ export class AnalyticsOverviewService {
     const { payments: _strippedPaymentsFilter, ...orderPart } = where;
     void _strippedPaymentsFilter;
 
-    // One round-trip per logical group (§6 performance).
-    const [pnl, fulfillment, orders, booked, cash] = await Promise.all([
-      this.pnlService.getPnl(query),
-      this.fulfillmentService.getFulfillment(query),
+    // ONE shared cohort load (Piece B): a single order fetch with the
+    // union select serves the P&L, the fulfillment card, the trend, the
+    // comparison and the breakdowns. Previously this Promise.all fetched
+    // the same orders three times — once here, once inside getPnl and
+    // once inside getFulfillment. The cohort window is widened to the
+    // comparison start (prev-window trend/comparison need recognised
+    // orders from prevStart), while the strip counts the current range
+    // only (stripRange). Booked + cash still span the comparison window,
+    // mapped once and sliced to the current range for the P&L share.
+    const [orders, booked, cash] = await Promise.all([
       this.prisma.order.findMany({
-        where: { ...where, createdAt: { lte: range.end } },
+        where: recognisedCohortWhere(
+          where,
+          { start: range.comparison.prevStart, end: range.end },
+          { includeStripInputs: true, stripRange: range },
+        ),
         select: {
           id: true,
           total: true,
@@ -278,13 +289,23 @@ export class AnalyticsOverviewService {
           timeline: true,
           createdAt: true,
           paymentOptionType: true,
+          shippingCost: true,
+          shippingCostSource: true,
           customerId: true,
           customerPhone: true,
           guestPhone: true,
           items: {
             select: {
+              productId: true,
+              variantId: true,
               price: true,
               quantity: true,
+              costSnapshot: true,
+              costType: true,
+              isManual: true,
+              manualName: true,
+              addonAmount: true,
+              addonCostAmount: true,
               product: {
                 select: {
                   category: { select: { id: true, name: true } },
@@ -308,10 +329,20 @@ export class AnalyticsOverviewService {
             },
           },
           payments: {
-            select: { amount: true, status: true, gatewayCode: true, createdAt: true },
+            select: { amount: true, status: true, gatewayCode: true, feeAmount: true, createdAt: true },
           },
           refunds: {
             select: { amount: true, status: true, processedAt: true, createdAt: true },
+          },
+          returns: {
+            where: { status: { in: ['RECEIVED', 'RESTOCKED', 'CLOSED'] as any } },
+            select: {
+              id: true,
+              status: true,
+              receivedAt: true,
+              stockReconciledAt: true,
+              items: true,
+            },
           },
           dispatches: {
             select: { deliveredAt: true },
@@ -330,13 +361,45 @@ export class AnalyticsOverviewService {
       }),
       this.prisma.payment.findMany({
         where: {
-          status: PaymentStatus.PAID,
-          createdAt: { gte: range.comparison.prevStart, lte: range.end },
+          ...revenueWhere({ start: range.comparison.prevStart, end: range.end }),
           ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}),
           order: orderPart,
         },
         select: { amount: true, status: true, gatewayCode: true, createdAt: true },
       }),
+    ]);
+
+    // Mapped once, reused for the overview's own comparison figures and
+    // for the P&L share (sliced to the current range — computePnl's strip
+    // counts bookedOrders.length, so the P&L must never see the wider
+    // comparison span).
+    const bookedInputs = booked.map((b: any) => ({
+      createdAt: new Date(b.createdAt),
+      total: Number(b.total),
+    }));
+    const cashInputs = cash.map((p: any) => ({
+      amount: Number(p.amount),
+      status: p.status,
+      gatewayCode: p.gatewayCode,
+      createdAt: new Date(p.createdAt),
+    }));
+    const bookedInRange = bookedInputs.filter(
+      (b) => b.createdAt >= range.start && b.createdAt <= range.end,
+    );
+    const cashInRange = cashInputs.filter(
+      (p) => p.createdAt >= range.start && p.createdAt <= range.end,
+    );
+
+    // P&L + fulfillment compute from the SAME rows fetched above — no
+    // second cohort fetch inside either service.
+    const [pnl, fulfillment] = await Promise.all([
+      this.pnlService.getPnl(query, {
+        ctx,
+        rows: orders,
+        booked: bookedInRange,
+        cash: cashInRange,
+      }),
+      this.fulfillmentService.getFulfillment(query, { ctx, rows: orders }),
     ]);
 
     let candidates: PnlOrderInput[] = orders.map((o: any): PnlOrderInput => {
@@ -432,26 +495,25 @@ export class AnalyticsOverviewService {
       orders: candidates,
       ...emptyRest,
     });
-    const prevBooked = booked
+    const prevBooked = bookedInputs
       .filter(
-        (b: any) =>
-          new Date(b.createdAt) >= range.comparison.prevStart &&
-          new Date(b.createdAt) <= range.comparison.prevEnd,
+        (b) =>
+          b.createdAt >= range.comparison.prevStart &&
+          b.createdAt <= range.comparison.prevEnd,
       )
-      .reduce((s: number, b: any) => s + Number(b.total), 0);
-    const curCash = cash
+      .reduce((s: number, b) => s + b.total, 0);
+    const curCash = cashInputs
       .filter(
-        (p: any) =>
-          new Date(p.createdAt) >= range.start && new Date(p.createdAt) <= range.end,
+        (p) => p.createdAt >= range.start && p.createdAt <= range.end,
       )
-      .reduce((s: number, p: any) => s + Number(p.amount), 0);
-    const prevCash = cash
+      .reduce((s: number, p) => s + p.amount, 0);
+    const prevCash = cashInputs
       .filter(
-        (p: any) =>
-          new Date(p.createdAt) >= range.comparison.prevStart &&
-          new Date(p.createdAt) <= range.comparison.prevEnd,
+        (p) =>
+          p.createdAt >= range.comparison.prevStart &&
+          p.createdAt <= range.comparison.prevEnd,
       )
-      .reduce((s: number, p: any) => s + Number(p.amount), 0);
+      .reduce((s: number, p) => s + p.amount, 0);
     const curNet = computePnl({ range, orders: candidates, ...emptyRest });
     const comparison: OverviewComparison = {
       prevNetSales: prev.netSales.amount,

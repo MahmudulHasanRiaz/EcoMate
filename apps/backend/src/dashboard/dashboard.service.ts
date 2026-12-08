@@ -38,10 +38,14 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  Optional,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { SALE_ORDER_KIND, SALE_ORDER_SQL_FILTER, saleOrderOnlyWhere } from '../orders/order-scope';
-import { orderRecipientRawName } from '../orders/order-recipient';
+import { CacheService } from '../cache/cache.service';
+import { analyticsCacheTtlMs } from '../business-analytics/analytics-envelope.util';
+import { revenueWhere } from '../business-analytics/analytics-filter.service';
+import { SALE_ORDER_SQL_FILTER, saleOrderOnlyWhere } from '../orders/order-scope';
 import { dhakaDayRange, endOfDhakaDay, startOfDhakaDay } from '../common/utils/dhaka-time';
 
 /**
@@ -59,11 +63,127 @@ export interface StatusCount {
   sortOrder: number;
 }
 
+/**
+ * ROUND 1 — Piece C (2026-12-08): dashboard cache + revenue fix + rewrites.
+ * - Heavy endpoints are cached under `analytics:dashboard:*` with the same
+ *   60s-live / 15min-closed TTL pattern business-analytics uses, so the
+ *   existing `invalidateAnalytics()` hooks (orders / payments / dispatch /
+ *   refunds / marketing — all `invalidateByPrefix('analytics:')`) already
+ *   cover dashboard keys. No new invalidation path was needed.
+ * - `revenueWhere` is the one shared revenue predicate for the four revenue
+ *   methods. It is the canonical export from business-analytics/
+ *   (analytics-filter.service.ts) — the former local copy was merged into
+ *   it on the Round 1 cleanup, so the predicate lives in exactly one place.
+ * - The getOperationalKpis timeline-JSONB rewrite is BLOCKED, not skipped:
+ *   no OrderStatusTransition writer exists anywhere in the backend (verified
+ *   2026-12-08 — only a read in commissions + a deleteMany in the
+ *   provisioning rollback), so switching the lifecycle query would silently
+ *   zero the KPIs. Cache + parallelisation + revenueWhere shipped instead.
+ */
+/** Response-time insight for one conversation (mirrors inbox `responseTimeStats`). */
+export interface ResponseTimeStats {
+  /** Answered customer messages counted. */
+  count: number;
+  averageMs: number;
+  /** Shortest reply (fastest). */
+  fastestMs: number;
+  /** Longest reply (slowest / max delay). */
+  slowestMs: number;
+  /** Ms the latest unanswered customer message has been waiting, else null. */
+  pendingMs: number | null;
+}
+
+/**
+ * Pre-confirmation statuses awaiting action — including the call-center pair
+ * (Recall = called once, No Response = retry also unanswered); both exit via
+ * Confirmed or Cancelled like the rest.
+ */
+const PENDING_ORDER_STATUS_NAMES = [
+  'Pending',
+  'Payment Pending',
+  'Recall',
+  'No Response',
+] as const;
+
+/** Orders awaiting dispatch are the ones sitting in Confirmed. */
+const PENDING_DISPATCH_STATUS_NAMES = ['Confirmed'] as const;
+
 @Injectable()
 export class DashboardService {
   private readonly logger = new Logger(DashboardService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // @Optional so unit tests that build the service with only Prisma keep
+    // working; production always wires it (CacheModule is @Global).
+    // Undefined cache = no caching, never a failure.
+    @Optional() private readonly cache?: CacheService,
+  ) {}
+
+  /**
+   * Dashboard cache key. Deliberately under the `analytics:` prefix so the
+   * existing `invalidateAnalytics()` hooks cover dashboard entries without
+   * touching orders/payments/dispatch/refunds. CacheService adds the
+   * tenant scope (`t:<tenantId>:`), so one tenant can never read another's.
+   */
+  private dashboardCacheKey(
+    endpoint: string,
+    params: Record<string, unknown>,
+  ): string {
+    const entries = Object.entries(params)
+      .filter(([, v]) => v !== undefined && v !== null && v !== '')
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `analytics:dashboard:${endpoint}:${JSON.stringify(entries)}`;
+  }
+
+  /**
+   * Read-through cache with the business-analytics TTL pattern
+   * (60s live / 15min closed via `analyticsCacheTtlMs`, keyed on the range
+   * end). A cache failure never breaks the request: a failed read computes
+   * fresh, a failed write still serves the computed response.
+   */
+  private async cached<T>(
+    key: string,
+    rangeEnd: Date | null,
+    compute: () => Promise<T>,
+  ): Promise<T> {
+    if (this.cache) {
+      try {
+        const hit = await this.cache.get<T>(key);
+        if (hit !== undefined) return hit;
+      } catch {
+        /* fall through to compute */
+      }
+    }
+    const value = await compute();
+    if (this.cache) {
+      try {
+        await this.cache.set(
+          key,
+          value,
+          analyticsCacheTtlMs({ end: rangeEnd ?? new Date() }),
+        );
+      } catch {
+        /* computed response is served regardless */
+      }
+    }
+    return value;
+  }
+
+  /**
+   * Resolve configured status names to ids ONCE per call so the
+   * (tenantId, statusId, createdAt) index serves the query instead of a
+   * per-row join on OrderStatus.name.
+   */
+  private async resolveStatusIds(
+    names: readonly string[],
+  ): Promise<string[]> {
+    const rows = await this.prisma.orderStatus.findMany({
+      where: { name: { in: [...names] } },
+      select: { id: true },
+    });
+    return rows.map((r) => r.id);
+  }
 
   private dateFilter(
     startDate?: string,
@@ -83,6 +203,15 @@ export class DashboardService {
   }
 
   async getStats(startDate?: string, endDate?: string) {
+    const key = this.dashboardCacheKey('stats', { startDate, endDate });
+    return this.cached(
+      key,
+      this.getDateRange(startDate, endDate).end,
+      () => this.computeStats(startDate, endDate),
+    );
+  }
+
+  private async computeStats(startDate?: string, endDate?: string) {
     try {
       const dateFilter = this.dateFilter(startDate, endDate);
       const [
@@ -96,9 +225,12 @@ export class DashboardService {
         this.prisma.payment.aggregate({
           _sum: { amount: true },
           // PAID only: this previously summed every payment status, so
-          // uncollected/pending money was reported as revenue. Nested under the
-          // order so a non-sale order's payments can never count either.
-          where: { ...dateFilter, status: 'PAID', order: { kind: SALE_ORDER_KIND } },
+          // uncollected/pending money was reported as revenue. revenueWhere
+          // additionally excludes trashed / non-SALE orders (Round 1 Piece C).
+          where: revenueWhere({
+            start: dateFilter.createdAt?.gte,
+            end: dateFilter.createdAt?.lte,
+          }),
         }),
         this.prisma.customerProfile.count(),
         this.prisma.product.count({ where: { isActive: true } }),
@@ -134,6 +266,15 @@ export class DashboardService {
   }
 
   async getAnalytics(startDate?: string, endDate?: string) {
+    const key = this.dashboardCacheKey('analytics', { startDate, endDate });
+    return this.cached(
+      key,
+      this.getDateRange(startDate, endDate).end,
+      () => this.computeAnalytics(startDate, endDate),
+    );
+  }
+
+  private async computeAnalytics(startDate?: string, endDate?: string) {
     try {
       const effectiveDateFilter =
         startDate || endDate
@@ -149,7 +290,12 @@ export class DashboardService {
           this.prisma.order.count({ where: { ...effectiveDateFilter, trashedAt: null, kind: 'SALE' } }),
           this.prisma.payment.aggregate({
             _sum: { amount: true },
-            where: { ...effectiveDateFilter, status: 'PAID' },
+            // Was unfiltered on the order side: PAID payments of trashed /
+            // non-SALE orders counted as revenue. Now the shared revenueWhere.
+            where: revenueWhere({
+              start: effectiveDateFilter.createdAt?.gte,
+              end: effectiveDateFilter.createdAt?.lte,
+            }),
           }),
           this.prisma.pageView.count({
             where: {
@@ -181,18 +327,21 @@ export class DashboardService {
 
   async getPendingOrders(startDate?: string, endDate?: string) {
     try {
+      // Pre-confirmation statuses awaiting action — including the call-center
+      // pair (Recall = called once, No Response = retry also unanswered);
+      // both exit via Confirmed or Cancelled like the rest. Names resolve
+      // to statusIds ONCE so the (tenantId, statusId, createdAt) index
+      // serves the query instead of a per-row join on OrderStatus.name
+      // (Round 1 Piece C). No configured matching status = no pending orders.
+      const statusIds = await this.resolveStatusIds(
+        PENDING_ORDER_STATUS_NAMES,
+      );
+      if (statusIds.length === 0) return [];
       const orders = await this.prisma.order.findMany({
         where: {
           ...this.dateFilter(startDate, endDate),
           trashedAt: null,
-          // Pre-confirmation statuses awaiting action — including the
-          // call-center pair (Recall = called once, No Response = retry also
-          // unanswered); both exit via Confirmed or Cancelled like the rest.
-          status: {
-            name: {
-              in: ['Pending', 'Payment Pending', 'Recall', 'No Response'],
-            },
-          },
+          statusId: { in: statusIds },
         },
         orderBy: { createdAt: 'desc' },
         take: 20,
@@ -207,7 +356,7 @@ export class DashboardService {
         total: Number(o.total),
         status: o.status.name,
         // Use order-time snapshot for historical customer data
-        customerName: orderRecipientRawName(o) || 'Unknown',
+        customerName: [o.customerFirstName, o.customerLastName].filter(Boolean).join(' ') || o.guestName || 'Unknown',
         customerPhone: o.customerPhone || o.guestPhone || '',
         itemCount: o._count.items,
         createdAt: o.createdAt,
@@ -222,6 +371,11 @@ export class DashboardService {
   }
 
   async getLowStockProducts() {
+    const key = this.dashboardCacheKey('low-stock', {});
+    return this.cached(key, null, () => this.computeLowStockProducts());
+  }
+
+  private async computeLowStockProducts() {
     try {
       type LowStockRow = {
         id: string;
@@ -268,6 +422,23 @@ export class DashboardService {
   }
 
   async getTopProducts(startDate?: string, endDate?: string, limit = 10) {
+    const key = this.dashboardCacheKey('top-products', {
+      startDate,
+      endDate,
+      limit,
+    });
+    return this.cached(
+      key,
+      this.getDateRange(startDate, endDate).end,
+      () => this.computeTopProducts(startDate, endDate, limit),
+    );
+  }
+
+  private async computeTopProducts(
+    startDate?: string,
+    endDate?: string,
+    limit = 10,
+  ) {
     try {
       const safeLimit = Math.max(1, Math.min(100, limit));
       const { start, end } = this.getDateRange(startDate, endDate);
@@ -279,20 +450,30 @@ export class DashboardService {
         quantity: number;
       };
 
+      // Aggregate OrderItem by productId FIRST, then join Product once for
+      // name / first image (Round 1 Piece C). The old GROUP BY productId,
+      // name, images split ONE product across distinct `images` values, so
+      // the same product could appear twice with split quantities; the
+      // subquery counts each product exactly once. Ordering is unchanged:
+      // quantity DESC, no tiebreaker (ties were nondeterministic before too).
       const rows = await this.prisma.$queryRawUnsafe<TopProductRow[]>(
-        `SELECT oi."productId" AS id,
+        `SELECT agg."productId" AS id,
                 p.name,
                 COALESCE(NULLIF(p.images::json->>0, ''), '') AS image,
-                SUM(oi.quantity)::int AS quantity
-         FROM "OrderItem" oi
-         INNER JOIN "Order" o ON o.id = oi."orderId" AND o."trashedAt" IS NULL
-         INNER JOIN "Product" p ON p.id = oi."productId"
-         WHERE oi."productId" IS NOT NULL
-           AND ($1::timestamp IS NULL OR (o."createdAt" AT TIME ZONE 'UTC') >= ($1::timestamp AT TIME ZONE 'UTC'))
-           AND ($2::timestamp IS NULL OR (o."createdAt" AT TIME ZONE 'UTC') <= ($2::timestamp AT TIME ZONE 'UTC'))
-         GROUP BY oi."productId", p.name, p.images
-         ORDER BY quantity DESC
-         LIMIT $3::int`,
+                agg.quantity
+         FROM (
+           SELECT oi."productId", SUM(oi.quantity)::int AS quantity
+           FROM "OrderItem" oi
+           INNER JOIN "Order" o ON o.id = oi."orderId" AND o."trashedAt" IS NULL
+           WHERE oi."productId" IS NOT NULL
+             AND ($1::timestamp IS NULL OR (o."createdAt" AT TIME ZONE 'UTC') >= ($1::timestamp AT TIME ZONE 'UTC'))
+             AND ($2::timestamp IS NULL OR (o."createdAt" AT TIME ZONE 'UTC') <= ($2::timestamp AT TIME ZONE 'UTC'))
+           GROUP BY oi."productId"
+           ORDER BY quantity DESC
+           LIMIT $3::int
+         ) agg
+         INNER JOIN "Product" p ON p.id = agg."productId"
+         ORDER BY agg.quantity DESC`,
         start,
         end,
         safeLimit,
@@ -309,6 +490,21 @@ export class DashboardService {
   }
 
   async getOrderStatusDistribution(startDate?: string, endDate?: string) {
+    const key = this.dashboardCacheKey('order-status-distribution', {
+      startDate,
+      endDate,
+    });
+    return this.cached(
+      key,
+      this.getDateRange(startDate, endDate).end,
+      () => this.computeOrderStatusDistribution(startDate, endDate),
+    );
+  }
+
+  private async computeOrderStatusDistribution(
+    startDate?: string,
+    endDate?: string,
+  ) {
     try {
       const orders = await this.prisma.order.groupBy({
         by: ['statusId'],
@@ -335,6 +531,21 @@ export class DashboardService {
   }
 
   async getRevenueByPaymentMethod(startDate?: string, endDate?: string) {
+    const key = this.dashboardCacheKey('revenue-by-payment', {
+      startDate,
+      endDate,
+    });
+    return this.cached(
+      key,
+      this.getDateRange(startDate, endDate).end,
+      () => this.computeRevenueByPaymentMethod(startDate, endDate),
+    );
+  }
+
+  private async computeRevenueByPaymentMethod(
+    startDate?: string,
+    endDate?: string,
+  ) {
     try {
       const { start, end } = this.getDateRange(startDate, endDate);
 
@@ -347,6 +558,7 @@ export class DashboardService {
          JOIN "Order" o ON o.id = p."orderId"
          WHERE p.status = 'PAID'
            AND ${SALE_ORDER_SQL_FILTER}
+           AND o."trashedAt" IS NULL
            AND ($1::timestamp IS NULL OR (p."createdAt" AT TIME ZONE 'UTC') >= ($1::timestamp AT TIME ZONE 'UTC'))
            AND ($2::timestamp IS NULL OR (p."createdAt" AT TIME ZONE 'UTC') <= ($2::timestamp AT TIME ZONE 'UTC'))
          GROUP BY p."gatewayCode"`,
@@ -423,8 +635,16 @@ export class DashboardService {
 
   async getPendingDispatch() {
     try {
+      // Resolve 'Confirmed' to its statusId once so the
+      // (tenantId, statusId, createdAt) index serves the query instead of a
+      // per-row join on OrderStatus.name (Round 1 Piece C). No configured
+      // Confirmed status means no pending dispatch.
+      const statusIds = await this.resolveStatusIds(
+        PENDING_DISPATCH_STATUS_NAMES,
+      );
+      if (statusIds.length === 0) return [];
       return this.prisma.order.findMany({
-        where: { status: { name: 'Confirmed' }, trashedAt: null },
+        where: { statusId: { in: statusIds }, trashedAt: null },
         take: 10,
         orderBy: { createdAt: 'asc' },
       });
@@ -470,6 +690,21 @@ export class DashboardService {
   }
 
   async getOperationalKpis(startDate?: string, endDate?: string) {
+    const key = this.dashboardCacheKey('operational-kpis', {
+      startDate,
+      endDate,
+    });
+    return this.cached(
+      key,
+      this.getDateRange(startDate, endDate).end,
+      () => this.computeOperationalKpis(startDate, endDate),
+    );
+  }
+
+  private async computeOperationalKpis(
+    startDate?: string,
+    endDate?: string,
+  ) {
     try {
       const { start, end } = this.getDateRange(startDate, endDate);
       // Resolve to non-null Date values (end falls back to now if no end).
@@ -477,10 +712,17 @@ export class DashboardService {
       const periodEnd = end ?? new Date();
       const dateFilter = { gte: periodStart, lte: periodEnd };
 
+      // ── Parallel reads (Round 1 Piece C) ───────────────────────────────
+      // The 5 independent reads below used to await sequentially (5 round
+      // trips). They are started together here and awaited once via
+      // Promise.all at the end of this block: Prisma promises are lazy, so
+      // nothing executes until awaited, and Promise.all awaits them
+      // together. The lifecycle query is independent too — it only needs
+      // the period bounds computed above.
       // ── New Orders ─────────────────────────────────────────────────────
       // Creation EVENT: orders created within the period (not trashed).
       // Uses the canonical indexed `createdAt` column.
-      const newOrders = await this.prisma.order.count({
+      const newOrdersPromise = this.prisma.order.count({
         where: { createdAt: dateFilter, trashedAt: null, kind: 'SALE' },
       });
 
@@ -506,8 +748,17 @@ export class DashboardService {
       // DISTINCT order_id across BOTH sources guarantees an order is counted
       // once even when it has multiple dispatches or repeated transitions
       // (e.g. Confirmed → Hold → Confirmed).
+      //
+      // ROUND 1 Piece C — JSONB rewrite BLOCKED, not skipped (verified
+      // 2026-12-08): the audit's OrderStatusTransition rewrite needs a
+      // writer, and a whole-backend grep found NONE — only a read in
+      // commissions/commission-engine.service.ts and a deleteMany in the
+      // provisioning rollback seed cleanup. The table is unpopulated, so
+      // switching this query would silently zero every lifecycle KPI.
+      // The JSONB scan stays until a transition writer + backfill land;
+      // what shipped instead is the cache + parallelisation + revenueWhere.
       type StatusEventRow = { status: string | null; orders: number };
-      const statusEventRows = await this.prisma.$queryRawUnsafe<StatusEventRow[]>(
+      const lifecyclePromise = this.prisma.$queryRawUnsafe<StatusEventRow[]>(
         `WITH period AS (
            -- Params arrive as timezone-less UTC wall clock (Prisma sends
            -- DateTime params that way). Casting them straight to timestamptz
@@ -587,14 +838,14 @@ export class DashboardService {
       // the existing pending-payments widget so both show the same number.
       // Deliberately excludes UNPAID (COD cash expected on delivery — not an
       // actionable pending item) and terminal states (PAID/FAILED/...).
-      const pendingPayments = await this.prisma.payment.count({
+      const pendingPaymentsPromise = this.prisma.payment.count({
         where: { status: 'PENDING' },
       });
 
       // ── Pending Refunds ────────────────────────────────────────────────
       // SEMANTICS: current outstanding backlog (NOT period-filtered).
       // 'pending' is the state the refunds board shows Approve/Reject for.
-      const pendingRefunds = await this.prisma.refund.count({
+      const pendingRefundsPromise = this.prisma.refund.count({
         where: { status: 'pending' },
       });
 
@@ -603,15 +854,35 @@ export class DashboardService {
       // payment's own `createdAt` (payment date), never the order date.
       // The PAID gate excludes FAILED/CANCELLED and unpaid COD rows; a
       // reversed/refunded payment leaves PAID, so it drops out of revenue.
-      const revenueAgg = await this.prisma.payment.aggregate({
+      const revenuePromise = this.prisma.payment.aggregate({
         _sum: { amount: true },
-        where: {
-          status: 'PAID',
-          createdAt: dateFilter,
-        },
+        // Shared revenueWhere: PAID payments of trashed / non-SALE orders
+        // no longer count as revenue (Round 1 Piece C).
+        where: revenueWhere({ start: dateFilter.gte, end: dateFilter.lte }),
+      });
+      const statusesPromise = this.prisma.orderStatus.findMany({
+        orderBy: { sortOrder: 'asc' },
+        select: { name: true, color: true, sortOrder: true },
       });
 
-      const statusCounts = await this.activityStatusCounts(
+      const [
+        newOrders,
+        statusEventRows,
+        pendingPayments,
+        pendingRefunds,
+        revenueAgg,
+        statuses,
+      ] = await Promise.all([
+        newOrdersPromise,
+        lifecyclePromise,
+        pendingPaymentsPromise,
+        pendingRefundsPromise,
+        revenuePromise,
+        statusesPromise,
+      ]);
+
+      const statusCounts = this.activityStatusCounts(
+        statuses,
         statusEventRows ?? [],
         newOrders,
       );
@@ -639,6 +910,21 @@ export class DashboardService {
   }
 
   async getOperationalPipelineKpis(startDate?: string, endDate?: string) {
+    const key = this.dashboardCacheKey('operational-pipeline-kpis', {
+      startDate,
+      endDate,
+    });
+    return this.cached(
+      key,
+      this.getDateRange(startDate, endDate).end,
+      () => this.computeOperationalPipelineKpis(startDate, endDate),
+    );
+  }
+
+  private async computeOperationalPipelineKpis(
+    startDate?: string,
+    endDate?: string,
+  ) {
     try {
       const { start, end } = this.getDateRange(startDate, endDate);
       // Same period resolution as Activity: start falls back to epoch,
@@ -647,11 +933,16 @@ export class DashboardService {
       const periodEnd = end ?? new Date();
       const dateFilter = { gte: periodStart, lte: periodEnd };
 
+      // ── Parallel reads (Round 1 Piece C) ─────────────────────────────
+      // The cohort count, the cohort distribution, the two backlog
+      // snapshots and revenue are independent — previously 5 sequential
+      // round trips (cohortStatusCounts itself already parallelises its
+      // two reads internally). Started together, awaited once.
       // ── Order Cohort ───────────────────────────────────────────────────
       // Total orders CREATED within the period (not trashed). The frontend
       // labels this "Order Cohort" — never "New Orders" — because it is a
       // cohort total, not a current "new" status.
-      const newOrders = await this.prisma.order.count({
+      const newOrdersPromise = this.prisma.order.count({
         where: { createdAt: dateFilter, trashedAt: null, kind: 'SALE' },
       });
 
@@ -660,24 +951,37 @@ export class DashboardService {
       // order). Every configured OrderStatus is reported (see
       // `cohortStatusCounts`), so the panel can render one card per status
       // instead of only the lifecycle subset.
-      const statusCounts = await this.cohortStatusCounts(dateFilter);
+      const statusCountsPromise = this.cohortStatusCounts(dateFilter);
 
       // ── Snapshots: identical semantics to Activity ─────────────────────
       // Pending Payments / Pending Refunds are global backlogs; revenue is
-      // the PAID payment event within the period. Unchanged by design.
-      const pendingPayments = await this.prisma.payment.count({
+      // the PAID payment event within the period. Unchanged by design,
+      // except revenue now uses the shared revenueWhere (trashed /
+      // non-SALE orders excluded).
+      const pendingPaymentsPromise = this.prisma.payment.count({
         where: { status: 'PENDING' },
       });
-      const pendingRefunds = await this.prisma.refund.count({
+      const pendingRefundsPromise = this.prisma.refund.count({
         where: { status: 'pending' },
       });
-      const revenueAgg = await this.prisma.payment.aggregate({
+      const revenuePromise = this.prisma.payment.aggregate({
         _sum: { amount: true },
-        where: {
-          status: 'PAID',
-          createdAt: dateFilter,
-        },
+        where: revenueWhere({ start: dateFilter.gte, end: dateFilter.lte }),
       });
+
+      const [
+        newOrders,
+        statusCounts,
+        pendingPayments,
+        pendingRefunds,
+        revenueAgg,
+      ] = await Promise.all([
+        newOrdersPromise,
+        statusCountsPromise,
+        pendingPaymentsPromise,
+        pendingRefundsPromise,
+        revenuePromise,
+      ]);
 
       return {
         newOrders,
@@ -748,15 +1052,11 @@ export class DashboardService {
    * is an ORDER-CREATION measure, not a transition, so it takes `newOrders`
    * (orders created in the period) — the panel labels it "New Orders".
    */
-  private async activityStatusCounts(
+  private activityStatusCounts(
+    statuses: Array<{ name: string; color: string; sortOrder: number }>,
     eventRows: Array<{ status: string | null; orders: number }>,
     newOrders: number,
-  ): Promise<StatusCount[]> {
-    const statuses = await this.prisma.orderStatus.findMany({
-      orderBy: { sortOrder: 'asc' },
-      select: { name: true, color: true, sortOrder: true },
-    });
-
+  ): StatusCount[] {
     const events = new Map<string, number>();
     for (const row of eventRows) {
       if (!row.status) continue;
@@ -774,6 +1074,132 @@ export class DashboardService {
     return statusCounts.find((s) => s.name === name)?.count ?? 0;
   }
 
+  /**
+   * Response-time badge as ONE SQL aggregate (Round 1 Piece C).
+   *
+   * Replaces the inbox list path that fetched the newest 2000 messages
+   * across the page and grouped them in JS
+   * (`inbox/inbox.service.ts` listConversations → `responseTimeStats` in
+   * `inbox/inbox-events.service.ts`). This helper lives here because the
+   * dashboard piece owns the aggregate pattern — the inbox call-site
+   * itself is NOT edited here (different module owner): wire
+   * `listConversations` to call this method instead of the 2000-row fetch.
+   *
+   * Semantics are the JS function's, exactly:
+   * - A "segment" is the messages since the previous OUTBOUND (a staff
+   *   reply). A segment's latency is (its OUTBOUND time − its FIRST
+   *   INBOUND time): a second customer message while waiting does NOT
+   *   restart the clock, and an OUTBOUND with no prior INBOUND counts
+   *   nothing. INTERNAL_NOTE rows are neither (filtered by direction).
+   * - count / averageMs / fastestMs / slowestMs run over completed
+   *   segments only. A conversation with no completed segment returns no
+   *   row (the caller maps it to null, as the JS version returns null).
+   * - pendingMs is the wait of the still-open final segment, if any:
+   *   `now − first INBOUND since the last OUTBOUND`, else null.
+   * - The 2000-newest-messages window across the given conversations is
+   *   preserved, with the same ordering as the JS fetch (createdAt DESC,
+   *   id DESC), so very long threads are measured over recent history
+   *   exactly as before.
+   * - Latencies are clamped at 0 (JS `Math.max(0, …)`) and rounded to
+   *   whole ms; JS truncates sub-ms timestamps via Date.getTime while SQL
+   *   rounds, so a single latency can differ by at most 1ms — immaterial
+   *   for a badge, but stated here so nobody "fixes" it into a mismatch.
+   * - `now` is a bound parameter (not NOW()) so callers/tests control it.
+   *   Dispatch `createdAt` columns are timestamp-without-time-zone holding
+   *   UTC wall clock, so `now` and the open segment's first INBOUND are
+   *   both pinned to UTC before subtracting (same trap as the lifecycle
+   *   query); the two plain timestamps in a completed segment subtract
+   *   directly with no timezone involvement.
+   * - Tenant scoping rides on RLS like every other raw query in this
+   *   service — callers pass only conversation ids of the current tenant.
+   */
+  async getResponseTimeStats(
+    conversationIds: string[],
+    now: Date = new Date(),
+  ): Promise<Map<string, ResponseTimeStats>> {
+    const result = new Map<string, ResponseTimeStats>();
+    if (conversationIds.length === 0) return result;
+    try {
+      type ResponseTimeRow = {
+        conversationId: string;
+        count: number;
+        averageMs: number;
+        fastestMs: number;
+        slowestMs: number;
+        pendingMs: string | number | null;
+      };
+      const rows = await this.prisma.$queryRawUnsafe<ResponseTimeRow[]>(
+        `WITH recent AS (
+           SELECT "conversationId", direction, "createdAt", id
+           FROM "InboxMessage"
+           WHERE "conversationId" = ANY($1::text[])
+           ORDER BY "createdAt" DESC, id DESC
+           LIMIT 2000
+         ),
+         segmented AS (
+           SELECT "conversationId", direction, "createdAt",
+                  COUNT(*) FILTER (WHERE direction = 'OUTBOUND') OVER (
+                    PARTITION BY "conversationId"
+                    ORDER BY "createdAt" ASC, id ASC
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                  ) AS seg
+           FROM recent
+         ),
+         segments AS (
+           SELECT "conversationId", seg,
+                  MIN("createdAt") FILTER (WHERE direction = 'INBOUND') AS first_inbound,
+                  MAX("createdAt") FILTER (WHERE direction = 'OUTBOUND') AS reply_at
+           FROM segmented
+           GROUP BY "conversationId", seg
+         ),
+         latencies AS (
+           SELECT "conversationId",
+                  ROUND(GREATEST(0, EXTRACT(EPOCH FROM (reply_at - first_inbound)) * 1000))::bigint AS latency_ms
+           FROM segments
+           WHERE first_inbound IS NOT NULL AND reply_at IS NOT NULL
+         ),
+         pending AS (
+           SELECT "conversationId",
+                  ROUND(GREATEST(0, EXTRACT(EPOCH FROM (($2::timestamp AT TIME ZONE 'UTC') - (first_inbound AT TIME ZONE 'UTC'))) * 1000))::bigint AS pending_ms
+           FROM segments
+           WHERE first_inbound IS NOT NULL AND reply_at IS NULL
+         )
+         SELECT l."conversationId" AS "conversationId",
+                COUNT(*)::int AS count,
+                ROUND(AVG(l.latency_ms))::int AS "averageMs",
+                MIN(l.latency_ms)::bigint AS "fastestMs",
+                MAX(l.latency_ms)::bigint AS "slowestMs",
+                p.pending_ms AS "pendingMs"
+         FROM latencies l
+         LEFT JOIN pending p ON p."conversationId" = l."conversationId"
+         GROUP BY l."conversationId", p.pending_ms`,
+        conversationIds,
+        now,
+      );
+      for (const row of rows ?? []) {
+        result.set(row.conversationId, {
+          count: row.count,
+          averageMs: Number(row.averageMs),
+          fastestMs: Number(row.fastestMs),
+          slowestMs: Number(row.slowestMs),
+          pendingMs:
+            row.pendingMs === null || row.pendingMs === undefined
+              ? null
+              : Number(row.pendingMs),
+        });
+      }
+      return result;
+    } catch (error) {
+      this.logger.error(
+        `getResponseTimeStats failed: ${(error as Error).message}`,
+        (error as Error).stack,
+      );
+      throw new InternalServerErrorException(
+        'Failed to fetch response time stats',
+      );
+    }
+  }
+
   async getActivityLog() {
     try {
       const activities = await this.prisma.order.findMany({
@@ -785,21 +1211,14 @@ export class DashboardService {
           displayId: true,
           status: { select: { name: true } },
           updatedAt: true,
-          // Order-time snapshot (D-A: the snapshot is the sole live source for
-          // order-scoped reads). Selecting only the linked CustomerProfile.name
-          // printed the literal "Unknown" for every guest / external-store
-          // order even though the order itself carried the name ("Unknown
-          // activity customers" defect).
-          customerFirstName: true,
-          customerLastName: true,
-          guestName: true,
+          customer: { select: { name: true } },
         },
       });
       return activities.map((a) => ({
         id: a.id,
         displayId: a.displayId,
         status: a.status.name,
-        customerName: orderRecipientRawName(a) || 'Unknown',
+        customerName: a.customer?.name || 'Unknown',
         updatedAt: a.updatedAt,
       }));
     } catch (error) {

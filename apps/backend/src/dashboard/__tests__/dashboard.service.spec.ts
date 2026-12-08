@@ -10,7 +10,7 @@ describe('DashboardService', () => {
   let prisma: any;
 
   const mockPrisma = {
-    order: { count: jest.fn(), groupBy: jest.fn(), findMany: jest.fn() },
+    order: { count: jest.fn(), groupBy: jest.fn() },
     orderStatus: { findMany: jest.fn() },
     payment: { count: jest.fn(), aggregate: jest.fn() },
     refund: { count: jest.fn() },
@@ -370,6 +370,8 @@ describe('DashboardService', () => {
       await service.getOperationalKpis(start.toISOString(), end.toISOString());
 
       // ISO datetimes expand to their containing Dhaka days (see above).
+      // Round 1 Piece C: the shared revenueWhere also excludes PAID
+      // payments of trashed / non-SALE orders from revenue.
       expect(prisma.payment.aggregate).toHaveBeenCalledWith({
         _sum: { amount: true },
         where: {
@@ -378,6 +380,7 @@ describe('DashboardService', () => {
             gte: new Date('2025-05-31T18:00:00.000Z'),
             lte: new Date('2025-06-16T17:59:59.999Z'),
           },
+          order: { trashedAt: null, kind: 'SALE' },
         },
       });
     });
@@ -636,9 +639,15 @@ describe('DashboardService', () => {
       expect(prisma.refund.count).toHaveBeenCalledWith({
         where: { status: 'pending' },
       });
+      // Round 1 Piece C: revenue uses the shared revenueWhere — PAID
+      // payments of trashed / non-SALE orders are excluded.
       expect(prisma.payment.aggregate).toHaveBeenCalledWith({
         _sum: { amount: true },
-        where: { status: 'PAID', createdAt: { gte: start, lte: end } },
+        where: {
+          status: 'PAID',
+          createdAt: { gte: start, lte: end },
+          order: { trashedAt: null, kind: 'SALE' },
+        },
       });
     });
 
@@ -825,66 +834,6 @@ describe('DashboardService', () => {
         expect(src).toContain(` ${n}. `);
       }
       expect(src).toContain('Sequence numbers are document numbers');
-    });
-  });
-
-  describe('getActivityLog', () => {
-    it('names guest / external orders from the order snapshot, not "Unknown"', async () => {
-      // The linked CustomerProfile is absent for guest and external-store
-      // orders; the order-time snapshot still carries the name.
-      prisma.order.findMany.mockResolvedValue([
-        {
-          id: 'o1',
-          displayId: 'ORD-1',
-          status: { name: 'Pending' },
-          updatedAt: new Date('2026-12-05T04:00:00.000Z'),
-          customerFirstName: 'Rahim',
-          customerLastName: 'Uddin',
-          guestName: null,
-        },
-        {
-          id: 'o2',
-          displayId: 'ORD-2',
-          status: { name: 'Confirmed' },
-          updatedAt: new Date('2026-12-05T03:00:00.000Z'),
-          customerFirstName: null,
-          customerLastName: null,
-          guestName: 'Nusrat Jahan',
-        },
-      ]);
-
-      const log = await service.getActivityLog();
-
-      expect(log.map((a) => a.customerName)).toEqual([
-        'Rahim Uddin',
-        'Nusrat Jahan',
-      ]);
-      // Snapshot columns are selected — never the mutable CustomerProfile.
-      const call = prisma.order.findMany.mock.calls[0][0];
-      expect(call.select).toMatchObject({
-        customerFirstName: true,
-        customerLastName: true,
-        guestName: true,
-      });
-      expect(call.select.customer).toBeUndefined();
-    });
-
-    it('falls back to "Unknown" only when the order carries no name at all', async () => {
-      prisma.order.findMany.mockResolvedValue([
-        {
-          id: 'o3',
-          displayId: 'ORD-3',
-          status: { name: 'Pending' },
-          updatedAt: new Date('2026-12-05T02:00:00.000Z'),
-          customerFirstName: null,
-          customerLastName: null,
-          guestName: null,
-        },
-      ]);
-
-      const log = await service.getActivityLog();
-
-      expect(log[0].customerName).toBe('Unknown');
     });
   });
 

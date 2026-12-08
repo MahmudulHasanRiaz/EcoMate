@@ -699,6 +699,11 @@ model Product {
   // unindexed entirely) / categoryId and sorts by createdAt.
   @@index([tenantId, status, createdAt])
   @@index([tenantId, categoryId, createdAt])
+  // Chunk 1 (2026-12-08): dashboard getLowStockProducts —
+  // `WHERE "manageStock" = true AND "stock" <= COALESCE("lowStockQty", 0)`
+  // (field managedStockQuantity maps to column "stock"). The raw SQL has no
+  // tenant predicate of its own; RLS supplies it, so tenantId stays first.
+  @@index([tenantId, manageStock, managedStockQuantity])
 }
 
 model ProductVariant {
@@ -933,6 +938,30 @@ model Order {
   exchangeScope String?
   /// Set when the RTN order itself reached 'Returned' (stock restored).
   returnedAt DateTime?
+  /// Analytics recognition dates (Chunk 1, 2026-12-08) — materialised from
+  /// Order.timeline + Dispatch.deliveredAt, reproducing
+  /// business-analytics/metric-contract.ts resolveRevenueEvent EXACTLY
+  /// (see src/orders/recognition-dates.ts, the single derivation home):
+  /// - firstDeliveredAt: EARLIEST parseable 'Delivered' timeline transition
+  ///   (timeline only — the dispatch fallback never sets it).
+  /// - revenueDate: LATEST 'Delivered' timeline transition, else the MAX
+  ///   Dispatch.deliveredAt across the order's dispatches (dispatch
+  ///   fallback); NULL when neither exists (undated delivery stays NULL,
+  ///   never an invented date).
+  /// - revenueDateSource: 'timeline' | 'dispatch' | NULL (NULL = unrecognised).
+  /// NOT the full computePnl cohort date: Partial recognition (latest
+  /// 'Partial' transition, resolvePartialRecognition) and return reversals
+  /// (resolveReturn, Return.receivedAt) are event-dated separately and are
+  /// NOT folded into these columns. Maintained by the order/dispatch
+  /// writers in the same transaction as the timeline/dispatch write;
+  /// backfilled by prisma/backfill-recognition-dates.sql (batched,
+  /// idempotent — never a single full-table UPDATE inside the migration).
+  /// A generated column was ruled out (2026-12-08 research): generation
+  /// expressions must be immutable + same-row only, but revenueDate needs
+  /// cross-row JSONB parsing AND a MAX over the Dispatch table.
+  firstDeliveredAt DateTime?
+  revenueDate DateTime?
+  revenueDateSource String?
   /// Idempotency guard for RTN stock restoration: once true, the exact RTN
   /// quantities have been restored and must never be restored again.
   stockRestored Boolean            @default(false)
@@ -1176,6 +1205,15 @@ model Order {
   @@index([tenantId, customerId, createdAt])
   @@index([tenantId, kind, createdAt])
   @@index([tenantId, assignedToId, createdAt])
+  // Chunk 1 (2026-12-08): analytics recognition-date range scans. Every
+  // analytics candidate load becomes `revenueDate BETWEEN start AND end`
+  // instead of loading all history and dating in JS from timeline JSONB.
+  // (tenantId, updatedAt) serves dashboard getActivityLog's
+  // `orderBy: { updatedAt: 'desc' } take: 20`.
+  @@index([tenantId, revenueDate])
+  @@index([tenantId, kind, revenueDate])
+  @@index([tenantId, statusId, revenueDate])
+  @@index([tenantId, updatedAt])
   // Slice C: order-search `contains` branches with no trigram cover —
   // courier ids and guest phone (partial-typing fallback) were seq scans.
   @@index([courierConsignmentId(ops: raw("gin_trgm_ops"))], type: Gin, map: "Order_courierConsignmentId_trgm_idx")
@@ -6889,4 +6927,140 @@ model InboxAuditLog {
 
   @@index([tenantId, action, createdAt])
   @@index([tenantId, entityId])
+}
+
+/// Analytics daily rollup (Chunk 1, Piece E, 2026-12-08).
+///
+/// Precomputed per-(tenant, Dhaka day, status, channel) sums of the
+/// ORDER-derived P&L lines, so P&L / overview / sales / trends range scans
+/// read a handful of rows instead of re-loading the tenant's whole order
+/// history and re-running computePnl in JS. Readers sum rows over the
+/// requested days; every money column is additive over days by construction.
+///
+/// Grain + dating (each measure is dated by ITS OWN event day, never by a
+/// single order date — this is what makes the rollup foot to computePnl):
+/// - Recognition measures (recognisedOrders, grossSales, discounts, cogs,
+///   fulfillmentCost, paymentFees, deliveryChargeRetained, partial*,
+///   costNotSet*): dated by the order's recognition day — the Dhaka day of
+///   revenueDate (latest Delivered transition, Dispatch fallback) or, for
+///   Partial orders, the latest Partial transition. Built on revenueDate,
+///   never on createdAt lower bounds (createdAt>=range.start is
+///   excluded-as-wrong: orders created before the range deliver inside it).
+/// - Return measures (returnsAmount, returnedCogs, returnEvents,
+///   receivedReturnEvents): dated by the RETURN event day (timeline
+///   Returned/Damaged transition for whole-order reversals; Return.receivedAt
+///   for item-level received returns). A delivery recognised in an earlier
+///   period that is returned in this period reverses HERE — prior periods
+///   are never rewritten.
+/// - Refund measures (refundsReversal, informationalRefunds): dated by the
+///   refund event day (processedAt ?? createdAt), classified by D7 exactly
+///   as computePnl classifies them.
+/// - Cash / booked (cashCollected, cashPayments, bookedAmount,
+///   bookedOrders): dated by payment createdAt / order createdAt (the L3
+///   cash and L1 booked lenses). Cash counts PAID payments of every
+///   non-trashed SALE order, recognised or not, exactly as buildReport does.
+/// - NOT in this table (deliberately): marketing cost (spendDate-dated,
+///   own source table), operating expenses (expenseDate-dated, own table),
+///   and the range-independent diagnostics (undated deliveries,
+///   returnReceivedUndatedEvents, inFulfilment / notYetRecognised strip
+///   counters) — those cannot be summed over days and stay live-computed.
+///   A P&L consumer adds live marketing + opex to the rollup's
+///   order-derived subtotal; see rollups/README.md.
+///
+/// Dimensions:
+/// - status: the order's CURRENT status name at refresh time (snapshot
+///   semantics — a later status change re-derives the affected days, so a
+///   Delivered-then-Returned order's recognition row ends up under
+///   'Returned'). Unfiltered sums are unaffected; status-filtered sums are
+///   current-status views, not event-time status.
+/// - channel: canonical V2 channel when set, else the legacy salesChannel
+///   mapped through LEGACY_CHANNEL_TO_V2, else the unmapped legacy value
+///   (WALK_IN / OFFLINE / OTHER), else 'UNKNOWN'. No NULLs: Postgres treats
+///   NULLs as distinct in unique constraints, which would break the
+///   upsert conflict target.
+/// - kind is intentionally ABSENT: the cohort is SALE-only
+///   (saleOrderOnlyWhere, buildOrderWhere) — a kind column would be
+///   constant. RTN / EXCHANGE orders never contribute revenue.
+/// - netSales (= gross - discounts - returns - refundsReversal) and cogsNet
+///   (= cogs - returnedCogs + damagedCogs) are stored per row as
+///   conveniences; they sum correctly because every input is additive.
+///   partialReturnedAmount is informational only (the returned portion of a
+///   Partial order is already excluded from gross via kept-items
+///   recognition) and is NEVER subtracted again.
+///
+/// Maintenance: rows are re-derived whole-day (delete day + re-insert) by
+/// AnalyticsDailyRollupRefreshService, so a bucket that empties disappears
+/// and a re-run is idempotent. Never hand-edit rows; refresh the day.
+model AnalyticsDailyRollup {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id        String   @id @default(uuid())
+  /// Dhaka calendar day (UTC midnight of the Dhaka date; @db.Date stores the date only).
+  date      DateTime @db.Date
+  /// Order's current status name at refresh time (snapshot semantics).
+  status    String
+  /// Resolved channel string (canonical V2 / mapped legacy / 'UNKNOWN').
+  channel   String   @default("UNKNOWN")
+
+  // Recognition measures (dated by recognition day).
+  recognisedOrders       Int      @default(0)
+  grossSales             Decimal  @default(0) @db.Decimal(12, 2)
+  discounts              Decimal  @default(0) @db.Decimal(12, 2)
+  cogs                   Decimal  @default(0) @db.Decimal(12, 2)
+  fulfillmentCost        Decimal  @default(0) @db.Decimal(12, 2)
+  paymentFees            Decimal  @default(0) @db.Decimal(12, 2)
+  deliveryChargeRetained Decimal  @default(0) @db.Decimal(12, 2)
+  partialOrders          Int      @default(0)
+  partialGrossSales      Decimal  @default(0) @db.Decimal(12, 2)
+  partialNetSales        Decimal  @default(0) @db.Decimal(12, 2)
+  /// Returned portion of Partial orders (informational; already excluded from gross).
+  partialReturnedAmount  Decimal  @default(0) @db.Decimal(12, 2)
+  costNotSetUnits        Int      @default(0)
+  costNotSetAmount       Decimal  @default(0) @db.Decimal(12, 2)
+  costNotSetLines        Int      @default(0)
+  // COGS / shipping / fee coverage counters (reproduce computePnl states).
+  cogsActualUnits        Int      @default(0)
+  cogsEstimatedUnits     Int      @default(0)
+  cogsUnavailableUnits   Int      @default(0)
+  cogsUnavailableItems   Int      @default(0)
+  shipActualOrders       Int      @default(0)
+  shipEstimatedOrders    Int      @default(0)
+  shipUnavailableOrders  Int      @default(0)
+  paidPayments           Int      @default(0)
+  paymentsWithFee        Int      @default(0)
+  paymentsWithoutFee     Int      @default(0)
+  onlineRecognisedOrders Int      @default(0)
+  codRecognisedOrders    Int      @default(0)
+  codSettledOrders       Int      @default(0)
+  codUnsettledOrders     Int      @default(0)
+  deliveryChargeInferences Int    @default(0)
+  excludedCodShippingCharge Decimal @default(0) @db.Decimal(12, 2)
+
+  // Return measures (dated by the return event day).
+  returnsAmount        Decimal  @default(0) @db.Decimal(12, 2)
+  returnedCogs         Decimal  @default(0) @db.Decimal(12, 2)
+  damagedCogs          Decimal  @default(0) @db.Decimal(12, 2)
+  returnEvents         Int      @default(0)
+  receivedReturnEvents Int      @default(0)
+
+  // Refund measures (dated by the refund event day).
+  refundsReversal      Decimal  @default(0) @db.Decimal(12, 2)
+  informationalRefunds Decimal  @default(0) @db.Decimal(12, 2)
+
+  // Cash / booked lenses (dated by payment / order createdAt day).
+  cashCollected Decimal  @default(0) @db.Decimal(12, 2)
+  cashPayments  Int      @default(0)
+  bookedAmount  Decimal  @default(0) @db.Decimal(12, 2)
+  bookedOrders  Int      @default(0)
+
+  // Row-local derivations (additive: every input sums over days).
+  netSales Decimal  @default(0) @db.Decimal(12, 2)
+  cogsNet  Decimal  @default(0) @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, date, status, channel])
+  @@index([tenantId, date])
+  @@index([tenantId, date, channel])
+  @@index([tenantId, date, status])
 }

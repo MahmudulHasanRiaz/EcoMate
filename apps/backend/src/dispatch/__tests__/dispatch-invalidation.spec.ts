@@ -92,6 +92,18 @@ describe('DispatchService analytics invalidation (P2 §6)', () => {
           courier: 'pathao',
           consignmentId: 'C-1',
         }),
+        // Chunk 1, Piece A: updateStatus re-derives the order's recognition
+        // columns after stamping deliveredAt (reads live timeline + MAX).
+        aggregate: jest.fn().mockResolvedValue({ _max: { deliveredAt: null } }),
+      },
+      order: {
+        findFirst: jest.fn().mockResolvedValue({
+          timeline: [],
+          firstDeliveredAt: null,
+          revenueDate: null,
+          revenueDateSource: null,
+        }),
+        update: jest.fn().mockResolvedValue({}),
       },
     };
     mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));

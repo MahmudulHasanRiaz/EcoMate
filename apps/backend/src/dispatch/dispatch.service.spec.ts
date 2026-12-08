@@ -34,6 +34,9 @@ describe('DispatchService', () => {
         delete: jest.fn().mockResolvedValue({}),
         count: jest.fn().mockResolvedValue(0),
         groupBy: jest.fn().mockResolvedValue([]),
+        // Chunk 1, Piece A: refreshOrderRecognition reads MAX(deliveredAt)
+        // for the dispatch-fallback derivation.
+        aggregate: jest.fn().mockResolvedValue({ _max: { deliveredAt: null } }),
       },
       order: {
         findFirst: jest.fn().mockResolvedValue(null),

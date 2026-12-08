@@ -47,6 +47,8 @@ describe('CourierWebhookService — PARTIAL rules', () => {
         findUnique: jest.fn().mockResolvedValue(null),
         count: jest.fn().mockResolvedValue(0),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        // Chunk 1, Piece A: refreshOrderRecognition reads MAX(deliveredAt).
+        aggregate: jest.fn().mockResolvedValue({ _max: { deliveredAt: null } }),
       },
       courierDispatchLog: {
         create: jest.fn().mockResolvedValue({}),
@@ -54,6 +56,12 @@ describe('CourierWebhookService — PARTIAL rules', () => {
       courierWebhookLog: {
         create: jest.fn().mockResolvedValue({}),
       },
+      // Chunk 1, Piece A: upsertDispatch re-derives the order's recognition
+      // columns in a short transaction after stamping deliveredAt. The
+      // callback receives the prisma mock itself (same pattern as
+      // dispatch.service.spec); the order fixture carries timeline: [] and
+      // no stored dates, so the refresh is a no-op skip here.
+      $transaction: jest.fn((cb: any) => cb(prisma)),
     };
     ordersService = {
       updateStatus: jest.fn().mockResolvedValue({}),

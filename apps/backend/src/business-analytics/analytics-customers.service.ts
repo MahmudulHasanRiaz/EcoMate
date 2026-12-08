@@ -29,6 +29,7 @@ import {
   VIP_POLICY_RATIONALE,
   customerKeyOf,
   deriveCustomerSegments,
+  recognisedCohortWhere,
   type ResolvedAnalyticsContext,
 } from './analytics-filter.service';
 import {
@@ -421,10 +422,18 @@ export class AnalyticsCustomersService {
       : undefined;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
     const rows = await this.prisma.order.findMany({
-      // Same wider-window rule as the ladder: recognition dates live in
-      // timeline JSONB; createdAt <= range.end is the only safe SQL bound, so
-      // pre-range history (the Returning boundary) is visible.
-      where: { ...where, createdAt: { lte: range.end } },
+      // Shared recognised cohort (Piece B) with lifetime history: every
+      // metric here derives from recognised events only (firstAt /
+      // lifetime / range revenue), so the cohort is all recognised orders
+      // up to range.end — the materialised revenueDate makes that an
+      // index range scan instead of the old createdAt<=end full-history
+      // load. Note the one deliberate delta vs the old bound: an order
+      // created after range.end but delivered (backdated) before it is
+      // now correctly included — its revenue was recognised in the
+      // window; the old bound missed it. Orders created before the range
+      // but delivered after it contributed nothing (unrecognised) and
+      // stay excluded.
+      where: recognisedCohortWhere(where, range, { includeLifetime: true }),
       select: {
         id: true,
         displayId: true,

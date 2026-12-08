@@ -18,6 +18,7 @@ import { resolveDivision } from '../delivery-areas/data/district-division';
 import { resolveActionSource } from '../tracking/meta-action-source';
 import { resolveChannels } from '../orders/channels/channel-resolver';
 import { ConvertOrderDto } from './dto/convert-order.dto';
+import { recognitionPatchFromTimeline } from '../orders/recognition-dates';
 import { LEAD_STATUS } from './checkout-lead.constants';
 import { dhakaDateParts } from '../common/utils/dhaka-time';
 import { buildOrderAttributionSnapshot } from '../orders/order-attribution-snapshot';
@@ -592,6 +593,18 @@ private async resolveCanonicalLead(
     let fullOrder: any = null;
 
     await this.prisma.$transaction(async (tx) => {
+      // Chunk 1, Piece A: initial timeline built once so the recognition
+      // columns stamp from the exact same entries. initialStatus is the
+      // tenant's isInitial status (Pending in practice); the patch is {}
+      // for every non-Delivered initial status.
+      const initialTimeline = [
+        {
+          status: initialStatus.name,
+          timestamp: new Date().toISOString(),
+          note: `Converted from lead ${lead.displayId || id} by ${userName}`,
+          changedBy: userId,
+        },
+      ];
       const order = await tx.order.create({
         data: {
           displayId,
@@ -673,14 +686,8 @@ private async resolveCanonicalLead(
             overrides?.paymentMode === 'partial'
               ? (overrides.partialAmount ?? null)
               : undefined,
-          timeline: [
-            {
-              status: initialStatus.name,
-              timestamp: new Date().toISOString(),
-              note: `Converted from lead ${lead.displayId || id} by ${userName}`,
-              changedBy: userId,
-            },
-          ] as any,
+          timeline: initialTimeline as any,
+          ...recognitionPatchFromTimeline(initialTimeline),
         },
         include: {
           items: {

@@ -13,6 +13,8 @@ import { AnalyticsMarketingService } from './analytics-marketing.service';
 import { AnalyticsInventoryService } from './analytics-inventory.service';
 import { AnalyticsExpensesService } from './analytics-expenses.service';
 import { AnalyticsReconciliationService } from './analytics-reconciliation.service';
+import { AnalyticsDailyRollupRefreshService } from './rollups/rollup-refresh.service';
+import { AnalyticsDailyRollupReadService } from './rollups/rollup-read.service';
 
 @Module({
   imports: [PrismaModule, InventoryModule],
@@ -29,6 +31,8 @@ import { AnalyticsReconciliationService } from './analytics-reconciliation.servi
     AnalyticsInventoryService,
     AnalyticsExpensesService,
     AnalyticsReconciliationService,
+    AnalyticsDailyRollupRefreshService,
+    AnalyticsDailyRollupReadService,
   ],
   exports: [
     AnalyticsFilterService,
@@ -42,6 +46,8 @@ import { AnalyticsReconciliationService } from './analytics-reconciliation.servi
     AnalyticsInventoryService,
     AnalyticsExpensesService,
     AnalyticsReconciliationService,
+    AnalyticsDailyRollupRefreshService,
+    AnalyticsDailyRollupReadService,
   ],
 })
 export class BusinessAnalyticsModule {}

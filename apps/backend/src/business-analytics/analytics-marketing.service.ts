@@ -38,7 +38,9 @@ import {
   VIP_MIN_LIFETIME_RECOGNISED_ORDERS,
   customerKeyOf,
   deriveCustomerSegments,
+  recognisedCohortWhere,
   resolveMarketingSource,
+  undatedConsumptionRows,
 } from './analytics-filter.service';
 import { MARKETING_UNATTRIBUTED } from './analytics-filter.dto';
 import type { MarketingQueryDto } from './analytics-marketing.dto';
@@ -688,7 +690,12 @@ export class AnalyticsMarketingService {
       : undefined;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
     const rows: any[] = await this.prisma.order.findMany({
-      where: { ...where, createdAt: { lte: range.end } },
+      // Shared recognised cohort (Piece B) with lifetime history: the
+      // segment split derives firstAt/lifetime from every recognised
+      // order (see fetchRevenueCandidates' history use below), so the
+      // cohort is all recognised orders up to range.end — same deliberate
+      // delta as customers (backdated-created orders now included).
+      where: recognisedCohortWhere(where, range, { includeLifetime: true }),
       select: {
         id: true,
         subtotal: true,
@@ -817,18 +824,29 @@ export class AnalyticsMarketingService {
     const ctx = this.filters.resolveContext(query);
     const { range } = ctx;
 
-    const [consumptions, revenue] = await Promise.all([
+    // Dated consumptions in range + ONE aggregate for the undated rows
+    // (count + sum) — the old `spendDate IS NULL` branch loaded every
+    // undated row ever. The aggregate reproduces marketingPeriodCost's
+    // (undatedRows, undatedAmount) exactly via synthetic rows.
+    const [datedConsumptions, undatedAgg, revenue] = await Promise.all([
       this.prisma.marketingConsumption.findMany({
-        where: {
-          OR: [
-            { spendDate: { gte: range.start, lte: range.end } },
-            { spendDate: null },
-          ],
-        },
+        where: { spendDate: { gte: range.start, lte: range.end } },
         select: { calculatedCost: true, spendDate: true },
+      }),
+      this.prisma.marketingConsumption.aggregate({
+        where: { spendDate: null },
+        _count: true,
+        _sum: { calculatedCost: true },
       }),
       this.fetchRevenueCandidates(ctx),
     ]);
+    const consumptions = [
+      ...datedConsumptions,
+      ...undatedConsumptionRows(
+        Number((undatedAgg as any)._count ?? 0),
+        Number((undatedAgg as any)._sum?.calculatedCost ?? 0),
+      ),
+    ];
     const allocations: any[] = await this.prisma.marketingCostAllocation.findMany({
       where: {
         calculatedAt: { gte: range.start, lte: range.end },
@@ -963,7 +981,7 @@ export class AnalyticsMarketingService {
     const ctx = this.filters.resolveContext(query);
     const { range } = ctx;
 
-    const [campaignInsights, adSetInsights, adInsights, attributions, consumptions] =
+    const [campaignInsights, adSetInsights, adInsights, attributions, datedConsumptions, undatedByCampaignAgg] =
       await Promise.all([
         this.prisma.marketingCampaignInsight.findMany({
           where: { date: { gte: range.start, lte: range.end } },
@@ -1010,15 +1028,33 @@ export class AnalyticsMarketingService {
           },
         }),
         this.prisma.marketingConsumption.findMany({
-          where: {
-            OR: [
-              { spendDate: { gte: range.start, lte: range.end } },
-              { spendDate: null },
-            ],
-          },
+          // Dated rows only; undated rows arrive as one groupBy below.
+          where: { spendDate: { gte: range.start, lte: range.end } },
           select: { campaignId: true, calculatedCost: true, spendDate: true },
         }),
+        // Undated rows per campaign (count + sum) — one groupBy instead
+        // of every undated row ever; the synthetic rows below reproduce
+        // the per-campaign (rows, amount) exactly.
+        this.prisma.marketingConsumption.groupBy({
+          by: ['campaignId'],
+          where: { spendDate: null },
+          _count: true,
+          _sum: { calculatedCost: true },
+        }),
       ]);
+    // Dated rows + synthetic undated rows per campaign (one row carrying
+    // the campaign's undated sum, count-1 zero rows keeping the row count
+    // exact — see undatedConsumptionRows). Downstream per-campaign
+    // undated totals and the overall cost total are identical.
+    const consumptions = [
+      ...datedConsumptions,
+      ...undatedByCampaignAgg.flatMap((g: any) =>
+        undatedConsumptionRows(
+          Number(g._count ?? 0),
+          Number(g._sum?.calculatedCost ?? 0),
+        ).map((r) => ({ ...r, campaignId: g.campaignId })),
+      ),
+    ];
 
     const campaignIds = new Set<string>();
     for (const r of campaignInsights) campaignIds.add(r.campaignId);
