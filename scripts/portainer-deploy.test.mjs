@@ -36,6 +36,20 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
       ['tenant-storefront', '2774e17'],
     ],
   );
+  // tenant-worker shares the tenant-api image/tag var (BACKEND_IMAGE_TAG).
+  const worker = parseArgs([
+    '--tag',
+    '2774e17',
+    '--services',
+    'tenant-api,tenant-worker',
+  ]);
+  assert.deepEqual(
+    [...worker.updates.entries()],
+    [
+      ['tenant-api', '2774e17'],
+      ['tenant-worker', '2774e17'],
+    ],
+  );
   assert.throws(
     () => parseArgs(['--tag', '2774e17', '--services', 'nope']),
     /Unknown service/,

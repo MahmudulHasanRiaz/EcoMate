@@ -55,6 +55,7 @@ import dns from 'node:dns/promises';
 // shares the tenant-api image, so it shares BACKEND_IMAGE_TAG.
 export const SERVICE_TAG_VARS = {
   'tenant-api': 'BACKEND_IMAGE_TAG',
+  'tenant-worker': 'BACKEND_IMAGE_TAG',
   'tenant-storefront': 'STOREFRONT_IMAGE_TAG',
   'tenant-admin': 'ADMIN_IMAGE_TAG',
   'tenant-pos': 'POS_IMAGE_TAG',
