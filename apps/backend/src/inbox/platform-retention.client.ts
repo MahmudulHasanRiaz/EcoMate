@@ -33,10 +33,15 @@ export class PlatformRetentionClient {
     { at: number; value: TenantMediaRetention }
   >();
 
-  /** Test seam: bypasses the HTTP call entirely. */
-  constructor(
-    private readonly fetchImpl: typeof fetch = fetch,
-  ) {}
+  /**
+   * No constructor dependencies: this client uses the global `fetch`
+   * directly, same as ChannelAppsClient. A constructor-injected fetch
+   * used to live here, but Nest cannot resolve a bare `typeof fetch`
+   * constructor parameter (no injection token) and the worker crashed
+   * at boot with UnknownDependenciesException — so the seam is gone
+   * and tests stub the global fetch instead.
+   */
+  constructor() {}
 
   async getRetentionDays(
     tenantId: string,
@@ -60,7 +65,7 @@ export class PlatformRetentionClient {
       return null;
     }
     try {
-      const res = await this.fetchImpl(
+      const res = await fetch(
         `${base}/internal/tenants/${tenantId}/media-retention`,
         {
           headers: { 'x-platform-service-token': secret },

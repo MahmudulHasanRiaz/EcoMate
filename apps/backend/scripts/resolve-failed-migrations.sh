@@ -855,6 +855,38 @@ probe_ddl() {
       fi
       ;;
 
+    20261207150000_media_folders)
+      # DDL: Media.folder column + tenant-first index; MediaFolder table
+      # (tenant_id/id/path/createdAt/updatedAt) + unique (tenant_id, path)
+      # + tenant index. RLS/policy/trigger are part of the same migration
+      # but are not probed: they only exist once the table does, and the
+      # column+table+index triple already separates applied from absent.
+      # NOTE: the backfill UPDATEs (products/branding folders) are data,
+      # not DDL — if the DDL landed but the backfill did not run, this
+      # still probes APPLIED and rows stay at the library root ('');
+      # re-run the backfill by hand in that case, it is cosmetic only.
+      col="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns
+           WHERE table_name = 'Media' AND column_name = 'folder';"
+      )"
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename='MediaFolder';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('Media_tenant_id_folder_idx','MediaFolder_tenant_id_path_key','MediaFolder_tenant_id_idx');"
+      )"
+      if [ "$col" = "1" ] && [ "$tbl" = "1" ] && [ "$idx" = "3" ]; then
+        echo "APPLIED"
+      elif [ "$col" = "0" ] && [ "$tbl" = "0" ] && [ "$idx" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
     *)
       echo "UNKNOWN"
       ;;

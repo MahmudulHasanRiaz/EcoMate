@@ -237,24 +237,34 @@ describe('InboxMediaRetentionService', () => {
 
 describe('PlatformRetentionClient', () => {
   const OLD_ENV = { ...process.env };
+  const OLD_FETCH = globalThis.fetch;
 
   afterEach(() => {
     process.env = { ...OLD_ENV };
+    globalThis.fetch = OLD_FETCH;
+    jest.restoreAllMocks();
   });
+
+  function stubFetch(impl: unknown): jest.Mock {
+    const mock = jest.fn(impl as (...args: unknown[]) => unknown);
+    globalThis.fetch = mock as unknown as typeof fetch;
+    return mock;
+  }
 
   it('returns null (fail-closed) when the platform env is unconfigured', async () => {
     delete process.env.PLATFORM_API_URL;
     delete process.env.INTERNAL_SERVICE_SECRET;
-    const client = new PlatformRetentionClient(async () => {
+    stubFetch(async () => {
       throw new Error('must not fetch');
     });
+    const client = new PlatformRetentionClient();
     await expect(client.getRetentionDays('tenant-1')).resolves.toBeNull();
   });
 
   it('parses the internal endpoint response and caches it', async () => {
     process.env.PLATFORM_API_URL = 'https://api.example.test';
     process.env.INTERNAL_SERVICE_SECRET = 'secret';
-    const fetchImpl = jest.fn(async () => ({
+    const fetchImpl = stubFetch(async () => ({
       ok: true,
       json: async () => ({
         tenantId: 'tenant-1',
@@ -263,8 +273,8 @@ describe('PlatformRetentionClient', () => {
         tenantOverrideDays: null,
         planDays: 90,
       }),
-    })) as unknown as typeof fetch;
-    const client = new PlatformRetentionClient(fetchImpl);
+    }));
+    const client = new PlatformRetentionClient();
     await expect(client.getRetentionDays('tenant-1')).resolves.toEqual({
       tenantId: 'tenant-1',
       days: 90,
@@ -285,16 +295,14 @@ describe('PlatformRetentionClient', () => {
   it('returns null on a non-200 or invalid payload', async () => {
     process.env.PLATFORM_API_URL = 'https://api.example.test';
     process.env.INTERNAL_SERVICE_SECRET = 'secret';
-    const failing = new PlatformRetentionClient(
-      (async () => ({ ok: false, status: 500, json: async () => ({}) })) as unknown as typeof fetch,
-    );
+    const failing = new PlatformRetentionClient();
+    stubFetch(async () => ({ ok: false, status: 500, json: async () => ({}) }));
     await expect(failing.getRetentionDays('tenant-1')).resolves.toBeNull();
-    const invalid = new PlatformRetentionClient(
-      (async () => ({
-        ok: true,
-        json: async () => ({ tenantId: 'tenant-1', days: 7, source: 'plan' }),
-      })) as unknown as typeof fetch,
-    );
+    const invalid = new PlatformRetentionClient();
+    stubFetch(async () => ({
+      ok: true,
+      json: async () => ({ tenantId: 'tenant-1', days: 7, source: 'plan' }),
+    }));
     await expect(invalid.getRetentionDays('tenant-1')).resolves.toBeNull();
   });
 });
