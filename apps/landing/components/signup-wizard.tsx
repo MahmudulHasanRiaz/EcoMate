@@ -18,6 +18,7 @@ import {
   type AvailabilityStatus,
 } from '@/lib/subdomain-availability';
 import { Turnstile } from './turnstile';
+import { trackConversion } from '@/lib/track-event';
 import {
   RESEND_UNAVAILABLE_MESSAGE,
   SIGNUP_UNAVAILABLE_BODY,
@@ -239,6 +240,19 @@ export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
         );
         return;
       }
+      // Own-tracking conversion: browser pixel/GA4/Ads + server relay
+      // sharing one dedup event_id. No-op when unconfigured.
+      trackConversion({
+        eventName: 'CompleteRegistration',
+        ga4EventName: 'sign_up',
+        eventId:
+          typeof crypto !== 'undefined' && 'randomUUID' in crypto
+            ? crypto.randomUUID()
+            : `signup-${Date.now()}`,
+        email: form.ownerEmail.trim().toLowerCase(),
+        adsLabel: 'signup',
+        serverRelay: true,
+      });
       setResult({ email: form.ownerEmail.trim().toLowerCase() });
     } catch {
       setServerError('Could not reach the server. Please try again.');

@@ -26,6 +26,7 @@ import React, { useRef, useState } from 'react';
 import { useLanding } from '@/components/shell/useLanding';
 import { LazyTurnstile, type TurnstileHandle } from '@/components/turnstile';
 import { collectAdCapture } from '@/lib/ad-capture';
+import { trackConversion } from '@/lib/track-event';
 import { SectionHead, SectionShell } from './SectionHead';
 
 export function MkFaq() {
@@ -165,6 +166,16 @@ export function MkLeadForm() {
         );
       }
 
+      // Browser Lead pixel/GA4/Ads event sharing the form's dedup ids;
+      // the server copy flows through ad-dispatch (no relay here).
+      trackConversion({
+        eventName: 'Lead',
+        ga4EventName: 'generate_lead',
+        eventId: ad.eventId,
+        tiktokEventId: ad.tiktokEventId,
+        adsLabel: 'lead',
+        serverRelay: false,
+      });
       setIsSubmitted(true);
     } catch (err: unknown) {
       setFormError(

@@ -45,6 +45,7 @@ describe('settings sections registry', () => {
       'sms-gateway',
       'smtp',
       'tax',
+      'tracking',
       'trial',
     ]);
   });

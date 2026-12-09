@@ -5,6 +5,7 @@ import { AuthProvider } from './auth';
 import { ToastProvider } from './components/ui';
 import { BrandingProvider } from './lib/branding';
 import { applyTheme, resolveThemeChoice } from './lib/theme';
+import { initOwnTracking } from './lib/own-tracking';
 import { router } from './router';
 import '@fontsource-variable/inter';
 import './styles.css';
@@ -13,6 +14,12 @@ import './styles.css';
 // React mounts (no flash of the wrong theme); re-apply here so the
 // system-preference listener is attached for the "system" choice.
 applyTheme(resolveThemeChoice());
+
+// EcoMate's own tracking tags (Settings → Tracking): async, after the
+// public config fetch; unconfigured platforms load nothing.
+initOwnTracking(
+  (import.meta.env.VITE_PLATFORM_API_URL || '/api').replace(/\/+$/, ''),
+);
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Root element is missing');

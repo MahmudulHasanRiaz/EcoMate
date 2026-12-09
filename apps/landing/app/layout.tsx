@@ -20,6 +20,7 @@ import {
   fetchLandingSettings,
   DEFAULT_LANDING_SETTINGS,
 } from '@/lib/landing-settings';
+import { TrackingScripts } from '@/components/tracking-scripts';
 import './globals.css';
 
 /**
@@ -193,6 +194,7 @@ export default function RootLayout({
           }}
         />
         {children}
+        <TrackingScripts />
       </body>
     </html>
   );

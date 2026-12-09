@@ -29,6 +29,7 @@ import { LeadsModule } from './leads/leads.module';
 import { MediaModule } from './media/media.module';
 import { MetricsModule } from './metrics/metrics.module';
 import { ObservabilityModule } from './observability/observability.module';
+import { OwnTrackingModule } from './own-tracking/own-tracking.module';
 import { PlanChangeRequestsModule } from './plan-change-requests/plan-change-requests.module';
 import { PlansModule } from './plans/plans.module';
 import { PricingModule } from './pricing/pricing.module';
@@ -73,6 +74,7 @@ import { UsersModule } from './users/users.module';
     MediaModule,
     MetricsModule,
     ObservabilityModule,
+    OwnTrackingModule,
     PlanChangeRequestsModule,
     PlansModule,
     PricingModule,

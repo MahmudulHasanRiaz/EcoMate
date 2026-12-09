@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
 import {
+  Activity,
   Archive,
   Clock,
   CreditCard,
@@ -34,6 +35,7 @@ import { SaasSmtpSection } from './saas-smtp';
 import { SmsGatewaySection } from './sms-gateway';
 import { SmtpSection } from './smtp';
 import { TaxSection } from './tax';
+import { TrackingSection } from './tracking';
 import { TrialSection } from './trial';
 
 /**
@@ -178,6 +180,13 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     icon: Megaphone,
     group: 'Website',
     component: AdTrackingSection,
+  },
+  {
+    id: 'tracking',
+    label: 'Tracking',
+    icon: Activity,
+    group: 'Website',
+    component: TrackingSection,
   },
 ];
 

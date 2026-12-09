@@ -29,16 +29,19 @@ const platformApi = configured.endsWith('/api')
  *   console picker stores absolute media-library URLs) and from direct
  *   .mp4/.webm links — same breadth as `img-src`. Without it, cross-origin
  *   video falls back to `default-src 'self'` and is blocked.
- * - No other third party is loaded: system fonts only, no analytics.
+ * - EcoMate's own tracking tags (console Settings → Tracking) load
+ *   only when the operator configured them; their loader/connect
+ *   origins are allowlisted below so a configured tag is not silently
+ *   CSP-blocked. Unconfigured = no script tag is rendered at all.
  */
 export const LANDING_CSP = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com",
+  "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://www.googletagmanager.com https://connect.facebook.net https://analytics.tiktok.com https://www.clarity.ms https://scripts.clarity.ms",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: https:",
   "media-src 'self' https:",
   "font-src 'self'",
-  "connect-src 'self' https://challenges.cloudflare.com",
+  "connect-src 'self' https://challenges.cloudflare.com https://www.google-analytics.com https://region1.google-analytics.com https://analytics.tiktok.com https://www.facebook.com https://*.clarity.ms",
   "frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com https://player.vimeo.com",
   "object-src 'none'",
   "base-uri 'self'",
