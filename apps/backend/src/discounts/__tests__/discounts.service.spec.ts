@@ -47,7 +47,7 @@ describe('DiscountsService.evaluateForCart (V2 gates)', () => {
         ]),
       },
       productVariant: { findMany: jest.fn().mockResolvedValue([]) },
-      discountApplication: { count: jest.fn().mockResolvedValue(0) },
+      discountApplication: { count: jest.fn().mockResolvedValue(0), groupBy: jest.fn().mockResolvedValue([]) },
       order: { count: jest.fn().mockResolvedValue(0) },
       $queryRawUnsafe: jest.fn().mockResolvedValue([]),
     };
@@ -58,7 +58,7 @@ describe('DiscountsService.evaluateForCart (V2 gates)', () => {
 
   it('drops a rule whose total usage cap is reached', async () => {
     setup({ maxUses: 1 });
-    prisma.discountApplication.count.mockResolvedValue(1);
+    prisma.discountApplication.groupBy.mockResolvedValue([{ discountId: 'd1', _count: 1 }]);
     const res = await service.evaluateForCart({ items: cart } as any);
     expect(res.autoDiscount).toBe(0);
     expect(res.skipped).toEqual([
@@ -68,7 +68,7 @@ describe('DiscountsService.evaluateForCart (V2 gates)', () => {
 
   it('keeps a rule under its total usage cap', async () => {
     setup({ maxUses: 5 });
-    prisma.discountApplication.count.mockResolvedValue(4);
+    prisma.discountApplication.groupBy.mockResolvedValue([{ discountId: 'd1', _count: 4 }]);
     const res = await service.evaluateForCart({ items: cart } as any);
     expect(res.autoDiscount).toBe(20);
   });
@@ -115,17 +115,30 @@ describe('DiscountsService.evaluateForCart (V2 gates)', () => {
 
   it('per-customer cap counts applications joined to the customer key', async () => {
     setup({ maxUsesPerCustomer: 2 });
-    prisma.discountApplication.count.mockResolvedValue(2);
+    prisma.discountApplication.groupBy.mockResolvedValue([{ discountId: 'd1', _count: 2 }]);
     const res = await service.evaluateForCart({ items: cart } as any, prisma, new Date(), {
       customerKey: { userId: 'u1', phone: '+8801' },
     });
     expect(res.autoDiscount).toBe(0);
-    expect(prisma.discountApplication.count).toHaveBeenCalledWith({
-      where: expect.objectContaining({
-        discountId: 'd1',
-        order: expect.objectContaining({ OR: expect.any(Array) }),
+    expect(prisma.discountApplication.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        by: ['discountId'],
+        where: expect.objectContaining({
+          discountId: { in: ['d1'] },
+          order: expect.objectContaining({ OR: expect.any(Array) }),
+        }),
       }),
-    });
+    );
+  });
+
+  it('sitewide non-sale rule pays no category/product/variant queries', async () => {
+    setup({});
+    const res = await service.evaluateForCart({ items: cart } as any);
+    expect(res.autoDiscount).toBe(20);
+    expect(prisma.category.findMany).not.toHaveBeenCalled();
+    expect(prisma.productCategory.findMany).not.toHaveBeenCalled();
+    expect(prisma.product.findMany).not.toHaveBeenCalled();
+    expect(prisma.productVariant.findMany).not.toHaveBeenCalled();
   });
 });
 describe('DiscountsService (D19)', () => {

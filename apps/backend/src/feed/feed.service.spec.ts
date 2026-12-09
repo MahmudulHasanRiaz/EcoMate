@@ -43,6 +43,7 @@ describe('FeedService', () => {
     },
     physicalInventory: {
       findMany: jest.fn(),
+      groupBy: jest.fn().mockResolvedValue([]),
     },
     systemSetting: {
       findFirst: jest.fn().mockResolvedValue({ value: 'Test Store' }),
@@ -224,7 +225,7 @@ describe('FeedService', () => {
 
   describe('enrichProductsWithStock', () => {
     it('should set _availableStock=null for ALWAYS_IN_STOCK products', async () => {
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([]);
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([]);
       const products = [{
         id: 'p1',
         availabilityMode: 'ALWAYS_IN_STOCK',
@@ -240,7 +241,7 @@ describe('FeedService', () => {
     });
 
     it('should set _availableStock=0 for ALWAYS_OUT_OF_STOCK', async () => {
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([]);
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([]);
       const products = [{
         id: 'p1',
         availabilityMode: 'ALWAYS_OUT_OF_STOCK',
@@ -256,7 +257,7 @@ describe('FeedService', () => {
     });
 
     it('should compute MANAGED_STOCK as qty minus reserved', async () => {
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([]);
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([]);
       const products = [{
         id: 'p1',
         availabilityMode: 'MANAGED_STOCK',
@@ -269,10 +270,12 @@ describe('FeedService', () => {
       await (service as any).enrichProductsWithStock(products);
 
       expect(products[0]._availableStock).toBe(40);
+      // Managed mode must not pay a physical-inventory query at all.
+      expect(mockPrisma.physicalInventory.groupBy).not.toHaveBeenCalled();
     });
 
     it('should handle variable products by summing variant stock', async () => {
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([]);
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([]);
       const products = [{
         id: 'p1',
         availabilityMode: 'MANAGED_STOCK',
@@ -293,8 +296,8 @@ describe('FeedService', () => {
     });
 
     it('should use PhysicalInventory for INVENTORY_CONTROLLED mode', async () => {
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([
-        { productId: 'p1', variantId: null, quantity: 30, reservedQuantity: 5 },
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([
+        { productId: 'p1', variantId: null, _sum: { quantity: 30, reservedQuantity: 5 } },
       ]);
       const products = [{
         id: 'p1',
@@ -316,7 +319,7 @@ describe('FeedService', () => {
       mockPrisma.productFeedConfig.findFirst.mockResolvedValue(mockConfig);
       mockFeatureFlags.canUse.mockReturnValue(true);
       mockPrisma.product.findMany.mockResolvedValue([]);
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([]);
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([]);
       mockPrisma.productFeedLog.create.mockResolvedValue({});
       mockPrisma.productFeedConfig.update.mockResolvedValue(mockConfig);
 

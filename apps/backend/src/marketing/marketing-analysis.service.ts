@@ -27,14 +27,19 @@ export class MarketingAnalysisService {
   async kpis(fromDate?: string, toDate?: string) {
     const { from, to } = this.range(fromDate, toDate);
 
-    const [spend, orderRows, allocationStats] = await Promise.all([
+    const [spend, orderAgg, allocationStats] = await Promise.all([
       this.prisma.marketingCampaignInsight.aggregate({
         _sum: { spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
         where: { date: { gte: from, lte: to } },
       }),
-      this.prisma.orderAttribution.findMany({
-        where: { attributedAt: { gte: from, lte: to } },
-        select: { order: { select: { total: true } } },
+      // Aggregate in the DB: OrderAttribution.orderId is unique, so
+      // counting/summing Orders through the 1-1 relation is exactly the
+      // attribution-row count/sum the previous findMany computed in JS
+      // after shipping every attributed order row in the window.
+      this.prisma.order.aggregate({
+        where: { orderAttribution: { is: { attributedAt: { gte: from, lte: to } } } },
+        _count: true,
+        _sum: { total: true },
       }),
       this.prisma.marketingCostAllocation.aggregate({
         _sum: { allocatedCost: true },
@@ -45,8 +50,8 @@ export class MarketingAnalysisService {
     const platformSpend = Number(spend._sum.spend ?? 0);
     const platformPurchases = Number(spend._sum.purchases ?? 0);
     const platformPurchaseValue = Number(spend._sum.purchaseValue ?? 0);
-    const storeOrders = orderRows.length;
-    const storeRevenue = orderRows.reduce((s, r) => s + Number(r.order.total), 0);
+    const storeOrders = orderAgg._count;
+    const storeRevenue = Number(orderAgg._sum.total ?? 0);
     const marketingCost = Number(allocationStats._sum.allocatedCost ?? 0);
 
     return {
@@ -86,6 +91,7 @@ export class MarketingAnalysisService {
 
     const campaign = await this.prisma.marketingCampaign.findFirst({
       where: { id: campaignId },
+      select: { id: true, name: true, status: true },
     });
     if (!campaign) throw new NotFoundException('Campaign not found');
 
@@ -98,19 +104,20 @@ export class MarketingAnalysisService {
         _sum: { calculatedCost: true, consumedAmount: true },
         where: { campaignId, spendDate: { gte: from, lte: to } },
       }),
-      this.prisma.orderAttribution.findMany({
+      this.prisma.order.aggregate({
         where: {
-          campaignId,
-          order: { createdAt: { gte: from, lte: to } },
+          createdAt: { gte: from, lte: to },
+          orderAttribution: { is: { campaignId } },
         },
-        select: { order: { select: { total: true, createdAt: true } } },
+        _count: true,
+        _sum: { total: true },
       }),
     ]);
 
     const spend = Number(insights._sum.spend ?? 0);
     const spendCost = Number(consumptions._sum.calculatedCost ?? 0);
-    const orders = attributions.length;
-    const revenue = attributions.reduce((sum, a) => sum + Number(a.order.total), 0);
+    const orders = attributions._count;
+    const revenue = Number(attributions._sum.total ?? 0);
 
     // Campaign verdict: Profitable / Near Break-even / Loss-making / Insufficient Data
     let verdict: 'profitable' | 'near_break_even' | 'loss_making' | 'insufficient_data' = 'insufficient_data';
@@ -168,6 +175,10 @@ export class MarketingAnalysisService {
     const rows = await this.prisma.marketingDailySummary.findMany({
       where: { date: { gte: prevFrom, lte: to } },
       orderBy: { date: 'asc' },
+      select: {
+        date: true, spend: true, revenue: true, marketingCost: true,
+        profit: true, orders: true,
+      },
     });
 
     const seg = (dateFrom: Date, dateTo: Date) => {
@@ -329,9 +340,13 @@ export class MarketingAnalysisService {
     const { from, to } = this.range(fromDate, toDate);
 
     const [revenueRows, marketingCostStat, platformSpend] = await Promise.all([
-      this.prisma.orderAttribution.findMany({
-        where: { order: { createdAt: { gte: from, lte: to } } },
-        select: { order: { select: { total: true } } },
+      this.prisma.order.aggregate({
+        where: {
+          createdAt: { gte: from, lte: to },
+          orderAttribution: { isNot: null },
+        },
+        _count: true,
+        _sum: { total: true },
       }),
       this.prisma.marketingCostAllocation.aggregate({
         _sum: { allocatedCost: true },
@@ -343,11 +358,11 @@ export class MarketingAnalysisService {
       }),
     ]);
 
-    const storeRevenue = revenueRows.reduce((s, r) => s + Number(r.order.total), 0);
+    const storeRevenue = Number(revenueRows._sum.total ?? 0);
     const cost = Number(marketingCostStat._sum.allocatedCost ?? 0);
     const spend = Number(platformSpend._sum.spend ?? 0);
     const platformOrders = Number(platformSpend._sum.purchases ?? 0);
-    const orders = revenueRows.length;
+    const orders = revenueRows._count;
 
     return {
       range: { from, to },
@@ -375,101 +390,110 @@ export class MarketingAnalysisService {
     start.setUTCHours(0, 0, 0, 0);
     const end = new Date(to);
     end.setUTCHours(0, 0, 0, 0);
+    const endExclusive = new Date(end);
+    endExclusive.setUTCDate(endExclusive.getUTCDate() + 1);
 
-    await this.prisma.marketingDailySummary.deleteMany({
-      where: { date: { gte: start, lte: end } },
-    });
-
-    const campaigns = await this.prisma.marketingCampaign.findMany({
-      select: { id: true, adAccountId: true },
-    });
-    const accountByCampaign = new Map(campaigns.map((c) => [c.id, c.adAccountId]));
-
-    const days: Date[] = [];
-    for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
-      days.push(new Date(d));
-    }
-
-    const created: any[] = [];
-    for (const day of days) {
-      const dayEnd = new Date(day);
-      dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
-
-      const [insights, attributions, allocations] = await Promise.all([
+    // Batched rebuild: previously THREE queries per day plus one
+    // sequential upsert per (day, account) — a 365-day rebuild was
+    // ~1,100 read queries before writes. The whole window is now read
+    // in four queries and bucketed by UTC day in memory, preserving
+    // the exact per-day semantics (insights by their @db.Date,
+    // attributions/allocations by UTC day of order/calculatedAt,
+    // revenue/orders are the day totals shared by every account row).
+    // Reads happen BEFORE the delete, and delete+insert run in one
+    // transaction, so a failed rebuild no longer leaves the window
+    // with its summaries deleted.
+    const [campaigns, insightRows, attributionRows, allocationRows] =
+      await Promise.all([
+        this.prisma.marketingCampaign.findMany({
+          select: { id: true, adAccountId: true },
+        }),
         this.prisma.marketingCampaignInsight.groupBy({
-          by: ['campaignId'],
+          by: ['campaignId', 'date'],
           _sum: { spend: true, purchases: true, purchaseValue: true },
-          where: { date: day },
+          where: { date: { gte: start, lte: end } },
         }),
         this.prisma.orderAttribution.findMany({
           where: {
             campaignId: { not: null },
-            order: { createdAt: { gte: day, lt: dayEnd } },
+            order: { createdAt: { gte: start, lt: endExclusive } },
           },
-          select: { order: { select: { total: true } } },
+          select: { order: { select: { total: true, createdAt: true } } },
         }),
         this.prisma.marketingCostAllocation.findMany({
-          where: {
-            calculatedAt: { gte: day, lt: dayEnd },
-          },
-          select: { campaignId: true, allocatedCost: true },
+          where: { calculatedAt: { gte: start, lt: endExclusive } },
+          select: { campaignId: true, allocatedCost: true, calculatedAt: true },
         }),
       ]);
+    const accountByCampaign = new Map(campaigns.map((c) => [c.id, c.adAccountId]));
+    const dayKey = (d: Date) => d.toISOString().slice(0, 10);
 
-      const byAccount = new Map<string, { spend: number; purchases: number; purchaseValue: number }>();
-      for (const row of insights) {
-        const accountId = accountByCampaign.get(row.campaignId);
-        if (!accountId) continue;
-        const cur = byAccount.get(accountId) ?? { spend: 0, purchases: 0, purchaseValue: 0 };
-        cur.spend += Number(row._sum.spend ?? 0);
-        cur.purchases += Number(row._sum.purchases ?? 0);
-        cur.purchaseValue += Number(row._sum.purchaseValue ?? 0);
-        byAccount.set(accountId, cur);
-      }
+    const insightsByDay = new Map<string, Map<string, { spend: number; purchases: number; purchaseValue: number }>>();
+    for (const row of insightRows) {
+      const accountId = accountByCampaign.get(row.campaignId);
+      if (!accountId) continue;
+      const key = dayKey(new Date(row.date));
+      const byAccount = insightsByDay.get(key) ?? new Map();
+      const cur = byAccount.get(accountId) ?? { spend: 0, purchases: 0, purchaseValue: 0 };
+      cur.spend += Number(row._sum.spend ?? 0);
+      cur.purchases += Number(row._sum.purchases ?? 0);
+      cur.purchaseValue += Number(row._sum.purchaseValue ?? 0);
+      byAccount.set(accountId, cur);
+      insightsByDay.set(key, byAccount);
+    }
 
-      const costByAccount = new Map<string, number>();
-      for (const a of allocations) {
-        const accountId = accountByCampaign.get(a.campaignId);
-        if (!accountId) continue;
-        costByAccount.set(accountId, (costByAccount.get(accountId) ?? 0) + Number(a.allocatedCost));
-      }
+    const revenueByDay = new Map<string, { orders: number; revenue: number }>();
+    for (const a of attributionRows) {
+      const key = dayKey(new Date(a.order.createdAt));
+      const cur = revenueByDay.get(key) ?? { orders: 0, revenue: 0 };
+      cur.orders += 1;
+      cur.revenue += Number(a.order.total);
+      revenueByDay.set(key, cur);
+    }
 
-      const revenue = attributions.reduce((s, a) => s + Number(a.order.total), 0);
+    const costByDayAccount = new Map<string, number>();
+    for (const a of allocationRows) {
+      const accountId = accountByCampaign.get(a.campaignId);
+      if (!accountId) continue;
+      const key = `${dayKey(new Date(a.calculatedAt))}|${accountId}`;
+      costByDayAccount.set(key, (costByDayAccount.get(key) ?? 0) + Number(a.allocatedCost));
+    }
 
+    const rows: any[] = [];
+    for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+      const day = new Date(d);
+      const key = dayKey(day);
+      const byAccount = insightsByDay.get(key);
+      if (!byAccount) continue;
+      const { orders, revenue } = revenueByDay.get(key) ?? { orders: 0, revenue: 0 };
       for (const [accountId, stats] of byAccount) {
-        const marketingCost = costByAccount.get(accountId) ?? 0;
-        created.push(
-          await this.prisma.marketingDailySummary.upsert({
-            where: { adAccountId_date: { adAccountId: accountId, date: day } },
-            update: {
-              spend: stats.spend,
-              purchases: stats.purchases,
-              purchaseValue: stats.purchaseValue,
-              orders: attributions.length,
-              revenue: Math.round(revenue * 100) / 100,
-              marketingCost: Math.round(marketingCost * 100) / 100,
-              profit: Math.round((revenue - marketingCost) * 100) / 100,
-              roas: stats.spend > 0 ? Math.round((revenue / stats.spend) * 100) / 100 : null,
-              calculatedAt: new Date(),
-            },
-            create: {
-              adAccountId: accountId,
-              date: day,
-              spend: stats.spend,
-              purchases: stats.purchases,
-              purchaseValue: stats.purchaseValue,
-              orders: attributions.length,
-              revenue: Math.round(revenue * 100) / 100,
-              marketingCost: Math.round(marketingCost * 100) / 100,
-              profit: Math.round((revenue - marketingCost) * 100) / 100,
-              roas: stats.spend > 0 ? Math.round((revenue / stats.spend) * 100) / 100 : null,
-            },
-          }),
-        );
+        const marketingCost = costByDayAccount.get(`${key}|${accountId}`) ?? 0;
+        rows.push({
+          adAccountId: accountId,
+          date: day,
+          spend: stats.spend,
+          purchases: stats.purchases,
+          purchaseValue: stats.purchaseValue,
+          orders,
+          revenue: Math.round(revenue * 100) / 100,
+          marketingCost: Math.round(marketingCost * 100) / 100,
+          profit: Math.round((revenue - marketingCost) * 100) / 100,
+          roas: stats.spend > 0 ? Math.round((revenue / stats.spend) * 100) / 100 : null,
+          calculatedAt: new Date(),
+        });
       }
     }
 
-    return { rebuilt: created.length, from: start, to: end };
+    await this.prisma.$transaction(async (tx) => {
+      await tx.marketingDailySummary.deleteMany({
+        where: { date: { gte: start, lte: end } },
+      });
+      if (rows.length > 0) {
+        await tx.marketingDailySummary.createMany({ data: rows });
+      }
+    });
+
+    return { rebuilt: rows.length, from: start, to: end };
   }
 
   async fundingPnL(fromDate?: string, toDate?: string) {
@@ -479,7 +503,12 @@ export class MarketingAnalysisService {
         referenceNo: { startsWith: 'FUND-' },
         entryDate: { gte: from, lte: to },
       },
-      include: { lines: { include: { account: true } } },
+      // Only the mapped fields — the previous query also loaded every
+      // journal line and its account, none of which the response reads.
+      select: {
+        id: true, entryNo: true, entryDate: true, description: true,
+        totalDebit: true,
+      },
       orderBy: { entryDate: 'asc' },
     });
     return {

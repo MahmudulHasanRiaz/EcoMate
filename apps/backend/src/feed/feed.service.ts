@@ -22,6 +22,77 @@ const PLATFORM_NAMESPACES: Record<string, string> = {
 export class FeedService {
   private readonly CHUNK_SIZE = 250;
 
+  /**
+   * Only the product columns the feed XML/preview actually reads. The
+   * previous `include`-only query loaded every scalar column per chunk —
+   * including the heavy JSON/text payloads the feed never touches
+   * (customizations, seoMeta, detailRows, descriptionSections, tags) —
+   * for every product in the catalogue on every platform fetch.
+   */
+  private readonly feedProductSelect = {
+    id: true,
+    name: true,
+    slug: true,
+    type: true,
+    description: true,
+    shortDesc: true,
+    basePrice: true,
+    salePrice: true,
+    sku: true,
+    images: true,
+    availabilityMode: true,
+    managedStockQuantity: true,
+    reservedStock: true,
+    brand: { select: { name: true } },
+    productCategories: {
+      select: { category: { select: { name: true } } },
+      take: 1,
+    },
+    variants: {
+      where: { isActive: true },
+      select: {
+        id: true,
+        sku: true,
+        price: true,
+        salePrice: true,
+        managedStockQuantity: true,
+        reservedStock: true,
+        image: true,
+        images: true,
+        attributeValues: {
+          select: {
+            attributeValue: {
+              select: {
+                value: true,
+                attribute: { select: { name: true } },
+              },
+            },
+          },
+        },
+      },
+    },
+  } as const;
+
+  /**
+   * Write one chunk honouring stream backpressure. Ignoring the boolean
+   * return of gzip.write() lets a slow platform consumer buffer the
+   * whole catalogue XML in process memory; awaiting `drain` bounds the
+   * in-flight buffer to the stream high-water mark.
+   */
+  private writeChunk(gzip: zlib.Gzip, chunk: string): Promise<void> {
+    if (gzip.write(chunk)) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const onDrain = () => { cleanup(); resolve(); };
+      const onError = (err: Error) => { cleanup(); reject(err); };
+      const cleanup = () => {
+        gzip.removeListener('drain', onDrain);
+        gzip.removeListener('error', onError);
+      };
+      gzip.once('drain', onDrain);
+      gzip.once('error', onError);
+    });
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly featureFlags: FeatureFlagsService,
@@ -99,10 +170,14 @@ export class FeedService {
     userAgent: string,
   ) {
     const { config, tenantId } = await this.validateToken(token, platform);
-    const storeName = await this.getStoreName();
     const startTime = Date.now();
 
-    const filter = await this.buildProductFilter(config);
+    // Independent reads: store name and the (possibly stock-scanning)
+    // product filter do not depend on each other.
+    const [storeName, filter] = await Promise.all([
+      this.getStoreName(),
+      this.buildProductFilter(config),
+    ]);
     const ns = PLATFORM_NAMESPACES[platform] || PLATFORM_NAMESPACES.meta;
 
     const res = reply.raw || reply;
@@ -116,17 +191,14 @@ export class FeedService {
     let productCount = 0;
 
     try {
-      gzip.write(`<?xml version="1.0" encoding="UTF-8"?>\n`);
-      gzip.write(`<rss xmlns:g="${this.escapeXml(ns)}" version="2.0">\n`);
-      gzip.write(`  <channel>\n`);
-      gzip.write(
-        `    <title>Product Catalog — ${this.escapeXml(platform)}</title>\n`,
-      );
-      gzip.write(
-        `    <link>${process.env.STOREFRONT_URL || 'https://yourstore.com'}</link>\n`,
-      );
-      gzip.write(
-        `    <description>Auto-generated product catalog feed for ${this.escapeXml(platform)}</description>\n`,
+      await this.writeChunk(
+        gzip,
+        `<?xml version="1.0" encoding="UTF-8"?>\n` +
+          `<rss xmlns:g="${this.escapeXml(ns)}" version="2.0">\n` +
+          `  <channel>\n` +
+          `    <title>Product Catalog — ${this.escapeXml(platform)}</title>\n` +
+          `    <link>${process.env.STOREFRONT_URL || 'https://yourstore.com'}</link>\n` +
+          `    <description>Auto-generated product catalog feed for ${this.escapeXml(platform)}</description>\n`,
       );
 
       let lastId: string | undefined;
@@ -137,38 +209,7 @@ export class FeedService {
           take: chunkSize,
           orderBy: { id: 'asc' as const },
           where: filter,
-          include: {
-            brand: { select: { name: true } },
-            productCategories: {
-              select: {
-                category: { select: { name: true } },
-              },
-              take: 1,
-            },
-            variants: {
-              where: { isActive: true },
-              select: {
-                id: true,
-                sku: true,
-                price: true,
-                salePrice: true,
-                managedStockQuantity: true,
-                reservedStock: true,
-                image: true,
-                images: true,
-                attributeValues: {
-                  select: {
-                    attributeValue: {
-                      select: {
-                        value: true,
-                        attribute: { select: { name: true } },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
+          select: this.feedProductSelect,
         };
 
         if (lastId) {
@@ -187,14 +228,23 @@ export class FeedService {
         for (const product of products) {
           const hasVariants =
             product.type === 'variable' && product.variants.length > 0;
+          // Variant-invariant work, hoisted out of the per-variant loop:
+          // stripHtml over the full description, custom labels and the
+          // category lookup were previously redone for every variant.
+          const description = this.stripHtml(
+            product.shortDesc || product.description || '',
+            5000,
+          );
+          const productType = product.productCategories?.[0]?.category?.name;
+          const customLabels = this.computeCustomLabels(product);
+          const brand = product.brand?.name || storeName || 'Store Brand';
 
           if (hasVariants) {
             for (const variant of product.variants) {
               const img = this.getImages(product, variant);
               const attr = this.getVariantAttributes(variant);
-              const productType = product.productCategories?.[0]?.category?.name;
-              const customLabels = this.computeCustomLabels(product);
-              gzip.write(
+              await this.writeChunk(
+                gzip,
                 this.mapToItemXml(
                   {
                     id: variant.sku || `${product.sku}-${variant.id}`,
@@ -202,10 +252,7 @@ export class FeedService {
                       `${product.name} - ${variant.sku}`,
                       150,
                     ),
-                    description: this.stripHtml(
-                      product.shortDesc || product.description || '',
-                      5000,
-                    ),
+                    description,
                     link: `${process.env.STOREFRONT_URL || 'https://yourstore.com'}/products/${product.slug}?variant=${variant.id}`,
                     imageLink: img.primary,
                     additionalImageLinks: img.additional,
@@ -215,7 +262,7 @@ export class FeedService {
                         : 'out of stock',
                     price: variant.price || product.basePrice,
                     salePrice: variant.salePrice || product.salePrice,
-                    brand: product.brand?.name || storeName || 'Store Brand',
+                    brand,
                     productType,
                     googleProductCategory: config.googleProductCategory,
                     color: attr.color,
@@ -233,17 +280,13 @@ export class FeedService {
             }
           } else {
             const img = this.getImages(product);
-            const productType = product.productCategories?.[0]?.category?.name;
-            const customLabels = this.computeCustomLabels(product);
-            gzip.write(
+            await this.writeChunk(
+              gzip,
               this.mapToItemXml(
                 {
                   id: product.sku || product.id,
                   title: this.stripHtml(product.name, 150),
-                  description: this.stripHtml(
-                    product.shortDesc || product.description || '',
-                    5000,
-                  ),
+                  description,
                   link: `${process.env.STOREFRONT_URL || 'https://yourstore.com'}/products/${product.slug}`,
                   imageLink: img.primary,
                   additionalImageLinks: img.additional,
@@ -253,7 +296,7 @@ export class FeedService {
                       : 'out of stock',
                   price: product.basePrice,
                   salePrice: product.salePrice,
-                  brand: product.brand?.name || storeName || 'Store Brand',
+                  brand,
                   productType,
                   googleProductCategory: config.googleProductCategory,
                   customLabels,
@@ -269,8 +312,7 @@ export class FeedService {
         lastId = products[products.length - 1].id;
       }
 
-      gzip.write(`  </channel>\n`);
-      gzip.write(`</rss>`);
+      await this.writeChunk(gzip, `  </channel>\n</rss>`);
       gzip.end();
     } catch (err) {
       gzip.destroy(err instanceof Error ? err : new Error(String(err)));
@@ -278,57 +320,61 @@ export class FeedService {
     }
 
     const durationMs = Date.now() - startTime;
-    await this.logAccess(tenantId, platform, durationMs, ipAddress, userAgent);
-    if (!(await this.prisma.isRestoreWriteBlocked())) {
-      await this.prisma.productFeedConfig.update({
-        where: { id: config.id },
-        data: { lastFetchedAt: new Date() },
-      });
-    }
+    await Promise.all([
+      this.logAccess(tenantId, platform, durationMs, ipAddress, userAgent),
+      (async () => {
+        if (!(await this.prisma.isRestoreWriteBlocked())) {
+          await this.prisma.productFeedConfig.update({
+            where: { id: config.id },
+            data: { lastFetchedAt: new Date() },
+          });
+        }
+      })(),
+    ]);
   }
 
   private async enrichProductsWithStock(products: any[]): Promise<void> {
     if (products.length === 0) return;
 
+    // Physical rows are read ONLY for INVENTORY_CONTROLLED products —
+    // every other mode derives availability from managed columns already
+    // on the product/variant rows. Previously every chunk paid a
+    // physical-inventory query (one row per warehouse/bin) even for a
+    // catalogue with no IC products at all. Sums are aggregated in the
+    // database (groupBy) instead of shipping every warehouse row.
     const variantIds = new Set<string>();
     const productIds = new Set<string>();
     for (const p of products) {
-      productIds.add(p.id);
+      if (p.availabilityMode !== 'INVENTORY_CONTROLLED') continue;
       if (p.type === 'variable' && p.variants?.length) {
-        for (const v of p.variants) {
-          variantIds.add(v.id);
-        }
+        for (const v of p.variants) variantIds.add(v.id);
+      } else {
+        productIds.add(p.id);
       }
     }
 
-    const inventoryRows = await this.prisma.physicalInventory.findMany({
-      where: {
-        OR: [
-          { productId: { in: Array.from(productIds) }, variantId: null },
-          { variantId: { in: Array.from(variantIds) } },
-        ],
-      },
-      select: {
-        productId: true,
-        variantId: true,
-        quantity: true,
-        reservedQuantity: true,
-      },
-    });
-
     const invByProduct = new Map<string, { qty: number; reserved: number }>();
     const invByVariant = new Map<string, { qty: number; reserved: number }>();
-    for (const row of inventoryRows) {
-      if (row.variantId) {
-        const cur = invByVariant.get(row.variantId) ?? { qty: 0, reserved: 0 };
-        cur.qty += row.quantity;
-        cur.reserved += row.reservedQuantity;
-        invByVariant.set(row.variantId, cur);
-      } else {
-        const cur = invByProduct.get(row.productId) ?? { qty: 0, reserved: 0 };
-        cur.qty += row.quantity;
-        cur.reserved += row.reservedQuantity;
-        invByProduct.set(row.productId, cur);
+    if (productIds.size > 0 || variantIds.size > 0) {
+      const or: any[] = [];
+      if (productIds.size > 0) {
+        or.push({ productId: { in: Array.from(productIds) }, variantId: null });
+      }
+      if (variantIds.size > 0) {
+        or.push({ variantId: { in: Array.from(variantIds) } });
+      }
+      const grouped = await this.prisma.physicalInventory.groupBy({
+        by: ['productId', 'variantId'],
+        where: { OR: or },
+        _sum: { quantity: true, reservedQuantity: true },
+      });
+      for (const row of grouped) {
+        const entry = {
+          qty: row._sum.quantity ?? 0,
+          reserved: row._sum.reservedQuantity ?? 0,
+        };
+        if (row.variantId) invByVariant.set(row.variantId, entry);
+        else invByProduct.set(row.productId, entry);
       }
     }
 
@@ -600,42 +646,19 @@ export class FeedService {
     });
     if (!config) throw new NotFoundException('Feed config not found');
 
-    const storeName = await this.getStoreName();
-    const filter = await this.buildProductFilter(config);
-    const totalProducts = await this.prisma.product.count({ where: filter });
-
-    const products = (await this.prisma.product.findMany({
-      take: 5,
-      orderBy: { id: 'asc' },
-      where: filter,
-      include: {
-        brand: { select: { name: true } },
-        productCategories: {
-          select: { category: { select: { name: true } } },
-          take: 1,
-        },
-        variants: {
-          where: { isActive: true },
-          select: {
-            id: true,
-            sku: true,
-            price: true,
-            salePrice: true,
-            managedStockQuantity: true,
-            reservedStock: true,
-            image: true,
-            images: true,
-            attributeValues: {
-              select: {
-                attributeValue: {
-                  select: { value: true, attribute: { select: { name: true } } },
-                },
-              },
-            },
-          },
-        },
-      },
-    })) as any[];
+    const [storeName, filter] = await Promise.all([
+      this.getStoreName(),
+      this.buildProductFilter(config),
+    ]);
+    const [totalProducts, products] = await Promise.all([
+      this.prisma.product.count({ where: filter }),
+      this.prisma.product.findMany({
+        take: 5,
+        orderBy: { id: 'asc' },
+        where: filter,
+        select: this.feedProductSelect,
+      }) as Promise<any[]>,
+    ]);
 
     await this.enrichProductsWithStock(products);
 
