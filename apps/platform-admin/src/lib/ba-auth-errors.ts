@@ -29,6 +29,11 @@ export function getBaErrorCode(error: BaClientError): string | undefined {
 /** Human-readable message, with a fallback when the server sent none. */
 export function baErrorMessage(error: BaClientError, fallback: string): string {
   if (!error || typeof error !== 'object') return fallback;
+  // An expired/consumed 2FA challenge cookie is not a wrong code —
+  // name the recovery instead of BA's 'Invalid two factor cookie'.
+  if (getBaErrorCode(error) === 'INVALID_TWO_FACTOR_COOKIE') {
+    return 'Your sign-in session expired. Please sign in again.';
+  }
   const body = error.body;
   if (body && typeof body === 'object' && typeof body.message === 'string' && body.message) {
     return body.message;

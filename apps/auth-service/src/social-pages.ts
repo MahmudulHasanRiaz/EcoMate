@@ -84,6 +84,13 @@ const PARSE_RESPONSE_FN = `
     });
   }
   function friendlyError(data, fallback, unavailable) {
+    // An expired/consumed challenge cookie is NOT a wrong code —
+    // saying 'Invalid two factor cookie' (or collapsing it into the
+    // code message) sends the user re-typing codes that can never
+    // pass. Name the real recovery: sign in again.
+    if (data && data.code === 'INVALID_TWO_FACTOR_COOKIE') {
+      return 'Your sign-in session expired. Please sign in again.';
+    }
     if (data && typeof data.message === 'string' && data.message) return data.message;
     if (data && data.error === 'auth_handler_error') return unavailable;
     return fallback;

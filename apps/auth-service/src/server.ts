@@ -915,6 +915,46 @@ export function createServer(deps: ServerDeps): http.Server {
         ) {
           fields.outcome = status === 200 ? 'success' : 'failure';
         }
+        // MFA verify audit must carry the REASON (2026-12-09: Boss's
+        // console login showed 'Invalid code' while the audit event
+        // name 'auth.totp.verified' implied success — the event fires
+        // for every attempt, and without the BA error code nobody
+        // could tell INVALID_CODE from INVALID_TWO_FACTOR_COOKIE).
+        // errorCode is BA's machine code from the JSON error body
+        // (never the submitted code, never a secret). Cookie SHAPE
+        // (names only) distinguishes the stale-session shadowing case
+        // (session cookie present → BA verifies THAT user's row) from
+        // the challenge-cookie path.
+        if (MFA_CHALLENGE_PATHS.has(endpoint)) {
+          fields.outcome = status === 200 ? 'success' : 'failure';
+          if (status >= 400) {
+            try {
+              const parsed: unknown = JSON.parse(
+                bodyBuffer.toString('utf8'),
+              );
+              const code =
+                parsed &&
+                typeof parsed === 'object' &&
+                'code' in parsed &&
+                typeof parsed.code === 'string'
+                  ? parsed.code
+                  : undefined;
+              if (code) fields.errorCode = code;
+            } catch {
+              // Non-JSON error body: outcome + status still recorded.
+            }
+          }
+          const cookieNames = String(req.headers.cookie ?? '')
+            .split(';')
+            .map((part) => part.split('=')[0].trim())
+            .filter(Boolean);
+          fields.hasSessionCookie = cookieNames.some((name) =>
+            name.endsWith('session_token'),
+          );
+          fields.hasTwoFactorCookie = cookieNames.some((name) =>
+            name.endsWith('two_factor'),
+          );
+        }
         if (endpoint === '/admin/stop-impersonating' && status === 200) {
           // The restored admin is the actor: parse user.id from the 200 body.
           try {

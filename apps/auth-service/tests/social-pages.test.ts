@@ -267,3 +267,37 @@ test('2FA page: auth_handler_error JSON shows the temporary-unavailable message'
     'Verification is temporarily unavailable. Please try again in a moment.',
   );
 });
+
+test('2FA page: INVALID_TWO_FACTOR_COOKIE shows session-expired, not invalid code', async () => {
+  const page = makeHarness();
+  page.run(extractScript(renderTwoFactorPage({ returnTo: '/' })), async () => ({
+    ok: false,
+    status: 401,
+    text: async () =>
+      JSON.stringify({
+        code: 'INVALID_TWO_FACTOR_COOKIE',
+        message: 'Invalid two factor cookie',
+      }),
+  }));
+  const totpForm = page.elements['totp-form'];
+  await totpForm.handlers['submit']?.({ preventDefault: () => {} });
+  await page.flush();
+  assert.equal(
+    page.elements['error'].textContent,
+    'Your sign-in session expired. Please sign in again.',
+  );
+});
+
+test('2FA page: INVALID_CODE still shows Invalid code', async () => {
+  const page = makeHarness();
+  page.run(extractScript(renderTwoFactorPage({ returnTo: '/' })), async () => ({
+    ok: false,
+    status: 401,
+    text: async () =>
+      JSON.stringify({ code: 'INVALID_CODE', message: 'Invalid code' }),
+  }));
+  const totpForm = page.elements['totp-form'];
+  await totpForm.handlers['submit']?.({ preventDefault: () => {} });
+  await page.flush();
+  assert.equal(page.elements['error'].textContent, 'Invalid code');
+});
