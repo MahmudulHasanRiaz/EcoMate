@@ -179,7 +179,12 @@ describe('CentralSessionAuthGuard', () => {
     );
     expect(prisma.customerProfile.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { betterAuthUserId: CENTRAL_USER_ID },
+        where: {
+          tenantId_betterAuthUserId: {
+            tenantId: TENANT_ID,
+            betterAuthUserId: CENTRAL_USER_ID,
+          },
+        },
       }),
     );
   });

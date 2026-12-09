@@ -47,6 +47,9 @@
 #     table + RLS; table presence classifies applied/not-applied).
 # v11: Probe for 20261209230000_order_status_transition_writer (writer
 #     function + 2 triggers + 2 partial uniques; all-or-none).
+# v12: Probe for 20261210010000_tenant_scoped_identity_uniques (3 global
+#     betterAuthUserId uniques -> tenant-scoped; BlockSettings +
+#     AttendanceSettings PKs -> (tenant_id, id); all-or-none).
 
 set -e
 
@@ -1047,6 +1050,32 @@ probe_ddl() {
       if [ "$obj_count" = "5" ]; then
         echo "APPLIED"
       elif [ "$obj_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261210010000_tenant_scoped_identity_uniques)
+      # DDL (one transaction): 3 new tenant-scoped unique indexes, 3 old
+      # global unique indexes dropped, 2 singleton PKs rebuilt as
+      # (tenant_id, id). All markers -> applied; the exact inverse ->
+      # not applied; anything partial -> UNKNOWN (fail safe).
+      new_idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('User_tenant_id_betterAuthUserId_key','CustomerProfile_tenant_id_betterAuthUserId_key','Employee_tenant_id_betterAuthUserId_key');"
+      )"
+      old_idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('User_betterAuthUserId_key','CustomerProfile_betterAuthUserId_key','Employee_betterAuthUserId_key');"
+      )"
+      pk_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('BlockSettings_pkey','AttendanceSettings_pkey') AND indexdef LIKE '%(tenant_id, id)%';"
+      )"
+      if [ "$new_idx" = "3" ] && [ "$old_idx" = "0" ] && [ "$pk_count" = "2" ]; then
+        echo "APPLIED"
+      elif [ "$new_idx" = "0" ] && [ "$old_idx" = "3" ] && [ "$pk_count" = "0" ]; then
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"

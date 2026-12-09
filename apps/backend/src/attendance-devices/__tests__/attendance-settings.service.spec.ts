@@ -53,7 +53,12 @@ describe('AttendanceSettingsService', () => {
       });
       const res = await service.updateSettings('BOTH', 'user-1');
       expect(prisma.attendanceSettings.upsert).toHaveBeenCalledWith({
-        where: { id: 'global' },
+        where: {
+          tenantId_id: {
+            tenantId: '00000000-0000-4000-8000-000000000000',
+            id: 'global',
+          },
+        },
         update: { mode: 'BOTH', updatedById: 'user-1' },
         create: { id: 'global', mode: 'BOTH', updatedById: 'user-1' },
       });

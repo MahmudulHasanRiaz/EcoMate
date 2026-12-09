@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { BlockSettingsDto } from './dto/block-settings.dto';
+import { tenantCompound } from '../tenancy/tenant-context';
 
 const DEFAULT_SETTINGS = {
   phoneOrderRestriction: {
@@ -87,7 +88,7 @@ export class BlockSettingsService {
     const merged = this.deepMerge(current, data);
 
     const settings = await this.prisma.blockSettings.upsert({
-      where: { id: 'singleton' },
+      where: { tenantId_id: tenantCompound({ id: 'singleton' }) },
       create: { id: 'singleton', data: merged },
       update: { data: merged },
     });

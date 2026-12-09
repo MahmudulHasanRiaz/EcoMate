@@ -160,7 +160,12 @@ export class CentralSessionAuthGuard {
         );
       }
       const customerProfile = await this.prisma.customerProfile.upsert({
-        where: { betterAuthUserId: centralUserId },
+        where: {
+          tenantId_betterAuthUserId: {
+            tenantId,
+            betterAuthUserId: centralUserId,
+          },
+        },
         create: {
           id: profile.id,
           betterAuthUserId: centralUserId,
@@ -276,7 +281,12 @@ export class CentralSessionAuthGuard {
       });
       if (!isStaff) {
         await this.prisma.customerProfile.upsert({
-          where: { betterAuthUserId: sessionUser.id },
+          where: {
+            tenantId_betterAuthUserId: {
+              tenantId,
+              betterAuthUserId: sessionUser.id,
+            },
+          },
           create: {
             id: newProfile.id,
             betterAuthUserId: sessionUser.id,

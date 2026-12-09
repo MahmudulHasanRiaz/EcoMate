@@ -177,7 +177,10 @@ model UserProfile {
   emailVerified Boolean    @default(false)
   /// Central user id (see the model doc above). NULL only for legacy rows
   /// created before the central cutover that never linked.
-  betterAuthUserId String?    @unique
+  // Tenant-scoped unique (below): one central user may hold a profile in
+  // MANY tenants (multi-org staff/customer). A global @unique here made
+  // the second tenant's profile creation P2002 under RLS -> 401.
+  betterAuthUserId String?
   status    UserStatus @default(active)
   /// Module-access marks from normal User Management toggles (tenants
   /// without HR/employee management): 'packing' | 'pos' | 'orders'.
@@ -214,6 +217,7 @@ model UserProfile {
   @@map("User")
   @@unique([tenantId, username])
   @@unique([tenantId, email])
+  @@unique([tenantId, betterAuthUserId])
 }
 
 /// HR-only custom permission deltas (owner Q2/Q3): additions widen the
@@ -290,7 +294,7 @@ model AuthSettings {
 model CustomerProfile {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
   id        String   @id @default(uuid())
-  betterAuthUserId String?  @unique
+  betterAuthUserId String?
   externalId String?
   phone     String
   email     String?
@@ -341,6 +345,7 @@ model CustomerProfile {
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "CustomerProfile_name_trgm_idx")
   @@unique([tenantId, externalId])
   @@unique([tenantId, phone])
+  @@unique([tenantId, betterAuthUserId])
   // Slice C (2026-12-07): order-search partial-phone fallback does
   // `phone contains <digits>` — the unique btree cannot serve a leading
   // wildcard, so every half-typed number was a sequential scan.
@@ -2671,9 +2676,12 @@ model BlockedPhone {
 
 model BlockSettings {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
-  id        String @id @default("singleton")
+  // Composite PK: id='singleton' is per-tenant. A global PK on id alone
+  // meant only the FIRST tenant could ever create this row; every other
+  // tenant's create P2002'd on the (RLS-invisible) existing row.
+  id        String @default("singleton")
   data      Json
-  @@index([tenantId])
+  @@id([tenantId, id])
 }
 
 enum SecurityEventSeverity {
@@ -3210,7 +3218,7 @@ model Employee {
   /// Auth user row anymore — the FK dropped here is the same one
   /// CustomerProfile dropped 2026-11-26 (it P2003'd the first link-back
   /// write). Lookups are by the scalar id only.
-  betterAuthUserId String           @unique
+  betterAuthUserId String
   employeeId String
   departmentId String?
   designationId String?
@@ -3277,6 +3285,7 @@ model Employee {
   @@index([tenantId, status])
   @@index([tenantId, status, departmentId])
   @@unique([tenantId, employeeId])
+  @@unique([tenantId, betterAuthUserId])
   // Slice C (2026-12-07): employee list's default sort is createdAt desc
   // with an optional status filter — neither had a serving composite.
   @@index([tenantId, createdAt])
@@ -5220,12 +5229,13 @@ model EmployeeBankAccount {
 
 model AttendanceSettings {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
-  id        String                @id @default("global")
+  // Composite PK: id='global' is per-tenant (see BlockSettings).
+  id        String                @default("global")
   mode      AttendanceModeSetting @default(APP)
   updatedById String?
   createdAt DateTime              @default(now())
   updatedAt DateTime              @updatedAt
-  @@index([tenantId])
+  @@id([tenantId, id])
 }
 
 model AttendanceDay {
