@@ -5,10 +5,31 @@ import { getTenantContext } from '../tenancy/tenant-context';
 interface CacheEntry<T> {
   data: T;
   expiresAt: number;
+  /** Approx serialized size, for the memory-mirror byte budget. */
+  bytes: number;
+  /** Safety state (maintenance lease, locks) — never budget-evicted. */
+  protected?: boolean;
 }
 
 const MAX_MEMORY_ENTRIES = 10_000;
 const CLEANUP_INTERVAL_MS = 60_000;
+/**
+ * Round 8 (audit Chunk D): the in-memory mirror was capped by ENTRY
+ * count only (10,000), not bytes — a few large analytics payloads
+ * could dominate heap. The mirror now also has a byte budget
+ * (serialized-size estimate; JS heap is larger, so this is a floor,
+ * not an exact measure). Redis remains the shared copy; an entry too
+ * large to mirror is still stored in Redis. Safety keys
+ * (`system:*` maintenance/active-write markers, `extstore:*`, locks)
+ * are never evicted to satisfy the budget: if Redis disappears
+ * mid-restore the owning process must not fail open.
+ */
+const DEFAULT_MAX_MEMORY_BYTES = 64 * 1024 * 1024;
+
+function isProtectedMemoryKey(key: string): boolean {
+  // Tenant-scoped forms (t:<tenantId>:system:...) count too.
+  return /(^|:)system:/.test(key) || key.startsWith('extstore:');
+}
 
 /**
  * Redis key prefixes that are NOT app cache and must NEVER be deleted by a
@@ -48,6 +69,13 @@ export interface ClearAllResult {
 @Injectable()
 export class CacheService implements OnModuleDestroy {
   private store = new Map<string, CacheEntry<any>>();
+  private memoryBytes = 0;
+  private readonly maxMemoryBytes = (() => {
+    const raw = Number(process.env['CACHE_MEMORY_MAX_BYTES']);
+    return Number.isFinite(raw) && raw > 0
+      ? Math.floor(raw)
+      : DEFAULT_MAX_MEMORY_BYTES;
+  })();
   private defaultTtl = 300_000;
   private redis: Redis | null = null;
   private readonly sharedConfigured =
@@ -98,6 +126,63 @@ export class CacheService implements OnModuleDestroy {
       () => this.evictExpired(),
       CLEANUP_INTERVAL_MS,
     );
+    this.cleanupTimer.unref?.();
+  }
+
+  private setMemory(
+    key: string,
+    data: unknown,
+    expiresAt: number,
+    bytes: number,
+    protectedEntry = false,
+  ): void {
+    const isProtected = protectedEntry || isProtectedMemoryKey(key);
+    // Too large to mirror: Redis still holds it (set/setGlobal write
+    // Redis regardless); only the local copy is skipped.
+    if (!isProtected && bytes > this.maxMemoryBytes) {
+      this.deleteMemory(key);
+      return;
+    }
+    this.deleteMemory(key);
+    this.store.set(key, { data, expiresAt, bytes, protected: isProtected });
+    this.memoryBytes += bytes;
+    if (
+      this.memoryBytes > this.maxMemoryBytes ||
+      this.store.size > MAX_MEMORY_ENTRIES
+    ) {
+      this.evictExpired();
+      for (const [candidate, entry] of this.store) {
+        if (
+          this.memoryBytes <= this.maxMemoryBytes &&
+          this.store.size <= MAX_MEMORY_ENTRIES
+        ) {
+          break;
+        }
+        if (candidate === key || entry.protected) continue;
+        this.deleteMemory(candidate);
+      }
+    }
+  }
+
+  private deleteMemory(key: string): void {
+    const entry = this.store.get(key);
+    if (!entry) return;
+    this.memoryBytes -= entry.bytes;
+    this.store.delete(key);
+  }
+
+  /** Serialize once; the string serves Redis and the byte estimate. */
+  private serialize(data: unknown): { raw?: string; bytes: number } {
+    try {
+      const raw = JSON.stringify(data);
+      return raw === undefined
+        ? { bytes: 0 }
+        : { raw, bytes: Buffer.byteLength(raw) };
+    } catch {
+      // Non-serializable data: mirror-only, as before (the Redis
+      // write used to throw and be caught, leaving the mirror).
+      return { bytes: 0 };
+    }
   }
 
   onModuleDestroy() {
@@ -123,7 +208,7 @@ export class CacheService implements OnModuleDestroy {
   private evictExpired(): void {
     const now = Date.now();
     for (const [key, entry] of this.store) {
-      if (now > entry.expiresAt) this.store.delete(key);
+      if (now > entry.expiresAt) this.deleteMemory(key);
     }
   }
 
@@ -156,7 +241,7 @@ export class CacheService implements OnModuleDestroy {
     const entry = this.store.get(scoped);
     if (!entry) return undefined;
     if (Date.now() > entry.expiresAt) {
-      this.store.delete(scoped);
+      this.deleteMemory(scoped);
       return undefined;
     }
     return entry.data as T;
@@ -180,26 +265,18 @@ export class CacheService implements OnModuleDestroy {
   async set<T>(key: string, data: T, ttlMs?: number): Promise<void> {
     const scoped = this.scopedKey(key);
     const effectiveTtl = ttlMs ?? this.defaultTtl;
-    // Always keep a local mirror. If Redis disappears while a destructive
-    // restore is running, the owning API process must not fail open.
-    if (this.store.size >= MAX_MEMORY_ENTRIES) {
-      this.evictExpired();
-      if (this.store.size >= MAX_MEMORY_ENTRIES) {
-        const eldest = this.store.keys().next().value;
-        if (eldest) this.store.delete(eldest);
-      }
-    }
-    this.store.set(scoped, {
-      data,
-      expiresAt: Date.now() + effectiveTtl,
-    });
+    // Always keep a local mirror (byte-budgeted; safety keys exempt).
+    // If Redis disappears while a destructive restore is running, the
+    // owning API process must not fail open.
+    const { raw, bytes } = this.serialize(data);
+    this.setMemory(scoped, data, Date.now() + effectiveTtl, bytes);
 
     const ttlSeconds = ttlMs
       ? Math.ceil(ttlMs / 1000)
       : Math.ceil(this.defaultTtl / 1000);
-    if (this.redis) {
+    if (this.redis && raw !== undefined) {
       try {
-        await this.redis.setex(scoped, ttlSeconds, JSON.stringify(data));
+        await this.redis.setex(scoped, ttlSeconds, raw);
         return;
       } catch {
         /* fall through to memory */
@@ -220,7 +297,7 @@ export class CacheService implements OnModuleDestroy {
         /* ignore */
       }
     }
-    this.store.delete(scoped);
+    this.deleteMemory(scoped);
   }
 
   /**
@@ -243,7 +320,7 @@ export class CacheService implements OnModuleDestroy {
     const entry = this.store.get(key);
     if (!entry) return undefined;
     if (Date.now() > entry.expiresAt) {
-      this.store.delete(key);
+      this.deleteMemory(key);
       return undefined;
     }
     return entry.data as T;
@@ -251,21 +328,11 @@ export class CacheService implements OnModuleDestroy {
 
   async setGlobal<T>(key: string, data: T, ttlMs?: number): Promise<void> {
     const effectiveTtl = ttlMs ?? this.defaultTtl;
-    if (this.store.size >= MAX_MEMORY_ENTRIES) {
-      this.evictExpired();
-      if (this.store.size >= MAX_MEMORY_ENTRIES) {
-        const eldest = this.store.keys().next().value;
-        if (eldest) this.store.delete(eldest);
-      }
-    }
-    this.store.set(key, { data, expiresAt: Date.now() + effectiveTtl });
-    if (this.redis) {
+    const { raw, bytes } = this.serialize(data);
+    this.setMemory(key, data, Date.now() + effectiveTtl, bytes);
+    if (this.redis && raw !== undefined) {
       try {
-        await this.redis.setex(
-          key,
-          Math.ceil(effectiveTtl / 1000),
-          JSON.stringify(data),
-        );
+        await this.redis.setex(key, Math.ceil(effectiveTtl / 1000), raw);
       } catch {
         /* fall through to memory */
       }
@@ -280,7 +347,7 @@ export class CacheService implements OnModuleDestroy {
         /* ignore */
       }
     }
-    this.store.delete(key);
+    this.deleteMemory(key);
   }
 
   /**
@@ -313,7 +380,13 @@ export class CacheService implements OnModuleDestroy {
     }
     const existing = this.store.get(scoped);
     if (existing && Date.now() <= existing.expiresAt) return null;
-    this.store.set(scoped, { data: holder, expiresAt: Date.now() + ttlMs });
+    this.setMemory(
+      scoped,
+      holder,
+      Date.now() + ttlMs,
+      Buffer.byteLength(holder),
+      true,
+    );
     return holder;
   }
 
@@ -328,7 +401,7 @@ export class CacheService implements OnModuleDestroy {
           token,
         );
         if (released === 1) {
-          this.store.delete(scoped);
+          this.deleteMemory(scoped);
           return true;
         }
         return false;
@@ -338,7 +411,7 @@ export class CacheService implements OnModuleDestroy {
     }
     const existing = this.store.get(scoped);
     if (existing?.data === token) {
-      this.store.delete(scoped);
+      this.deleteMemory(scoped);
       return true;
     }
     return false;
@@ -365,7 +438,7 @@ export class CacheService implements OnModuleDestroy {
       }
     }
     for (const key of this.store.keys()) {
-      if (key.startsWith(scoped)) this.store.delete(key);
+      if (key.startsWith(scoped)) this.deleteMemory(key);
     }
   }
 
@@ -407,6 +480,7 @@ export class CacheService implements OnModuleDestroy {
 
   clear(): void {
     this.store.clear();
+    this.memoryBytes = 0;
   }
 
   /**
@@ -428,13 +502,14 @@ export class CacheService implements OnModuleDestroy {
     if (tenantPrefix) {
       for (const key of [...this.store.keys()]) {
         if (key.startsWith(tenantPrefix)) {
-          this.store.delete(key);
+          this.deleteMemory(key);
           memoryCleared++;
         }
       }
     } else {
       memoryCleared = this.store.size;
       this.store.clear();
+      this.memoryBytes = 0;
     }
 
     let redisDeleted = 0;

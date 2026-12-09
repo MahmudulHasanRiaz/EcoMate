@@ -175,3 +175,67 @@ describe('CacheService tenant scoping', () => {
     }
   });
 });
+
+describe('CacheService memory byte budget (Round 8)', () => {
+  const OLD_ENV = { ...process.env };
+  beforeEach(() => {
+    process.env = { ...OLD_ENV };
+    delete process.env['REDIS_URL'];
+    delete process.env['REDIS_HOST'];
+    process.env['CACHE_MEMORY_MAX_BYTES'] = '200';
+  });
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+  });
+
+  it('evicts eldest entries to stay within the byte budget', async () => {
+    const service = new CacheService();
+    try {
+      await service.set('a', { v: 'x'.repeat(80) });
+      await service.set('b', { v: 'y'.repeat(80) });
+      await service.set('c', { v: 'z'.repeat(80) });
+      // Each entry serializes to ~89 bytes; budget 200 keeps at most 2.
+      expect(await service.get('a')).toBeUndefined();
+      expect(await service.get('c')).toEqual({ v: 'z'.repeat(80) });
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
+
+  it('does not mirror an entry larger than the whole budget', async () => {
+    const service = new CacheService();
+    try {
+      await service.set('huge', { v: 'x'.repeat(500) });
+      expect(await service.get('huge')).toBeUndefined();
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
+
+  it('never budget-evicts safety keys (maintenance lease)', async () => {
+    const service = new CacheService();
+    try {
+      await service.set('system:backup-maintenance', { mode: 'restore' });
+      await service.set('a', { v: 'x'.repeat(150) });
+      await service.set('b', { v: 'y'.repeat(150) });
+      expect(await service.get('system:backup-maintenance')).toEqual({
+        mode: 'restore',
+      });
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
+
+  it('replacing a key does not double-count its bytes', async () => {
+    const service = new CacheService();
+    try {
+      await service.set('a', { v: 'x'.repeat(150) });
+      await service.set('a', { v: 'y'.repeat(150) });
+      await service.set('b', { v: 'z'.repeat(30) });
+      expect(await service.get('a')).toEqual({ v: 'y'.repeat(150) });
+      expect(await service.get('b')).toEqual({ v: 'z'.repeat(30) });
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
+});

@@ -31,6 +31,17 @@ async function bootstrap() {
     // and the access log agree on one id.
     new FastifyAdapter({
       trustProxy: true,
+      // Round 8 runtime: same explicit bounds as tenant-api.
+      // keepAliveTimeout 72s (Fastify default, above Caddy's upstream
+      // idle timeout), bodyLimit 1 MiB (Fastify default JSON cap; multipart
+      // media has its own limit below). No short
+      // connectionTimeout/requestTimeout: long handlers (media,
+      // exports) must not be aborted by a socket inactivity timer.
+      // Fastify 5 already defaults forceCloseConnections to 'idle'
+      // (verified in lib/server.js), so shutdown drains in-flight
+      // requests without hanging on idle keep-alive sockets.
+      keepAliveTimeout: 72_000,
+      bodyLimit: 1024 * 1024,
       disableRequestLogging: true,
       genReqId: (req) =>
         (req.headers['x-request-id'] as string) ||
@@ -41,6 +52,12 @@ async function bootstrap() {
 
   // Phase 8 Stage 2 item 19: JSON logs for every `new Logger()` call site.
   app.useLogger(app.get(PinoLoggerService));
+  // Round 8: without shutdown hooks OnModuleDestroy/
+  // OnApplicationShutdown providers (Prisma, Redis rate limiter,
+  // schedulers) never run on SIGTERM — connections leak on every
+  // deploy and in-flight work is cut instead of drained. tenant-api
+  // already enables these; platform-api was missing them.
+  app.enableShutdownHooks();
   // Phase 8 Stage 2 item 20: Sentry is inert without a real SENTRY_DSN.
   initSentry('platform-api');
 
@@ -82,6 +99,15 @@ async function bootstrap() {
     .addHook('onResponse', async (request, reply) => {
       const durationMs = Number(reply.elapsedTime.toFixed(0));
       const requestPath = request.url.split(/[?#]/, 1)[0];
+      // Round 8: skip successful machine probes in the access log
+      // (see tenant-api main.ts); failures still log.
+      if (
+        reply.statusCode < 400 &&
+        (requestPath.startsWith('/api/health') ||
+          requestPath === '/metrics')
+      ) {
+        return;
+      }
       const requestId =
         (request.raw as { requestId?: string }).requestId ||
         reply.getHeader('x-request-id') ||
@@ -114,4 +140,12 @@ async function bootstrap() {
   console.log(`Platform API listening on http://0.0.0.0:${port}/api`);
 }
 
-void bootstrap();
+// A failed bootstrap must exit non-zero, never look like a clean exit
+// to Docker/Portainer (same rule as tenant-api main.ts).
+bootstrap().catch((err) => {
+  console.error(
+    '[FATAL] Bootstrap failed:',
+    err instanceof Error ? err.message : err,
+  );
+  process.exit(1);
+});

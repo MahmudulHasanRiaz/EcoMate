@@ -89,6 +89,26 @@ async function bootstrap() {
     // fresh UUID) so req.id, req.log bindings, and the access log agree.
     new FastifyAdapter({
       trustProxy: true,
+      // Round 8 runtime: explicit, behaviour-preserving bounds.
+      // keepAliveTimeout 72s is Fastify's default and must stay above
+      // Caddy's upstream idle timeout or pooled connections get reused
+      // after the server closed them (ECONNRESET/502 churn).
+      // bodyLimit 1 MiB is Fastify's default JSON cap
+      // (multipart uploads have their own 50 MB limit below).
+      // Deliberately NOT set: connectionTimeout/requestTimeout below
+      // Node's defaults — a short socket/request timeout would abort
+      // legitimate long handlers (imports, exports, 50 MB uploads on
+      // slow connections); Node already bounds headers (60s) and full
+      // request receipt (300s).
+      // Graceful shutdown: Fastify 5 defaults forceCloseConnections
+      // to 'idle' when the server supports closeIdleConnections, so
+      // shutdown drains in-flight requests without hanging on idle
+      // keep-alive sockets — verified in fastify lib/server.js, no
+      // explicit option needed (its TS type is boolean-only).
+      // headersTimeout is NOT a Fastify option (config validator
+      // rejects unknown keys); Node's 60s default applies.
+      keepAliveTimeout: 72_000,
+      bodyLimit: 1024 * 1024,
       disableRequestLogging: true,
       genReqId: (req) =>
         (req.headers['x-correlation-id'] as string) || randomUUID(),
@@ -222,9 +242,38 @@ async function bootstrap() {
           request.method === 'GET' || request.method === 'HEAD';
         if (!requestIsRead || durableMaintenanceMemo.expiresAt <= Date.now()) {
           try {
-            const tableRows = await prismaService.rawQuery<{ exists: boolean }>(
-              `SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
-            );
+            // Round 8: this durable check runs on EVERY write (and on
+            // reads when the 1s memo expires) whenever the cache lease
+            // is absent, so its latency is on the request path. The
+            // three independent probes now run in parallel instead of
+            // four serial round-trips; only the restore-table probe
+            // still waits, because it may only reference the table
+            // once to_regclass proves it exists. Freshness is
+            // unchanged — every write still checks live state (the
+            // cache lease + active-write marker race design above is
+            // untouched; memoising this would reopen that race).
+            const [tableRows, sessionRows, jobOwner] = await Promise.all([
+              prismaService.rawQuery<{ exists: boolean }>(
+                `SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
+              ),
+              prismaService.rawQuery<{ active: boolean }>(
+                `SELECT EXISTS (
+                  SELECT 1
+                  FROM pg_stat_activity
+                  WHERE datname = current_database()
+                    AND application_name = 'ecomate-backup-restore'
+                ) AS "active"`,
+              ),
+              prismaService.backupJob.findFirst({
+                where: {
+                  OR: [
+                    { status: 'restoring' },
+                    { status: 'running', scope: 'db_files' },
+                  ],
+                },
+                select: { status: true },
+              }),
+            ]);
             let durableRestoring = false;
             if (tableRows[0]?.exists === true) {
               const restoreRows = await prismaService.rawQuery<{ active: boolean }>(
@@ -236,26 +285,10 @@ async function bootstrap() {
               );
               durableRestoring = restoreRows[0]?.active === true;
             }
-            const sessionRows = await prismaService.rawQuery<{ active: boolean }>(
-              `SELECT EXISTS (
-                SELECT 1
-                FROM pg_stat_activity
-                WHERE datname = current_database()
-                  AND application_name = 'ecomate-backup-restore'
-              ) AS "active"`,
-            );
             const restoreActive = sessionRows[0]?.active === true || durableRestoring;
             const durableOwner = restoreActive
               ? { status: 'restoring' }
-              : await prismaService.backupJob.findFirst({
-                  where: {
-                    OR: [
-                      { status: 'restoring' },
-                      { status: 'running', scope: 'db_files' },
-                    ],
-                  },
-                  select: { status: true },
-                });
+              : jobOwner;
             durableMaintenanceMemo = {
               expiresAt: Date.now() + 1000,
               value: durableOwner
@@ -389,6 +422,19 @@ async function bootstrap() {
       // the request id as the x-correlation-id response header.
       const durationMs = Number(reply.elapsedTime.toFixed(0));
       const requestPath = request.url.split(/[?#]/, 1)[0];
+      // Round 8 logging overhead: successful machine probes (compose
+      // healthcheck every 30s, metrics scrapes) are not access-log
+      // signal — they drown real traffic and each line pays pino
+      // serialisation + the secret-redact path walk. Failures
+      // (status >= 400, e.g. degraded readiness 503) still log, and
+      // the health controller logs dependency errors itself.
+      if (
+        reply.statusCode < 400 &&
+        (requestPath.startsWith('/api/health') ||
+          requestPath === '/metrics')
+      ) {
+        return;
+      }
       const requestId =
         reply.getHeader('x-correlation-id') || String(request.id);
       const tenantId = (request.raw as { tenantId?: string }).tenantId;

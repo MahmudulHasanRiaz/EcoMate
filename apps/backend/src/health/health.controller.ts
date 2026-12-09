@@ -19,12 +19,15 @@ interface DependencyChecks {
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     promise,
-    new Promise<T>((_, reject) =>
-      setTimeout(() => reject(new Error('check timed out')), ms),
-    ),
-  ]);
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('check timed out')), ms);
+      // A pending probe timer must never hold the process open.
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -51,6 +54,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 @Controller('health')
 export class HealthController {
   private readonly logger = new Logger(HealthController.name);
+  // Round 8 stampede protection: concurrent probes (compose
+  // healthcheck + deploy gate + monitor) share ONE dependency-check
+  // run instead of each fanning out to DB + Redis + every BullMQ
+  // queue. Coalescing only — no result caching, so a probe that
+  // arrives after the run finishes always checks live state and
+  // failure detection is not delayed.
+  private inFlightChecks: Promise<DependencyChecks> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -110,7 +120,16 @@ export class HealthController {
     };
   }
 
-  private async runChecks(): Promise<DependencyChecks> {
+  private runChecks(): Promise<DependencyChecks> {
+    if (!this.inFlightChecks) {
+      this.inFlightChecks = this.runChecksOnce().finally(() => {
+        this.inFlightChecks = null;
+      });
+    }
+    return this.inFlightChecks;
+  }
+
+  private async runChecksOnce(): Promise<DependencyChecks> {
     const [dbOk, redis, queueResult] = await Promise.all([
       withTimeout(this.prisma.$queryRawUnsafe('SELECT 1'), CHECK_TIMEOUT_MS)
         .then(() => true)

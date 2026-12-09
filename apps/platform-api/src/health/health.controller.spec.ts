@@ -82,3 +82,33 @@ describe('Platform health — domain status', () => {
     });
   });
 });
+
+describe('Platform health — database failure (Round 8)', () => {
+  it('answers degraded/503 instead of throwing when the DB ping fails', async () => {
+    const { controller, prisma } = makeController(true);
+    (prisma.$queryRaw as jest.Mock).mockRejectedValue(new Error('db down'));
+    const reply: any = {
+      code: jest.fn().mockReturnThis(),
+      send: jest.fn().mockImplementation((body: any) => body),
+    };
+    const body: any = await controller.check(reply);
+    expect(reply.code).toHaveBeenCalledWith(503);
+    expect(body.status).toBe('degraded');
+    expect(body.database).toBe('failed');
+    // Shape stays stable for monitors that read domains.
+    expect(body.domains.primaryDomain).toBe('ecomate.bd');
+  });
+
+  it('coalesces concurrent probes into one DB ping', async () => {
+    const { controller, prisma } = makeController(true);
+    let release: (v: unknown) => void = () => {};
+    (prisma.$queryRaw as jest.Mock).mockImplementation(
+      () => new Promise((resolve) => { release = resolve; }),
+    );
+    const a = controller.check();
+    const b = controller.check();
+    release([{ '?column?': 1 }]);
+    await Promise.all([a, b]);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+  });
+});

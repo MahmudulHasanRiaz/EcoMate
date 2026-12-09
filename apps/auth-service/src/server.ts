@@ -115,10 +115,35 @@ function parseJsonBody(raw: Buffer): Record<string, unknown> | null {
   }
 }
 
+/**
+ * Round 8: request bodies were buffered with NO size cap — a single
+ * client could stream unbounded bytes into memory. Auth payloads
+ * (credentials, OTP, internal user/org writes) are small JSON; 5 MiB
+ * is generous headroom (e.g. a base64 profile image) while bounding
+ * per-request memory. Oversize answers 413, never a truncated parse.
+ */
+export const MAX_BODY_BYTES = 5 * 1024 * 1024;
+
+export class BodyTooLargeError extends Error {
+  constructor() {
+    super('request body too large');
+    this.name = 'BodyTooLargeError';
+  }
+}
+
 function readBody(req: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    let total = 0;
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        reject(new BodyTooLargeError());
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
@@ -274,7 +299,16 @@ export function createServer(deps: ServerDeps): http.Server {
 
       // Request body + headers (needed by /internal/* AND by BA dispatch).
       const hasBody = method === 'POST' || method === 'PUT' || method === 'PATCH';
-      const rawBody = hasBody ? await readBody(req) : Buffer.alloc(0);
+      let rawBody: Buffer;
+      try {
+        rawBody = hasBody ? await readBody(req) : Buffer.alloc(0);
+      } catch (err) {
+        if (err instanceof BodyTooLargeError) {
+          sendJson(413, { error: 'body_too_large' });
+          return;
+        }
+        throw err;
+      }
       const jsonBody = hasBody ? parseJsonBody(rawBody) : null;
       const email =
         typeof jsonBody?.email === 'string' ? jsonBody.email : undefined;
@@ -1017,6 +1051,14 @@ export function createServer(deps: ServerDeps): http.Server {
       }
     });
   });
+
+  // Round 8 runtime bounds, aligned with the Fastify services:
+  // keepAliveTimeout 72s (Node's 5s default is below Caddy's upstream
+  // idle timeout, so pooled connections were reused after close);
+  // headersTimeout 60s is Node's default slow-loris bound, made
+  // explicit. requestTimeout stays at Node's 300s default.
+  server.keepAliveTimeout = 72_000;
+  server.headersTimeout = 60_000;
 
   server.on('close', () => {
     registry?.stopAutoRefresh();

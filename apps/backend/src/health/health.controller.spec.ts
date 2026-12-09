@@ -152,3 +152,35 @@ describe('HealthController', () => {
     expect(body.status).toBe('healthy');
   });
 });
+
+describe('HealthController probe coalescing (Round 8)', () => {
+  it('concurrent probes share one dependency-check run; later probes re-check live', async () => {
+    let releaseDb: (v: unknown) => void = () => {};
+    const prisma = {
+      $queryRawUnsafe: jest.fn(
+        () => new Promise((resolve) => { releaseDb = resolve; }),
+      ),
+    };
+    const cache = { ping: jest.fn().mockResolvedValue(true) };
+    const queues = {
+      check: jest.fn().mockResolvedValue({ ok: true, queues: [] }),
+    };
+    const controller = new HealthController(
+      prisma as any,
+      cache as any,
+      queues as any,
+    );
+    const first = controller.check();
+    const second = controller.check();
+    releaseDb([{ '?column?': 1 }]);
+    await Promise.all([first, second]);
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(1);
+    expect(queues.check).toHaveBeenCalledTimes(1);
+
+    // No result caching: a probe after completion checks again.
+    const third = controller.check();
+    releaseDb([{ '?column?': 1 }]);
+    await third;
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(2);
+  });
+});

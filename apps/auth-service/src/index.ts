@@ -54,6 +54,9 @@ function shutdown(signal: string): void {
   server.close(() => {
     void closePrisma().finally(() => process.exit(0));
   });
+  // Drain in-flight requests, but do not let idle keep-alive
+  // sockets (72s timeout) hold shutdown open.
+  server.closeIdleConnections();
   // Force-exit if connections linger.
   setTimeout(() => process.exit(1), 10_000).unref();
 }
