@@ -5,6 +5,7 @@ export interface ReferralSettings {
   rewardAmountPoisha: number
   friendRewardAmountPoisha: number
   minOrderPoisha: number
+  rewardTrigger: 'delivered' | 'placed'
 }
 
 export const referralsApi = {

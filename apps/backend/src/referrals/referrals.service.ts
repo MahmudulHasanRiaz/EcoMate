@@ -3,7 +3,9 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
+import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -11,11 +13,19 @@ import { tenantCompound } from '../tenancy/tenant-context';
 import { ClaimReferralDto } from './dto/claim-referral.dto';
 import { ReferralSettingsDto } from './dto/referral-settings.dto';
 
+export type ReferralRewardTrigger = 'delivered' | 'placed';
+
 export interface ReferralSettings {
   enabled: boolean;
   rewardAmountPoisha: number;
   friendRewardAmountPoisha: number;
   minOrderPoisha: number;
+  /**
+   * Qualifying moment for automatic issuance. Default 'delivered': with COD
+   * a placed order may never be paid (refused/returned), so paying the
+   * reward at placement invites fraud. Tenants may opt into 'placed'.
+   */
+  rewardTrigger: ReferralRewardTrigger;
 }
 
 /**
@@ -29,6 +39,7 @@ export const DEFAULT_REFERRAL_SETTINGS: ReferralSettings = {
   rewardAmountPoisha: 0,
   friendRewardAmountPoisha: 0,
   minOrderPoisha: 0,
+  rewardTrigger: 'delivered',
 };
 
 const SETTINGS_KEY = 'referral_settings';
@@ -43,7 +54,15 @@ export function poishaToBdt(poisha: number): string {
 
 @Injectable()
 export class ReferralsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    // Global tenant-entitlement bridge. @Optional so unit tests that build
+    // the service with only Prisma keep working; production always wires
+    // it (FeatureFlagsModule is @Global), so the auto-issuance hook below
+    // is flag-conditional there. Unwired = allowed, mirroring
+    // TrackingSettingsService's convention.
+    @Optional() private readonly featureFlags?: FeatureFlagsService,
+  ) {}
 
   async getSettings(): Promise<ReferralSettings> {
     const row = await this.prisma.systemSetting.findFirst({
@@ -57,6 +76,7 @@ export class ReferralsService {
         rewardAmountPoisha: intOr(parsed.rewardAmountPoisha, 0),
         friendRewardAmountPoisha: intOr(parsed.friendRewardAmountPoisha, 0),
         minOrderPoisha: intOr(parsed.minOrderPoisha, 0),
+        rewardTrigger: parsed.rewardTrigger === 'placed' ? 'placed' : 'delivered',
       };
     } catch {
       return { ...DEFAULT_REFERRAL_SETTINGS };
@@ -109,6 +129,7 @@ export class ReferralsService {
         rewardAmountPoisha: settings.rewardAmountPoisha,
         friendRewardAmountPoisha: settings.friendRewardAmountPoisha,
         minOrderPoisha: settings.minOrderPoisha,
+        rewardTrigger: settings.rewardTrigger,
       },
     };
   }
@@ -201,6 +222,21 @@ export class ReferralsService {
       if (lead.status !== 'pending') {
         return { converted: false as const, reason: 'not_pending' as const, lead };
       }
+      // Atomic claim: flip pending -> converted BEFORE minting, guarded on
+      // the old status. Two concurrent hooks (status re-entry, webhook +
+      // manual, bulk + dispatch sync) can both pass the read above, but
+      // only one wins this update; the loser mints nothing. A mint failure
+      // rolls the whole transaction back, claim included.
+      const claimed = await tx.referralLead.updateMany({
+        where: { id: lead.id, status: 'pending' },
+        data: { status: 'converted', orderId: orderId ?? lead.orderId },
+      });
+      if (claimed.count === 0) {
+        const current = await tx.referralLead.findFirst({ where: { id: lead.id } });
+        return current?.status === 'converted'
+          ? { converted: true as const, alreadyConverted: true, lead: current }
+          : { converted: false as const, reason: 'not_pending' as const, lead: current ?? lead };
+      }
       const rewards: { couponCode: string; amountPoisha: number; for: string }[] = [];
       let referrerTotalPoisha = 0;
       for (const [kind, amountPoisha] of [
@@ -233,8 +269,6 @@ export class ReferralsService {
       const updatedLead = await tx.referralLead.update({
         where: { id: lead.id },
         data: {
-          status: 'converted',
-          orderId: orderId ?? lead.orderId,
           rewardGiven: rewards.length > 0,
           rewardAmount:
             referrerTotalPoisha > 0 ? poishaToBdt(referrerTotalPoisha) : null,
@@ -257,18 +291,44 @@ export class ReferralsService {
   }
 
   /**
-   * Order-hook entry point (coordinator wires this into order creation —
-   * orders module is outside referral ownership): match a pending lead by
-   * the ordering phone and convert it. No match is a quiet no-op.
+   * Automatic order-hook entry point, called post-commit from order
+   * creation ('placed') and from every Delivered transition path
+   * ('delivered': updateStatus, bulk status change, dispatch sync).
+   * Quiet no-op unless ALL of: the tenant holds `storefront_referral`,
+   * the program is enabled, the event matches the tenant's configured
+   * rewardTrigger, and a pending lead matches the ordering phone under
+   * an active code. Tenant isolation rides the Prisma tenant context
+   * (RLS + tenant-scoped queries), same as every other referral query.
+   * Manual admin issuance (convertLead) deliberately bypasses the
+   * trigger/enabled checks — it is an explicit staff decision.
    */
-  async convertForOrder(phone: string, orderId: string, orderTotalPoisha: number) {
+  async convertForOrder(
+    phone: string,
+    orderId: string,
+    orderTotalPoisha: number,
+    event: ReferralRewardTrigger = 'delivered',
+  ) {
+    if (this.featureFlags && !this.featureFlags.canUse('storefront_referral')) {
+      return { converted: false as const, reason: 'feature_disabled' as const };
+    }
+    const settings = await this.getSettings();
+    if (!settings.enabled) {
+      return { converted: false as const, reason: 'program_disabled' as const };
+    }
+    if (settings.rewardTrigger !== event) {
+      return { converted: false as const, reason: 'trigger_mismatch' as const };
+    }
     const normalized = normalizePhone(phone);
     if (!normalized) return { converted: false as const, reason: 'invalid_phone' as const };
     const lead = await this.prisma.referralLead.findFirst({
       where: { phone: { in: phoneVariants(normalized) }, status: 'pending' },
       orderBy: { createdAt: 'asc' },
+      include: { referral: { select: { isActive: true } } },
     });
     if (!lead) return { converted: false as const, reason: 'no_lead' as const };
+    if (!lead.referral?.isActive) {
+      return { converted: false as const, reason: 'code_inactive' as const };
+    }
     return this.convertLead(lead.id, orderId, orderTotalPoisha);
   }
 
@@ -365,6 +425,7 @@ function definedOnly(dto: ReferralSettingsDto): Partial<ReferralSettings> {
   if (dto.rewardAmountPoisha !== undefined) out.rewardAmountPoisha = dto.rewardAmountPoisha;
   if (dto.friendRewardAmountPoisha !== undefined) out.friendRewardAmountPoisha = dto.friendRewardAmountPoisha;
   if (dto.minOrderPoisha !== undefined) out.minOrderPoisha = dto.minOrderPoisha;
+  if (dto.rewardTrigger !== undefined) out.rewardTrigger = dto.rewardTrigger;
   return out;
 }
 

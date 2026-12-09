@@ -14,6 +14,7 @@ import { ChevronDown, ChevronRight, Gift } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from 'sonner'
 import { referralsApi as settingsApi, type ReferralSettings } from './api'
 
@@ -224,6 +225,20 @@ function ReferralSettingsCard() {
         {amountField('Referrer reward (BDT)', 'rewardAmountPoisha')}
         {amountField('Friend reward (BDT)', 'friendRewardAmountPoisha')}
         {amountField('Minimum order (BDT)', 'minOrderPoisha')}
+      </div>
+      <div className='space-y-1 sm:max-w-xs'>
+        <Label htmlFor='referral-rewardTrigger'>Issue reward when</Label>
+        <Select
+          value={form.rewardTrigger ?? 'delivered'}
+          onValueChange={(v: string) => setForm({ ...form, rewardTrigger: v as ReferralSettings['rewardTrigger'] })}
+        >
+          <SelectTrigger id='referral-rewardTrigger'><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value='delivered'>Order delivered (recommended)</SelectItem>
+            <SelectItem value='placed'>Order placed</SelectItem>
+          </SelectContent>
+        </Select>
+        <p className='text-xs text-muted-foreground'>Delivered is safer for cash on delivery: a placed order can still be refused or returned unpaid.</p>
       </div>
       <Button size='sm' disabled={save.isPending} onClick={() => save.mutate(form)}>Save settings</Button>
     </CardContent></Card>

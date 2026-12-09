@@ -3,11 +3,13 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { appendOrderTimeline } from '../orders/order-timeline.util';
 import { CancelReturnStockService } from '../stock/cancel-return-stock.service';
+import { ReferralsService } from '../referrals/referrals.service';
 import {
   assertNoCustomizedLines,
   assertNoManualLines,
@@ -101,6 +103,9 @@ export class ReturnsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cancelReturnStock: CancelReturnStockService,
+    // Referral auto-issuance for mark-original-delivered (below).
+    // @Optional for unit specs; production wires it via ReturnsModule.
+    @Optional() private readonly referralsService?: ReferralsService,
   ) {}
 
   // ------------------------------------------------------------------ create
@@ -128,14 +133,50 @@ export class ReturnsService {
     const hasAdjustments = shippingAdjustment !== 0 || discountAdjustment !== 0;
     const needsBusinessTx = hasAdjustments || dto.type === 'PARTIAL';
     if (tx) {
+      // Caller owns the transaction — no post-commit hook can run here.
+      // The exchange caller creates PARTIAL returns for orders moving to
+      // Return Pending, not Delivered, so no delivery hook is lost.
       return this.createInner(dto, performedBy, tx, shippingAdjustment, discountAdjustment, hasAdjustments);
     }
-    if (!needsBusinessTx) {
-      return this.createInner(dto, performedBy, undefined, 0, 0, false);
+    const ret = !needsBusinessTx
+      ? await this.createInner(dto, performedBy, undefined, 0, 0, false)
+      : await this.prisma.$transaction((client) =>
+          this.createInner(dto, performedBy, client, shippingAdjustment, discountAdjustment, hasAdjustments),
+        );
+    // Referral reward: a partial return can mark the original order
+    // Delivered by direct write (bypassing OrdersService.updateStatus).
+    // Post-commit, resilient, idempotent — re-reading the status also
+    // catch-up-converts an order delivered before this hook existed.
+    if (dto.type === 'PARTIAL' && this.referralsService) {
+      try {
+        const order = await this.prisma.order.findFirst({
+          where: { id: dto.orderId },
+          select: {
+            guestPhone: true,
+            customerPhone: true,
+            total: true,
+            status: { select: { name: true } },
+            customer: { select: { phone: true } },
+          },
+        });
+        const phone =
+          order?.guestPhone || order?.customerPhone || order?.customer?.phone;
+        if (order?.status?.name === 'Delivered' && phone) {
+          await this.referralsService.convertForOrder(
+            phone,
+            dto.orderId,
+            Math.round(Number(order.total) * 100),
+            'delivered',
+          );
+        }
+      } catch (err) {
+        this.logger.error(
+          `Referral conversion hook failed for order ${dto.orderId}:`,
+          err,
+        );
+      }
     }
-    return this.prisma.$transaction((client) =>
-      this.createInner(dto, performedBy, client, shippingAdjustment, discountAdjustment, hasAdjustments),
-    );
+    return ret;
   }
 
   private async createInner(

@@ -20,6 +20,7 @@ import { CodMismatchModule } from '../cod-mismatch/cod-mismatch.module';
 import { DispatchCancelModule } from '../dispatch-cancel/dispatch-cancel.module';
 import { AccountingModule } from '../accounting/accounting.module';
 import { StoresModule } from '../stores/stores.module';
+import { ReferralsModule } from '../referrals/referrals.module';
 
 @Module({
   controllers: [OrdersController, OrderStatusController],
@@ -56,6 +57,10 @@ import { StoresModule } from '../stores/stores.module';
     // resolves OrdersService lazily via ModuleRef). NO ChannelBackfillService
     // — the no-backfill contract (§3.12) forbids the upstream backfill.
     StoresModule,
+    // Referral auto-issuance order hook (acyclic: ReferralsModule imports
+    // nothing from orders). OrdersService injects ReferralsService
+    // @Optional; the hook itself is flag/settings/trigger-conditional.
+    ReferralsModule,
   ],
 })
 export class OrdersModule {}

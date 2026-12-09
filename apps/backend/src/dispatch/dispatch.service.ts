@@ -836,6 +836,13 @@ export class DispatchService {
       );
     }
 
+    // Referral reward on delivery: this direct-write sync bypasses
+    // OrdersService.updateStatus, so it must fire the same post-commit
+    // hook (flag/settings/trigger-conditional + idempotent inside).
+    if (targetName === 'Delivered') {
+      await this.ordersService.maybeConvertReferralForOrder(orderId, 'delivered');
+    }
+
     // Business rule: 'Return Pending' holds the reservation/deduction. The
     // deduction consumed the reservation counter at HANDED_OVER, so re-establish
     // the hold here (idempotent, RETURN_HOLD-ledged).

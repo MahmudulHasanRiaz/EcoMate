@@ -82,6 +82,7 @@ import {
   mapOrgRoleToUserRole,
 } from '../auth/central-auth.client';
 import { OrderEditLockService } from './order-edit-lock.service';
+import { ReferralsService } from '../referrals/referrals.service';
 import { MarketingAttributionService } from '../marketing/marketing-attribution.service';
 import { CommissionsService } from '../commissions/commissions.service';
 import { TrackingEligibilityGate } from '../tracking/tracking-eligibility-gate';
@@ -449,6 +450,13 @@ export class OrdersService {
     // staff list fails closed without the client.
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
+    // Referral auto-issuance hook. @Optional so unit specs constructing
+    // OrdersService manually keep working; production always wires it
+    // (OrdersModule imports ReferralsModule). The hook no-ops unless the
+    // tenant holds storefront_referral, the program is enabled, and the
+    // event matches the tenant's rewardTrigger setting.
+    @Optional()
+    private readonly referralsService?: ReferralsService,
   ) {}
 
   /**
@@ -518,6 +526,48 @@ export class OrdersService {
       void this.storeOrderPush?.notifyOrderStatusChanged(orderId).catch(() => undefined);
     } catch {
       // never propagate into the mutation path
+    }
+  }
+
+  /**
+   * Referral auto-issuance — post-commit, resilient, never breaks the
+   * order mutation. Called with 'placed' from create() and 'delivered'
+   * from every Delivered path (updateStatus, bulkStatusChange, and the
+   * dispatch sync direct-write via this public entry). ReferralsService
+   * decides: feature flag, program enabled, configured rewardTrigger
+   * (default delivered — COD-safe), pending lead by ordering phone,
+   * minimum order; issuance itself is transactional + idempotent, so
+   * status re-entry or duplicate signals mint no second coupon.
+   */
+  async maybeConvertReferralForOrder(
+    orderId: string,
+    event: 'placed' | 'delivered',
+  ): Promise<void> {
+    if (!this.referralsService) return;
+    try {
+      const order = await this.prisma.order.findFirst({
+        where: { id: orderId },
+        select: {
+          guestPhone: true,
+          customerPhone: true,
+          total: true,
+          customer: { select: { phone: true } },
+        },
+      });
+      const phone =
+        order?.guestPhone || order?.customerPhone || order?.customer?.phone;
+      if (!order || !phone) return;
+      await this.referralsService.convertForOrder(
+        phone,
+        orderId,
+        Math.round(Number(order.total) * 100),
+        event,
+      );
+    } catch (err) {
+      this.logger.error(
+        `Referral conversion hook failed for order ${orderId} (${event}):`,
+        err,
+      );
     }
   }
 
@@ -3770,6 +3820,9 @@ export class OrdersService {
     // Phase 2: any receipt recorded with this order (staff-collected advance)
     // gets its journal entry. COD receipts post nothing here by design.
     await this.postJournalForOrderPayments(order.id);
+    // Referral reward at placement — only for tenants who configured
+    // rewardTrigger='placed' (default is delivered); no-op otherwise.
+    await this.maybeConvertReferralForOrder(order.id, 'placed');
     return order;
   }
 
@@ -5481,6 +5534,15 @@ export class OrdersService {
       this.notifyStoreOrderPush(updated.id);
     }
 
+    // Referral reward on delivery (default trigger). Skipped when the
+    // caller supplied the transaction: that transaction has not committed
+    // yet, and a coupon must never mint for a status change that may
+    // still roll back. (The only tx caller is packing -> Packed/Hold,
+    // never Delivered, so no delivery path loses the hook.)
+    if (updated.status.name === 'Delivered' && !tx) {
+      await this.maybeConvertReferralForOrder(updated.id, 'delivered');
+    }
+
     await this.invalidateAnalytics();
     return updated;
   }
@@ -6777,6 +6839,13 @@ export class OrdersService {
     // enqueue per transitioned order, non-propagating.
     if (['Cancelled', 'Confirmed', 'Delivered', 'Returned'].includes(targetStatus.name)) {
       for (const bulkPushedId of validIds) this.notifyStoreOrderPush(bulkPushedId);
+    }
+
+    // Referral reward on bulk delivery — same idempotent hook per order.
+    if (targetStatus.name === 'Delivered') {
+      for (const deliveredId of validIds) {
+        await this.maybeConvertReferralForOrder(deliveredId, 'delivered');
+      }
     }
 
     await this.invalidateAnalytics();
