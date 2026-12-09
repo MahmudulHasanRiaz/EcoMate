@@ -576,7 +576,16 @@ func (s *Service) Send(ctx context.Context, in SendInput) (*domain.Message, erro
 		existing, err := s.store.FindByClientMessageID(storeCtx, in.TenantID, in.ConversationID, clientMessageID)
 		switch {
 		case err == nil && existing != nil:
-			return existing, nil // idempotent resend, no re-publish (Node parity)
+			// Idempotent resend, no re-publish (Node parity) — but a
+			// QUEUED outbound whose first enqueue failed must be
+			// re-enqueued here, or the retry that was supposed to
+			// heal it returns success and the message never sends.
+			// Enqueue is deduped by message id, so this is safe when
+			// the job already exists.
+			if err := s.enqueueIfQueued(ctx, in.TenantID, existing); err != nil {
+				return existing, err
+			}
+			return existing, nil
 		case err != nil && !errors.Is(err, store.ErrNotFound):
 			s.log.Error("inbox send clientMessageId lookup failed",
 				"tenantId", in.TenantID, "conversationId", in.ConversationID, "error", err)
@@ -633,23 +642,20 @@ func (s *Service) Send(ctx context.Context, in SendInput) (*domain.Message, erro
 		return nil, err
 	}
 	if !created {
-		return msg, nil // lost an idempotent-resend race; original already published
+		// Lost an idempotent-resend race; original already published.
+		// Still heal a possibly-failed first enqueue (dedupe-safe).
+		if err := s.enqueueIfQueued(ctx, in.TenantID, msg); err != nil {
+			return msg, err
+		}
+		return msg, nil
 	}
 	// Provider-send handoff (Step 4): QUEUED outbound goes to the Go
 	// sender queue when wired; otherwise Node's BullMQ worker owns
 	// it exactly as today. Enqueue failure surfaces (Node postMessage
 	// parity: its BullMQ add failure also throws after create) — the
 	// row stays QUEUED and re-enqueueable, never silently dropped.
-	if s.sendQueue != nil && msg.Status == domain.StatusQueued && direction == domain.DirectionOutbound {
-		actor := domain.SendActor{Kind: domain.ActorStaff}
-		if senderUserID != nil {
-			actor.UserID = senderUserID
-		}
-		if _, err := s.sendQueue.Enqueue(ctx, sendqueue.NewJob(in.TenantID, msg.ID, actor)); err != nil {
-			s.log.Error("inbox send enqueue failed (message stored QUEUED)",
-				"tenantId", in.TenantID, "messageId", msg.ID, "error", err)
-			return msg, err
-		}
+	if err := s.enqueueIfQueued(ctx, in.TenantID, msg); err != nil {
+		return msg, err
 	}
 	if err := publish.PublishAll(ctx, s.pub, events.PublishMessage(in.TenantID, conv.Channel, msg)); err != nil {
 		s.log.Error("inbox send publish failed (message stored)",
@@ -657,6 +663,27 @@ func (s *Service) Send(ctx context.Context, in SendInput) (*domain.Message, erro
 		return msg, err
 	}
 	return msg, nil
+}
+
+// enqueueIfQueued hands a QUEUED outbound message to the Go sender
+// queue when wired (Step 4); otherwise Node's BullMQ worker owns it.
+// Enqueue dedupes by message id, so calling it on an idempotent
+// resend is safe and heals a failed first enqueue.
+func (s *Service) enqueueIfQueued(ctx context.Context, tenantID string, msg *domain.Message) error {
+	if s.sendQueue == nil || msg == nil || msg.Status != domain.StatusQueued ||
+		msg.Direction != domain.DirectionOutbound {
+		return nil
+	}
+	actor := domain.SendActor{Kind: domain.ActorStaff}
+	if msg.SenderUserID != nil {
+		actor.UserID = msg.SenderUserID
+	}
+	if _, err := s.sendQueue.Enqueue(ctx, sendqueue.NewJob(tenantID, msg.ID, actor)); err != nil {
+		s.log.Error("inbox send enqueue failed (message stored QUEUED)",
+			"tenantId", tenantID, "messageId", msg.ID, "error", err)
+		return err
+	}
+	return nil
 }
 
 type quote struct {

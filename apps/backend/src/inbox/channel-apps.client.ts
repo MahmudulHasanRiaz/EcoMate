@@ -125,33 +125,47 @@ export class ChannelAppsClient {
   private readonly logger = new Logger(ChannelAppsClient.name);
   private static readonly TTL_MS = 60_000;
   private cached: { value: InboxChannelApps; at: number } | null = null;
+  private inFlight: Promise<InboxChannelApps> | null = null;
 
   async getApps(): Promise<InboxChannelApps> {
     const now = Date.now();
     if (this.cached && now - this.cached.at < ChannelAppsClient.TTL_MS) {
       return this.cached.value;
     }
-    const value = await this.fetchUncached();
-    this.cached = { value, at: now };
-    return value;
+    // Share one in-flight fetch (webhook bursts at cache expiry must
+    // not stampede platform-api), and NEVER cache a failed fetch:
+    // the old code cached EMPTY for the full 60s TTL, so one
+    // platform-api blip made every webhook fail signature checks
+    // (401, which providers may not retry) for a minute.
+    this.inFlight ??= this.fetchUncached()
+      .then((value) => {
+        if (value) this.cached = { value, at: Date.now() };
+        return value ?? EMPTY;
+      })
+      .finally(() => {
+        this.inFlight = null;
+      });
+    return this.inFlight;
   }
 
-  private async fetchUncached(): Promise<InboxChannelApps> {
+  /** Null = fetch failed (do not cache); EMPTY-shaped config is a real answer. */
+  private async fetchUncached(): Promise<InboxChannelApps | null> {
     const base = (process.env.PLATFORM_API_URL || '').replace(/\/+$/, '');
     const secret = process.env.INTERNAL_SERVICE_SECRET || '';
-    if (!base || !secret) return EMPTY;
+    if (!base || !secret) return null;
     try {
       const res = await fetch(`${base}/internal/settings/inbox-channel-apps`, {
         headers: { 'x-platform-service-token': secret },
         signal: AbortSignal.timeout(5000),
       });
-      if (!res.ok) return EMPTY;
-      return parseInboxChannelApps(await res.json().catch(() => null));
+      if (!res.ok) return null;
+      const body = await res.json().catch(() => null);
+      return body ? parseInboxChannelApps(body) : null;
     } catch (error) {
       this.logger.warn(
         `Inbox channel-app config fetch failed (fail closed): ${error instanceof Error ? error.message : String(error)}`,
       );
-      return EMPTY;
+      return null;
     }
   }
 

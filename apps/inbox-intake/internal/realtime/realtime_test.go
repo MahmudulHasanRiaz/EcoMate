@@ -465,3 +465,29 @@ func TestResumeCursorPagination(t *testing.T) {
 		t.Errorf("nextCursor = %v, want nil when exhausted", resume["nextCursor"])
 	}
 }
+
+// A conn that closes while a join is in flight must not be left in
+// hub rooms (close() snapshots rooms; joining after leaks forever),
+// and CloseAll must be idempotent.
+func TestJoinAfterCloseDoesNotLeakRoom(t *testing.T) {
+	env := newTestEnv(t)
+	c := newConn(env.gw, &fakeWS{})
+	env.gw.hub.register(c)
+	c.close()
+	c.joinRoom("tenant:tenant-1:conversation:x")
+	env.gw.hub.mu.Lock()
+	members := len(env.gw.hub.rooms["tenant:tenant-1:conversation:x"])
+	env.gw.hub.mu.Unlock()
+	if members != 0 {
+		t.Errorf("closed conn leaked into hub room (%d members)", members)
+	}
+	env.gw.CloseAll(context.Background())
+	env.gw.CloseAll(context.Background()) // must not panic
+}
+
+type fakeWS struct{}
+
+func (fakeWS) ReadText(context.Context) (string, error) { return "", errors.New("closed") }
+func (fakeWS) WriteText(string) error                   { return nil }
+func (fakeWS) Close(int, string)                        {}
+func (fakeWS) CloseNow()                                {}

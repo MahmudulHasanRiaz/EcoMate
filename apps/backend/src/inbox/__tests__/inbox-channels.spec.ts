@@ -75,6 +75,7 @@ function makeService(
       })),
     },
   };
+  prisma.$transaction = jest.fn(async (cb: any) => cb(prisma));
   const apps: any = {
     getApps: jest.fn().mockResolvedValue(parseInboxChannelApps(null)),
     claimBinding: jest.fn().mockResolvedValue(true),
@@ -235,6 +236,7 @@ describe('webhook ingestion idempotency', () => {
   it('duplicate provider event is ignored', async () => {
     const { svc, prisma } = makeService(['admin_unified_inbox']);
     prisma.inboxWebhookEvent.findFirst.mockResolvedValue({ id: 'seen' });
+    prisma.inboxMessage.findFirst.mockResolvedValue({ id: 'msg-1' });
     await inTenant(async () => {
       const ok = await svc.ingestInbound({
         channel: 'WHATSAPP',
@@ -248,16 +250,80 @@ describe('webhook ingestion idempotency', () => {
       expect(prisma.inboxMessage.create).not.toHaveBeenCalled();
     });
   });
-  it('status never moves backwards', async () => {
-    const { svc, prisma } = makeService(['admin_unified_inbox']);
-    prisma.inboxMessage.findFirst.mockResolvedValue({
-      id: 'm1',
-      status: 'READ',
-      conversationId: 'conv-1',
-    });
+  it('status never moves backwards (atomic rank guard in the UPDATE)', async () => {
+    const { svc, prisma, events } = makeService(['admin_unified_inbox']);
+    prisma.inboxMessage.updateMany.mockResolvedValue({ count: 0 });
     await inTenant(async () => {
       await svc.ingestStatus('wamid.1', 'DELIVERED');
-      expect(prisma.inboxMessage.update).not.toHaveBeenCalled();
+      const where = prisma.inboxMessage.updateMany.mock.calls[0][0].where;
+      expect(where.tenantId).toBe(TENANT);
+      expect(where.externalMessageId).toBe('wamid.1');
+      // READ (rank 3) must not be an allowed source for DELIVERED (2).
+      expect(where.status.in).not.toContain('READ');
+      expect(where.status.in).toContain('SENT');
+      expect(events.publishMessage).not.toHaveBeenCalled();
+    });
+  });
+  it('ledger row without message is healed, not dropped as duplicate', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox']);
+    prisma.inboxWebhookEvent.findFirst.mockResolvedValue({ id: 'seen' });
+    prisma.inboxMessage.findFirst.mockResolvedValue(null);
+    await inTenant(async () => {
+      const ok = await svc.ingestInbound({
+        channel: 'WHATSAPP',
+        connectionId: 'conn-1',
+        externalThreadId: '8801',
+        externalMessageId: 'wamid.2',
+        body: 'hi again',
+        providerEventId: 'WHATSAPP:wamid.2',
+      });
+      expect(ok).toBe(true);
+      expect(prisma.inboxMessage.create).toHaveBeenCalled();
+      expect(prisma.inboxWebhookEvent.create).not.toHaveBeenCalled();
+    });
+  });
+  it('non-unique ingest error throws (webhook 5xx retry), never acked as duplicate', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox']);
+    prisma.inboxMessage.create.mockRejectedValue(new Error('db down'));
+    await inTenant(async () => {
+      await expect(
+        svc.ingestInbound({
+          channel: 'WHATSAPP',
+          connectionId: 'conn-1',
+          externalThreadId: '8801',
+          externalMessageId: 'wamid.3',
+          body: 'hi',
+          providerEventId: 'WHATSAPP:wamid.3',
+        }),
+      ).rejects.toThrow('db down');
+    });
+  });
+  it('unique violation is a duplicate (false), id-less event is dropped', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox']);
+    prisma.inboxMessage.create.mockRejectedValue(
+      Object.assign(new Error('unique'), { code: 'P2002' }),
+    );
+    await inTenant(async () => {
+      const base = {
+        channel: 'WHATSAPP' as const,
+        connectionId: 'conn-1',
+        externalThreadId: '8801',
+        body: 'hi',
+      };
+      expect(
+        await svc.ingestInbound({
+          ...base,
+          externalMessageId: 'wamid.4',
+          providerEventId: 'WHATSAPP:wamid.4',
+        }),
+      ).toBe(false);
+      expect(
+        await svc.ingestInbound({
+          ...base,
+          externalMessageId: '',
+          providerEventId: 'WHATSAPP:',
+        }),
+      ).toBe(false);
     });
   });
 });

@@ -89,6 +89,7 @@ type Gateway struct {
 	authTimeout    time.Duration
 	shutdownJitter time.Duration
 	closing        atomic.Bool
+	closeOnce      sync.Once
 
 	// seen dedupes emitter echoes by event id.
 	seenMu sync.Mutex
@@ -329,7 +330,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // starts. Returns when all sockets are closed or ctx expires.
 func (g *Gateway) CloseAll(ctx context.Context) {
 	g.closing.Store(true)
-	close(g.stopSweep)
+	g.closeOnce.Do(func() { close(g.stopSweep) })
 	conns := g.hub.allConns()
 	var wg sync.WaitGroup
 	for _, c := range conns {
@@ -501,6 +502,7 @@ type Conn struct {
 	// mu guards the session state below (read loop, session timer,
 	// ping/presence refresh and shutdown touch it concurrently).
 	mu                 sync.Mutex
+	closed             bool
 	ticket             *token.SocketTicket
 	rooms              []string
 	joinedConversation string
@@ -567,6 +569,7 @@ func (c *Conn) close() {
 	c.once.Do(func() {
 		close(c.done)
 		c.mu.Lock()
+		c.closed = true
 		ticket := c.ticket
 		joined := c.joinedConversation
 		rooms := c.rooms
@@ -787,11 +790,23 @@ func (c *Conn) handleEvent(rest string) {
 	}
 }
 
+// joinRoom is a no-op once the conn is closing: close() snapshots
+// c.rooms under mu, so joining after that snapshot would leak the
+// conn in the hub room forever (broadcasts writing to a dead socket).
 func (c *Conn) joinRoom(room string) {
-	c.g.hub.Join(room, c)
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	c.g.hub.Join(room, c)
 	c.rooms = append(c.rooms, room)
-	c.mu.Unlock()
+}
+
+func (c *Conn) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
 }
 
 func (c *Conn) leaveRoom(room string) {
@@ -871,6 +886,12 @@ func (c *Conn) onJoinConversation(ctx context.Context, t *token.SocketTicket, bo
 		}))
 	} else {
 		c.g.metrics.Inc("inbox_viewer_lock_total", map[string]string{"outcome": "acquired"})
+	}
+	if c.isClosed() {
+		// Socket died while acquiring: do not hold the viewer lock
+		// (until TTL) or join rooms nobody will clean up.
+		c.releaseViewerLock(t, in.ConversationID)
+		return map[string]any{"ok": false, "error": "closed"}
 	}
 	c.g.trackHeld(t.TenantID, in.ConversationID, t.UserID)
 	if prev := c.joined(); prev != "" && prev != in.ConversationID {

@@ -61,6 +61,14 @@ func (p *MemoryPublisher) Publish(_ context.Context, ev events.Event) error {
 	return nil
 }
 
+// DiscardPublisher drops events. Production no-Redis mode uses it
+// instead of MemoryPublisher: recording every event forever is an
+// unbounded memory leak in a long-lived process (local sockets still
+// receive events through the Fanout's LocalPublisher).
+type DiscardPublisher struct{}
+
+func (DiscardPublisher) Publish(_ context.Context, _ events.Event) error { return nil }
+
 // PublishAll publishes each event in order, stopping at the first error.
 func PublishAll(ctx context.Context, pub Publisher, evs []events.Event) error {
 	for _, ev := range evs {

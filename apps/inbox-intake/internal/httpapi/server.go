@@ -337,28 +337,35 @@ func (s *Server) runJobs(ctx context.Context, jobs []webhookJob) error {
 		}
 		groups[job.key] = append(groups[job.key], job)
 	}
-	sem := make(chan struct{}, s.concurrency)
+	// Bounded worker pool over groups: a goroutine per group would
+	// let one 3MiB batch spawn unbounded goroutines parked on a
+	// semaphore (and parked forever if ctx dies while they wait).
+	workers := min(s.concurrency, len(groupKeys))
+	groupCh := make(chan []webhookJob)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
-	for _, key := range groupKeys {
-		group := groups[key]
+	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			for _, job := range group {
-				if err := job.run(ctx); err != nil {
-					mu.Lock()
-					errs = append(errs, err)
-					mu.Unlock()
-					// Keep going: other events in the batch can
-					// still land; the 5xx retry dedupes them.
+			for group := range groupCh {
+				for _, job := range group {
+					if err := job.run(ctx); err != nil {
+						mu.Lock()
+						errs = append(errs, err)
+						mu.Unlock()
+						// Keep going: other events in the batch can
+						// still land; the 5xx retry dedupes them.
+					}
 				}
 			}
 		}()
 	}
+	for _, key := range groupKeys {
+		groupCh <- groups[key]
+	}
+	close(groupCh)
 	wg.Wait()
 	return errors.Join(errs...)
 }
@@ -413,7 +420,7 @@ func (s *Server) metaEvents(w http.ResponseWriter, r *http.Request) {
 		if !binding.found {
 			continue // unknown account: silent drop, no oracle
 		}
-		if ev.MID != "" && !ev.IsEcho {
+		if ev.MID != "" && ev.SenderID != "" && !ev.IsEcho {
 			body := ev.Text
 			if body == "" {
 				body = "[attachment]"
@@ -436,6 +443,9 @@ func (s *Server) metaEvents(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		for _, mid := range ev.DeliveryMIDs {
+			if mid == "" {
+				continue
+			}
 			tenantID, mid := binding.tenantID, mid
 			jobs = append(jobs, webhookJob{
 				key: tenantID + "|status|" + mid,
@@ -488,6 +498,9 @@ func (s *Server) whatsappEvents(w http.ResponseWriter, r *http.Request) {
 			continue // unknown account: silent drop, no oracle
 		}
 		for _, m := range ch.Messages {
+			if m.ID == "" || m.From == "" {
+				continue // id-less event: cannot dedupe or thread it
+			}
 			body := m.Text
 			if body == "" {
 				body = "[" + stringOr(m.Type, "message") + "]"
@@ -512,6 +525,9 @@ func (s *Server) whatsappEvents(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		for _, st := range ch.Statuses {
+			if st.ID == "" {
+				continue
+			}
 			mapped := ingest.MapWhatsAppStatus(st.Status)
 			if mapped == "" {
 				continue
@@ -557,7 +573,9 @@ func (s *Server) tiktokEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid payload", http.StatusBadRequest)
 		return
 	}
-	if !isMsg {
+	if !isMsg || msg.MessageID == "" || msg.ConversationID == "" {
+		// Non-message event, or an id-less message that cannot be
+		// deduped/threaded (empty ids poison the unique key).
 		writeJSON(w, http.StatusOK, map[string]any{"received": true})
 		return
 	}

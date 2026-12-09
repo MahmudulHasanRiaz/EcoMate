@@ -126,22 +126,28 @@ func (q *RedisQueue) Enqueue(ctx context.Context, job Job) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// jobId dedupe parity: BullMQ ignores a second add with the
-	// same jobId while the job exists.
-	set, err := q.client.SetNX(ctx, dedupePrefix+job.MessageID, "1", dedupeTTL).Result()
+	// jobId dedupe parity, atomically (same Lua as Node's
+	// inbox-send-enqueue.ts): SET NX + RPUSH in one step, so a crash
+	// or Redis error between the two can never leave a 24h dedupe
+	// marker with no job behind it (message stuck QUEUED, every
+	// re-enqueue deduped away).
+	res, err := q.client.Eval(ctx, enqueueLua,
+		[]string{dedupePrefix + job.MessageID, queueKey},
+		raw, int(dedupeTTL.Seconds())).Int()
 	if err != nil {
-		return false, fmt.Errorf("sendqueue enqueue dedupe: %w", err)
-	}
-	if !set {
-		return false, nil
-	}
-	if err := q.client.RPush(ctx, queueKey, raw).Err(); err != nil {
-		// Roll the dedupe marker back so a retry can enqueue.
-		_ = q.client.Del(ctx, dedupePrefix+job.MessageID).Err()
 		return false, fmt.Errorf("sendqueue enqueue: %w", err)
 	}
-	return true, nil
+	return res == 1, nil
 }
+
+// enqueueLua is Node's GO_SEND_ENQUEUE_LUA verbatim.
+const enqueueLua = `
+if redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[2]) then
+  redis.call('RPUSH', KEYS[2], ARGV[1])
+  return 1
+end
+return 0
+`
 
 func (q *RedisQueue) Dequeue(ctx context.Context, timeout time.Duration) (Job, string, bool, error) {
 	raw, err := q.client.BLMove(ctx, queueKey, processingKey, "LEFT", "RIGHT", timeout).Result()

@@ -113,8 +113,8 @@ func run(log *slog.Logger) error {
 		log.Info("go-api publisher: redis emitter",
 			"channel", "socket.io#/inbox#", "envelope", "inbox.events.v1")
 	} else {
-		remote = publish.NewMemoryPublisher()
-		log.Warn("go-api publisher: memory (no Redis configured) — events stay in-process")
+		remote = publish.DiscardPublisher{}
+		log.Warn("go-api publisher: discard (no Redis configured) — events reach local sockets only")
 	}
 
 	platformClient := platform.NewClient(cfg.PlatformAPIURL, cfg.InternalServiceSecret)

@@ -235,10 +235,11 @@ func (w *Worker) Process(ctx context.Context, job sendqueue.Job) Outcome {
 	// Per-tenant fairness: over cap -> defer ~1s+jitter, yield the
 	// slot (Node tenant-fairness semantics; never fail the job).
 	if w.Fairness != nil {
-		acquired, err := w.Fairness.TryAcquire(ctx, job.TenantID)
+		release, acquired, err := w.Fairness.Acquire(ctx, job.TenantID)
 		if err != nil {
 			w.log().Warn("inbox send fairness acquire error (fail-open)", "error", err)
 			acquired = true
+			release = func() {}
 		}
 		if !acquired {
 			delay := deferBase + time.Duration(rand.Int64N(int64(deferJitter)))
@@ -249,7 +250,7 @@ func (w *Worker) Process(ctx context.Context, job sendqueue.Job) Outcome {
 			w.metric("inbox_send_total", map[string]string{"outcome": string(OutcomeDeferred)})
 			return OutcomeDeferred
 		}
-		defer w.Fairness.Release(ctx, job.TenantID)
+		defer release()
 	}
 
 	attempt := job.Attempt

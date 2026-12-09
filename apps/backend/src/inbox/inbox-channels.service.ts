@@ -875,64 +875,91 @@ export class InboxChannelsService {
     providerEventId: string;
   }): Promise<boolean> {
     const tenantId = requireTenantId();
-    const seen = await this.prisma.inboxWebhookEvent.findFirst({
-      where: { tenantId, provider: input.channel, eventId: input.providerEventId },
-    });
-    if (seen) return false;
-    await this.prisma.inboxWebhookEvent.create({
-      data: {
-        tenantId,
-        provider: input.channel,
-        eventId: input.providerEventId,
-        payload: { externalMessageId: input.externalMessageId } as never,
-        processedAt: new Date(),
-      },
-    });
-    const conversation = await this.prisma.inboxConversation.upsert({
-      where: {
-        tenantId_connectionId_externalThreadId: {
-          tenantId,
-          connectionId: input.connectionId,
-          externalThreadId: input.externalThreadId,
-        },
-      },
-      create: {
-        tenantId,
-        connectionId: input.connectionId,
-        channel: input.channel,
-        externalThreadId: input.externalThreadId,
-        customerName: input.customerName ?? null,
-        customerPhone: input.customerPhone ?? null,
-        status: 'OPEN',
-        unreadCount: 1,
-        lastMessageAt: new Date(),
-        lastMessagePreview: input.body.slice(0, 200),
-      },
-      update: {
-        status: 'OPEN',
-        unreadCount: { increment: 1 },
-        lastMessageAt: new Date(),
-        lastMessagePreview: input.body.slice(0, 200),
-        ...(input.customerName ? { customerName: input.customerName } : {}),
-        ...(input.customerPhone ? { customerPhone: input.customerPhone } : {}),
-      },
-    });
-    let inbound;
+    // Id-less events cannot be deduped or threaded; storing them
+    // would poison the (tenant, externalMessageId) unique key with
+    // '' and dedupe-drop every later id-less message.
+    if (!input.externalMessageId || !input.externalThreadId) return false;
+    // Ledger + conversation + message in ONE transaction. The old
+    // sequence (ledger create, then upsert, then message create with
+    // a catch-all "duplicate" return) lost messages three ways: a
+    // crash after the ledger made every provider retry a "seen"
+    // duplicate; ANY message-create error (not just unique) was
+    // acked as a duplicate; and a duplicate externalMessageId still
+    // incremented unread/preview before failing. Now only a unique
+    // violation (P2002) is a duplicate, everything else throws so
+    // the webhook answers 5xx and the provider retries, and a
+    // pre-existing ledger row with no message (the old crash
+    // window) is healed by storing the message now.
+    let inbound: { id: string; conversationId: string; direction: string; senderUserId?: string | null } | null;
     try {
-      inbound = await this.prisma.inboxMessage.create({
-        data: {
-          tenantId,
-          conversationId: conversation.id,
-          direction: 'INBOUND',
-          body: input.body,
-          externalMessageId: input.externalMessageId,
-          status: 'RECEIVED',
-        },
+      inbound = await this.prisma.$transaction(async (tx) => {
+        const seen = await tx.inboxWebhookEvent.findFirst({
+          where: { tenantId, provider: input.channel, eventId: input.providerEventId },
+        });
+        if (seen) {
+          const existing = await tx.inboxMessage.findFirst({
+            where: { tenantId, externalMessageId: input.externalMessageId },
+            select: { id: true },
+          });
+          if (existing) return null; // true duplicate delivery
+          // Ledger without message: heal (fall through, no new ledger row).
+        } else {
+          await tx.inboxWebhookEvent.create({
+            data: {
+              tenantId,
+              provider: input.channel,
+              eventId: input.providerEventId,
+              payload: { externalMessageId: input.externalMessageId } as never,
+              processedAt: new Date(),
+            },
+          });
+        }
+        const conversation = await tx.inboxConversation.upsert({
+          where: {
+            tenantId_connectionId_externalThreadId: {
+              tenantId,
+              connectionId: input.connectionId,
+              externalThreadId: input.externalThreadId,
+            },
+          },
+          create: {
+            tenantId,
+            connectionId: input.connectionId,
+            channel: input.channel,
+            externalThreadId: input.externalThreadId,
+            customerName: input.customerName ?? null,
+            customerPhone: input.customerPhone ?? null,
+            status: 'OPEN',
+            unreadCount: 1,
+            lastMessageAt: new Date(),
+            lastMessagePreview: input.body.slice(0, 200),
+          },
+          update: {
+            status: 'OPEN',
+            unreadCount: { increment: 1 },
+            lastMessageAt: new Date(),
+            lastMessagePreview: input.body.slice(0, 200),
+            ...(input.customerName ? { customerName: input.customerName } : {}),
+            ...(input.customerPhone ? { customerPhone: input.customerPhone } : {}),
+          },
+        });
+        return tx.inboxMessage.create({
+          data: {
+            tenantId,
+            conversationId: conversation.id,
+            direction: 'INBOUND',
+            body: input.body,
+            externalMessageId: input.externalMessageId,
+            status: 'RECEIVED',
+          },
+        });
       });
-    } catch {
-      return false; // duplicate externalMessageId
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'P2002') return false;
+      throw error;
     }
-    this.events.publishMessage({ tenantId, channel: input.channel, message: await this.named(tenantId, inbound) });
+    if (!inbound) return false;
+    this.events.publishMessage({ tenantId, channel: input.channel, message: await this.named(tenantId, inbound as never) });
     return true;
   }
 
@@ -943,19 +970,29 @@ export class InboxChannelsService {
     error?: string,
   ): Promise<void> {
     const tenantId = requireTenantId();
+    if (!externalMessageId) return;
     const rank: Record<string, number> = {
       QUEUED: 0, SENT: 1, DELIVERED: 2, READ: 3, FAILED: 4, RECEIVED: 0, RECORDED: 0,
     };
-    const message = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, externalMessageId },
-    });
-    if (!message) return;
-    if ((rank[status] ?? 0) < (rank[message.status] ?? 0) && message.status !== 'FAILED') return;
-    const updated = await this.prisma.inboxMessage.update({
-      where: { id: message.id },
+    // Atomic rank guard in the UPDATE itself: the old
+    // read-check-update let a concurrent DELIVERED overwrite a READ
+    // that landed between the read and the write. Current statuses
+    // that may move to `status` are those ranked <= it, plus FAILED
+    // (a failed row may still be superseded, as before).
+    const allowedFrom = Object.keys(rank).filter(
+      (s) => rank[s] <= rank[status] || s === 'FAILED',
+    );
+    const { count } = await this.prisma.inboxMessage.updateMany({
+      where: { tenantId, externalMessageId, status: { in: allowedFrom } },
       data: { status, ...(error ? { lastError: error } : {}) },
     });
-    this.events.publishMessage({ tenantId, message: await this.named(tenantId, updated) });
+    if (count === 0) return; // unknown id or stale status
+    const updated = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, externalMessageId },
+    });
+    if (updated) {
+      this.events.publishMessage({ tenantId, message: await this.named(tenantId, updated) });
+    }
   }
 
   // ── Website live chat (public visitor) ─────────────────────────────

@@ -18,8 +18,12 @@ import (
 // and Go share one cap during canary. Slot TTL 10m bounds a crashed
 // holder, same as Node.
 type Fairness interface {
-	TryAcquire(ctx context.Context, tenantID string) (bool, error)
-	Release(ctx context.Context, tenantID string)
+	// Acquire takes one in-flight slot. The returned release func
+	// frees exactly the slot this call took (Redis or memory
+	// fallback) and is safe to call with a cancelled ctx: it
+	// detaches from cancellation so a shutdown cannot leak the
+	// Redis slot until its 10m TTL (blocking the tenant's sends).
+	Acquire(ctx context.Context, tenantID string) (release func(), ok bool, err error)
 }
 
 const (
@@ -64,29 +68,46 @@ func NewRedisFairness(client redis.Cmdable, cap int, log *slog.Logger) *RedisFai
 	return &RedisFairness{client: client, cap: cap, log: log, memory: NewMemoryFairness(cap)}
 }
 
-func (f *RedisFairness) TryAcquire(ctx context.Context, tenantID string) (bool, error) {
+func (f *RedisFairness) Acquire(ctx context.Context, tenantID string) (func(), bool, error) {
 	if f.cap <= 0 {
-		return true, nil
+		return func() {}, true, nil
 	}
 	res, err := f.client.Eval(ctx, fairnessAcquireLua, []string{fairnessKey(tenantID)},
 		f.cap, fairnessSlotTTL.Milliseconds()).Int()
 	if err != nil {
 		f.log.Warn("inbox send fairness redis fallback", "error", err)
-		return f.memory.TryAcquire(ctx, tenantID)
+		return f.memory.Acquire(ctx, tenantID)
 	}
-	return res == 1, nil
+	if res != 1 {
+		return func() {}, false, nil
+	}
+	// Release ONLY the Redis slot this call took. The old
+	// release-from-both-stores decremented the memory counter of a
+	// different in-flight job (and vice versa), corrupting both caps.
+	return func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if err := f.client.Eval(ctx, fairnessReleaseLua, []string{fairnessKey(tenantID)}).Err(); err != nil {
+			f.log.Warn("inbox send fairness release failed (slot expires by TTL)", "error", err)
+		}
+	}, true, nil
+}
+
+// TryAcquire/Release are test helpers over Acquire.
+func (f *RedisFairness) TryAcquire(ctx context.Context, tenantID string) (bool, error) {
+	_, ok, err := f.Acquire(ctx, tenantID)
+	return ok, err
 }
 
 func (f *RedisFairness) Release(ctx context.Context, tenantID string) {
 	if f.cap <= 0 {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
 	if err := f.client.Eval(ctx, fairnessReleaseLua, []string{fairnessKey(tenantID)}).Err(); err != nil {
-		f.log.Warn("inbox send fairness release fallback", "error", err)
+		f.log.Warn("inbox send fairness release failed (slot expires by TTL)", "error", err)
 	}
-	// Release from both stores, like Node: the slot may have been
-	// taken from either, and both decrements clamp at zero.
-	f.memory.Release(ctx, tenantID)
 }
 
 // MemoryFairness is the per-process counter (tests/dev, Redis-down
@@ -101,17 +122,22 @@ func NewMemoryFairness(cap int) *MemoryFairness {
 	return &MemoryFairness{cap: cap, in: map[string]int{}}
 }
 
-func (f *MemoryFairness) TryAcquire(_ context.Context, tenantID string) (bool, error) {
+func (f *MemoryFairness) Acquire(_ context.Context, tenantID string) (func(), bool, error) {
 	if f.cap <= 0 {
-		return true, nil
+		return func() {}, true, nil
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.in[tenantID] >= f.cap {
-		return false, nil
+		return func() {}, false, nil
 	}
 	f.in[tenantID]++
-	return true, nil
+	return func() { f.Release(context.Background(), tenantID) }, true, nil
+}
+
+func (f *MemoryFairness) TryAcquire(ctx context.Context, tenantID string) (bool, error) {
+	_, ok, err := f.Acquire(ctx, tenantID)
+	return ok, err
 }
 
 func (f *MemoryFairness) Release(_ context.Context, tenantID string) {

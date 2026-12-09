@@ -943,7 +943,17 @@ export class InboxService {
     const clientMessageId = this.channels?.cleanClientMessageId(dto.clientMessageId);
     if (clientMessageId && this.channels) {
       const existing = await this.channels.findByClientMessageId(id, clientMessageId);
-      if (existing) return existing;
+      if (existing) {
+        // Idempotent resend. If the first attempt stored the row but
+        // its enqueue failed, this retry is the heal path — without
+        // re-enqueueing it returns success and the QUEUED message
+        // never sends. Both queues dedupe by message id, so
+        // re-enqueueing an already-queued job is a no-op.
+        if (existing.direction === 'OUTBOUND' && existing.status === 'QUEUED') {
+          await this.enqueueOutbound(tenantId, existing.id, userId);
+        }
+        return existing;
+      }
     }
 
     let status: string;
@@ -1000,29 +1010,7 @@ export class InboxService {
     });
 
     if (dto.direction === 'OUTBOUND' && status === 'QUEUED') {
-      // Exactly one enqueue target per tenant (SENDS.md rule 1):
-      // canary tenants go to the Go sender queue, everyone else
-      // BullMQ. No fallback between them — a message in both queues
-      // could double-send. Default config = BullMQ for all.
-      if (this.sendEnqueue?.usesGoSender(tenantId)) {
-        await this.sendEnqueue.enqueueGoSend({
-          tenantId,
-          messageId: message.id,
-          userId,
-        });
-      } else if (this.sendQueue) {
-        await this.sendQueue.add(
-          'send',
-          { tenantId, messageId: message.id },
-          {
-            jobId: `inbox-send-${message.id}`,
-            attempts: 5,
-            backoff: { type: 'exponential', delay: 5000 },
-            removeOnComplete: 100,
-            removeOnFail: 100,
-          },
-        );
-      }
+      await this.enqueueOutbound(tenantId, message.id, userId);
     }
     if (dto.direction === 'OUTBOUND') {
       await this.prisma.inboxConversation.update({
@@ -1045,6 +1033,36 @@ export class InboxService {
     const [named] = await attachSenderNames(this.prisma as never, tenantId, [message] as never);
     this.events?.publishMessage({ tenantId, channel: conversation.channel, message: named as never });
     return named as never;
+  }
+
+  /**
+   * Enqueue one QUEUED outbound message to exactly ONE target per
+   * tenant (SENDS.md rule 1): canary tenants go to the Go sender
+   * queue, everyone else BullMQ. No fallback between them — a
+   * message in both queues could double-send. Default config =
+   * BullMQ for all. Both targets dedupe by message id, so calling
+   * this again for the same message (idempotent resend) is safe.
+   */
+  private async enqueueOutbound(
+    tenantId: string,
+    messageId: string,
+    userId?: string,
+  ): Promise<void> {
+    if (this.sendEnqueue?.usesGoSender(tenantId)) {
+      await this.sendEnqueue.enqueueGoSend({ tenantId, messageId, userId });
+    } else if (this.sendQueue) {
+      await this.sendQueue.add(
+        'send',
+        { tenantId, messageId },
+        {
+          jobId: `inbox-send-${messageId}`,
+          attempts: 5,
+          backoff: { type: 'exponential', delay: 5000 },
+          removeOnComplete: 100,
+          removeOnFail: 100,
+        },
+      );
+    }
   }
 
   /**
