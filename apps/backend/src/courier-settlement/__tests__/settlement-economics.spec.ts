@@ -245,6 +245,25 @@ describe('matcher (§9) — index-driven, no per-row query', () => {
     expect(r.matchContext.attemptedOrder).toEqual(['consignmentId', 'displayId']);
   });
 
+  it('carries the booking account from the matched dispatch (multi-account)', () => {
+    const withAccount = emptyIndexes();
+    withAccount.dispatchByConsignment.set(norm('DF-ACC'), {
+      id: 'd9',
+      orderId: 'o9',
+      credentialSetId: 'set-2',
+    });
+    const r = matchRow({ rowNumber: 8, consignmentId: 'DF-ACC' }, ['consignmentId'], withAccount);
+    expect(r.credentialSetId).toBe('set-2');
+    expect(r.matchContext.credentialSetId).toBe('set-2');
+  });
+
+  it('legacy dispatch / order fallback stays untagged (null = default account)', () => {
+    const legacy = matchRow({ rowNumber: 9, consignmentId: 'DF2409ABC' }, ['consignmentId'], idx);
+    expect(legacy.credentialSetId).toBeNull();
+    const byOrder = matchRow({ rowNumber: 10, displayId: 'ORD-1' }, ['displayId'], idx);
+    expect(byOrder.credentialSetId).toBeUndefined();
+  });
+
   it('is case-insensitive and trims identifiers', () => {
     const r = matchRow({ rowNumber: 7, consignmentId: '  df2409abc ' }, ['consignmentId'], idx);
     expect(r.orderId).toBe('o1');

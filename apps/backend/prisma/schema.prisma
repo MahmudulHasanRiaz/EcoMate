@@ -1737,17 +1737,32 @@ model CourierCredentials {
   @@index([tenantId])
 }
 
-// Task 8 (owner-locked hybrid, Steadfast-only): MULTIPLE encrypted merchant
-// accounts per courier. Keys are ciphertext (EncryptionService, AES-256-GCM);
-// the legacy CourierCredentials single row stays as the zero-friction
-// fallback while this table is empty. At most one isDefault per courier
-// (enforced in SteadfastCredentialSetsService, not the DB, so a hand-authored
-// backfill can never violate it on redeploy).
+// Task 8 (owner-locked hybrid, Steadfast-only originally): MULTIPLE encrypted
+// merchant accounts per courier. Keys are ciphertext (EncryptionService,
+// AES-256-GCM); the legacy CourierCredentials single row stays as the
+// zero-friction fallback while this table is empty for a courier. At most one
+// isDefault per courier (enforced in CourierAccountsService /
+// SteadfastCredentialSetsService, not the DB, so a hand-authored backfill can
+// never violate it on redeploy).
+//
+// Multiple Courier Accounts (Boss, 2026-12-09): generalised to ALL couriers.
+// `label` is the account name shown in settings. `credentialsEnc` is the
+// encrypted JSON of every credential field for the account (apiKey/secretKey/
+// username/password/clientId/clientSecret/clientContext/storeId/shopId/
+// webhookSecret/pathaoIntegrationSecret/pickupStoreId); the Steadfast
+// apiKeyEnc/secretKeyEnc/webhookSecretEnc columns are dual-written for
+// Steadfast rows so the existing Steadfast tracking/webhook resolution keeps
+// working unchanged. Without the multiple-accounts feature a tenant may hold
+// ONE account per courier and it is the default; with it, several accounts
+// per courier (package-configurable cap) and the default is changeable.
 model CourierCredentialSet {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
   id        String   @id @default(uuid())
   courier   String   @default("steadfast")
   label     String
+  enabled   Boolean  @default(true)
+  mode      String   @default("production")
+  credentialsEnc String? @db.Text
   apiKeyEnc String?
   secretKeyEnc String?
   webhookSecretEnc String?
@@ -1756,9 +1771,43 @@ model CourierCredentialSet {
   updatedAt DateTime @updatedAt
 
   dispatches Dispatch[]
+  channelAssignments CourierChannelAssignment[]
+  settlementInvoices CourierSettlementInvoice[]
+  settlementRows CourierSettlementRow[]
 
   @@unique([tenantId, courier, label])
   @@index([tenantId, courier])
+  @@index([tenantId, courier, isDefault])
+}
+
+// Multiple Courier Accounts (Boss, 2026-12-09): one sales channel routes to
+// ONE courier account per courier; an unassigned channel uses the courier's
+// default account. channelKind: website | showroom | call_center | messaging.
+// channelRefId is the channel's own id (Store.id for websites/stores,
+// Warehouse.id for showrooms, SalesChannelEntity.id for call centers /
+// messaging entities; the native storefront may use the sentinel 'native').
+// channelName is a display snapshot and the match key for orders that only
+// carry the entity NAME (Order.channelEntity/sourceEntity are name strings).
+// separateStoreShopId: when the channel assignment was asked "separate
+// Store/Shop ID?" and answered yes, this is that ID (Pathao/Carrybee
+// store_id, RedX pickup_store_id); NULL = the account's default Store/Shop
+// ID. Steadfast has no Store/Shop ID — always NULL there.
+model CourierChannelAssignment {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id        String   @id @default(uuid())
+  courier   String
+  accountId String
+  account   CourierCredentialSet @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  channelKind String
+  channelRefId String
+  channelName String?
+  separateStoreShopId String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, courier, channelKind, channelRefId])
+  @@index([tenantId, courier])
+  @@index([tenantId, accountId])
 }
 
 model CourierDispatchLog {
@@ -1805,12 +1854,16 @@ model CourierReportCache {
 model CourierAuthToken {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
   courier   String
+  // Multiple Courier Accounts: OAuth tokens are per ACCOUNT (Pathao).
+  // '' = the legacy single CourierCredentials row (pre-accounts rows keep
+  // working); otherwise the CourierCredentialSet id.
+  accountId String   @default("")
   accessToken String
   refreshToken String?
   expiresAt DateTime
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
-  @@id([tenantId, courier])
+  @@id([tenantId, courier, accountId])
 }
 
 // How a dispatch's courier booking was cancelled when a dispatched order is
@@ -1973,8 +2026,14 @@ model Dispatch {
   // Task 8: Steadfast booking credential-set id. NULL = legacy default
   // (single-business rows booked before sets, or while no sets exist).
   // Tracking / status / webhooks resolve the set from THIS record.
+  // Multiple Courier Accounts: the booking ACCOUNT for every courier
+  // (settlement is per account — a payout row attributes to this account).
   credentialSetId String?
   credentialSet CourierCredentialSet? @relation(fields: [credentialSetId], references: [id], onDelete: SetNull)
+  // Store/Shop ID actually used for this booking (Pathao/Carrybee store_id,
+  // RedX pickup_store_id; NULL for Steadfast / when none was sent). The
+  // channel assignment's separate ID when set, else the account default.
+  courierStoreShopId String?
   lastSyncedAt DateTime?
   handedOverAt DateTime?
   pickedUpAt DateTime?
@@ -5660,6 +5719,13 @@ model CourierSettlementInvoice {
   displayId String
   courier   String
   provider  String?
+  // Multiple Courier Accounts: the credential account this invoice
+  // settles, derived at import when every matched row's dispatch agrees
+  // on one account. Null = legacy/default account, mixed-account file,
+  // or unknown — never guessed. Row-level credentialSetId is the
+  // precise dimension; this is the invoice-level summary/filter.
+  credentialSetId String?
+  credentialSet CourierCredentialSet? @relation(fields: [credentialSetId], references: [id], onDelete: SetNull)
   invoiceNo String?
   invoiceDate DateTime
   rowCount  Int      @default(0)
@@ -5725,6 +5791,7 @@ model CourierSettlementInvoice {
   @@index([tenantId, fileSha256])
   @@index([tenantId, createdAt])
   @@index([tenantId, state, createdAt])
+  @@index([tenantId, credentialSetId])
   @@unique([tenantId, displayId])
 }
 
@@ -5739,6 +5806,12 @@ model CourierSettlementRow {
   consignmentId String?
   orderId   String?
   dispatchId String?
+  // Multiple Courier Accounts: account that booked the matched dispatch
+  // (Dispatch.credentialSetId at match time). Null = legacy/default
+  // account or no dispatch match — backward compatible with all
+  // pre-multi-account rows.
+  credentialSetId String?
+  credentialSet CourierCredentialSet? @relation(fields: [credentialSetId], references: [id], onDelete: SetNull)
   identifier String?
 
   // Declared (provider) values, plus the effective value after adjustments (§9 ④).
@@ -5792,6 +5865,7 @@ model CourierSettlementRow {
   @@index([tenantId, invoiceId, matchMethod])
   // Previous-settlement lookup scans superseded rows by supersededAt.
   @@index([tenantId, supersededAt])
+  @@index([tenantId, credentialSetId])
 }
 
 model CourierSettlementException {

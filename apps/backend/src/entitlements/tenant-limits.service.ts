@@ -237,6 +237,21 @@ export class TenantLimitsService {
         // updates and deletes keep working.
         return this.prisma.warehouse.count();
       }
+      case 'courier_accounts_per_courier': {
+        // Named courier credential accounts PER COURIER
+        // (multiple_courier_accounts add-on): usage is the largest
+        // per-courier account count, matching the per-courier cap the
+        // courier-accounts service enforces at creation. The legacy
+        // single CourierCredentials row is the base account and never
+        // counts. Grandfathering: only CREATING a new account past the
+        // cap blocks — existing accounts above a lowered cap keep
+        // working and are never disabled by the limit.
+        const groups = await this.prisma.courierCredentialSet.groupBy({
+          by: ['courier'],
+          _count: { _all: true },
+        });
+        return groups.reduce((max, g) => Math.max(max, g._count._all), 0);
+      }
       default:
         return 0;
     }

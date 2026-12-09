@@ -576,7 +576,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No shipment records and no shipping setup; delivery options and zones cannot be configured.',
   },
 
-  // ── L: Courier Services (6) ──
+  // ── L: Courier Services (7) ──
   courier_steadfast: {
     kind: INITIAL,
     category: 'L: Courier Services',
@@ -624,6 +624,15 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Courier management: courier accounts and credentials, consignment tracking, delivery webhooks, and the customer-history lookup.',
     withoutAccess:
       'No courier settings or tracking; courier accounts cannot be connected and delivery status cannot be checked.',
+  },
+
+  multiple_courier_accounts: {
+    kind: ADD_ON,
+    category: 'L: Courier Services',
+    scope:
+      'Multiple courier accounts: connect more than one named account per courier, choose the booking account at dispatch, and filter/group courier settlement by account. The number of accounts can be capped per plan (courier_accounts_per_courier limit; blank = unlimited).',
+    withoutAccess:
+      'Only the single default courier account per courier can be used; extra named accounts cannot be added and settlement cannot be split by account.',
   },
 
   // ── M: Payment Gateways (6) ──
@@ -1132,6 +1141,23 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     price: 399,
     features: ['admin_unified_inbox'],
     sortOrder: 94,
+    isPublic: false,
+  },
+  // Multiple Courier Accounts: separate add-on, console-configurable.
+  // Price is a PLACEHOLDER following the integration_clarity pattern
+  // (149 BDT/month, price HOLD until Boss sets real prices). No `limits`
+  // grant on the row: the courier_accounts_per_courier cap is per-plan console
+  // config (blank = unlimited) — a row grant would turn an unlimited
+  // plan into a capped one via the max-wins merge. Private until the
+  // account-creation gate (feature + limit) is live in courier-manager.
+  {
+    slug: 'multiple-courier-accounts',
+    name: 'Multiple Courier Accounts',
+    description:
+      'Connect more than one named account per courier, pick the booking account at dispatch, and split courier settlement by account.',
+    price: 149,
+    features: ['multiple_courier_accounts'],
+    sortOrder: 95,
     isPublic: false,
   },
 ];

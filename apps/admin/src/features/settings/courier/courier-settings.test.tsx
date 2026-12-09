@@ -25,10 +25,10 @@ vi.mock('@/stores/entitlements-store', () => ({
     sel({ hasFeature: () => true }),
 }))
 
-// The sets manager runs its own CRUD queries; the parent label only needs the
-// list query (mocked through apiClient).
-vi.mock('@/features/settings/courier/steadfast-sets-manager', () => ({
-  SteadfastSetsManager: () => null,
+// The accounts manager runs its own CRUD queries; the parent label only
+// needs the steadfast sets list query (mocked through apiClient).
+vi.mock('@/features/settings/courier/courier-accounts-manager', () => ({
+  CourierAccountsManager: () => null,
 }))
 
 const getMock = vi.mocked(apiClient.get)

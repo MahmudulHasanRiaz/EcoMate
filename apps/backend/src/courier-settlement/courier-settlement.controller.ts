@@ -346,6 +346,10 @@ export class CourierSettlementController {
       state: { notIn: ['DISCARDED', 'UPLOADED', 'ANALYZED'] },
     };
     if (query.courier) where.courier = query.courier;
+    if (query.credentialSetId) {
+      where.credentialSetId =
+        query.credentialSetId === 'legacy' ? null : query.credentialSetId;
+    }
     const [total, invoices] = await Promise.all([
       this.prisma.courierSettlementInvoice.count({ where }),
       this.prisma.courierSettlementInvoice.findMany({
@@ -358,6 +362,7 @@ export class CourierSettlementController {
           displayId: true,
           courier: true,
           provider: true,
+          credentialSetId: true,
           state: true,
           rowCount: true,
           createdAt: true,
@@ -392,6 +397,7 @@ export class CourierSettlementController {
         displayId: i.displayId,
         courier: i.courier,
         provider: i.provider,
+        credentialSetId: i.credentialSetId ?? null,
         state: i.state,
         rows: i._count.rows,
         createdAt: i.createdAt,

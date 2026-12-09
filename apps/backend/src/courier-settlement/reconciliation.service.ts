@@ -43,10 +43,29 @@ export class CourierSettlementReconciliationService {
     });
     if (!order) throw new NotFoundException('Order not found');
 
+    // Account tag: only when the order's dispatches agree on one
+    // booking account (or the row's consignment pins one dispatch).
+    // Ambiguous/legacy stays null — never guessed.
+    const orderDispatches = await this.prisma.dispatch.findMany({
+      where: { orderId },
+      select: { id: true, consignmentId: true, credentialSetId: true },
+    });
+    const pinned = row.consignmentId
+      ? orderDispatches.filter((d) => d.consignmentId === row.consignmentId)
+      : orderDispatches;
+    const accountIds = new Set(
+      pinned.map((d) => d.credentialSetId).filter((v): v is string => !!v),
+    );
+    const credentialSetId =
+      accountIds.size === 1 ? [...accountIds][0] : null;
+    const dispatchId = pinned.length === 1 ? pinned[0].id : row.dispatchId;
+
     await this.prisma.courierSettlementRow.update({
       where: { id: rowId },
       data: {
         orderId,
+        dispatchId,
+        credentialSetId,
         matchMethod: 'MANUAL',
         matchedAt: new Date(),
         matchContext: { manualBy: actor ?? null, reason: reason ?? null, orderDisplayId: order.displayId } as never,
@@ -102,6 +121,7 @@ export class CourierSettlementReconciliationService {
         matchContext: match.matchContext as never,
         orderId: match.orderId ?? null,
         dispatchId: match.dispatchId ?? null,
+        credentialSetId: match.credentialSetId ?? null,
         matchedAt: match.matchMethod !== 'NONE' ? new Date() : null,
       },
     });
@@ -141,11 +161,12 @@ export class CourierSettlementReconciliationService {
           trackings.length ? { trackingCode: { in: trackings } } : undefined,
         ].filter(Boolean) as never,
       },
-      select: { id: true, orderId: true, consignmentId: true, trackingCode: true },
+      select: { id: true, orderId: true, consignmentId: true, trackingCode: true, credentialSetId: true },
     });
     for (const d of dispatches) {
-      if (d.consignmentId && d.orderId) indexes.dispatchByConsignment.set(norm(d.consignmentId), { id: d.id, orderId: d.orderId });
-      if (d.trackingCode && d.orderId) indexes.dispatchByTracking.set(norm(d.trackingCode), { id: d.id, orderId: d.orderId });
+      const ref = { id: d.id, orderId: d.orderId, credentialSetId: d.credentialSetId ?? null };
+      if (d.consignmentId && d.orderId) indexes.dispatchByConsignment.set(norm(d.consignmentId), ref);
+      if (d.trackingCode && d.orderId) indexes.dispatchByTracking.set(norm(d.trackingCode), ref);
     }
 
     const orders = await this.prisma.order.findMany({

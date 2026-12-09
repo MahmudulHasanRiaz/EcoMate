@@ -17,6 +17,7 @@ type Overrides = {
   byState?: any[];
   exceptionGroups?: any[];
   shippingSum?: number | null;
+  accountGroups?: any[];
 };
 
 async function makeSvc(o: Overrides = {}) {
@@ -47,6 +48,20 @@ async function makeSvc(o: Overrides = {}) {
         ),
     },
     courierSettlementRow: {
+      groupBy: jest.fn().mockResolvedValue(
+        o.accountGroups ?? [
+          {
+            credentialSetId: 'set-1',
+            _count: { _all: 2 },
+            _sum: { effectiveCollected: 1000, effectiveCharges: 100, effectiveNet: 900 },
+          },
+          {
+            credentialSetId: null,
+            _count: { _all: 1 },
+            _sum: { effectiveCollected: 0, effectiveCharges: 20, effectiveNet: -20 },
+          },
+        ],
+      ),
       findMany: jest.fn().mockImplementation(async (args: any) => {
         // Only the flow query is date-scoped through invoice.finalizedAt.
         return args?.where?.invoice?.finalizedAt ? flowRows : currentRows;
@@ -119,6 +134,18 @@ describe('CourierSettlementOverviewService.listInvoices', () => {
     );
   });
 
+  it('filters invoices by courier account, with legacy = untagged', async () => {
+    const { svc, prisma } = await makeSvc({ invoices: [{ id: 'a', _count: { exceptions: 0 } }] });
+    await svc.listInvoices({ credentialSetId: 'set-1' });
+    expect(prisma.courierSettlementInvoice.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { credentialSetId: 'set-1' } }),
+    );
+    await svc.listInvoices({ credentialSetId: 'legacy' });
+    expect(prisma.courierSettlementInvoice.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { credentialSetId: null } }),
+    );
+  });
+
   it('caps the page size at 100 and reports truthful pagination meta', async () => {
     const { svc } = await makeSvc({ invoices: [{ id: 'a', _count: { exceptions: 0 } }] });
     const res = await svc.listInvoices({ page: 1, limit: 500 });
@@ -162,6 +189,28 @@ describe('CourierSettlementOverviewService.getOverview (§3 flow KPIs)', () => {
     const { svc } = await makeSvc({ flowRows });
     const res = await svc.getOverview({ from: '2026-01-01', to: '2026-12-31' });
     expect(res.kpis.exceptions).toEqual({ red: 3, yellow: 6, open: 5 });
+  });
+
+  it('groups the flow window by courier account (null = legacy/default)', async () => {
+    const { svc } = await makeSvc({ flowRows });
+    const res = await svc.getOverview({ from: '2026-01-01', to: '2026-12-31' });
+    expect(res.byAccount).toEqual([
+      { credentialSetId: 'set-1', rows: 2, collected: 1000, charges: 100, net: 900 },
+      { credentialSetId: null, rows: 1, collected: 0, charges: 20, net: -20 },
+    ]);
+  });
+
+  it('scopes overview aggregates to one account when selected', async () => {
+    const { svc, prisma } = await makeSvc({ flowRows });
+    await svc.getOverview({ from: '2026-01-01', to: '2026-12-31', credentialSetId: 'set-1' });
+    expect(prisma.courierSettlementRow.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ credentialSetId: 'set-1' }),
+      }),
+    );
+    expect(prisma.courierSettlementInvoice.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { credentialSetId: 'set-1' } }),
+    );
   });
 
   it('reports invoices grouped by state for the dashboard tiles', async () => {
@@ -283,6 +332,18 @@ describe('CourierSettlementOverviewService.getBalances (§3 stock)', () => {
           dispatches: { some: { courier: 'pathao' } },
           paymentOptionType: 'CASH_ON_DELIVERY',
           trashedAt: null,
+        }),
+      }),
+    );
+  });
+
+  it('scopes balances to one courier account when selected', async () => {
+    const { svc, prisma } = await makeSvc({ orders: [] });
+    await svc.getBalances({ credentialSetId: 'legacy' });
+    expect(prisma.order.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          dispatches: { some: { credentialSetId: null } },
         }),
       }),
     );

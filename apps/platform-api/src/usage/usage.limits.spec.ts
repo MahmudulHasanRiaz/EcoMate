@@ -102,6 +102,13 @@ describe('usage limit helpers', () => {
         override: null,
         limit: null,
       },
+      {
+        key: 'courier_accounts_per_courier',
+        label: 'Courier accounts per courier',
+        planLimit: null,
+        override: null,
+        limit: null,
+      },
     ]);
   });
 

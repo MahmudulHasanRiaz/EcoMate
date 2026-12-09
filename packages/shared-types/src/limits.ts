@@ -27,6 +27,14 @@ export const LIMIT_KEYS = [
   // tenant already over a newly set cap keeps operating and only new
   // warehouse creation is refused.
   'warehouses',
+  // Named courier credential accounts PER COURIER (CourierCredentialSet
+  // rows grouped by courier) behind the multiple_courier_accounts
+  // add-on — key name shared with courier-accounts.service.ts. The legacy
+  // single CourierCredentials row is the base account every tenant has
+  // and never counts. Absent/blank = unlimited; a cap set below the
+  // current count grandfathers existing accounts (creation of NEW
+  // accounts blocks, existing ones keep working — nothing is disabled).
+  'courier_accounts_per_courier',
 ] as const;
 
 export type LimitKey = (typeof LIMIT_KEYS)[number];
@@ -40,6 +48,7 @@ export const LIMIT_LABELS: Record<LimitKey, string> = {
   shopify_stores: 'Shopify stores',
   custom_stores: 'Custom stores',
   warehouses: 'Warehouses',
+  courier_accounts_per_courier: 'Courier accounts per courier',
 };
 
 /**

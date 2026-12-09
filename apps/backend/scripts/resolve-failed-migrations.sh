@@ -50,6 +50,9 @@
 # v12: Probe for 20261210010000_tenant_scoped_identity_uniques (3 global
 #     betterAuthUserId uniques -> tenant-scoped; BlockSettings +
 #     AttendanceSettings PKs -> (tenant_id, id); all-or-none).
+# v13: Probe for 20261210020000_multiple_courier_accounts (new
+#     CourierChannelAssignment table + account columns; table presence
+#     classifies applied/not-applied, one transaction).
 
 set -e
 
@@ -1076,6 +1079,27 @@ probe_ddl() {
       if [ "$new_idx" = "3" ] && [ "$old_idx" = "0" ] && [ "$pk_count" = "2" ]; then
         echo "APPLIED"
       elif [ "$new_idx" = "0" ] && [ "$old_idx" = "3" ] && [ "$pk_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261210020000_multiple_courier_accounts)
+      # DDL (one transaction): CourierChannelAssignment table + RLS, account
+      # columns on CourierCredentialSet/Dispatch/CourierAuthToken. Table
+      # presence classifies applied/not-applied (v10 pattern).
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.tables WHERE table_name = 'CourierChannelAssignment';"
+      )"
+      cols="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns WHERE (table_name = 'CourierCredentialSet' AND column_name = 'credentialsEnc') OR (table_name = 'Dispatch' AND column_name = 'courierStoreShopId') OR (table_name = 'CourierAuthToken' AND column_name = 'accountId');"
+      )"
+      if [ "$tbl" = "1" ] && [ "$cols" = "3" ]; then
+        echo "APPLIED"
+      elif [ "$tbl" = "0" ] && [ "$cols" = "0" ]; then
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"

@@ -16,6 +16,9 @@ export const LIMIT_KEYS = [
   'shopify_stores',
   'custom_stores',
   'warehouses',
+  // Named courier accounts (multiple_courier_accounts add-on).
+  // Blank = unlimited; existing accounts are grandfathered.
+  'courier_accounts_per_courier',
 ] as const;
 
 export type ConsoleLimitKey = (typeof LIMIT_KEYS)[number];
@@ -29,6 +32,7 @@ export const LIMIT_LABELS: Record<string, string> = {
   shopify_stores: 'Shopify stores',
   custom_stores: 'Custom stores',
   warehouses: 'Warehouses',
+  courier_accounts_per_courier: 'Courier accounts per courier',
 };
 
 /** The three per-provider store-limit keys. */

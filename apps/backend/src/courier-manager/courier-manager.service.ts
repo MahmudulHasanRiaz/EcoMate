@@ -3,6 +3,10 @@ import { Injectable, BadRequestException, Logger, Optional } from '@nestjs/commo
 import { PrismaService } from '../prisma/prisma.service';
 import { CourierTokenService } from './courier-token.service';
 import { SteadfastCredentialSetsService } from './steadfast-credential-sets.service';
+import {
+  CourierAccountsService,
+  ResolvedCourierAccount,
+} from './courier-accounts.service';
 import { formatCourierAddress } from './address-format';
 import {
   courierSafeRecipientName,
@@ -240,6 +244,7 @@ export class CourierManagerService {
     private readonly prisma: PrismaService,
     private readonly tokenStore: CourierTokenService,
     @Optional() private readonly steadfastSets?: SteadfastCredentialSetsService,
+    @Optional() private readonly courierAccounts?: CourierAccountsService,
   ) {}
 
   private async fetchWithTimeout(
@@ -295,7 +300,49 @@ export class CourierManagerService {
   }
 
   /**
-   * Task 8: Steadfast set-resolution (order override → record set → default
+   * Multiple Courier Accounts: shape a resolved account (channel assignment
+   * -> default -> legacy) into the creds bag every dispatch path already
+   * reads, with the Store/Shop ID to send folded in (assignment separate ID
+   * wins over the account default). __accountId/__storeShopId tag the
+   * Dispatch row for per-account settlement.
+   */
+  private credsFromResolved(resolved: ResolvedCourierAccount): any {
+    const bag: Record<string, string> = { ...resolved.credentials };
+    if (resolved.storeShopId) {
+      if (resolved.courier === 'redx') bag['pickupStoreId'] = resolved.storeShopId;
+      else bag['storeId'] = resolved.storeShopId;
+    }
+    return {
+      ...bag,
+      credentials: bag,
+      enabled: true,
+      mode: resolved.mode,
+      __accountId: resolved.accountId,
+      __storeShopId: resolved.storeShopId,
+      __accountLabel: resolved.label,
+    };
+  }
+
+  private async resolveDispatchCreds(courier: string, order: any): Promise<any> {
+    if (!this.courierAccounts) return this.getCreds(courier);
+    return this.credsFromResolved(
+      await this.courierAccounts.resolveForOrder(courier, order),
+    );
+  }
+
+  /** Dispatch-row account tag (settlement per account). */
+  private dispatchTag(creds: any): {
+    credentialSetId: string | null;
+    courierStoreShopId: string | null;
+  } {
+    return {
+      credentialSetId: creds?.__accountId ?? null,
+      courierStoreShopId: creds?.__storeShopId ?? null,
+    };
+  }
+
+  /**
+   * Task 8: Steadfast set-resolution (record set → default
    * → legacy single row). Resolves EXACTLY ONE profile upfront — callers
    * never fall through to the next profile on 401 (fail fast with the
    * wrong-profile hint instead of burning the lockout budget).
@@ -470,7 +517,11 @@ export class CourierManagerService {
   async dispatch(
     courier: string,
     orderIds: string[],
-    opts?: { credentialSetId?: string | null },
+    // Deprecated manual override (Multiple Courier Accounts, Boss
+    // 2026-12-09): there is NO account picker at send — dispatch resolves
+    // by the order's sales-channel assignment, else the courier default.
+    // The option is accepted for call-site compatibility and ignored.
+    _opts?: { credentialSetId?: string | null },
   ) {
     const orders = await this.prisma.order.findMany({
       where: { id: { in: orderIds }, trashedAt: null },
@@ -539,7 +590,7 @@ export class CourierManagerService {
         continue;
       }
       try {
-        const result = await this.dispatchOne(courier, order, opts?.credentialSetId);
+        const result = await this.dispatchOne(courier, order);
         results.push({ id: order.id, ok: true, ...result });
       } catch (e: unknown) {
         // Fix 5: thread the shaped error ({courier, status, errors}) to the
@@ -565,9 +616,8 @@ export class CourierManagerService {
   private async dispatchOne(
     courier: string,
     order: any,
-    credentialSetId?: string | null,
   ): Promise<{ consignmentId?: string; trackingCode?: string }> {
-    const creds = await this.getCreds(courier);
+    const creds = await this.resolveDispatchCreds(courier, order);
     const mode = creds?.mode || 'production';
     const base =
       BASE_URLS[courier]?.[mode] || BASE_URLS[courier]?.['production'] || '';
@@ -576,7 +626,7 @@ export class CourierManagerService {
 
     switch (courier) {
       case 'steadfast':
-        return this.dispatchSteadfast(creds, base, order, credentialSetId);
+        return this.dispatchSteadfast(creds, base, order);
       case 'pathao':
         return this.dispatchPathao(creds, base, order);
       case 'redx':
@@ -609,16 +659,22 @@ export class CourierManagerService {
   }
 
   private async dispatchSteadfast(
-    _legacyCreds: any,
+    creds: any,
     base: string,
     order: any,
-    credentialSetId?: string | null,
   ) {
-    // Task 8: ONE profile resolved upfront (order override → default →
-    // legacy). A 401 below never falls through to the next profile.
-    const auth = await this.resolveSteadfastAuth({
-      overrideSetId: credentialSetId,
-    });
+    // ONE account resolved upfront (channel assignment → default → legacy;
+    // no manual override at send). A 401 below never falls through to the
+    // next profile. Without the accounts service (unit stubs) the Steadfast
+    // sets service resolves default → legacy exactly as before.
+    const auth =
+      creds && '__accountId' in creds
+        ? {
+            apiKey: creds.apiKey || creds.credentials?.['apiKey'],
+            secretKey: creds.secretKey || creds.credentials?.['secretKey'],
+            setId: creds.__accountId as string | null,
+          }
+        : await this.resolveSteadfastAuth({});
     const apiKey = auth.apiKey;
     const secretKey = auth.secretKey;
     const bookingSetId = auth.setId;
@@ -796,7 +852,7 @@ export class CourierManagerService {
                 // Task 8: booking set id (null = legacy default). Tracking /
                 // status / webhooks resolve the set from THIS record, never
                 // the current default.
-                ...{ credentialSetId: bookingSetId },
+                ...{ credentialSetId: bookingSetId, courierStoreShopId: null },
                 // Persist the amount actually sent as cod_amount (Feature A:
                 // post-dispatch COD mismatch source of truth). Persist-only —
                 // the getCollectableAmount calc itself is untouched.
@@ -1065,6 +1121,7 @@ export class CourierManagerService {
           clientSecret,
           username,
           password,
+          creds.__accountId,
         );
       } catch (tokErr: unknown) {
         if (tokErr instanceof CourierDispatchError) throw tokErr;
@@ -1150,10 +1207,16 @@ export class CourierManagerService {
             });
             await this.prisma.dispatch.upsert({
               where: { tenantId_courier_consignmentId: tenantCompound({ courier: 'pathao', consignmentId: cId } as const) },
-              update: { trackingCode: cId, trackingUrl, status: 'DISPATCHED' },
+              update: {
+                trackingCode: cId,
+                trackingUrl,
+                status: 'DISPATCHED',
+                ...this.dispatchTag(creds),
+              },
               create: {
                 orderId: order.id,
                 courier: 'pathao',
+                ...this.dispatchTag(creds),
                 consignmentId: cId,
                 trackingCode: cId,
                 trackingUrl,
@@ -1283,9 +1346,11 @@ export class CourierManagerService {
     clientSecret: string,
     username: string,
     password: string,
+    accountId?: string | null,
   ): Promise<string> {
     return this.tokenStore.getAccessToken({
       courier: 'pathao',
+      accountId: accountId ?? '',
       baseUrl: base,
       clientId,
       clientSecret,
@@ -1328,7 +1393,37 @@ export class CourierManagerService {
   }> {
     if (!orders || orders.length === 0)
       throw new BadRequestException('No orders to dispatch');
-    const creds = await this.getCreds('pathao');
+    // Multiple Courier Accounts: one bulk call carries ONE account + store.
+    // Orders resolving to different accounts/stores are grouped and each
+    // group bulk-books under its own account (no manual override at send).
+    let creds: any;
+    if (this.courierAccounts) {
+      const resolved = await Promise.all(
+        orders.map((o) => this.courierAccounts!.resolveForOrder('pathao', o)),
+      );
+      const groups = new Map<string, any[]>();
+      orders.forEach((o, i) => {
+        const r = resolved[i];
+        const key = `${r.accountId ?? 'legacy'}|${r.storeShopId ?? ''}|${r.mode}`;
+        groups.set(key, [...(groups.get(key) ?? []), o]);
+      });
+      if (groups.size > 1) {
+        const merged: any[] = [];
+        for (const group of groups.values())
+          merged.push(...(await this.bulkCreatePathaoOrders(group)).results);
+        const byId = new Map(merged.map((r) => [r.id, r]));
+        return {
+          accepted: true,
+          message:
+            'Pathao bulk accepted, processing — results arrive automatically; check the dispatch list.',
+          count: orders.length,
+          results: orders.map((o) => byId.get(o.id)!).filter(Boolean),
+        };
+      }
+      creds = this.credsFromResolved(resolved[0]);
+    } else {
+      creds = await this.getCreds('pathao');
+    }
     const mode = creds?.mode || 'production';
     const base =
       BASE_URLS['pathao']?.[mode] || BASE_URLS['pathao']?.['production'] || '';
@@ -1350,7 +1445,7 @@ export class CourierManagerService {
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       let token: string;
       try {
-        token = await this.getPathaoToken(base, clientId, clientSecret, username, password);
+        token = await this.getPathaoToken(base, clientId, clientSecret, username, password, creds.__accountId);
       } catch (tokErr: unknown) {
         lastError = tokErr instanceof Error ? tokErr : new Error(String(tokErr));
         if (attempt < maxRetries) {
@@ -1468,6 +1563,7 @@ export class CourierManagerService {
             data: {
               orderId: o.id,
               courier: 'pathao' as any,
+              ...this.dispatchTag(creds),
               consignmentId: null,
               status: 'DISPATCHED',
               // Synthetic running state (never a courier verbatim label):
@@ -1795,6 +1891,7 @@ export class CourierManagerService {
             data: {
               orderId: order.id,
               courier: 'redx',
+              ...this.dispatchTag(creds),
               consignmentId: trackingCode,
               status: 'DISPATCHED',
               // Persist the amount actually sent as cash_collection_amount
@@ -2094,6 +2191,32 @@ export class CourierManagerService {
           where: { id: order.id },
           data: { courierService: 'carrybee', courierConsignmentId: cId },
         });
+        // Multiple Courier Accounts: Carrybee previously created NO Dispatch
+        // row, so its bookings were settlement-blind. Tag the booking
+        // account + store id like every other courier (upsert: webhook may
+        // have created the row first).
+        try {
+          await this.prisma.dispatch.upsert({
+            where: { tenantId_courier_consignmentId: tenantCompound({ courier: 'carrybee', consignmentId: cId } as const) },
+            update: { trackingCode: cId, status: 'DISPATCHED', ...this.dispatchTag(creds) },
+            create: {
+              orderId: order.id,
+              courier: 'carrybee',
+              consignmentId: cId,
+              trackingCode: cId,
+              status: 'DISPATCHED',
+              courierAmount: collectable,
+              ...this.dispatchTag(creds),
+              ...(this.courierNameNote(safeName, rawName)
+                ? { notes: `courier name sent as '${safeName}'` }
+                : {}),
+            },
+          });
+        } catch (dbErr) {
+          this.logger.error(
+            `Carrybee dispatch DB save failed: ${(dbErr as Error).message}`,
+          );
+        }
         await this.logDispatch({
           orderId: order.id,
           courier: 'carrybee',
@@ -2102,8 +2225,7 @@ export class CourierManagerService {
           requestPayload: payload,
           responsePayload: data,
         });
-        // Fix 5a: no Dispatch row exists on this path — the log payload above
-        // stores the sent name; the timeline notes a transform (if any).
+        // Fix 5a: timeline note only when the sent name was transformed.
         await this.noteCourierNameTransform(
           order.id,
           'carrybee',
@@ -2600,29 +2722,55 @@ export class CourierManagerService {
 
   async bulkCreateSteadfastOrders(
     orders: any[],
-    opts?: { credentialSetId?: string | null },
-  ) {
-    // Task 8: bulk resolves ONE profile upfront (override → default →
-    // legacy); per-entry booking rows below store the same booking set id.
-    // MEDIUM bulk-silent note: the bulk path has NO per-order account
-    // picker, so when >1 Steadfast sets are configured every parcel in the
-    // batch books with the DEFAULT account. The admin bulk bar shows a
-    // visible "Bulk books with the default Steadfast account" warning in
-    // that case (see features/orders/index.tsx) instead of silently
-    // ignoring per-order overrides.
-    const { apiKey, secretKey, setId: bulkSetId } =
-      await this.resolveSteadfastAuth({
-        overrideSetId: opts?.credentialSetId,
-      });
-    if (!apiKey || !secretKey)
-      throw new BadRequestException('Steadfast API key/secret not configured');
-
+    // Deprecated manual override — ignored (no account picker at send;
+    // each order resolves by its sales-channel assignment, else default).
+    _opts?: { credentialSetId?: string | null },
+  ): Promise<{ success: any[]; failed: any[] }> {
     if (orders.length > 500)
       throw new BadRequestException(
         'Maximum 500 orders allowed per bulk request',
       );
-
-    const base = await this.getBaseUrl('steadfast');
+    // Multiple Courier Accounts: one bulk call carries ONE account. Orders
+    // resolving to different accounts are grouped; each group bulk-books
+    // under its own account and tags its booking rows with that account.
+    let apiKey: string;
+    let secretKey: string;
+    let bulkSetId: string | null;
+    let base: string;
+    if (this.courierAccounts && orders.length > 0) {
+      const resolved = await Promise.all(
+        orders.map((o) =>
+          this.courierAccounts!.resolveForOrder('steadfast', o),
+        ),
+      );
+      const groups = new Map<string, any[]>();
+      orders.forEach((o, i) => {
+        const key = resolved[i].accountId ?? 'legacy';
+        groups.set(key, [...(groups.get(key) ?? []), o]);
+      });
+      if (groups.size > 1) {
+        const success: any[] = [];
+        const failed: any[] = [];
+        for (const group of groups.values()) {
+          const r = await this.bulkCreateSteadfastOrders(group);
+          success.push(...r.success);
+          failed.push(...r.failed);
+        }
+        return { success, failed };
+      }
+      apiKey = resolved[0].credentials['apiKey'] ?? '';
+      secretKey = resolved[0].credentials['secretKey'] ?? '';
+      bulkSetId = resolved[0].accountId;
+      base =
+        BASE_URLS['steadfast']?.[resolved[0].mode] ||
+        BASE_URLS['steadfast']['production'];
+    } else {
+      ({ apiKey, secretKey, setId: bulkSetId } =
+        await this.resolveSteadfastAuth({}));
+      base = await this.getBaseUrl('steadfast');
+    }
+    if (!apiKey || !secretKey)
+      throw new BadRequestException('Steadfast API key/secret not configured');
     // Per-entry name errors must NOT abort the batch: an order with no
     // recipient name becomes a failed entry (same {orderId, message, courier,
     // errors} shape the response loop below produces) and the rest dispatch.
@@ -2855,8 +3003,8 @@ export class CourierManagerService {
                 trackingCode,
                 trackingUrl,
                 status: 'DISPATCHED',
-                // Task 8: bulk booking set id (null = legacy default).
-                ...{ credentialSetId: bulkSetId },
+                // Bulk booking account id (null = legacy default).
+                ...{ credentialSetId: bulkSetId, courierStoreShopId: null },
                 // Persist the amount actually sent as cod_amount for this
                 // invoice's order (Feature A). Resolved from the input orders
                 // (which carry payments); missing ⇒ omitted, never 0.

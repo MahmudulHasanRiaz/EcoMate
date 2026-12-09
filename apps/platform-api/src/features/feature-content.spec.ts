@@ -6,20 +6,21 @@ import {
 } from './feature-content';
 
 describe('feature-content', () => {
-  it('covers every catalogue key exactly once (96 features)', () => {
+  it('covers every catalogue key exactly once (97 features)', () => {
     const catalogueKeys = Object.keys(FEATURES).sort();
     const contentKeys = Object.keys(FEATURE_CONTENT).sort();
     expect(contentKeys).toEqual(catalogueKeys);
-    expect(contentKeys).toHaveLength(96);
+    expect(contentKeys).toHaveLength(97);
   });
 
   // 68/28 (2026-12-09): integration_clarity added as a Tracking add-on
   // (+1 add-on) and admin_referrals merged into the single
-  // storefront_referral flag (-1 initial); net catalogue stays 96.
-  it('classifies 68 initial / 28 add-on', () => {
+  // storefront_referral flag (-1 initial); net catalogue stayed 96.
+  // 68/29: multiple_courier_accounts added as a Courier add-on (+1).
+  it('classifies 68 initial / 29 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
     expect(kinds.filter((k) => k === 'initial')).toHaveLength(68);
-    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(28);
+    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(29);
   });
 
   it('classifies the six backend-gated admin keys as initial (fix #3)', () => {
@@ -107,6 +108,7 @@ describe('feature-content', () => {
         'admin_sync_center',
         // Unified Inbox V1 (roadmap §7): separate add-on.
         'admin_unified_inbox',
+        'multiple_courier_accounts',
       ].sort(),
     );
   });
@@ -189,6 +191,7 @@ describe('feature-content', () => {
       'shopify-stores',
       'custom-stores',
       'admin-unified-inbox',
+      'multiple-courier-accounts',
     ]) {
       expect(bySlug.get(slug)?.isPublic).toBe(false);
     }
@@ -198,7 +201,7 @@ describe('feature-content', () => {
     }
     expect(
       ADD_ON_SEED_ROWS.filter((row) => row.isPublic === false),
-    ).toHaveLength(8);
+    ).toHaveLength(9);
   });
 
   it('seeds Microsoft Clarity at the Boss-approved placeholder 149 BDT/month (console-editable, create-only seed)', () => {
@@ -210,6 +213,7 @@ describe('feature-content', () => {
     });
     expect(row?.isPublic ?? true).toBe(true);
   });
+
 
   it('seeds one add-on row per batch feature with a positive placeholder price', () => {
     // Shared keys appear in several per-provider rows (each provider
@@ -230,5 +234,21 @@ describe('feature-content', () => {
         expect(row.slug).toBe(row.features[0].replace(/_/g, '-'));
       }
     }
+  });
+
+  it('classifies multiple_courier_accounts as a private Courier add-on with the Clarity-pattern placeholder price', () => {
+    expect(FEATURE_CONTENT.multiple_courier_accounts.kind).toBe('add-on');
+    expect(FEATURE_CONTENT.multiple_courier_accounts.category).toBe(
+      'L: Courier Services',
+    );
+    const row = ADD_ON_SEED_ROWS.find(
+      (r) => r.slug === 'multiple-courier-accounts',
+    );
+    expect(row?.features).toEqual(['multiple_courier_accounts']);
+    expect(row?.price).toBe(149);
+    expect(row?.isPublic).toBe(false);
+    // No limit grant: the courier_accounts_per_courier cap is per-plan config
+    // (blank = unlimited) and must not be capped by the add-on row.
+    expect(row?.limits).toBeUndefined();
   });
 });

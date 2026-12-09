@@ -132,7 +132,7 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // missing from the catalogue).
   admin_shipments: { key: 'admin_shipments', enabled: true, dependencies: ['admin_orders'] },
 
-  // ── L: Courier Services (6) ──
+  // ── L: Courier Services (7) ──
   courier_steadfast: { key: 'courier_steadfast', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
   courier_pathao: { key: 'courier_pathao', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
   courier_redx: { key: 'courier_redx', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
@@ -148,6 +148,15 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // per-order / per-delivery. Added 2026-11-22 (was backend-gated but
   // missing from the catalogue).
   admin_courier: { key: 'admin_courier', enabled: true, dependencies: ['admin_orders'] },
+
+  // Multiple Courier Accounts (add-on): more than one named credential
+  // account per courier (CourierCredentialSet), with per-account dispatch
+  // selection and settlement reporting. Depends on admin_courier — the
+  // accounts live inside courier management; without it there is no
+  // courier surface to multiply. The per-plan count cap is the
+  // `courier_accounts_per_courier` limit key (packages/shared-types/src/limits.ts);
+  // absent/blank = unlimited, existing accounts are grandfathered.
+  multiple_courier_accounts: { key: 'multiple_courier_accounts', enabled: true, dependencies: ['admin_courier'] },
 
   // ── M: Payment Gateways (6) ──
   gateway_bkash: { key: 'gateway_bkash', enabled: true, dependencies: ['storefront'] },

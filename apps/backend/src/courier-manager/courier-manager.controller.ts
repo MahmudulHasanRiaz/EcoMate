@@ -12,6 +12,7 @@ import { WebhookAttemptOutcome } from '@prisma/client';
 import { CancelCarrybeeOrderDto } from './dto/cancel-carrybee-order.dto';
 import { UpdateCourierEnabledDto } from './dto/update-courier-enabled.dto';
 import { SteadfastCredentialSetsService } from './steadfast-credential-sets.service';
+import { CourierAccountsService } from './courier-accounts.service';
 
 @Roles('superadmin', 'admin', 'employee')
 @Controller('couriers')
@@ -24,7 +25,13 @@ export class CourierManagerController {
     private readonly webhookAttempts: WebhookAttemptService,
     private readonly webhooks: CourierWebhookService,
     @Optional() private readonly sets?: SteadfastCredentialSetsService,
+    @Optional() private readonly accounts?: CourierAccountsService,
   ) {}
+
+  private requireAccounts(): CourierAccountsService {
+    if (!this.accounts) throw new Error('Courier accounts not available');
+    return this.accounts;
+  }
 
   private requireSets(): SteadfastCredentialSetsService {
     if (!this.sets) throw new Error('Credential sets not available');
@@ -256,10 +263,113 @@ export class CourierManagerController {
     @Param('courier') courier: string,
     @Body() dto: { orderIds: string[]; credentialSetId?: string },
   ) {
-    // Task 8: steadfast order-level override (picker shows iff >1 set).
-    return this.svc.dispatch(courier, dto.orderIds, {
-      credentialSetId: dto.credentialSetId ?? null,
+    // Multiple Courier Accounts (Boss, 2026-12-09): NO manual account
+    // override at send — dto.credentialSetId is ignored; the account
+    // resolves from each order's sales-channel assignment, else default.
+    return this.svc.dispatch(courier, dto.orderIds);
+  }
+
+  // ── Multiple Courier Accounts: accounts for ALL couriers + channel
+  // assignments. List meta never carries secret values (fieldsPresent
+  // only). Class-level @Roles + @RequiresFeature('admin_courier') apply;
+  // the multiple-accounts add-on gate + package cap are enforced in
+  // CourierAccountsService.createAccount. ──
+  @Get('accounts')
+  async listAccounts(@Query('courier') courier?: string) {
+    if (!this.accounts) return [];
+    return this.requireAccounts().listAccounts(courier);
+  }
+
+  @Post('accounts/:courier')
+  async createAccount(
+    @Param('courier') courier: string,
+    @Body()
+    dto: {
+      label?: string;
+      name?: string;
+      credentials?: Record<string, unknown>;
+      mode?: string;
+      enabled?: boolean;
+      isDefault?: boolean;
+    },
+  ) {
+    return this.requireAccounts().createAccount(courier, dto);
+  }
+
+  @Put('accounts/:id')
+  async updateAccount(
+    @Param('id') id: string,
+    @Body()
+    dto: {
+      label?: string;
+      name?: string;
+      credentials?: Record<string, unknown>;
+      mode?: string;
+      enabled?: boolean;
+    },
+  ) {
+    return this.requireAccounts().updateAccount(id, dto);
+  }
+
+  @Delete('accounts/:id')
+  async deleteAccount(@Param('id') id: string) {
+    return this.requireAccounts().deleteAccount(id);
+  }
+
+  @Post('accounts/:id/make-default')
+  async makeAccountDefault(@Param('id') id: string) {
+    return this.requireAccounts().setDefault(id);
+  }
+
+  @Get('channel-assignments')
+  async listChannelAssignments(@Query('courier') courier?: string) {
+    if (!this.accounts) return [];
+    return this.requireAccounts().listAssignments(courier);
+  }
+
+  @Post('channel-assignments')
+  async createChannelAssignment(
+    @Body()
+    dto: {
+      courier: string;
+      accountId: string;
+      channelKind: string;
+      channelRefId: string;
+      channelName?: string | null;
+      separateStoreShopId?: string | null;
+      replace?: boolean;
+    },
+  ) {
+    return this.requireAccounts().createAssignment(dto, {
+      replace: dto.replace === true,
     });
+  }
+
+  @Put('channel-assignments/:id')
+  async updateChannelAssignment(
+    @Param('id') id: string,
+    @Body()
+    dto: {
+      accountId?: string;
+      channelName?: string | null;
+      separateStoreShopId?: string | null;
+    },
+  ) {
+    return this.requireAccounts().updateAssignment(id, dto);
+  }
+
+  @Delete('channel-assignments/:id')
+  async deleteChannelAssignment(@Param('id') id: string) {
+    return this.requireAccounts().deleteAssignment(id);
+  }
+
+  // Assignable channels for the assignment picker (websites incl. the
+  // native storefront, showrooms, messaging / call-center entities).
+  // ?courier= adds that courier's current assignment per channel.
+  @Get('channel-options')
+  async listChannelOptions(@Query('courier') courier?: string) {
+    if (!this.accounts) return [];
+    return this.requireAccounts().listChannelOptions(courier);
   }
 
   @Get('dispatch-logs')
@@ -461,9 +571,9 @@ export class CourierManagerController {
         payments: true,
       },
     });
-    return this.svc.bulkCreateSteadfastOrders(orders, {
-      credentialSetId: dto.credentialSetId ?? null,
-    });
+    // No manual override at send — dto.credentialSetId ignored; orders
+    // group by their channel-resolved account inside the service.
+    return this.svc.bulkCreateSteadfastOrders(orders);
   }
 
   @Get('redx/parcel/:trackingId')

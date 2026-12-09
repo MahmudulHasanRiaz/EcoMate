@@ -280,16 +280,21 @@ describe('Review blockers: single-default guard, blank-wipe, delete guard', () =
     expect(prisma._sets.filter((s: any) => s.isDefault)).toHaveLength(1);
   });
 
-  it('deleteSet runs inside $transaction and promotes the next set', async () => {
+  it('deleteSet of the default is blocked until another set is default (Boss 2026-12-09)', async () => {
     const prisma: any = makePrisma();
     const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
     const a = (await svc.createSet({ label: 'A', apiKey: 'k1', secretKey: 's1' })) as any;
-    await svc.createSet({ label: 'B', apiKey: 'k2', secretKey: 's2' });
+    const b = (await svc.createSet({ label: 'B', apiKey: 'k2', secretKey: 's2' })) as any;
+    // No silent auto-promotion: deleting the default is refused.
+    await expect(svc.deleteSet(a.id)).rejects.toThrow(/make another account default first/);
+    expect(prisma._sets).toHaveLength(2);
+    await svc.setDefault(b.id);
     jest.clearAllMocks();
     await svc.deleteSet(a.id);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     const rest = prisma._sets;
     expect(rest).toHaveLength(1);
+    expect(rest[0].id).toBe(b.id);
     expect(rest[0].isDefault).toBe(true);
   });
 

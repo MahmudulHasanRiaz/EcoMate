@@ -17,6 +17,7 @@ function mockService(
     media: { aggregate: jest.fn().mockResolvedValue({ _sum: { size: 0 } }) },
     store: { count: jest.fn().mockResolvedValue(0) },
     warehouse: { count: jest.fn().mockResolvedValue(0) },
+    courierCredentialSet: { groupBy: jest.fn().mockResolvedValue([]) },
     syncRunItem: { groupBy: jest.fn().mockResolvedValue([]) },
     trackingDispatch: { count: jest.fn().mockResolvedValue(0) },
   };
@@ -394,6 +395,54 @@ describe('TenantLimitsService', () => {
     });
   });
 
+    it('counts courier accounts per courier (largest courier wins; legacy excluded)', async () => {
+      const { service, prisma } = mockService({ courier_accounts_per_courier: 3 });
+      prisma.courierCredentialSet.groupBy.mockResolvedValue([
+        { courier: 'steadfast', _count: { _all: 2 } },
+        { courier: 'pathao', _count: { _all: 1 } },
+      ]);
+      expect(await service.getUsage('courier_accounts_per_courier')).toBe(2);
+      expect(prisma.courierCredentialSet.groupBy).toHaveBeenCalledWith({
+        by: ['courier'],
+        _count: { _all: true },
+      });
+    });
+
+  describe('courier_accounts_per_courier limit (multiple_courier_accounts)', () => {
+    it('blank/absent limit is unlimited — creation never blocks', async () => {
+      const { service, prisma } = mockService({});
+      prisma.courierCredentialSet.groupBy.mockResolvedValue([
+        { courier: 'steadfast', _count: { _all: 50 } },
+      ]);
+      await expect(
+        service.assertWithinLimit('courier_accounts_per_courier'),
+      ).resolves.toBeUndefined();
+      expect(prisma.courierCredentialSet.groupBy).not.toHaveBeenCalled();
+    });
+
+    it('blocks a new account past the cap but grandfathers existing ones', async () => {
+      // Cap lowered to 1 while 3 accounts already exist: creating a 4th
+      // blocks, but nothing here disables/deletes the existing 3.
+      const { service, prisma } = mockService({ courier_accounts_per_courier: 1 });
+      prisma.courierCredentialSet.groupBy.mockResolvedValue([
+        { courier: 'steadfast', _count: { _all: 3 } },
+      ]);
+      await expect(
+        service.assertWithinLimit('courier_accounts_per_courier'),
+      ).rejects.toThrow(/Courier accounts per courier \(3\/1\)/);
+    });
+
+    it('allows creating up to the cap', async () => {
+      const { service, prisma } = mockService({ courier_accounts_per_courier: 3 });
+      prisma.courierCredentialSet.groupBy.mockResolvedValue([
+        { courier: 'steadfast', _count: { _all: 2 } },
+      ]);
+      await expect(
+        service.assertWithinLimit('courier_accounts_per_courier'),
+      ).resolves.toBeUndefined();
+    });
+  });
+
   describe('assertWithinLimit', () => {
     it('does nothing when the plan does not define the limit', async () => {
       const { service, prisma } = mockService({});
@@ -513,6 +562,14 @@ describe('TenantLimitsService', () => {
         {
           key: 'warehouses',
           label: 'Warehouses',
+          limit: null,
+          used: 0,
+          percent: null,
+          warning: false,
+        },
+        {
+          key: 'courier_accounts_per_courier',
+          label: 'Courier accounts per courier',
           limit: null,
           used: 0,
           percent: null,

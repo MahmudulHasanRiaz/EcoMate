@@ -257,16 +257,18 @@ export class SteadfastCredentialSetsService {
         throw new BadRequestException(
           `Cannot delete this account: ${refCount} dispatch(es) were booked with it.`,
         );
-      await sets.delete({ where: { id } });
+      // Multiple Courier Accounts (Boss, 2026-12-09): the default cannot be
+      // deleted while other accounts exist — make another account default
+      // first (no silent auto-promotion). A sole account may be deleted.
       if (row.isDefault) {
         const rest =
-          (await sets.findMany({
-            where: { courier: STEADFAST },
-            orderBy: { createdAt: 'asc' },
-          })) ?? [];
-        if (rest.length > 0)
-          await sets.update({ where: { id: rest[0].id }, data: { isDefault: true } });
+          (await sets.findMany({ where: { courier: STEADFAST } })) ?? [];
+        if (rest.length > 1)
+          throw new BadRequestException(
+            `Cannot delete the default Steadfast account '${row.label}' — make another account default first.`,
+          );
       }
+      await sets.delete({ where: { id } });
       return { deleted: true };
     });
   }
@@ -287,8 +289,10 @@ export class SteadfastCredentialSetsService {
 
   /**
    * Set-resolution helper (owner-locked order):
-   * order override → dispatch record set → consignment record set → default
-   * set → legacy single row. Resolves EXACTLY ONE profile; callers must not
+   * explicit record set → consignment record set → default set → legacy
+   * single row. (No manual override at dispatch send — CourierAccountsService
+   * resolves by channel assignment; overrideSetId remains for booking-record
+   * / account-level reads like balance.) Resolves EXACTLY ONE profile; callers must not
    * fall through to the next profile on 401 (fail fast instead).
    */
   async resolveAuth(opts?: {
@@ -303,7 +307,12 @@ export class SteadfastCredentialSetsService {
       if (setId) return this.resolveOne(setId, 'booking');
     }
     const all = (await this.sets.findMany({ where: { courier: STEADFAST } })) ?? [];
-    const def = all.find((r: any) => r.isDefault) ?? null;
+    const def =
+      all.find((r: any) => r.isDefault && r.enabled !== false) ?? null;
+    if (all.length > 0 && !def)
+      throw new BadRequestException(
+        'No enabled default Steadfast account — enable the default or make another account default.',
+      );
     if (def) {
       return {
         apiKey: this.encryption.decrypt(def.apiKeyEnc),

@@ -4,7 +4,8 @@ import { toast } from 'sonner'
 import { apiClient } from '@/lib/api-client'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { courierLogos } from './courier-logos'
-import { SteadfastSetsManager } from './steadfast-sets-manager'
+import { CourierAccountsManager } from './courier-accounts-manager'
+import { MULTIPLE_COURIER_ACCOUNTS_FEATURE } from './courier-accounts-api'
 import { unconfiguredCouriers, webhookBannerCopy, type WebhookStatusPayload } from './webhook-status'
 import {
   COURIER_CREDENTIAL_FIELD_LABELS,
@@ -617,7 +618,13 @@ export function CourierSettings() {
 
                 <WebhookDiagnosticsSection courier={courier} />
 
-                {courier === 'steadfast' && <SteadfastSetsManager />}
+                {/* Multiple Courier Accounts: with the feature, every courier
+                    gets accounts + channel assignments; without it the card
+                    stays single-account only (hidden, no upsell — same
+                    gating pattern as courier_<name> / smtp_server). */}
+                {hasFeature(MULTIPLE_COURIER_ACCOUNTS_FEATURE) && (
+                  <CourierAccountsManager courier={courier} courierName={info.name} />
+                )}
 
                 <Button size='sm' onClick={() => handleSave(courier)} disabled={updateMut.isPending} className='w-full'>
                   <Save className='h-3.5 w-3.5 mr-1' /> Save Credentials
