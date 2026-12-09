@@ -8,7 +8,7 @@
  * API: mapped id → SKU match → create; a non-404 PUT failure propagates.
  */
 import { ProviderErrorCategory } from '../../../marketing/ad-provider.adapter';
-import { ShopifyProvider } from '../shopify.provider';
+import { ShopifyProvider, parseRetryAfterMs, shopifyRateLimitWaitMs } from '../shopify.provider';
 import { MockFetch, buildStoreUnit, jsonResponse } from './fixtures';
 
 const STORE = () => buildStoreUnit('SHOPIFY');
@@ -103,5 +103,93 @@ describe('Shopify upsertVariants stale-id fallback (V1)', () => {
       ] as any),
     ).rejects.toMatchObject({ category: ProviderErrorCategory.TEMPORARY_FAILURE });
     expect(mock.calls.filter((c) => c.init?.method === 'POST' && c.url.includes('variants.json'))).toHaveLength(0);
+  });
+});
+
+
+describe('Shopify rate-limit + findBySku (Round 3)', () => {
+  it('parseRetryAfterMs / wait cap: long waits belong to the engine ladder', () => {
+    expect(parseRetryAfterMs('2')).toBe(2000);
+    expect(parseRetryAfterMs('0.5')).toBe(500);
+    expect(parseRetryAfterMs(null)).toBeNull();
+    expect(parseRetryAfterMs('garbage')).toBeNull();
+    expect(shopifyRateLimitWaitMs('2', 0)).toBe(2000);
+    expect(shopifyRateLimitWaitMs(null, 0)).toBe(1000);
+    expect(shopifyRateLimitWaitMs(null, 1)).toBe(2000);
+    expect(shopifyRateLimitWaitMs('60', 0)).toBeNull();
+  });
+
+  it('REST 429 honours Retry-After in-call, then succeeds', async () => {
+    const mock = new MockFetch();
+    let variantGets = 0;
+    mock.onAll((url, init) => {
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/admin/oauth/access_token')) {
+        return jsonResponse(200, { access_token: 'tok', expires_in: 86399 });
+      }
+      if (url.includes('/variants.json') && method === 'GET') {
+        variantGets += 1;
+        if (variantGets === 1) {
+          return jsonResponse(429, { errors: 'Exceeded API rate limit' }, { 'Retry-After': '1' });
+        }
+        return jsonResponse(200, { variants: [{ id: 'live-1', sku: 'V-1' }] });
+      }
+      if (/\/variants\/[^/]+\.json/.test(url) && method === 'PUT') {
+        return jsonResponse(200, { variant: { id: 'live-1', sku: 'V-1' } });
+      }
+      return jsonResponse(404, { errors: 'no mock' });
+    });
+    const provider = new ShopifyProvider(mock.fetch);
+    const waits: number[] = [];
+    (provider as any).sleepFn = async (ms: number) => { waits.push(ms); };
+    const out = await provider.upsertVariants(STORE(), { providerId: 'prod-1' }, [
+      { sku: 'V-1', price: '12' },
+    ] as any);
+    expect(out.get('V-1')?.providerId).toBe('live-1');
+    expect(waits).toEqual([1000]);
+    expect(variantGets).toBe(2);
+  });
+
+  it('findBySku uses GraphQL productVariants, exact-verifies, and never scans REST on a plain no-match', async () => {
+    const mock = new MockFetch();
+    mock.onAll((url, init) => {
+      if (url.endsWith('/admin/oauth/access_token')) {
+        return jsonResponse(200, { access_token: 'tok', expires_in: 86399 });
+      }
+      if (url.endsWith('/graphql.json')) {
+        const body = JSON.parse((init?.body as string) ?? '{}') as any;
+        expect(body.variables.q).toBe("sku:'TEE-1'");
+        return jsonResponse(200, {
+          data: {
+            productVariants: {
+              nodes: [
+                { sku: 'TEE-10', product: { id: 'gid://shopify/Product/999' } },
+                { sku: 'TEE-1', product: { id: 'gid://shopify/Product/123' } },
+              ],
+            },
+          },
+        });
+      }
+      return jsonResponse(500, { errors: 'REST scan must not run' });
+    });
+    const provider = new ShopifyProvider(mock.fetch);
+    await expect(provider.findBySku(STORE(), 'TEE-1')).resolves.toEqual({ providerId: '123' });
+    expect(mock.calls.some((c) => c.url.includes('/products.json'))).toBe(false);
+  });
+
+  it('findBySku plain-SKU GraphQL no-match returns null without the 250-product scan', async () => {
+    const mock = new MockFetch();
+    mock.onAll((url) => {
+      if (url.endsWith('/admin/oauth/access_token')) {
+        return jsonResponse(200, { access_token: 'tok', expires_in: 86399 });
+      }
+      if (url.endsWith('/graphql.json')) {
+        return jsonResponse(200, { data: { productVariants: { nodes: [] } } });
+      }
+      return jsonResponse(500, { errors: 'REST scan must not run' });
+    });
+    const provider = new ShopifyProvider(mock.fetch);
+    await expect(provider.findBySku(STORE(), 'NOPE-1')).resolves.toBeNull();
+    expect(mock.calls.some((c) => c.url.includes('/products.json'))).toBe(false);
   });
 });

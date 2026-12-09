@@ -31,6 +31,23 @@ const RECENT_ISSUE_WINDOW_MS = 10 * 60_000;
 export type SyncScope = 'PRODUCT' | 'STOCK' | 'ORDER_INGEST' | 'ORDER_PUSH' | 'RECONCILE' | 'MAINTENANCE' | 'PUBLISH' | 'PRODUCT_IMPORT';
 export type TriggerType = 'MANUAL' | 'SCHEDULED' | 'WEBHOOK' | 'RETRY' | 'SYSTEM';
 
+export interface SyncRunItemInput {
+  storeId?: string;
+  productId?: string;
+  objectType: string;
+  externalObjectId?: string;
+  status: string;
+  reason?: string;
+  field?: string;
+  auditLevel?: string;
+  durationMs?: number;
+  errorCategory?: string;
+  /** No DB column (P11 additive-only) — carried in the structured log. */
+  provider?: string;
+  /** No DB column (P11 additive-only) — carried in the structured log. */
+  correlationId?: string;
+}
+
 @Injectable()
 export class SyncRunService {
   private readonly logger = new Logger(SyncRunService.name);
@@ -86,51 +103,53 @@ export class SyncRunService {
     return run;
   }
 
-  async recordItem(
-    runId: string,
-    item: {
-      storeId?: string;
-      productId?: string;
-      objectType: string;
-      externalObjectId?: string;
-      status: string;
-      reason?: string;
-      field?: string;
-      auditLevel?: string;
-      durationMs?: number;
-      errorCategory?: string;
-      /** No DB column (P11 additive-only) — carried in the structured log. */
-      provider?: string;
-      /** No DB column (P11 additive-only) — carried in the structured log. */
-      correlationId?: string;
-    },
-  ) {
-    await this.prisma.syncRunItem.create({
-      data: {
-        runId,
-        storeId: item.storeId,
-        productId: item.productId,
-        objectType: item.objectType as any,
-        externalObjectId: item.externalObjectId,
-        status: item.status as any,
-        reason: item.reason,
-        field: item.field,
-        auditLevel: item.auditLevel,
-        durationMs: item.durationMs,
-        errorCategory: item.errorCategory,
-      },
-    });
-    logSync(this.logger, item.status === 'FAILED' ? 'warn' : 'log', 'sync-run: item', {
+  async recordItem(runId: string, item: SyncRunItemInput) {
+    await this.recordItems(runId, [item]);
+  }
+
+  /**
+   * Batch form of recordItem (Round 3): ONE multi-row insert for a
+   * whole field loop's audit rows instead of one round trip per field
+   * (~24/product/sweep at catalogue scale). Rows, order and log lines
+   * are identical to sequential recordItem calls — only the insert is
+   * batched; the field-level audit trail (§8.11) is never aggregated.
+   * Falls back to per-row creates only when the delegate has no
+   * createMany (unit-spec stubs; production Prisma always has it).
+   */
+  async recordItems(runId: string, items: SyncRunItemInput[]) {
+    if (items.length === 0) return;
+    const data = items.map((item) => ({
       runId,
       storeId: item.storeId,
-      provider: item.provider,
+      productId: item.productId,
+      objectType: item.objectType as any,
       externalObjectId: item.externalObjectId,
-      correlationId: item.correlationId,
+      status: item.status as any,
+      reason: item.reason,
+      field: item.field,
+      auditLevel: item.auditLevel,
       durationMs: item.durationMs,
-      status: item.status,
       errorCategory: item.errorCategory,
-      objectType: item.objectType,
-    });
+    }));
+    const delegate = this.prisma.syncRunItem as any;
+    if (typeof delegate.createMany === 'function') {
+      await delegate.createMany({ data });
+    } else {
+      for (const row of data) await delegate.create({ data: row });
+    }
+    for (const item of items) {
+      logSync(this.logger, item.status === 'FAILED' ? 'warn' : 'log', 'sync-run: item', {
+        runId,
+        storeId: item.storeId,
+        provider: item.provider,
+        externalObjectId: item.externalObjectId,
+        correlationId: item.correlationId,
+        durationMs: item.durationMs,
+        status: item.status,
+        errorCategory: item.errorCategory,
+        objectType: item.objectType,
+      });
+    }
   }
 
   async recordAttempt(attempt: {

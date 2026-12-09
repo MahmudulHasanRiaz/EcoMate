@@ -39,7 +39,11 @@ function buildIntake(storeRow: any = SHOPIFY_ROW) {
         return hit ? { deliveryKey: where?.deliveryKey, occurrences: 1 } : null;
       }),
       create: jest.fn().mockImplementation(async ({ data }: any) => {
-        (prisma.storeWebhookDelivery.seen as Set<string>).add(data.deliveryKey);
+        // Atomic claim (Round 3): deliveryKey unique — a replay's
+        // create rejects P2002, exactly as Postgres does.
+        const seen = prisma.storeWebhookDelivery.seen as Set<string>;
+        if (seen.has(data.deliveryKey)) throw { code: 'P2002' };
+        seen.add(data.deliveryKey);
         return {};
       }),
       update: jest.fn().mockResolvedValue({}),

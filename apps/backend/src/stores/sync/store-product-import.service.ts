@@ -958,15 +958,19 @@ export class StoreProductImportService {
             origin: 'IMPORT_LINK',
           },
         });
-        for (const pair of variantPairs) {
-          await tx.storeVariantMapping.create({
-            data: {
+        // One multi-row insert (Round 3). No skipDuplicates: a
+        // duplicate (storeId, variantId)/(storeId, externalId) still
+        // fails the transaction exactly as the sequential creates did,
+        // landing in the ALREADY_LINKED race net below.
+        if (variantPairs.length > 0) {
+          await tx.storeVariantMapping.createMany({
+            data: variantPairs.map((pair) => ({
               storeId: ctx.storeId,
               productId,
               variantId: pair.variantId,
               externalId: pair.externalId,
-              origin: 'IMPORT_LINK',
-            },
+              origin: 'IMPORT_LINK' as const,
+            })),
           });
         }
         for (const row of baselineRows) {
@@ -1189,6 +1193,7 @@ export class StoreProductImportService {
           },
         });
         createdProductId = product.id;
+        const variantAttributeRows: Array<{ variantId: string; attributeValueId: string }> = [];
         for (const [idx, v] of normalized.variants.entries()) {
           const variant = await tx.productVariant.create({
             data: {
@@ -1212,19 +1217,25 @@ export class StoreProductImportService {
           for (const attr of v.attributes) {
             const valueId = attrValueIds.get(attr.name)?.get(attr.value);
             if (!valueId) continue;
-            await tx.productVariantAttributeValue.create({
-              data: { variantId: variant.id, attributeValueId: valueId },
-            });
+            variantAttributeRows.push({ variantId: variant.id, attributeValueId: valueId });
           }
         }
-        const seenCategories = new Set<string>();
-        for (const categoryId of categoryIds) {
-          if (seenCategories.has(categoryId)) continue;
-          seenCategories.add(categoryId);
-          await tx.productCategory.create({ data: { productId: product.id, categoryId } });
+        // Homogeneous child rows in multi-row inserts (Round 3):
+        // variant rows themselves stay individual (their ids feed the
+        // rows below); everything whose id nobody needs is batched.
+        if (variantAttributeRows.length > 0) {
+          await tx.productVariantAttributeValue.createMany({ data: variantAttributeRows });
         }
-        for (const tagId of tagIds) {
-          await tx.productTag.create({ data: { productId: product.id, tagId } });
+        const uniqueCategoryIds = [...new Set(categoryIds)];
+        if (uniqueCategoryIds.length > 0) {
+          await tx.productCategory.createMany({
+            data: uniqueCategoryIds.map((categoryId) => ({ productId: product.id, categoryId })),
+          });
+        }
+        if (tagIds.length > 0) {
+          await tx.productTag.createMany({
+            data: tagIds.map((tagId) => ({ productId: product.id, tagId })),
+          });
         }
         await tx.storeProductMapping.create({
           data: {
@@ -1235,15 +1246,15 @@ export class StoreProductImportService {
             origin: 'IMPORT_CREATE',
           },
         });
-        for (let i = 0; i < normalized.variants.length; i += 1) {
-          await tx.storeVariantMapping.create({
-            data: {
+        if (normalized.variants.length > 0) {
+          await tx.storeVariantMapping.createMany({
+            data: normalized.variants.map((v, i) => ({
               storeId: ctx.storeId,
               productId: product.id,
               variantId: createdVariants[i].id,
-              externalId: normalized.variants[i].externalId,
-              origin: 'IMPORT_CREATE',
-            },
+              externalId: v.externalId,
+              origin: 'IMPORT_CREATE' as const,
+            })),
           });
         }
         // Baseline seeding (§17.1): adoptExisting over the just-created
@@ -1257,10 +1268,15 @@ export class StoreProductImportService {
           })),
           productTags: normalized.tags,
         });
-        for (const row of this.adoptBaselines(fields, snapshots, ecoFields, ctx.provider)) {
-          await tx.productStoreFieldState.upsert({
-            where: { storeId_productId_field: { storeId: ctx.storeId, productId: product.id, field: row.field } },
-            create: {
+        // The product was created in this transaction, so no field
+        // state can pre-exist: plain multi-row insert, identical rows
+        // to the old per-field upserts (whose update branch was
+        // unreachable here). The LINK path keeps upserts — states may
+        // already exist there.
+        const baselineRows = this.adoptBaselines(fields, snapshots, ecoFields, ctx.provider);
+        if (baselineRows.length > 0) {
+          await tx.productStoreFieldState.createMany({
+            data: baselineRows.map((row) => ({
               storeId: ctx.storeId,
               productId: product.id,
               field: row.field,
@@ -1270,15 +1286,7 @@ export class StoreProductImportService {
               externalValue: row.externalValue === null ? Prisma.DbNull : (row.externalValue as any),
               ecoMateHashAtRebase: row.ecoMateHashAtRebase,
               evidence: row.evidence as any,
-            } as any,
-            update: {
-              ownership: row.ownership as any,
-              baselineHash: row.baselineHash,
-              externalHash: row.externalHash,
-              externalValue: row.externalValue === null ? Prisma.DbNull : (row.externalValue as any),
-              ecoMateHashAtRebase: row.ecoMateHashAtRebase,
-              evidence: row.evidence as any,
-            } as any,
+            })) as any,
           });
         }
         // §15.4: CREATE-active ⇒ assignment; draft ⇒ none, ever.

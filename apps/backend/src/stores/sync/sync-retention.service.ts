@@ -32,8 +32,18 @@ export const SYNC_ATTEMPT_RETENTION_DAYS = 90;
 export const SYNC_ISSUE_RESOLVED_RETENTION_DAYS = 90;
 export const WEBHOOK_DELIVERY_RETENTION_DAYS = 30;
 export const HEALTH_CHECK_RETENTION_DAYS = 30;
-/** Max rows deleted per table per purge run (bounded — §12). */
+/** Rows deleted per batch (bounded — §12). */
 export const RETENTION_PURGE_BATCH = 1000;
+/**
+ * Max batches per table per purge run (Round 3). The scheduler ticks
+ * DAILY; the old single-batch cap deleted at most 1,000 rows/table/day,
+ * so any tenant generating more expired rows than that (a 5,000
+ * order/day tenant writes far more SyncRunItems) grew the tables
+ * unboundedly despite retention. 50 batches = 50k rows/table/day —
+ * drains real backlogs while keeping one run's work bounded; a larger
+ * backlog continues on the next tick.
+ */
+export const RETENTION_PURGE_MAX_BATCHES = 50;
 
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -143,17 +153,28 @@ export class SyncRetentionService {
     }
   }
 
-  /** Bounded delete: at most RETENTION_PURGE_BATCH ids per call. */
+  /**
+   * Bounded delete: batches of RETENTION_PURGE_BATCH ids until the
+   * table is drained or RETENTION_PURGE_MAX_BATCHES is hit. Stops
+   * early on a short batch (nothing left) or a zero-count delete
+   * (rows vanished under us — never spin).
+   */
   private async purgeIds(model: 'syncRun' | 'syncRunItem' | 'syncAttempt' | 'storeWebhookDelivery' | 'storeHealthCheck', where: Record<string, unknown>): Promise<number> {
     // Dynamic delegate lookup — the model is a runtime string, so a
     // typed index is impossible; the union above bounds it to the five
     // purgeable models.
     const delegate = (this.prisma as any)[model];
     if (!delegate?.findMany || !delegate?.deleteMany) return 0;
-    const rows = await delegate.findMany({ where, select: { id: true }, take: RETENTION_PURGE_BATCH });
-    if (rows.length === 0) return 0;
-    const res = await delegate.deleteMany({ where: { id: { in: rows.map((r: any) => r.id) } } });
-    return (res?.count ?? 0) as number;
+    let total = 0;
+    for (let batch = 0; batch < RETENTION_PURGE_MAX_BATCHES; batch += 1) {
+      const rows = await delegate.findMany({ where, select: { id: true }, take: RETENTION_PURGE_BATCH });
+      if (rows.length === 0) break;
+      const res = await delegate.deleteMany({ where: { id: { in: rows.map((r: any) => r.id) } } });
+      const deleted = (res?.count ?? 0) as number;
+      total += deleted;
+      if (rows.length < RETENTION_PURGE_BATCH || deleted === 0) break;
+    }
+    return total;
   }
 
   /**
@@ -163,17 +184,23 @@ export class SyncRetentionService {
   private async purgeResolvedIssues(cutoff: Date): Promise<number> {
     const delegate = this.prisma.storeSyncIssue;
     if (!delegate?.findMany || !delegate?.deleteMany) return 0;
-    const rows = await delegate.findMany({
-      where: {
-        status: { in: ['RESOLVED', 'IGNORED'] as any },
-        OR: [{ resolvedAt: { lt: cutoff } }, { resolvedAt: null, lastSeenAt: { lt: cutoff } }],
-      },
-      select: { id: true },
-      take: RETENTION_PURGE_BATCH,
-    });
-    if (rows.length === 0) return 0;
-    const res = await delegate.deleteMany({ where: { id: { in: rows.map((r: any) => r.id) } } });
-    return (res?.count ?? 0) as number;
+    let total = 0;
+    for (let batch = 0; batch < RETENTION_PURGE_MAX_BATCHES; batch += 1) {
+      const rows = await delegate.findMany({
+        where: {
+          status: { in: ['RESOLVED', 'IGNORED'] as any },
+          OR: [{ resolvedAt: { lt: cutoff } }, { resolvedAt: null, lastSeenAt: { lt: cutoff } }],
+        },
+        select: { id: true },
+        take: RETENTION_PURGE_BATCH,
+      });
+      if (rows.length === 0) break;
+      const res = await delegate.deleteMany({ where: { id: { in: rows.map((r: any) => r.id) } } });
+      const deleted = (res?.count ?? 0) as number;
+      total += deleted;
+      if (rows.length < RETENTION_PURGE_BATCH || deleted === 0) break;
+    }
+    return total;
   }
 
   /**

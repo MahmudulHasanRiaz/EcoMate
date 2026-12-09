@@ -530,20 +530,50 @@ export class SyncOpsController {
       },
       take: 200,
     });
+    // Round 3 batching: 4 queries for the whole store set instead of
+    // 4 per store (sequential loop — 200 stores = 800 round trips).
+    // Latest-per-store reads use Prisma `distinct` (Postgres DISTINCT
+    // ON) with the sort the old findFirst used, so the picked row is
+    // the same; open-issue rows feed the SAME dedupedIssueCountsByStore
+    // identity as the Issues badge (the 24-vs-21 bug stays fixed —
+    // dedupe logic deliberately not reimplemented in SQL).
+    const storeIds = (stores as any[]).map((s) => s.id);
+    const [latestChecks, openIssueRows, runningGroups, latestRuns] = storeIds.length === 0
+      ? [[], [], [], []]
+      : await Promise.all([
+          this.prisma.storeHealthCheck.findMany({
+            where: { storeId: { in: storeIds } },
+            distinct: ['storeId'],
+            orderBy: [{ storeId: 'asc' }, { checkedAt: 'desc' }],
+          }).catch(() => []),
+          this.prisma.storeSyncIssue.findMany({
+            where: { storeId: { in: storeIds }, status: 'OPEN' },
+            select: { storeId: true, code: true, message: true, productId: true, field: true, status: true },
+          }).catch(() => []),
+          this.prisma.syncRun.groupBy({
+            by: ['storeId'],
+            where: { storeId: { in: storeIds }, status: 'RUNNING' },
+            _count: { _all: true },
+          }).catch(() => []),
+          this.prisma.syncRun.findMany({
+            where: { storeId: { in: storeIds } },
+            distinct: ['storeId'],
+            orderBy: [{ storeId: 'asc' }, { startedAt: 'desc' }],
+            select: { storeId: true, startedAt: true, finishedAt: true },
+          }).catch(() => []),
+        ]);
+    const checkByStore = new Map((latestChecks as any[]).map((c: any) => [c.storeId, c]));
+    const openIssuesByStore = dedupedIssueCountsByStore(openIssueRows as any[]);
+    const activeRunsByStore = new Map(
+      (runningGroups as any[]).map((g: any) => [g.storeId, g._count?._all ?? 0]),
+    );
+    const lastRunByStore = new Map((latestRuns as any[]).map((r: any) => [r.storeId, r]));
     const rows: any[] = [];
     for (const s of stores as any[]) {
-      const [check, openIssues, activeRuns, lastRun] = await Promise.all([
-        this.prisma.storeHealthCheck.findFirst({ where: { storeId: s.id }, orderBy: { checkedAt: 'desc' } }),
-        // Deduped count, same identity as the issues list — a raw row
-        // count here disagreed with the Issues badge (24 vs 21).
-        this.prisma.storeSyncIssue.findMany({
-          where: { storeId: s.id, status: 'OPEN' },
-          select: { storeId: true, code: true, message: true, productId: true, field: true, status: true },
-        }).then((rows: any[]) => dedupedIssueCountsByStore(rows).get(s.id) ?? 0).catch(() => 0),
-        this.prisma.syncRun.count({ where: { storeId: s.id, status: 'RUNNING' } }).catch(() => 0),
-        this.prisma.syncRun.findFirst({ where: { storeId: s.id }, orderBy: { startedAt: 'desc' },
-          select: { startedAt: true, finishedAt: true } }).catch(() => null),
-      ]);
+      const check = checkByStore.get(s.id) ?? null;
+      const openIssues = openIssuesByStore.get(s.id) ?? 0;
+      const activeRuns = activeRunsByStore.get(s.id) ?? 0;
+      const lastRun = lastRunByStore.get(s.id) ?? null;
       rows.push({
         storeId: s.id,
         name: s.name,

@@ -259,11 +259,26 @@ export class StoreWebhookService {
     }
     const deliveryKey = buildStoreDeliveryKey(store.id, deliveryId);
 
-    const seen = await this.prisma.storeWebhookDelivery.findUnique({
-      where: { deliveryKey },
-    });
-    if (seen) {
-      // Duplicate delivery: bump the counter, do NOT re-enqueue (BR-12).
+    // Atomic dedupe claim (Round 3): the deliveryKey unique IS the
+    // claim. The old findUnique-then-create raced under concurrent
+    // duplicate deliveries — both missed the read, one create threw
+    // P2002 uncaught, and the provider got a 500 + retry storm for a
+    // delivery we had already accepted. Create-first closes the race
+    // and drops one DB round trip from every delivery (the hot path
+    // at thousands of tenants). P2002 here can only be the deliveryKey
+    // unique (the row's sole unique besides its PK), i.e. a duplicate:
+    // bump the counter, do NOT re-enqueue (BR-12). Any other error
+    // still propagates — a DB failure must never ack as a duplicate.
+    try {
+      await this.prisma.storeWebhookDelivery.create({
+        data: {
+          storeId: store.id,
+          deliveryKey,
+          topic: verification.topic ?? null,
+        },
+      });
+    } catch (err) {
+      if ((err as any)?.code !== 'P2002') throw err;
       await this.prisma.storeWebhookDelivery.update({
         where: { deliveryKey },
         data: { occurrences: { increment: 1 } },
@@ -277,14 +292,6 @@ export class StoreWebhookService {
     } catch {
       payload = null;
     }
-
-    await this.prisma.storeWebhookDelivery.create({
-      data: {
-        storeId: store.id,
-        deliveryKey,
-        topic: verification.topic ?? null,
-      },
-    });
 
     // Topic routing: product topics (D8) trigger a product sync for the
     // linked EcoMate product (see handleProductWebhook); ONLY order topics

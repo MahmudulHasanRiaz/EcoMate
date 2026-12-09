@@ -237,6 +237,91 @@ function toProviderError(slug: string, status: number, body: unknown, path: stri
 }
 
 /**
+ * Rate-limit handling (Round 3). Shopify REST is a leaky bucket
+ * (40 req/app/store, leaks 2/s standard) answering 429 + `Retry-After`
+ * (seconds); GraphQL is cost-based and answers HTTP 200 with a
+ * `THROTTLED` error + `extensions.cost.throttleStatus`. The old client
+ * had neither: a 429 fell straight to the engine retry ladder
+ * (30s→6h), turning a 1–2s bucket refill into a half-minute stall per
+ * product. Now: honour Retry-After / throttleStatus in-call for a
+ * bounded number of retries; a wait longer than the cap is NOT slept
+ * through — it throws RATE_LIMITED to the engine ladder, which owns
+ * long backoff. Exported for specs.
+ */
+export const SHOPIFY_RATE_LIMIT_MAX_RETRIES = 2;
+export const SHOPIFY_RATE_LIMIT_MAX_WAIT_MS = 10_000;
+/** Bounded in-flight tail calls per product push (bucket-aware: small). */
+export const SHOPIFY_TAIL_CONCURRENCY = 3;
+
+export function parseRetryAfterMs(header: string | null | undefined): number | null {
+  if (!header) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000);
+  const at = Date.parse(header);
+  if (Number.isFinite(at)) return Math.max(0, at - Date.now());
+  return null;
+}
+
+/** Wait before retry `attempt` (0-based), or null = do not retry in-call. */
+export function shopifyRateLimitWaitMs(
+  retryAfterHeader: string | null | undefined,
+  attempt: number,
+): number | null {
+  const wait = parseRetryAfterMs(retryAfterHeader) ?? 1000 * 2 ** attempt;
+  return wait <= SHOPIFY_RATE_LIMIT_MAX_WAIT_MS ? wait : null;
+}
+
+/** GraphQL THROTTLED wait from extensions.cost, or null = ladder owns it. */
+export function shopifyGraphqlThrottleWaitMs(parsed: any, attempt: number): number | null {
+  const cost = parsed?.extensions?.cost;
+  const throttle = cost?.throttleStatus;
+  const requested = Number(cost?.requestedQueryCost);
+  const available = Number(throttle?.currentlyAvailable);
+  const restoreRate = Number(throttle?.restoreRate);
+  let wait = 1000 * 2 ** attempt;
+  if (Number.isFinite(requested) && Number.isFinite(available) && restoreRate > 0) {
+    wait = Math.max(wait, Math.ceil(((requested - available) / restoreRate) * 1000));
+  }
+  return wait <= SHOPIFY_RATE_LIMIT_MAX_WAIT_MS ? wait : null;
+}
+
+export function isShopifyGraphqlThrottled(parsed: any): boolean {
+  return Array.isArray(parsed?.errors)
+    && parsed.errors.some((e: any) => e?.extensions?.code === 'THROTTLED');
+}
+
+/**
+ * Bounded-concurrency map preserving input order. Every item is
+ * attempted; the first error (input order) is thrown after all settle
+ * — callers that swallow tail failures keep swallowing, with more of
+ * the independent tail completed than the sequential form managed.
+ */
+export async function shopifyBoundedMap<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  const errors = new Array<unknown>(items.length).fill(null);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next;
+      next += 1;
+      try {
+        results[i] = await fn(items[i]);
+      } catch (err) {
+        errors[i] = err;
+      }
+    }
+  });
+  await Promise.all(workers);
+  const firstError = errors.find((e) => e !== null);
+  if (firstError) throw firstError;
+  return results;
+}
+
+/**
  * Identity hash for a variant image source src. Persisted with the
  * remote image id on StoreVariantMapping: Shopify rewrites uploaded
  * srcs to cdn.shopify.com, so the source src can never be matched
@@ -472,6 +557,9 @@ export function shopifyProductToSnapshots(
 export class ShopifyProvider extends BaseCommerceProvider {
   readonly slug = 'shopify' as const;
   private readonly logger = new Logger(ShopifyProvider.name);
+  /** Injectable for specs (rate-limit waits must not slow the suite). */
+  private sleepFn: (ms: number) => Promise<void> = (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms));
 
   /**
    * Credential writer for rotated OAuth pairs (roadmap 2026-12-05).
@@ -918,6 +1006,48 @@ export class ShopifyProvider extends BaseCommerceProvider {
 
   // ── HTTP seams (REST + GraphQL, Client Credentials bearer) ─────────────
 
+  /**
+   * Shared executor for the REST + GraphQL seams: ONE 401 re-exchange
+   * (stale/revoked bearer) plus bounded 429 / GraphQL-THROTTLED retries
+   * honouring Retry-After / throttleStatus (see helpers above). A wait
+   * beyond the in-call cap, or retries exhausted, returns the final
+   * response for the caller to classify — RATE_LIMITED stays retryable
+   * on the engine ladder, never silently swallowed here.
+   */
+  private async shopifyCall(
+    store: StoreWithSecrets,
+    call: (token: string) => Promise<{ res: any; parsed: any }>,
+    opts: { graphql?: boolean } = {},
+  ): Promise<{ res: any; parsed: any }> {
+    let token = await this.resolveAccessToken(store);
+    let refreshed = false;
+    let rateLimitRetries = 0;
+    for (;;) {
+      const { res, parsed } = await call(token);
+      if (res.status === 401 && !refreshed) {
+        refreshed = true;
+        this.tokenCache.delete(store.id);
+        token = await this.resolveAccessToken(store, { forceRefresh: true });
+        continue;
+      }
+      const throttled = opts.graphql && res.ok && isShopifyGraphqlThrottled(parsed);
+      if ((res.status === 429 || throttled) && rateLimitRetries < SHOPIFY_RATE_LIMIT_MAX_RETRIES) {
+        const wait = throttled
+          ? shopifyGraphqlThrottleWaitMs(parsed, rateLimitRetries)
+          : shopifyRateLimitWaitMs(res.headers?.get?.('retry-after'), rateLimitRetries);
+        if (wait !== null) {
+          rateLimitRetries += 1;
+          this.logger.warn(
+            `[shopify] rate limited (store=${store.id}) — retry ${rateLimitRetries}/${SHOPIFY_RATE_LIMIT_MAX_RETRIES} after ${wait}ms`,
+          );
+          await this.sleepFn(wait);
+          continue;
+        }
+      }
+      return { res, parsed };
+    }
+  }
+
   private async rest<T>(
     store: StoreWithSecrets,
     method: string,
@@ -939,14 +1069,7 @@ export class ShopifyProvider extends BaseCommerceProvider {
       }
       return { res, parsed };
     };
-    let token = await this.resolveAccessToken(store);
-    let { res, parsed } = await call(token);
-    if (res.status === 401) {
-      // Stale/revoked bearer → ONE re-exchange + retry, then classify.
-      this.tokenCache.delete(store.id);
-      token = await this.resolveAccessToken(store, { forceRefresh: true });
-      ({ res, parsed } = await call(token));
-    }
+    const { res, parsed } = await this.shopifyCall(store, call);
     if (!res.ok) throw toProviderError(this.slug, res.status, parsed, `${method} ${path}`);
     return parsed as T;
   }
@@ -973,13 +1096,7 @@ export class ShopifyProvider extends BaseCommerceProvider {
       }
       return { res, parsed };
     };
-    let token = await this.resolveAccessToken(store);
-    let { res, parsed } = await call(token);
-    if (res.status === 401) {
-      this.tokenCache.delete(store.id);
-      token = await this.resolveAccessToken(store, { forceRefresh: true });
-      ({ res, parsed } = await call(token));
-    }
+    const { res, parsed } = await this.shopifyCall(store, call);
     if (!res.ok) throw toProviderError(this.slug, res.status, parsed, `GET ${path}`);
     return { data: parsed as T, link: res.headers?.get?.('link') ?? undefined };
   }
@@ -1007,18 +1124,17 @@ export class ShopifyProvider extends BaseCommerceProvider {
       }
       return { res, parsed };
     };
-    let token = await this.resolveAccessToken(store);
-    let { res, parsed } = await call(token);
-    if (res.status === 401) {
-      this.tokenCache.delete(store.id);
-      token = await this.resolveAccessToken(store, { forceRefresh: true });
-      ({ res, parsed } = await call(token));
-    }
+    const { res, parsed } = await this.shopifyCall(store, call, { graphql: true });
     if (!res.ok) throw toProviderError(this.slug, res.status, parsed, 'POST /graphql.json');
     if (parsed?.errors?.length) {
+      // THROTTLED that outlived the in-call retries is RATE_LIMITED
+      // (engine ladder retries it), not INVALID_REQUEST (permanent) —
+      // the old classification dead-lettered throttled pushes.
       throw new ProviderError(
         `[shopify] graphql errors: ${JSON.stringify(parsed.errors).slice(0, 300)}`,
-        ProviderErrorCategory.INVALID_REQUEST,
+        isShopifyGraphqlThrottled(parsed)
+          ? ProviderErrorCategory.RATE_LIMITED
+          : ProviderErrorCategory.INVALID_REQUEST,
         'shopify',
       );
     }
@@ -1254,8 +1370,43 @@ export class ShopifyProvider extends BaseCommerceProvider {
     return { ok: true, skipped: true, ref, reason: 'COLLECTION_FLAT_MODEL: custom collections have no parent — membership unchanged' };
   }
 
-  /** First-contact lookup by SKU (BR-05 adopt_existing probe). */
+  /**
+   * First-contact lookup by SKU (BR-05 adopt_existing probe).
+   *
+   * GraphQL `productVariants(query: "sku:'…'")` first (Round 3): the
+   * old REST form downloaded the first 250 products on EVERY first
+   * contact and never found a SKU beyond page one — the engine then
+   * created a duplicate. `sku:` is a search filter (tokenised /
+   * wildcard-capable), so returned nodes are re-verified for an EXACT
+   * SKU match before adopting. Fallback to the legacy scan when
+   * GraphQL errors, or when the SKU carries characters outside the
+   * plain search-safe set and GraphQL found no exact match (escaping
+   * uncertainty must never become a duplicate create). A plain-SKU
+   * no-match is authoritative — no 250-product download per create.
+   */
   async findBySku(store: StoreWithSecrets, sku: string): Promise<RemoteRef | null> {
+    const searchSafe = /^[A-Za-z0-9._/-]+$/.test(sku);
+    try {
+      const escaped = sku.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const res = await this.graphql<{
+        data?: { productVariants?: { nodes?: Array<{ sku?: string; product?: { id?: string } }> } };
+      }>(
+        store,
+        'query ($q: String!) { productVariants(first: 10, query: $q) { nodes { sku product { id } } } }',
+        { q: `sku:'${escaped}'` },
+      );
+      for (const node of res.data?.productVariants?.nodes ?? []) {
+        if (String(node.sku ?? '') === sku && node.product?.id) {
+          const gid = String(node.product.id);
+          return { providerId: gid.replace('gid://shopify/Product/', '') };
+        }
+      }
+      if (searchSafe) return null;
+    } catch (err) {
+      this.logger.warn(
+        `[shopify] findBySku GraphQL lookup failed, falling back to REST scan: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     const list = await this.rest<{ products?: any[] }>(
       store,
       'GET',
@@ -1277,18 +1428,21 @@ export class ShopifyProvider extends BaseCommerceProvider {
     fields: FieldKey[],
   ): Promise<Record<FieldKey, FieldSnapshot>> {
     const needsSeo = fields.includes('seoTitle') || fields.includes('seoDescription');
-    const body = await this.rest<{ product?: Record<string, unknown> }>(
-      store,
-      'GET',
-      `/products/${encodeURIComponent(ref.providerId)}.json`,
-    );
+    // REST product + GraphQL SEO are independent reads — concurrent
+    // (was sequential). SEO failure still degrades to no-SEO, and a
+    // REST failure still propagates exactly as before.
+    const [body, seo] = await Promise.all([
+      this.rest<{ product?: Record<string, unknown> }>(
+        store,
+        'GET',
+        `/products/${encodeURIComponent(ref.providerId)}.json`,
+      ),
+      needsSeo ? this.readSeo(store, ref).catch(() => null) : Promise.resolve(null),
+    ]);
     const product = { ...((body.product ?? {}) as Record<string, unknown>) };
-    if (needsSeo) {
-      const seo = await this.readSeo(store, ref).catch(() => null);
-      if (seo) {
-        product.seoTitle = seo.title;
-        product.seoDescription = seo.description;
-      }
+    if (seo) {
+      product.seoTitle = seo.title;
+      product.seoDescription = seo.description;
     }
     return shopifyProductToSnapshots(product, fields);
   }
@@ -1422,29 +1576,35 @@ export class ShopifyProvider extends BaseCommerceProvider {
       }
     }
 
-    // Adapter-internal collection membership (collects) — never core state.
-    const collectionIds = collectionIdsOf(rec);
-    for (const collectionId of collectionIds) {
-      await this.rest(store, 'POST', '/collects.json', {
-        collect: { product_id: productId, collection_id: collectionId },
-      }).catch(() => null);
-    }
-
+    // Independent tail calls (Round 3): collects / cost / SEO /
+    // metafields touch disjoint Shopify resources, so they run
+    // concurrently (collects bounded) instead of as a sequential
+    // chain after the product write. Partial-success semantics are
+    // preserved exactly: every tail failure is swallowed per-group,
+    // never fail-all, and per-store serialisation in the sync
+    // processors still prevents same-store product races.
+    const collectionIds = [...new Set(collectionIdsOf(rec))];
+    const tail: Array<Promise<unknown>> = [
+      shopifyBoundedMap(collectionIds, SHOPIFY_TAIL_CONCURRENCY, async (collectionId) => {
+        await this.rest(store, 'POST', '/collects.json', {
+          collect: { product_id: productId, collection_id: collectionId },
+        }).catch(() => null);
+      }),
+    ];
     // Cost is push-only via inventory_item (BR-23 — never customer-facing,
     // never in the product payload, never read back as truth).
     if (fields.includes('costPrice') && rec.costPrice !== undefined && rec.costPrice !== null) {
-      await this.pushCost(store, productId, variantInventory, rec).catch(() => null);
+      tail.push(this.pushCost(store, productId, variantInventory, rec).catch(() => null));
     }
-
     // SEO via GraphQL productUpdate (native seo.title/description).
     if (fields.includes('seoTitle') || fields.includes('seoDescription')) {
-      await this.pushSeo(store, productId, rec).catch(() => null);
+      tail.push(this.pushSeo(store, productId, rec).catch(() => null));
     }
-
     // Allowlisted metafields only (never secrets — enforced by the allowlist).
     if (rec.customFields !== undefined && rec.customFields !== null && typeof rec.customFields === 'object') {
-      await this.pushMetafields(store, productId, rec.customFields as Record<string, unknown>).catch(() => null);
+      tail.push(this.pushMetafields(store, productId, rec.customFields as Record<string, unknown>).catch(() => null));
     }
+    await Promise.all(tail);
 
     return { providerId: productId };
   }
@@ -1471,12 +1631,14 @@ export class ShopifyProvider extends BaseCommerceProvider {
         : typeof rec.sku === 'string'
           ? [{ sku: rec.sku, inventoryItemId: '' }]
           : [];
-    for (const t of targets) {
-      if (!t.inventoryItemId) continue;
+    const uniqueTargets = [...new Map(
+      targets.filter((t) => t.inventoryItemId).map((t) => [t.inventoryItemId, t]),
+    ).values()];
+    await shopifyBoundedMap(uniqueTargets, SHOPIFY_TAIL_CONCURRENCY, async (t) => {
       await this.rest(store, 'PUT', `/inventory_items/${encodeURIComponent(t.inventoryItemId)}.json`, {
         inventory_item: { id: t.inventoryItemId, cost },
       });
-    }
+    });
   }
 
   private async pushSeo(store: StoreWithSecrets, productId: string, rec: Record<string, unknown>): Promise<void> {
@@ -1491,11 +1653,11 @@ export class ShopifyProvider extends BaseCommerceProvider {
 
   private async pushMetafields(store: StoreWithSecrets, productId: string, fields: Record<string, unknown>): Promise<void> {
     const entries = Object.entries(fields).filter(([k]) => isAllowedCustomField(k));
-    for (const [key, value] of entries) {
+    await shopifyBoundedMap(entries, SHOPIFY_TAIL_CONCURRENCY, async ([key, value]) => {
       await this.rest(store, 'POST', `/products/${encodeURIComponent(productId)}/metafields.json`, {
         metafield: { namespace: 'ecomate', key, value: String(value), type: 'single_line_text_field' },
       });
-    }
+    });
   }
 
   override async upsertVariants(
@@ -1513,7 +1675,24 @@ export class ShopifyProvider extends BaseCommerceProvider {
       `/products/${encodeURIComponent(ref.providerId)}/variants.json?limit=250&fields=id,sku,price,inventory_item_id`,
     ).catch(() => ({ variants: [] as any[] }));
     const bySku = new Map((remote.variants ?? []).map((v: any) => [String(v.sku ?? ''), v]));
+    // Round 3: variants are independent remote rows — bounded-parallel
+    // (was 2N sequential calls). Candidate order per variant is
+    // unchanged. Duplicate SKUs in one payload keep the sequential
+    // form (parallel creates could double-create the same SKU), and a
+    // combo anywhere rejects before ANY variant write (was: earlier
+    // variants already pushed when the combo was reached).
     for (const v of variants) {
+      if ((v as any).productType !== undefined && String((v as any).productType) === 'combo') {
+        throw new ProviderError(
+          '[shopify] COMBO_SKIPPED: combos are not representable by phase-1 providers (BR-22)',
+          ProviderErrorCategory.INVALID_REQUEST,
+          'shopify',
+        );
+      }
+    }
+    const skus = variants.map((v) => String((v as any).sku ?? ''));
+    const hasDuplicateSku = new Set(skus).size !== skus.length;
+    const upsertOne = async (v: NormalizedVariant): Promise<readonly [string, RemoteRef]> => {
       const rec = { ...(v as Record<string, unknown>) };
       if (rec.productType !== undefined && String(rec.productType) === 'combo') {
         throw new ProviderError(
@@ -1536,6 +1715,7 @@ export class ShopifyProvider extends BaseCommerceProvider {
         candidates.push(String(skuMatch.id));
       }
       let updated = false;
+      let updatedRef: RemoteRef | null = null;
       for (const id of candidates) {
         try {
           const res = await this.rest<{ variant?: any }>(
@@ -1544,7 +1724,7 @@ export class ShopifyProvider extends BaseCommerceProvider {
             `/variants/${encodeURIComponent(id)}.json`,
             { variant: { id, ...payload } },
           );
-          out.set(sku, { providerId: String(res.variant?.id ?? id) });
+          updatedRef = { providerId: String(res.variant?.id ?? id) };
           // Cost follows the variant (push-only, BR-23).
           if (rec.costPrice !== undefined && rec.costPrice !== null && res.variant?.inventory_item_id) {
             await this.rest(store, 'PUT', `/inventory_items/${encodeURIComponent(String(res.variant.inventory_item_id))}.json`, {
@@ -1558,20 +1738,27 @@ export class ShopifyProvider extends BaseCommerceProvider {
           // Stale id — try the next candidate, else create below.
         }
       }
-      if (updated) continue;
+      if (updated) return [sku, updatedRef!] as const;
       const created = await this.rest<{ variant?: any }>(
         store,
         'POST',
         `/products/${encodeURIComponent(ref.providerId)}/variants.json`,
         { variant: payload },
       );
-      out.set(sku, { providerId: String(created.variant.id) });
+      const createdRef = { providerId: String(created.variant.id) };
       if (rec.costPrice !== undefined && rec.costPrice !== null && created.variant?.inventory_item_id) {
         await this.rest(store, 'PUT', `/inventory_items/${encodeURIComponent(String(created.variant.inventory_item_id))}.json`, {
           inventory_item: { id: created.variant.inventory_item_id, cost: String(rec.costPrice) },
         }).catch(() => null);
       }
-    }
+      return [sku, createdRef] as const;
+    };
+    const results = await shopifyBoundedMap(
+      variants,
+      hasDuplicateSku ? 1 : SHOPIFY_TAIL_CONCURRENCY,
+      upsertOne,
+    );
+    for (const [sku, variantRef] of results) out.set(sku, variantRef);
     // Variant images (Shopify fix bundle, 2026-11-25): the variant payload
     // carries no image — a variant links to an image through `image_id`,
     // and the image must already exist as a product image. Two-phase, per

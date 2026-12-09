@@ -50,6 +50,7 @@ function buildIntake(opts: {
   enqueueOrThrowImpl?: jest.Mock;
   resolveResult?: { tenantId: string; status: string } | null;
   withResolver?: boolean;
+  deliveryCreateImpl?: jest.Mock;
 } = {}) {
   const storeRow = opts.storeRow === undefined ? BASE_STORE : opts.storeRow;
   const prisma: any = {
@@ -61,7 +62,7 @@ function buildIntake(opts: {
     },
     storeWebhookDelivery: {
       findUnique: jest.fn().mockResolvedValue(null),
-      create: jest.fn().mockResolvedValue({}),
+      create: opts.deliveryCreateImpl ?? jest.fn().mockResolvedValue({}),
       update: jest.fn().mockResolvedValue({}),
     },
     storeOrderMapping: { findUnique: jest.fn().mockResolvedValue(null) },
@@ -289,5 +290,30 @@ describe('intake reliability — signature + unknown-store rows (G-16, J-01)', (
       reason: 'UNKNOWN_STORE',
       payload: { storeKey: 'store-gh…' },
     });
+  });
+});
+
+describe('intake reliability — atomic dedupe claim (Round 3)', () => {
+  it('P2002 on the delivery claim → duplicate ack, counter bumped, no enqueue, no findUnique read', async () => {
+    const { svc, prisma, queues } = buildIntake({
+      deliveryCreateImpl: jest.fn().mockRejectedValue({ code: 'P2002' }),
+    });
+    const d = buildWooDelivery(SECRET, ORDER_PAYLOAD);
+    const res = await svc.intake('woocommerce', STORE_ID, d.headers, d.rawBody);
+    expect(res).toEqual({ received: true, duplicate: true });
+    expect(prisma.storeWebhookDelivery.findUnique).not.toHaveBeenCalled();
+    expect(prisma.storeWebhookDelivery.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { occurrences: { increment: 1 } } }),
+    );
+    expect(queues.enqueueOrThrow).not.toHaveBeenCalled();
+  });
+
+  it('non-P2002 claim failure propagates (never acked as a duplicate)', async () => {
+    const { svc, queues } = buildIntake({
+      deliveryCreateImpl: jest.fn().mockRejectedValue({ code: 'P1001' }),
+    });
+    const d = buildWooDelivery(SECRET, ORDER_PAYLOAD);
+    await expect(svc.intake('woocommerce', STORE_ID, d.headers, d.rawBody)).rejects.toEqual({ code: 'P1001' });
+    expect(queues.enqueueOrThrow).not.toHaveBeenCalled();
   });
 });

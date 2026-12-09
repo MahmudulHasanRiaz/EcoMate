@@ -24,7 +24,7 @@ import { StockStatusSyncService } from './stock-status-sync.service';
 import { hashFieldValue } from '../providers/field-snapshot';
 import { FIELD_MATRIX, matrixRowFor, readEcoMateFields, assertSyncedFieldsSubset, variantPrimaryImage } from './field-matrix';
 import { classifyProviderError, RETRY_BACKOFF_MS, MAX_SYNC_ATTEMPTS } from '../providers/retry-classifier';
-import { SyncRunService } from './sync-run.service';
+import { SyncRunService, type SyncRunItemInput } from './sync-run.service';
 import { CategorySyncService } from './category-sync.service';
 import { PushMediaService } from './push-media.service';
 import type { FieldSnapshot } from '../providers/provider.contract';
@@ -57,6 +57,16 @@ export function variantAttributeDefsFromDecorated(
     }
   }
   return [...byName.entries()].map(([name, values]) => ({ name, options: [...values] }));
+}
+
+interface FieldStateData {
+  ownership: string;
+  baselineHash: string | null;
+  externalHash: string | null;
+  ecoMateHashAtRebase?: string | null;
+  evidence?: string;
+  lastPushedAt?: Date;
+  externalValue?: unknown;
 }
 
 @Injectable()
@@ -256,6 +266,15 @@ export class ProductSyncService {
 
     const pushPayload: Record<string, unknown> = {};
     const pushFields: string[] = [];
+    // Round 3 batching: the field loop below is pure decision logic —
+    // its field-state upserts and audit items are collected and flushed
+    // in ONE batch each after the loop (still before any provider push,
+    // exactly where the sequential writes landed relative to the push).
+    // Decisions read only the pre-loop `stateByField` snapshot, never a
+    // just-written row, so deferring the writes changes no outcome;
+    // ownership values are written verbatim (BR-26 no-steal preserved).
+    const pendingFieldStates: Array<{ field: string; data: FieldStateData }> = [];
+    const pendingItems: SyncRunItemInput[] = [];
 
     for (const row of FIELD_MATRIX) {
       if (!fieldKeys.includes(row.key)) {
@@ -264,7 +283,7 @@ export class ProductSyncService {
       }
       // BR-23: cost never customer-facing where cost:false — informational row only.
       if (row.key === 'costPrice' && (caps as any).costPrice === false) {
-        await this.runs.recordItem(runId, {
+        pendingItems.push({
           storeId, productId, objectType: 'PRODUCT', status: 'SKIPPED', field: row.key,
           reason: 'CAPABILITY_UNSUPPORTED: cost price has no native field here (BR-23)', auditLevel: 'F',
         });
@@ -290,15 +309,15 @@ export class ProductSyncService {
           const adopted = extHash === ecoHash
             ? { ownership: 'ECOMATE' as const, baseline: ecoHash }
             : { ownership: 'EXTERNAL' as const, baseline: extHash };
-          await this.upsertFieldState(storeId, productId, row.key, {
+          pendingFieldStates.push({ field: row.key, data: {
             ownership: adopted.ownership, baselineHash: adopted.baseline,
             externalHash: extHash, ecoMateHashAtRebase: ecoHash,
             externalValue: adopted.ownership === 'EXTERNAL' ? extSnap?.value : null,
             evidence: caps.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
-          });
+          } });
           if (adopted.ownership === 'EXTERNAL') {
             preserved.push(row.key);
-            await this.runs.recordItem(runId, {
+            pendingItems.push({
               storeId, productId, objectType: 'PRODUCT', status: 'SKIPPED', field: row.key,
               reason: 'PRESERVE_EXTERNAL: adopted store value as baseline (BR-05)', auditLevel: 'F',
             });
@@ -328,14 +347,14 @@ export class ProductSyncService {
         // Backfill from this sync's snapshot without changing ownership.
         if (st && (st.ownership === 'EXTERNAL' || st.ownership === 'CONFLICT')
           && (st as any).externalValue == null && extSnap?.value !== undefined) {
-          await this.upsertFieldState(storeId, productId, row.key, {
+          pendingFieldStates.push({ field: row.key, data: {
             ownership: st.ownership,
             baselineHash: baseline,
             externalHash: extHash,
             ecoMateHashAtRebase: (st as any).ecoMateHashAtRebase ?? undefined,
             externalValue: extSnap.value,
             evidence: caps.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
-          });
+          } });
         }
         skipped.push(row.key);
         continue;
@@ -348,14 +367,14 @@ export class ProductSyncService {
       // PRESERVE_*: no push, ever. Update ownership + externalHash only
       // (BR-26: this path must never resolve — ownership stays drifted).
       preserved.push(row.key);
-      await this.upsertFieldState(storeId, productId, row.key, {
+      pendingFieldStates.push({ field: row.key, data: {
         ownership: decision.ownership,
         baselineHash: baseline,
         externalHash: extHash,
         externalValue: extSnap?.value,
         evidence: caps.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
-      });
-      await this.runs.recordItem(runId, {
+      } });
+      pendingItems.push({
         storeId, productId, objectType: 'PRODUCT',
         status: decision.action === 'PRESERVE_CONFLICT' ? 'FAILED' : 'SKIPPED',
         field: row.key,
@@ -365,6 +384,10 @@ export class ProductSyncService {
         auditLevel: row.audit,
       });
     }
+
+    // Flush the field loop's writes in two batches (see pending* above).
+    await this.upsertFieldStates(storeId, productId, pendingFieldStates);
+    await this.runs.recordItems(runId, pendingItems);
 
     // Create vs update push.
     // Routing enrichment: variant attribute names ride along for adapters
@@ -439,15 +462,15 @@ export class ProductSyncService {
       // Fresh mapping — the stock kick lands after syncVariants below (variant
       // mappings must exist first, else variant evaluations exit NOT_MAPPED).
       mappingFresh = true;
-      for (const f of pushFields) {
+      await this.upsertFieldStates(storeId, productId, pushFields.map((f) => {
         const ecoHash = hashFieldValue((ecoFields as any)[f]);
-        await this.upsertFieldState(storeId, productId, f, {
+        return { field: f, data: {
           ownership: 'ECOMATE', baselineHash: ecoHash, externalHash: ecoHash,
           externalValue: null,
           evidence: caps.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
           lastPushedAt: new Date(),
-        });
-      }
+        } };
+      }));
       pushed.push(...pushFields);
       await this.runs.recordItem(runId, {
         storeId, productId, objectType: 'PRODUCT', externalObjectId: ref.providerId,
@@ -467,16 +490,16 @@ export class ProductSyncService {
         { sku: (product as any).sku ?? undefined, ...pushPayload, __externalId: mapping.externalId } as any,
         pushFields,
       );
-      for (const f of pushFields) {
+      await this.upsertFieldStates(storeId, productId, pushFields.map((f) => {
         const ecoHash = hashFieldValue((ecoFields as any)[f]);
-        await this.upsertFieldState(storeId, productId, f, {
+        return { field: f, data: {
           ownership: 'ECOMATE', baselineHash: ecoHash, externalHash: ecoHash,
           externalValue: null,
           evidence: caps.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
           lastPushedAt: new Date(),
-        });
-        pushed.push(f);
-      }
+        } };
+      }));
+      pushed.push(...pushFields);
       await this.runs.recordItem(runId, {
         storeId, productId, objectType: 'PRODUCT', externalObjectId: ref.providerId,
         status: 'SUCCESS', reason: `pushed ${pushFields.length} fields: ${pushFields.join(',')}`, auditLevel: 'F',
@@ -584,10 +607,15 @@ export class ProductSyncService {
     const external = await provider
       .readProductFields(storeWithSecrets, { providerId: mapping.externalId }, fields)
       .catch(() => ({} as Record<string, FieldSnapshot>));
+    // One batched state read for the whole override (was one findUnique
+    // per field). The per-field provider pushes below stay sequential:
+    // they write the same remote product, so ordering is preserved.
+    const overrideStates = await this.prisma.productStoreFieldState.findMany({
+      where: { storeId, productId, field: { in: fields } },
+    });
+    const overrideStateByField = new Map((overrideStates as any[]).map((r: any) => [r.field, r]));
     for (const field of fields) {
-      const st = await this.prisma.productStoreFieldState.findUnique({
-        where: { storeId_productId_field: { storeId, productId, field } },
-      });
+      const st = overrideStateByField.get(field) ?? null;
       const prevBaseline = (st as any)?.baselineHash ?? null;
       const prevExternal = (external as any)[field]?.hash ?? (st as any)?.externalHash ?? null;
       if (mode === 'keep') {
@@ -876,17 +904,19 @@ export class ProductSyncService {
     const external = await provider.readProductFields(storeWithSecrets, preexisting, fieldKeys).catch(() => ({}));
     const ecoHashes: Record<string, string> = {};
     for (const f of fieldKeys) ecoHashes[f] = hashFieldValue((ecoFields as any)[f]);
+    const adoptWrites: Array<{ field: string; data: FieldStateData }> = [];
     for (const f of fieldKeys) {
       const extHash = (external as any)[f]?.hash as string | undefined;
       if (!extHash) continue;
       const decided = this.ownership.adoptExisting({ ecoMateHash: ecoHashes[f], externalHash: extHash });
-      await this.upsertFieldState(storeId, productId, f, {
+      adoptWrites.push({ field: f, data: {
         ownership: decided.ownership, baselineHash: decided.baselineHash,
         externalHash: decided.externalHash, ecoMateHashAtRebase: decided.ecoMateHashAtRebase,
         externalValue: decided.ownership === 'EXTERNAL' ? (external as any)[f]?.value : null,
         evidence: provider.declaredCapabilities.externalEditsDetectable === 'plugin' ? 'PLUGIN' : 'INFERRED',
-      });
+      } });
     }
+    await this.upsertFieldStates(storeId, productId, adoptWrites);
     await this.prisma.storeProductMapping.create({
       data: { storeId, productId, externalId: preexisting.providerId },
     });
@@ -900,27 +930,49 @@ export class ProductSyncService {
   ) {
     if (provider.declaredCapabilities.media !== true) return;
     if (!Array.isArray(images) || images.length === 0) return;
+    // One batched mapping read for all images (was one findUnique per
+    // image). Duplicate srcs collapse to one unmapped entry — the
+    // sequential form would have tried to create the same mapping
+    // twice and thrown on the unique.
+    const uniqueImages = [...new Set(images)];
+    const mediaDelegate = this.prisma.storeMediaMapping as any;
+    const mappedRows = typeof mediaDelegate.findMany === 'function'
+      ? await mediaDelegate.findMany({
+          where: { storeId, mediaKey: { in: uniqueImages } },
+          select: { mediaKey: true },
+        })
+      : null;
+    const mappedKeys = mappedRows
+      ? new Set((mappedRows as any[]).map((r: any) => r.mediaKey))
+      : null;
     const unmapped: { src: string; hash: string }[] = [];
-    for (const src of images) {
-      const existing = await this.prisma.storeMediaMapping.findUnique({
-        where: { storeId_mediaKey: { storeId, mediaKey: src } },
-      });
-      if (!existing) unmapped.push({ src, hash: sha(src) });
+    for (const src of uniqueImages) {
+      if (mappedKeys) {
+        if (!mappedKeys.has(src)) unmapped.push({ src, hash: sha(src) });
+      } else {
+        // Delegate without findMany (unit-spec stubs): per-image read.
+        const existing = await this.prisma.storeMediaMapping.findUnique({
+          where: { storeId_mediaKey: { storeId, mediaKey: src } },
+        });
+        if (!existing) unmapped.push({ src, hash: sha(src) });
+      }
     }
     // Never re-upload mapped media: only unmapped sources hit the provider.
     if (unmapped.length === 0) return;
     const refs = await provider.ensureMedia(storeWithSecrets, unmapped as any);
+    const mediaItems: SyncRunItemInput[] = [];
     for (const item of unmapped) {
       const ref = refs.get(item.src);
       if (!ref) continue;
       await this.prisma.storeMediaMapping.create({
         data: { storeId, mediaKey: item.src, externalId: ref.providerId },
       });
-      await this.runs.recordItem(runId, {
+      mediaItems.push({
         storeId, productId, objectType: 'MEDIA', externalObjectId: ref.providerId,
         status: 'SUCCESS', reason: `media ensured ${item.src}`, auditLevel: 'F',
       });
     }
+    await this.runs.recordItems(runId, mediaItems);
   }
 
   private async syncVariants(
@@ -982,6 +1034,7 @@ export class ProductSyncService {
       })),
     );
     const refs = await provider.upsertVariants(storeWithSecrets, { providerId: mapping.externalId }, payload);
+    const variantMappingWrites: any[] = [];
     for (const v of variants) {
       const ref = refs.get(v.sku);
       if (!ref) continue;
@@ -992,7 +1045,7 @@ export class ProductSyncService {
         ref.externalImageId && ref.imageSrcHash
           ? { externalImageId: ref.externalImageId, imageSrcHash: ref.imageSrcHash }
           : {};
-      await this.prisma.storeVariantMapping.upsert({
+      variantMappingWrites.push({
         where: { storeId_variantId: { storeId, variantId: v.id } },
         create: {
           storeId, productId: product.id, variantId: v.id,
@@ -1001,6 +1054,13 @@ export class ProductSyncService {
         update: { externalId: ref.providerId, ...imageIdentity },
       });
     }
+    // One transaction for all variant mappings (was one round trip per
+    // variant). Distinct (storeId, variantId) keys — no interdependence;
+    // a failure rolls the batch back and the next sync re-upserts from
+    // the provider refs, so no mapping is silently half-written.
+    await this.batchWrites(
+      variantMappingWrites.map((args) => () => this.prisma.storeVariantMapping.upsert(args)),
+    );
     await this.runs.recordItem(runId, {
       storeId, productId: product.id, objectType: 'VARIANT',
       externalObjectId: mapping.externalId, status: 'SUCCESS',
@@ -1014,7 +1074,60 @@ export class ProductSyncService {
 
   private async upsertFieldState(
     storeId: string, productId: string, field: string,
-    data: { ownership: string; baselineHash: string | null; externalHash: string | null; ecoMateHashAtRebase?: string | null; evidence?: string; lastPushedAt?: Date; externalValue?: unknown },
+    data: FieldStateData,
+  ) {
+    await this.prisma.productStoreFieldState.upsert(
+      this.fieldStateUpsertArgs(storeId, productId, field, data),
+    );
+  }
+
+  /**
+   * Batch form (Round 3): one $transaction for a whole product's
+   * field-state upserts instead of ~24 sequential round trips. The
+   * upsert args are byte-identical to the single form (same
+   * externalValue undefined-keep / null-clear semantics, ownership
+   * written verbatim — BR-26), so the no-steal rule cannot flip in
+   * batching. Duplicate fields collapse last-wins, matching the
+   * sequential form's final state. A raw INSERT … ON CONFLICT was
+   * rejected: externalValue's undefined-keep vs DbNull-clear plus
+   * Prisma-managed id/updatedAt make the SQL form easy to get subtly
+   * wrong; the transaction batch is the audit's safe first step.
+   */
+  private async upsertFieldStates(
+    storeId: string, productId: string,
+    writes: Array<{ field: string; data: FieldStateData }>,
+  ) {
+    if (writes.length === 0) return;
+    const byField = new Map<string, FieldStateData>();
+    for (const w of writes) byField.set(w.field, w.data);
+    await this.batchWrites(
+      [...byField.entries()].map(([field, data]) => () =>
+        this.prisma.productStoreFieldState.upsert(
+          this.fieldStateUpsertArgs(storeId, productId, field, data),
+        ),
+      ),
+    );
+  }
+
+  /**
+   * Run independent Prisma writes as one batch transaction. Falls back
+   * to sequential execution only when $transaction is absent
+   * (unit-spec stubs; production Prisma always has it). Thunks, not
+   * promises, so the fallback never pre-executes a write.
+   */
+  private async batchWrites(writes: Array<() => Promise<unknown>>) {
+    if (writes.length === 0) return;
+    const prisma = this.prisma as any;
+    if (typeof prisma.$transaction === 'function') {
+      await prisma.$transaction(writes.map((w) => w()));
+    } else {
+      for (const w of writes) await w();
+    }
+  }
+
+  private fieldStateUpsertArgs(
+    storeId: string, productId: string, field: string,
+    data: FieldStateData,
   ) {
     // externalValue semantics: undefined = snapshot carried no value,
     // keep whatever was recorded; null = clear (EcoMate value pushed /
@@ -1022,7 +1135,7 @@ export class ProductSyncService {
     const externalValue = data.externalValue === undefined
       ? undefined
       : data.externalValue === null ? Prisma.DbNull : (data.externalValue as any);
-    await this.prisma.productStoreFieldState.upsert({
+    return {
       where: { storeId_productId_field: { storeId, productId, field } },
       create: {
         storeId, productId, field,
@@ -1046,7 +1159,7 @@ export class ProductSyncService {
         evidence: (data.evidence as any) ?? 'INFERRED',
         lastPushedAt: data.lastPushedAt,
       } as any,
-    });
+    };
   }
 
   /** Retry helper: 30s→6h ladder, 5 attempts → DEAD + issue (§8.1). */

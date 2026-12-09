@@ -37,6 +37,8 @@
 #     (tenant-guard-safe) re-applies; none left -> applied.
 # v6: Probe for 20261208180000_trigram_like_leakproof + ensure_trgm_leakproof
 #     boot re-assert (pg_dump/restore drops proleakproof on built-ins).
+# v7: Probe for 20261209090000_sync_round3_indexes (six new indexes +
+#     two prefix-superseded drops, one transaction).
 
 set -e
 
@@ -941,6 +943,28 @@ probe_ddl() {
       if [ "$leakproof_count" = "2" ]; then
         echo "APPLIED"
       elif [ "$leakproof_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261209090000_sync_round3_indexes)
+      # Six CREATE INDEX + two DROP INDEX in one transaction: all six
+      # new present and both old absent -> APPLIED; no new present and
+      # both old present -> NOT_APPLIED (re-applies). Anything else is
+      # partial state this migration cannot produce -> UNKNOWN.
+      new_idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('SyncRunItem_tenant_id_runId_createdAt_idx','SyncRunItem_tenant_id_storeId_productId_createdAt_idx','SyncRunItem_tenant_id_storeId_createdAt_idx','StoreWebhookDelivery_tenant_id_lastSeenAt_idx','Media_tenant_id_sourceUrl_idx','Media_tenant_id_createdAt_idx');"
+      )"
+      old_idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('SyncRunItem_tenant_id_runId_idx','SyncRunItem_tenant_id_storeId_productId_idx');"
+      )"
+      if [ "$new_idx" = "6" ] && [ "$old_idx" = "0" ]; then
+        echo "APPLIED"
+      elif [ "$new_idx" = "0" ] && [ "$old_idx" = "2" ]; then
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"

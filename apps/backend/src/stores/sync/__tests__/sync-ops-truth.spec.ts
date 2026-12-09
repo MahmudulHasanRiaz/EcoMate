@@ -118,13 +118,13 @@ describe('SyncOpsController issues/overrides', () => {
   it('health grid openIssues is the deduped count, not raw rows', async () => {
     const prisma: any = {
       store: { findMany: jest.fn(async () => [{ id: 's1', kind: 'WOOCOMMERCE', name: 'Shop', status: 'CONNECTED', healthState: 'HEALTHY', lastSyncAt: null, lastHealthCheckAt: null, lastError: null }]) },
-      storeHealthCheck: { findFirst: jest.fn(async () => null) },
+      storeHealthCheck: { findMany: jest.fn(async () => []) },
       storeSyncIssue: { findMany: jest.fn(async () => [
         { storeId: 's1', code: 'X', message: `Failed ${UUID}`, productId: 'p1', status: 'OPEN' },
         { storeId: 's1', code: 'X', message: 'Failed', productId: 'p1', status: 'OPEN' },
         { storeId: 's1', code: 'Y', message: 'Other', productId: 'p1', status: 'OPEN' },
       ]) },
-      syncRun: { count: jest.fn(async () => 0), findFirst: jest.fn(async () => null) },
+      syncRun: { groupBy: jest.fn(async () => []), findMany: jest.fn(async () => []) },
     };
     const rows: any[] = await controller(prisma).healthGrid();
     expect(rows[0].openIssues).toBe(2);

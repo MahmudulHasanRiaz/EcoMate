@@ -1660,6 +1660,8 @@ model Media {
   @@index([tenantId, url])
   @@index([tenantId, processingStatus])
   @@index([tenantId, folder])
+  @@index([tenantId, sourceUrl])
+  @@index([tenantId, createdAt])
 }
 
 model MediaAttachment {
@@ -6378,8 +6380,9 @@ model SyncRunItem {
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
 
-  @@index([tenantId, runId])
-  @@index([tenantId, storeId, productId])
+  @@index([tenantId, runId, createdAt])
+  @@index([tenantId, storeId, productId, createdAt])
+  @@index([tenantId, storeId, createdAt])
   @@index([tenantId, status])
 }
 
@@ -6444,6 +6447,7 @@ model StoreWebhookDelivery {
   lastSeenAt  DateTime @updatedAt
 
   @@index([tenantId, storeId])
+  @@index([tenantId, lastSeenAt])
 }
 
 /// Failed webhook deliveries (G-16, J-05/J-11): one row per failure

@@ -105,7 +105,8 @@ describe('P6 webhook safety — WooCommerce', () => {
     const { svc, prisma, queues } = buildIntake();
     const d = buildWooDelivery('wh_woo_secret', payload);
     await svc.intake('woocommerce', STORE_ID, d.headers, d.rawBody);
-    prisma.storeWebhookDelivery.findUnique.mockResolvedValue({ deliveryKey: 'k', occurrences: 1 });
+    // Atomic claim (Round 3): the deliveryKey unique rejects the replay's create.
+    prisma.storeWebhookDelivery.create.mockRejectedValue({ code: 'P2002' });
     const replay = await svc.intake('woocommerce', STORE_ID, d.headers, d.rawBody);
     expect(replay).toEqual({ received: true, duplicate: true });
     expect(queues.enqueueOrThrow).toHaveBeenCalledTimes(1);

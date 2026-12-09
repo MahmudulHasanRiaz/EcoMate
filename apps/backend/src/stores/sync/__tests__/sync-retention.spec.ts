@@ -290,3 +290,15 @@ describe('BR-19 compact-state: 200 failed attempts → exactly 1 OPEN issue', ()
     expect(only.occurrences).toBe(200);
   });
 });
+
+describe('SyncRetentionService.purge multi-batch drain (Round 3)', () => {
+  it('drains more than one batch in a single daily run', async () => {
+    const items = Array.from({ length: 2500 }, (_, i) => ({
+      id: `item-${i}`, createdAt: daysAgo(40),
+    }));
+    const { prisma, t } = retentionPrisma({ items });
+    const res = await new SyncRetentionService(prisma).purge(NOW);
+    expect(res.items).toBe(2500);
+    expect(t.syncRunItem.rows.size).toBe(0);
+  });
+});
