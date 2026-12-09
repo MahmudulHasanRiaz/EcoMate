@@ -620,6 +620,21 @@ describe('DomainsService — main/redirect/apex/proxied', () => {
     prisma.tenantDomain.findFirst.mockResolvedValue({ host: 'www.example.com' });
     await expect(service.resolveRedirectTarget('example.com')).resolves.toBe('www.example.com');
   });
+
+  it('redirects the platform apex to the canonical www host', async () => {
+    const { service, prisma } = makeService();
+    // No TenantDomain row for the apex: the redirect comes from the
+    // primary-domain config, not the database (2026-12-07: the staging
+    // apex staging.ecomate.bd served nothing while www worked).
+    prisma.tenantDomain.findUnique.mockResolvedValue(null);
+    await expect(service.resolveRedirectTarget('ecomate.bd')).resolves.toBe('www.ecomate.bd');
+    await expect(service.resolveRedirectTarget('Ecomate.BD.')).resolves.toBe('www.ecomate.bd');
+    // The www host itself is canonical — it must not redirect.
+    await expect(service.resolveRedirectTarget('www.ecomate.bd')).resolves.toBe(null);
+    expect(prisma.tenantDomain.findUnique).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { host: 'ecomate.bd' } }),
+    );
+  });
 });
 
 describe('DomainsService — remove + TLS allowlist', () => {
@@ -691,6 +706,18 @@ describe('DomainsService — remove + TLS allowlist', () => {
 
     prisma.tenantDomain.findUnique.mockResolvedValue(null);
     expect(await service.isTlsHostAllowed('unknown.example.com')).toBe(false);
+  });
+
+  it('allows the platform apex for on-demand TLS', async () => {
+    const { service, prisma } = makeService();
+    // No TenantDomain row for the apex and resolveHost() reports it as
+    // platform/landing, not tenant — the apex must still get a
+    // certificate so the :443 edge can 308 it to www (2026-12-07:
+    // staging.ecomate.bd had no cert and served nothing).
+    prisma.tenantDomain.findUnique.mockResolvedValue(null);
+    expect(await service.isTlsHostAllowed('ecomate.bd')).toBe(true);
+    expect(await service.isTlsHostAllowed('Ecomate.BD.')).toBe(true);
+    expect(prisma.tenantDomain.findUnique).not.toHaveBeenCalled();
   });
 });
 

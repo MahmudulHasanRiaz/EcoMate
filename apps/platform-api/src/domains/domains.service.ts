@@ -672,6 +672,22 @@ export class DomainsService {
   async resolveRedirectTarget(rawHost: string): Promise<string | null> {
     const host = normaliseHost(rawHost);
     if (!host) return null;
+    // Platform apex (bare primary domain): the Caddyfile's explicit
+    // {$SAAS_PRIMARY_DOMAIN} redirect block is the fast path, but it
+    // only matches when the stack env sets the var for the current
+    // environment — staging drifted and the apex was never routed
+    // (2026-12-07: https://staging.ecomate.bd served nothing while
+    // https://www.staging.ecomate.bd worked). Fallback here, using the
+    // same model as tenant REDIRECT aliases: 308 page paths to the
+    // canonical www host, path+query preserved (the edge-redirect
+    // controller builds the Location). /api/* is answered on the alias
+    // host by the :443 @api handle before forward_auth runs.
+    const primaryDomain = normaliseHost(
+      this.domainConfig.getConfig().primaryDomain,
+    );
+    if (primaryDomain && host === primaryDomain) {
+      return `www.${primaryDomain}`;
+    }
     const cached = this.redirectCache.get(host);
     if (cached && cached.expiresAt > Date.now()) return cached.target;
 
@@ -718,6 +734,16 @@ export class DomainsService {
   async isTlsHostAllowed(rawHost: string): Promise<boolean> {
     const host = normaliseHost(rawHost);
     if (!host) return false;
+    // Platform apex: the bare primary domain has no TenantDomain row
+    // and resolveHost() reports it as platform/landing, not tenant —
+    // without this the on-demand TLS ask 404s and Caddy never issues
+    // a certificate for the apex, so nothing answers there at all
+    // (staging.ecomate.bd, 2026-12-07). The :443 forward_auth then
+    // 308s page paths to the www host (resolveRedirectTarget above).
+    const primaryDomain = normaliseHost(
+      this.domainConfig.getConfig().primaryDomain,
+    );
+    if (primaryDomain && host === primaryDomain) return true;
     const domain = await this.prisma.tenantDomain.findUnique({
       where: { host },
       select: {
