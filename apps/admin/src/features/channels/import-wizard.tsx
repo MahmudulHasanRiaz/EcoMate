@@ -492,7 +492,6 @@ export function ChannelStoreImport() {
                   setDecision(remoteId, { selected: true, action: 'create' })
                   toast.success('Product will be offered again')
                 },
-                onError: handleServerError,
               })}
               onClearSkips={() => setClearSkipsOpen(true)}
               onOpenLinkPicker={setLinkPickerFor}
@@ -617,7 +616,6 @@ export function ChannelStoreImport() {
                 })
                 toast.success(`Cleared ${ids.length} skipped product${ids.length === 1 ? '' : 's'}`)
               },
-              onError: handleServerError,
             })
           }}
         />

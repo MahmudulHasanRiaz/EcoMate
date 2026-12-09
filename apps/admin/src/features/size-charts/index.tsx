@@ -52,6 +52,7 @@ export function SizeCharts() {
   const deleteMut = useMutation({
     mutationFn: (id: string) => sizeChartsApi.delete(id),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['size-charts'] }); toast.success('Deleted') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete size chart'),
   })
 
   const resetForm = () => {

@@ -111,5 +111,6 @@ export function useUnblockIp() {
       qc.invalidateQueries({ queryKey: ['customer-detail'] })
       toast.success('IP unblocked')
     },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to unblock IP'),
   })
 }

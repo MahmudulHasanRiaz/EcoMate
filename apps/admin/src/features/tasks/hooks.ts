@@ -62,6 +62,9 @@ export function useTaskMutations() {
       toast.success('Tasks deleted successfully')
       queryClient.invalidateQueries({ queryKey: ['tasks'] })
     },
+    onError: (error: any) => {
+      toast.error(error.response?.data?.message || 'Failed to delete tasks')
+    },
   })
 
   const bulkUpdateTasks = useMutation({

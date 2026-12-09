@@ -121,6 +121,7 @@ export function ShippingSettings() {
   const deleteOptMut = useMutation({
     mutationFn: (id: string) => api.deleteOption(id),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['shipping-options'] }); toast.success('Option deleted') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete shipping option'),
   })
 
   const openNewOption = () => { setEditingOpt(null); setOptName(''); setOptAmount(''); setOptDialog(true) }
@@ -156,6 +157,7 @@ export function ShippingSettings() {
   const deleteZoneMut = useMutation({
     mutationFn: (id: string) => api.deleteZone(id),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['shipping-zones'] }); toast.success('Zone group deleted') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete zone group'),
   })
 
   const openNewZone = () => { setEditingZone(null); setZoneLabel(''); setZoneType('custom_amount'); setZoneAmount(''); setZoneDistricts([]); setZoneDialog(true) }

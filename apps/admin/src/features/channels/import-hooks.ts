@@ -1,4 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { importApi, type ImportCatalogParams, type StartImportBody } from './import-api'
 import { syncApi } from './sync-api'
 import { SYNC_KEYS } from './sync-hooks'
@@ -95,6 +96,7 @@ export function useDeleteSkip() {
       queryClient.invalidateQueries({ queryKey: IMPORT_KEYS.skips(storeId) })
       queryClient.invalidateQueries({ queryKey: IMPORT_KEYS.catalogByStore(storeId) })
     },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to remove skipped product'),
   })
 }
 
@@ -111,5 +113,6 @@ export function useClearSkips() {
       queryClient.invalidateQueries({ queryKey: IMPORT_KEYS.skips(storeId) })
       queryClient.invalidateQueries({ queryKey: IMPORT_KEYS.catalogByStore(storeId) })
     },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to clear skipped products'),
   })
 }

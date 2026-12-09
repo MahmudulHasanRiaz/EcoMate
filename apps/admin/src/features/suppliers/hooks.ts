@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { suppliersApi } from './api'
 
 export const useSuppliers = (activeOnly?: boolean) => {
@@ -29,5 +30,6 @@ export const useDeleteSupplier = () => {
   return useMutation({
     mutationFn: suppliersApi.delete,
     onSuccess: () => qc.invalidateQueries({ queryKey: ['suppliers'] }),
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete supplier'),
   })
 }
