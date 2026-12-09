@@ -182,7 +182,7 @@ describe('TrackingSettings GA4 + Clarity (Boss 2026-12-09)', () => {
       tracking_clarity_project_id: 'abc123xyz9',
     })
     await userEvent.click(screen.getByRole('tab', { name: /clarity/i }))
-    await expect.element(screen.getByText('Microsoft Clarity')).toBeVisible()
+    await expect.element(screen.getByRole('heading', { name: 'Microsoft Clarity' })).toBeVisible()
     await expect.element(screen.getByLabelText('Project ID')).toHaveValue('abc123xyz9')
   })
 
