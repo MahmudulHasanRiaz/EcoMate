@@ -33,7 +33,15 @@ import {
   type StorageCategory,
   type StorageScope,
 } from './storage-keys';
-import { readFile, writeFile, unlink, mkdir, rename, rm } from 'fs/promises';
+import {
+  readFile,
+  writeFile,
+  unlink,
+  mkdir,
+  rename,
+  copyFile,
+  rm,
+} from 'fs/promises';
 import { createReadStream, createWriteStream } from 'fs';
 import {
   join,
@@ -1178,6 +1186,51 @@ export class StorageService {
       await mkdir(parentDir, { recursive: true });
     }
     await rename(this.localMediaPath(oldKey), this.localMediaPath(newKey));
+  }
+
+  /**
+   * Copy a stored object to a new key, possibly in a different
+   * directory (legacy-media re-key: `t/<tenantId>/…` / flat keys ->
+   * `tenants/<tenantId>/<category>/…`). Unlike renameObject the source
+   * is NOT deleted — the legacy object stays until a separate,
+   * proof-gated cleanup pass, so rollback is just pointing back at it.
+   * Private/backup namespaces are refused on both sides: they are not
+   * tenant media and must never be copied into (or out of) the media
+   * tree through this path. Server-side callers only (backfill scripts);
+   * key safety is enforced exactly as in renameObject/delete.
+   */
+  async copyObject(oldKey: string, newKey: string): Promise<void> {
+    this.assertSafeStorageKey(oldKey);
+    this.assertSafeStorageKey(newKey);
+    if (oldKey === newKey) return;
+    for (const key of [oldKey, newKey]) {
+      if (
+        key.startsWith(PRIVATE_LOCAL_BACKUP_PREFIX) ||
+        key.startsWith(PRIVATE_R2_BACKUP_PREFIX) ||
+        key.startsWith('backups/')
+      ) {
+        throw new InternalServerErrorException(
+          'Copy must not touch private/backup namespaces',
+        );
+      }
+    }
+    const config = await this.getConfig();
+    if (isS3Provider(config)) {
+      const client = this.getS3Client(config);
+      await client.send(
+        new CopyObjectCommand({
+          Bucket: config.r2Bucket!,
+          CopySource: `${config.r2Bucket}/${encodeURIComponent(oldKey).replace(/%2F/g, '/')}`,
+          Key: newKey,
+        }),
+      );
+      return;
+    }
+    const parentDir = dirname(this.localMediaPath(newKey));
+    if (!existsSync(parentDir)) {
+      await mkdir(parentDir, { recursive: true });
+    }
+    await copyFile(this.localMediaPath(oldKey), this.localMediaPath(newKey));
   }
 
   /**

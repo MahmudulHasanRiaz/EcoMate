@@ -23,6 +23,7 @@ import {
   selectCanonical,
   totpCode,
 } from '../scripts/lib/migration-common.js';
+import { classifyPhoneDecisions } from '../scripts/lib/phone-conflict.js';
 
 test('normalizeEmail trims + lowercases (platform login parity)', () => {
   assert.equal(normalizeEmail('  Shared@Example.COM '), 'shared@example.com');
@@ -163,4 +164,61 @@ test('normalizeBdPhoneNumber: invalid numbers return null', () => {
   // Empty / garbage.
   assert.equal(normalizeBdPhoneNumber(''), null);
   assert.equal(normalizeBdPhoneNumber('not-a-number'), null);
+});
+
+test('classifyPhoneDecisions (05b): every decision kind, read-only classification', () => {
+  const at = (day: number) => new Date(`2026-01-${String(day).padStart(2, '0')}T00:00:00Z`);
+  const profiles = [
+    // would_backfill: central NULL, unclaimed (earliest claimant wins)
+    { id: 'p-backfill', createdAt: at(1), email: 'a@example.com', phoneNumber: '01712345678', betterAuthUserId: 'u-a' },
+    // conflict_in_run: same number, later profile, different central user
+    { id: 'p-in-run', createdAt: at(2), email: 'b@example.com', phoneNumber: '+8801712345678', betterAuthUserId: 'u-b' },
+    // already_same
+    { id: 'p-same', createdAt: at(3), email: 'c@example.com', phoneNumber: '01812345678', betterAuthUserId: 'u-c' },
+    // mismatch_central: central holds a different number (05 hides this)
+    { id: 'p-mismatch', createdAt: at(4), email: 'd@example.com', phoneNumber: '01912345678', betterAuthUserId: 'u-d' },
+    // conflict_central: number held by a different central user (05 dry-run hides this)
+    { id: 'p-conflict', createdAt: at(5), email: 'e@example.com', phoneNumber: '01612345678', betterAuthUserId: 'u-e' },
+    // phone_invalid
+    { id: 'p-invalid', createdAt: at(6), email: 'f@example.com', phoneNumber: '01212345678', betterAuthUserId: 'u-f' },
+    // user_not_found: dangling linked id must not become would_backfill
+    { id: 'p-dangling', createdAt: at(7), email: 'g@example.com', phoneNumber: '01512345678', betterAuthUserId: 'u-missing' },
+    // user_not_found: no link, no email match
+    { id: 'p-nolink', createdAt: at(8), email: 'h@example.com', phoneNumber: '01412345678', betterAuthUserId: null },
+    // would_backfill via email fallback (case-insensitive)
+    { id: 'p-email', createdAt: at(9), email: 'I@Example.com', phoneNumber: '01312345678', betterAuthUserId: null },
+  ];
+  const central = [
+    { id: 'u-a', email: 'a@example.com', phoneNumber: null },
+    { id: 'u-b', email: 'b@example.com', phoneNumber: null },
+    { id: 'u-c', email: 'c@example.com', phoneNumber: '+8801812345678' },
+    { id: 'u-d', email: 'd@example.com', phoneNumber: '+8801711111111' },
+    { id: 'u-e', email: 'e@example.com', phoneNumber: null },
+    { id: 'u-holder', email: 'holder@example.com', phoneNumber: '+8801612345678' },
+    { id: 'u-f', email: 'f@example.com', phoneNumber: null },
+    { id: 'u-i', email: 'i@example.com', phoneNumber: null },
+  ];
+  const decisions = classifyPhoneDecisions('tenant-x', profiles, central);
+  const byId = Object.fromEntries(decisions.map((d) => [d.profileId, d.decision]));
+  assert.deepEqual(byId, {
+    'p-backfill': 'would_backfill',
+    'p-in-run': 'conflict_in_run',
+    'p-same': 'already_same',
+    'p-mismatch': 'mismatch_central',
+    'p-conflict': 'conflict_central',
+    'p-invalid': 'phone_invalid',
+    'p-dangling': 'user_not_found',
+    'p-nolink': 'user_not_found',
+    'p-email': 'would_backfill',
+  });
+  // Earliest createdAt wins regardless of input order.
+  const reversed = classifyPhoneDecisions('tenant-x', [...profiles].reverse(), central);
+  assert.equal(
+    reversed.find((d) => d.profileId === 'p-backfill')?.decision,
+    'would_backfill',
+  );
+  assert.equal(
+    reversed.find((d) => d.profileId === 'p-in-run')?.decision,
+    'conflict_in_run',
+  );
 });

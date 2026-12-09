@@ -1,12 +1,13 @@
 import { Readable, Writable } from 'stream';
 import { createWriteStream, existsSync } from 'fs';
-import { mkdir, rename, unlink, writeFile } from 'fs/promises';
+import { copyFile, mkdir, rename, unlink, writeFile } from 'fs/promises';
 import { pipeline } from 'stream/promises';
 import { Upload } from '@aws-sdk/lib-storage';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { StorageService } from './storage.service';
 import { verifyLocalMediaSignature } from './storage-keys';
 
+const mockS3Send = jest.fn();
 const mockUploadDone = jest.fn();
 const mockUploadAbort = jest.fn();
 
@@ -22,6 +23,21 @@ jest.mock('@aws-sdk/lib-storage', () => ({
 jest.mock('@aws-sdk/s3-request-presigner', () => ({
   getSignedUrl: jest.fn(),
 }));
+
+jest.mock('@aws-sdk/client-s3', () => {
+  class Command {
+    constructor(public input: any) {}
+  }
+  return {
+    S3Client: jest.fn().mockImplementation(() => ({ send: mockS3Send })),
+    PutObjectCommand: Command,
+    GetObjectCommand: Command,
+    CopyObjectCommand: Command,
+    DeleteObjectCommand: Command,
+    DeleteObjectsCommand: Command,
+    ListObjectsV2Command: Command,
+  };
+});
 
 jest.mock('fs', () => {
   const actual = jest.requireActual('fs');
@@ -40,6 +56,7 @@ jest.mock('fs/promises', () => {
     unlink: jest.fn(),
     mkdir: jest.fn(),
     rename: jest.fn(),
+    copyFile: jest.fn(),
   };
 });
 
@@ -52,6 +69,7 @@ describe('StorageService streaming writes', () => {
   const mockedCreateWriteStream = jest.mocked(createWriteStream);
   const mockedWriteFile = jest.mocked(writeFile);
   const mockedRename = jest.mocked(rename);
+  const mockedCopyFile = jest.mocked(copyFile);
   const mockedUnlink = jest.mocked(unlink);
   const mockedMkdir = jest.mocked(mkdir);
   const mockedPipeline = jest.mocked(pipeline);
@@ -89,6 +107,8 @@ describe('StorageService streaming writes', () => {
     mockedMkdir.mockResolvedValue(undefined);
     mockedWriteFile.mockResolvedValue(undefined);
     mockedRename.mockResolvedValue(undefined);
+    mockedCopyFile.mockResolvedValue(undefined);
+    mockS3Send.mockResolvedValue({});
     mockedUnlink.mockResolvedValue(undefined);
     mockedPipeline.mockResolvedValue(undefined);
     mockedCreateWriteStream.mockReturnValue(
@@ -326,5 +346,48 @@ describe('StorageService streaming writes', () => {
     await expect(service.createSignedUrl(key)).rejects.toThrow(
       'signing secret is not configured',
     );
+  });
+
+  it('copyObject copies across directories locally without deleting the source', async () => {
+    const service = localService();
+    await service.copyObject(
+      't/11111111-1111-4111-8111-111111111111/photo.jpg',
+      'tenants/11111111-1111-4111-8111-111111111111/products/photo.jpg',
+    );
+    expect(mockedCopyFile).toHaveBeenCalledWith(
+      `${process.cwd()}/uploads/t/11111111-1111-4111-8111-111111111111/photo.jpg`,
+      `${process.cwd()}/uploads/tenants/11111111-1111-4111-8111-111111111111/products/photo.jpg`,
+    );
+    expect(mockedUnlink).not.toHaveBeenCalled();
+    expect(mockedRename).not.toHaveBeenCalled();
+  });
+
+  it('copyObject uses S3 CopyObject on R2 and never deletes the source', async () => {
+    const service = r2Service();
+    await service.copyObject(
+      'legacy flat/photo.jpg',
+      'tenants/11111111-1111-4111-8111-111111111111/media/photo.jpg',
+    );
+    expect(mockS3Send).toHaveBeenCalledTimes(1);
+    expect(mockS3Send.mock.calls[0][0].input).toEqual({
+      Bucket: 'bucket',
+      CopySource: 'bucket/legacy%20flat/photo.jpg',
+      Key: 'tenants/11111111-1111-4111-8111-111111111111/media/photo.jpg',
+    });
+  });
+
+  it('copyObject refuses private/backup namespaces and unsafe keys; same key is a no-op', async () => {
+    const service = localService();
+    await expect(
+      service.copyObject('backups/job/a.tar.gz', 'tenants/x/media/a.tar.gz'),
+    ).rejects.toThrow('private/backup');
+    await expect(
+      service.copyObject('photo.jpg', 'private-local/job/photo.jpg'),
+    ).rejects.toThrow('private/backup');
+    await expect(
+      service.copyObject('../photo.jpg', 'tenants/x/media/photo.jpg'),
+    ).rejects.toThrow('Unsafe storage key');
+    await service.copyObject('photo.jpg', 'photo.jpg');
+    expect(mockedCopyFile).not.toHaveBeenCalled();
   });
 });
