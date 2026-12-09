@@ -14,6 +14,7 @@ import {
   isLimitKey,
 } from '@ecomate/shared-types';
 import { AuditService } from '../common/audit.service';
+import { Prisma } from '../generated/prisma';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import {
@@ -87,6 +88,16 @@ const EXTRA_USAGE_METRICS = [
 ] as const;
 
 /** Backend-snapshot meter keys (the `meters` array of /internal/usage). */
+/** Every metric key ever stored in UsageDaily (limits + extras). */
+const KNOWN_USAGE_METRICS: string[] = [...LIMIT_KEYS, ...EXTRA_USAGE_METRICS];
+
+/**
+ * Bounded fan-out for refreshAll: each tenant refresh is one HTTP fetch
+ * plus ONE usage upsert statement, so 4 in flight stays well inside the
+ * platform pg pool (max 10) while cutting a sequential sweep ~4x.
+ */
+const REFRESH_ALL_CONCURRENCY = 4;
+
 const METER_USAGE_KEYS = new Set([
   'sync_operations',
   'swu',
@@ -356,23 +367,38 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     }
 
     const date = dhakaDateOnly(new Date());
-    await Promise.all(
-      [...captured.entries(), ...extra.entries()].map(([metric, value]) =>
-        this.prisma.usageDaily.upsert({
-          where: {
-            tenantId_date_metric: {
-              tenantId: id,
-              date,
-              metric,
-            },
-          },
-          create: { tenantId: id, date, metric, value },
-          update: { value },
-        }),
-      ),
-    );
+    await this.writeUsageSnapshot(id, date, [
+      ...captured.entries(),
+      ...extra.entries(),
+    ]);
 
     return this.getTenantUsage(id);
+  }
+
+  /**
+   * One statement for the whole snapshot. The previous shape fired ~15
+   * parallel upserts per refresh against a pg pool of max 10, so a single
+   * refresh oversubscribed the pool and concurrent refreshes queued into
+   * the 10s connection timeout. id/updatedAt are set explicitly because
+   * Prisma's @default(uuid())/@updatedAt are client-side and do not apply
+   * to raw inserts; gen_random_uuid() is core Postgres (>=13).
+   */
+  private async writeUsageSnapshot(
+    tenantId: string,
+    date: Date,
+    entries: Array<[string, number]>,
+  ): Promise<void> {
+    if (entries.length === 0) return;
+    const rows = entries.map(
+      ([metric, value]) =>
+        Prisma.sql`(gen_random_uuid()::text, ${tenantId}, ${date}::date, ${metric}, ${value}, NOW())`,
+    );
+    await this.prisma.$executeRaw(Prisma.sql`
+      INSERT INTO "UsageDaily" (id, "tenantId", date, metric, value, "updatedAt")
+      VALUES ${Prisma.join(rows)}
+      ON CONFLICT ("tenantId", date, metric)
+      DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW()
+    `);
   }
 
   async getTenantUsage(
@@ -386,6 +412,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     const rows = await this.prisma.usageDaily.findMany({
       where: { tenantId: id, date: { gte: start } },
       orderBy: { date: 'asc' },
+      select: { metric: true, value: true, date: true, updatedAt: true },
     });
 
     const history: Record<string, Array<{ date: string; value: number }>> = {};
@@ -473,32 +500,55 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     });
 
     const ids = tenants.map((tenant) => tenant.id);
+    // Latest snapshot per (tenant, metric) in ONE index-served query.
+    // The previous shape loaded every UsageDaily row for every tenant
+    // for the whole window (15 metrics x 90 days x tenants) and kept
+    // 15 rows per tenant. DISTINCT ON picks the newest date per metric
+    // (unique on tenantId+date+metric, so no tie); the window MAX is
+    // the per-tenant last-collected instant over the same known-metric
+    // rows the JS loop used to scan. The date bound is the UTC calendar
+    // day of `start`, matching how Prisma binds a Date against @db.Date.
     const rows =
       ids.length === 0
         ? []
-        : await this.prisma.usageDaily.findMany({
-            where: { tenantId: { in: ids }, date: { gte: start } },
-            orderBy: { date: 'desc' },
-          });
+        : await this.prisma.$queryRaw<
+            Array<{
+              tenantId: string;
+              metric: string;
+              value: unknown;
+              date: Date;
+              lastCollectedAt: Date;
+            }>
+          >(Prisma.sql`
+            SELECT DISTINCT ON (u."tenantId", u.metric)
+                   u."tenantId" AS "tenantId",
+                   u.metric AS metric,
+                   u.value AS value,
+                   u.date AS date,
+                   MAX(u."updatedAt") OVER (PARTITION BY u."tenantId")
+                     AS "lastCollectedAt"
+            FROM "UsageDaily" u
+            WHERE u."tenantId" = ANY(${ids}::text[])
+              AND u.date >= ${start.toISOString().slice(0, 10)}::date
+              AND u.metric = ANY(${KNOWN_USAGE_METRICS}::text[])
+            ORDER BY u."tenantId", u.metric, u.date DESC
+          `);
 
     const latest = new Map<string, Map<string, { value: number; date: string }>>();
     const collected = new Map<string, string>();
     for (const row of rows) {
-      if (!isUsageMetricKey(row.metric)) continue;
       const value = Number(row.value);
       if (!Number.isFinite(value)) continue;
       const perTenant = latest.get(row.tenantId) ?? new Map();
-      if (!perTenant.has(row.metric)) {
-        perTenant.set(row.metric, {
-          value,
-          date: formatDhakaDate(new Date(row.date)),
-        });
-      }
+      perTenant.set(row.metric, {
+        value,
+        date: formatDhakaDate(new Date(row.date)),
+      });
       latest.set(row.tenantId, perTenant);
-      const updated = row.updatedAt.toISOString();
-      if (!collected.has(row.tenantId) || collected.get(row.tenantId)! < updated) {
-        collected.set(row.tenantId, updated);
-      }
+      collected.set(
+        row.tenantId,
+        new Date(row.lastCollectedAt).toISOString(),
+      );
     }
 
     const result = tenants.map((tenant) => {
@@ -582,16 +632,36 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
       orderBy: { createdAt: 'asc' },
     });
 
+    // Bounded concurrency, order-preserving report: failures are listed
+    // in tenant order exactly as the sequential sweep reported them.
+    const outcomes: Array<{ ok: true } | { ok: false; error: string }> =
+      new Array(tenants.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < tenants.length) {
+        const index = next;
+        next += 1;
+        try {
+          await this.refreshTenant(tenants[index].id);
+          outcomes[index] = { ok: true };
+        } catch (error) {
+          outcomes[index] = { ok: false, error: errorText(error) };
+        }
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(REFRESH_ALL_CONCURRENCY, tenants.length) },
+        () => worker(),
+      ),
+    );
+
     let refreshed = 0;
     const failed: Array<{ tenantId: string; error: string }> = [];
-    for (const tenant of tenants) {
-      try {
-        await this.refreshTenant(tenant.id);
-        refreshed += 1;
-      } catch (error) {
-        failed.push({ tenantId: tenant.id, error: errorText(error) });
-      }
-    }
+    outcomes.forEach((outcome, index) => {
+      if (outcome.ok) refreshed += 1;
+      else failed.push({ tenantId: tenants[index].id, error: outcome.error });
+    });
 
     return { total: tenants.length, refreshed, failed };
   }
@@ -726,11 +796,26 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async loadTenant(id: string) {
+    // Only the fields callers read: the full include dragged plan
+    // features[]/limits/pricing JSON twice (tenant + subscription
+    // planVersion) on every usage read and refresh.
     const tenant = await this.prisma.tenant.findUnique({
       where: { id },
-      include: {
-        planVersion: { include: { plan: true } },
-        subscription: { include: { planVersion: { include: { plan: true } } } },
+      select: {
+        id: true,
+        slug: true,
+        name: true,
+        status: true,
+        planVersion: {
+          select: { limits: true, plan: { select: { name: true } } },
+        },
+        subscription: {
+          select: {
+            planVersion: {
+              select: { limits: true, plan: { select: { name: true } } },
+            },
+          },
+        },
         limitOverrides: {
           select: { key: true, value: true, note: true, updatedAt: true },
           orderBy: { key: 'asc' },

@@ -42,8 +42,9 @@ function makeService() {
     },
     usageDaily: {
       findMany: jest.fn().mockResolvedValue([]),
-      upsert: jest.fn().mockResolvedValue({}),
     },
+    $executeRaw: jest.fn().mockResolvedValue(1),
+    $queryRaw: jest.fn().mockResolvedValue([]),
     tenantLimitOverride: {
       findUnique: jest.fn().mockResolvedValue(null),
       upsert: jest.fn().mockImplementation(async ({ create }: any) => ({
@@ -73,6 +74,27 @@ function storedRow(metric: string, value: number, date = new Date()) {
     date: dhakaDateOnly(date),
     updatedAt: new Date(),
   };
+}
+
+/**
+ * Rows written by the single-statement snapshot upsert, parsed back from
+ * the bound parameters (tenantId, date, metric, value per row).
+ */
+function writtenRows(prisma: any) {
+  expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+  const sql = prisma.$executeRaw.mock.calls[0][0];
+  expect(sql.text).toContain('INSERT INTO "UsageDaily"');
+  expect(sql.text).toContain('ON CONFLICT ("tenantId", date, metric)');
+  const rows: Array<{ tenantId: string; date: Date; metric: string; value: number }> = [];
+  for (let i = 0; i < sql.values.length; i += 4) {
+    rows.push({
+      tenantId: sql.values[i],
+      date: sql.values[i + 1],
+      metric: sql.values[i + 2],
+      value: sql.values[i + 3],
+    });
+  }
+  return rows;
 }
 
 beforeEach(() => {
@@ -122,17 +144,14 @@ describe('UsageService.refreshTenant', () => {
         headers: { 'x-platform-service-token': 'service-secret' },
       }),
     );
-    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(5);
-    expect(prisma.usageDaily.upsert).toHaveBeenCalledWith({
-      where: {
-        tenantId_date_metric: {
-          tenantId: TENANT_ID,
-          date: new Date('2026-11-17T00:00:00.000Z'),
-          metric: 'products',
-        },
-      },
-      create: expect.objectContaining({ metric: 'products', value: 4 }),
-      update: { value: 4 },
+    // One statement for all 5 rows (4 limits + email meter), same Dhaka day.
+    const written = writtenRows(prisma);
+    expect(written).toHaveLength(5);
+    expect(written).toContainEqual({
+      tenantId: TENANT_ID,
+      date: new Date('2026-11-17T00:00:00.000Z'),
+      metric: 'products',
+      value: 4,
     });
 
     expect(result.metrics[0]).toMatchObject({
@@ -175,10 +194,8 @@ describe('UsageService.refreshTenant', () => {
 
     // 2 limit rows + 1 sync meter + 3 order-split rows + 1 email meter,
     // same Dhaka day.
-    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(7);
-    const upserted = (prisma.usageDaily.upsert as jest.Mock).mock.calls.map(
-      (call) => call[0].create,
-    );
+    const upserted = writtenRows(prisma);
+    expect(upserted).toHaveLength(7);
     expect(upserted).toContainEqual(
       expect.objectContaining({ metric: 'sync_operations', value: 9 }),
     );
@@ -218,10 +235,8 @@ describe('UsageService.refreshTenant', () => {
     await service.refreshTenant(TENANT_ID);
 
     // 1 limit + 3 meters + 1 email meter; the unknown meter is ignored.
-    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(5);
-    const upserted = (prisma.usageDaily.upsert as jest.Mock).mock.calls.map(
-      (call) => call[0].create,
-    );
+    const upserted = writtenRows(prisma);
+    expect(upserted).toHaveLength(5);
     // Floats are stored, NEVER floored: 2.75 GB-months is real usage.
     expect(upserted).toContainEqual(
       expect.objectContaining({ metric: 'swu', value: 123.5 }),
@@ -259,10 +274,9 @@ describe('UsageService.refreshTenant', () => {
     await service.refreshTenant(TENANT_ID);
 
     // Only the limit row: the failed email count stores no row.
-    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(1);
-    expect(prisma.usageDaily.upsert.mock.calls[0][0].create.metric).toBe(
-      'products',
-    );
+    const written = writtenRows(prisma);
+    expect(written).toHaveLength(1);
+    expect(written[0].metric).toBe('products');
   });
 
   it('still refreshes when an older backend sends no meters or breakdown', async () => {
@@ -277,7 +291,7 @@ describe('UsageService.refreshTenant', () => {
     await service.refreshTenant(TENANT_ID);
 
     // 1 limit row + the platform-side email meter (the backend sends none).
-    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(2);
+    expect(writtenRows(prisma)).toHaveLength(2);
   });
 
   it('does not snapshot keys the tenant did not report', async () => {
@@ -290,10 +304,9 @@ describe('UsageService.refreshTenant', () => {
     await service.refreshTenant(TENANT_ID);
 
     // 1 limit row + the platform-side email meter; nothing else.
-    expect(prisma.usageDaily.upsert).toHaveBeenCalledTimes(2);
-    expect(prisma.usageDaily.upsert.mock.calls[0][0].create.metric).toBe(
-      'products',
-    );
+    const written = writtenRows(prisma);
+    expect(written).toHaveLength(2);
+    expect(written[0].metric).toBe('products');
   });
 
   it('fails truthfully and writes nothing when the tenant backend is down', async () => {
@@ -305,7 +318,7 @@ describe('UsageService.refreshTenant', () => {
     await expect(service.refreshTenant(TENANT_ID)).rejects.toBeInstanceOf(
       BadGatewayException,
     );
-    expect(prisma.usageDaily.upsert).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 
   it('fails truthfully on a non-2xx tenant response', async () => {
@@ -319,7 +332,7 @@ describe('UsageService.refreshTenant', () => {
     await expect(service.refreshTenant(TENANT_ID)).rejects.toThrow(
       /HTTP 503/,
     );
-    expect(prisma.usageDaily.upsert).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 
   it('fails truthfully when the payload has no usage rows', async () => {
@@ -467,10 +480,11 @@ describe('UsageService.overview', () => {
       limitOverrides: [],
     });
     prisma.tenant.findMany.mockResolvedValue([makeTenant(), second]);
-    prisma.usageDaily.findMany.mockResolvedValue([
-      storedRow('products', 260),
-      storedRow('staff_users', 4),
-      storedRow('orders_per_month', 8),
+    const collectedAt = new Date();
+    prisma.$queryRaw.mockResolvedValue([
+      { ...storedRow('products', 260), lastCollectedAt: collectedAt },
+      { ...storedRow('staff_users', 4), lastCollectedAt: collectedAt },
+      { ...storedRow('orders_per_month', 8), lastCollectedAt: collectedAt },
     ]);
 
     const result = await service.overview(30);
@@ -498,14 +512,20 @@ describe('UsageService.overview', () => {
 
   it('uses the newest snapshot when several days are stored', async () => {
     const { prisma, service } = makeService();
-    prisma.usageDaily.findMany.mockResolvedValue([
-      storedRow('products', 9, new Date()),
-      storedRow('products', 2, new Date('2026-11-01T00:00:00.000Z')),
+    // DISTINCT ON returns only the newest row per metric; the SQL shape
+    // itself is parity-proven against Postgres (opt-next benchmark).
+    prisma.$queryRaw.mockResolvedValue([
+      { ...storedRow('products', 9, new Date()), lastCollectedAt: new Date() },
     ]);
 
     const result = await service.overview(30);
 
     expect(result.tenants[0].metrics[0].used).toBe(9);
+    const sql = prisma.$queryRaw.mock.calls[0][0];
+    expect(sql.text).toContain('DISTINCT ON (u."tenantId", u.metric)');
+    expect(sql.text).toContain('ORDER BY u."tenantId", u.metric, u.date DESC');
+    // No whole-window row load remains on the overview path.
+    expect(prisma.usageDaily.findMany).not.toHaveBeenCalled();
   });
 });
 
@@ -709,5 +729,35 @@ describe('UsageService scheduled refresh (batch2)', () => {
     jest.advanceTimersByTime(24 * 60 * 60 * 1000);
     expect(run).toHaveBeenCalledTimes(2);
     service.onModuleDestroy();
+  });
+});
+
+describe('UsageService.refreshAll concurrency (opt-next)', () => {
+  it('runs tenants with bounded concurrency and keeps failure order', async () => {
+    const { service, prisma } = makeService();
+    const ids = Array.from({ length: 10 }, (_, i) => `tenant-${i}`);
+    prisma.tenant.findMany.mockResolvedValue(ids.map((id) => ({ id })));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    jest.spyOn(service, 'refreshTenant').mockImplementation(async (id: string) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      if (id === 'tenant-7' || id === 'tenant-2') throw new Error(`down ${id}`);
+      return { metrics: [] } as any;
+    });
+
+    const result = await service.refreshAll();
+
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(result.total).toBe(10);
+    expect(result.refreshed).toBe(8);
+    // Tenant order, not completion order.
+    expect(result.failed.map((f) => f.tenantId)).toEqual([
+      'tenant-2',
+      'tenant-7',
+    ]);
   });
 });

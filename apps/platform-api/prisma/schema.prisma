@@ -1318,6 +1318,9 @@ model UsageDaily {
 
   @@unique([tenantId, date, metric])
   @@index([metric, date])
+  // Latest-snapshot-per-metric reads (usage overview DISTINCT ON):
+  // the unique index orders date before metric and cannot serve them.
+  @@index([tenantId, metric, date(sort: Desc)])
 }
 
 /**

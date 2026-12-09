@@ -42,11 +42,12 @@ function makeService(overrides: any = {}) {
       findMany: jest.fn().mockResolvedValue([]),
     },
     payment: {
-      findMany: jest.fn().mockResolvedValue([]),
+      groupBy: jest.fn().mockResolvedValue([]),
     },
     invoice: {
-      findMany: jest.fn().mockResolvedValue([]),
+      groupBy: jest.fn().mockResolvedValue([]),
     },
+    $queryRaw: jest.fn().mockResolvedValue([]),
     ...overrides,
   };
   return { prisma, service: new MetricsService(prisma, () => NOW) };
@@ -121,10 +122,9 @@ describe('MetricsService.overview', () => {
 
   it('sums collected payments per currency inside the window', async () => {
     const { service, prisma } = makeService();
-    prisma.payment.findMany.mockResolvedValue([
-      { amount: 1500, currency: 'BDT', receivedAt: new Date('2026-11-10T00:00:00.000Z') },
-      { amount: 500, currency: 'BDT', receivedAt: new Date('2026-10-05T00:00:00.000Z') },
-      { amount: 20, currency: 'USD', receivedAt: new Date('2026-11-11T00:00:00.000Z') },
+    prisma.payment.groupBy.mockResolvedValue([
+      { currency: 'BDT', _sum: { amount: 1500 }, _count: { _all: 1 } },
+      { currency: 'USD', _sum: { amount: 20 }, _count: { _all: 1 } },
     ]);
 
     const result = await service.overview(30);
@@ -138,10 +138,12 @@ describe('MetricsService.overview', () => {
 
   it('splits open invoices into total and overdue', async () => {
     const { service, prisma } = makeService();
-    prisma.invoice.findMany.mockResolvedValue([
-      { total: 1500, currency: 'BDT', dueAt: new Date('2026-11-01T00:00:00.000Z') },
-      { total: 3000, currency: 'BDT', dueAt: new Date('2026-12-01T00:00:00.000Z') },
-    ]);
+    // Open aggregate + overdue aggregate (dueAt < now), as groupBy returns.
+    prisma.invoice.groupBy.mockImplementation(async ({ where }: any) =>
+      where.dueAt
+        ? [{ currency: 'BDT', _sum: { total: 1500 }, _count: { _all: 1 } }]
+        : [{ currency: 'BDT', _sum: { total: 4500 }, _count: { _all: 2 } }],
+    );
 
     const result = await service.overview(30);
 
@@ -159,9 +161,9 @@ describe('MetricsService.overview', () => {
 
   it('builds a six-month series of collections, new tenants and churn', async () => {
     const { service, prisma } = makeService();
-    prisma.payment.findMany.mockResolvedValue([
-      { amount: 1500, currency: 'BDT', receivedAt: new Date('2026-11-10T00:00:00.000Z') },
-      { amount: 700, currency: 'BDT', receivedAt: new Date('2026-10-05T00:00:00.000Z') },
+    prisma.$queryRaw.mockResolvedValue([
+      { month: '2026-11', currency: 'BDT', amount: 1500 },
+      { month: '2026-10', currency: 'BDT', amount: 700 },
     ]);
     prisma.tenant.findMany.mockResolvedValue([
       { createdAt: new Date('2026-11-02T00:00:00.000Z') },
@@ -227,12 +229,48 @@ describe('MetricsService.overview', () => {
 
     await service.overview(Number.NaN);
 
-    expect(prisma.payment.findMany).toHaveBeenCalledWith(
+    expect(prisma.payment.groupBy).toHaveBeenCalledWith(
       expect.objectContaining({
+        by: ['currency'],
         where: expect.objectContaining({
           receivedAt: expect.objectContaining({ gte: expect.any(Date) }),
         }),
       }),
     );
+    // The series aggregate is one parameterized raw query, never a
+    // whole-table row load.
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.payment.findMany).toBeUndefined();
+  });
+});
+
+describe('MetricsService.overview aggregates (opt-next)', () => {
+  it('does not cap a wide collections window at the 6-month series range', async () => {
+    const { service, prisma } = makeService();
+    prisma.payment.groupBy.mockResolvedValue([
+      { currency: 'BDT', _sum: { amount: 9900 }, _count: { _all: 9 } },
+    ]);
+
+    const result = await service.overview(365);
+
+    expect(result.collections.byCurrency).toEqual([
+      { currency: 'BDT', amount: 9900, payments: 9 },
+    ]);
+    const where = prisma.payment.groupBy.mock.calls[0][0].where;
+    const days =
+      (NOW.getTime() - where.receivedAt.gte.getTime()) / 86_400_000;
+    expect(days).toBe(365);
+  });
+
+  it('selects only the subscription fields the overview reads', async () => {
+    const { service, prisma } = makeService();
+
+    await service.overview(30);
+
+    const arg = prisma.subscription.findMany.mock.calls[0][0];
+    expect(arg.include).toBeUndefined();
+    expect(arg.select.planVersion.select).not.toHaveProperty('pricing');
+    expect(arg.select.planVersion.select).not.toHaveProperty('features');
+    expect(arg.select.planVersion.select).not.toHaveProperty('limits');
   });
 });

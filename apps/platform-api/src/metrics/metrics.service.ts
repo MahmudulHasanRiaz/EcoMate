@@ -1,4 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Prisma } from '../generated/prisma';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { METRICS_CLOCK } from './metrics.clock';
 import type { MetricsClock } from './metrics.clock';
@@ -124,30 +125,6 @@ function addMonths(date: Date, months: number): Date {
   return next;
 }
 
-function sumBy(rows: Array<{ amount: number; currency: string }>) {
-  const map = new Map<string, { currency: string; amount: number; payments: number }>();
-  for (const row of rows) {
-    const currency = row.currency || 'BDT';
-    const entry =
-      map.get(currency) ??
-      ({ currency, amount: 0, payments: 0 } as {
-        currency: string;
-        amount: number;
-        payments: number;
-      });
-    entry.amount += row.amount;
-    entry.payments += 1;
-    map.set(currency, entry);
-  }
-  return [...map.values()]
-    .map((row) => ({
-      currency: row.currency,
-      amount: roundMoney(row.amount),
-      payments: row.payments,
-    }))
-    .sort((a, b) => b.amount - a.amount || a.currency.localeCompare(b.currency));
-}
-
 /**
  * Platform metrics for the operator dashboard.
  *
@@ -170,31 +147,88 @@ export class MetricsService {
     const windowStart = new Date(now.getTime() - window * DAY_MS);
     const seriesStart = addMonths(now, -(SERIES_MONTHS - 1));
 
-    const [subscriptions, tenantGroups, payments, invoices, tenants] =
-      await Promise.all([
-        this.prisma.subscription.findMany({
-          include: {
-            planVersion: { include: { plan: true } },
-            tenant: { select: { id: true, name: true, status: true } },
+    // Aggregates, not rows: payments/invoices grow with billing history, so
+    // the overview must never load them whole. Money sums are exact Decimal
+    // sums in Postgres (amount/total are Decimal(12,2)); the per-subscription
+    // cent rounding in metrics.compute stays in JS untouched — subscriptions
+    // are one row per tenant, only their payload is trimmed to read fields
+    // (the full planVersion include dragged features[]/limits/pricing JSON
+    // for every tenant on every console load).
+    const [
+      subscriptions,
+      tenantGroups,
+      collectedGroups,
+      seriesRows,
+      openGroups,
+      overdueGroups,
+      tenants,
+    ] = await Promise.all([
+      this.prisma.subscription.findMany({
+        select: {
+          id: true,
+          tenantId: true,
+          status: true,
+          startedAt: true,
+          trialEndsAt: true,
+          endedAt: true,
+          canceledAt: true,
+          planVersion: {
+            select: {
+              version: true,
+              price: true,
+              currency: true,
+              interval: true,
+              intervalDays: true,
+              plan: { select: { name: true } },
+            },
           },
-        }),
-        this.prisma.tenant.groupBy({
-          by: ['status'],
-          _count: { _all: true },
-        }),
-        this.prisma.payment.findMany({
-          where: { receivedAt: { gte: seriesStart } },
-          select: { amount: true, currency: true, receivedAt: true },
-        }),
-        this.prisma.invoice.findMany({
-          where: { status: 'OPEN' },
-          select: { total: true, currency: true, dueAt: true },
-        }),
-        this.prisma.tenant.findMany({
-          where: { createdAt: { gte: seriesStart } },
-          select: { createdAt: true },
-        }),
-      ]);
+          tenant: { select: { id: true, name: true, status: true } },
+        },
+      }),
+      this.prisma.tenant.groupBy({
+        by: ['status'],
+        _count: { _all: true },
+      }),
+      // Collections inside the requested window. This is its own aggregate
+      // (not filtered from the 6-month series rows): a window wider than
+      // the series previously undercounted silently.
+      this.prisma.payment.groupBy({
+        by: ['currency'],
+        where: { receivedAt: { gte: windowStart } },
+        _sum: { amount: true },
+        _count: { _all: true },
+      }),
+      // Monthly collections per currency for the series. receivedAt is a
+      // naive timestamp holding UTC (Prisma convention); Dhaka is UTC+6
+      // with no DST, so +6h then format matches the Intl Asia/Dhaka
+      // monthKey used for the series labels exactly.
+      this.prisma.$queryRaw<
+        Array<{ month: string; currency: string; amount: unknown }>
+      >(Prisma.sql`
+        SELECT to_char("receivedAt" + interval '6 hours', 'YYYY-MM') AS month,
+               currency,
+               SUM(amount) AS amount
+        FROM "Payment"
+        WHERE "receivedAt" >= ${seriesStart}
+        GROUP BY month, currency
+      `),
+      this.prisma.invoice.groupBy({
+        by: ['currency'],
+        where: { status: 'OPEN' },
+        _sum: { total: true },
+        _count: { _all: true },
+      }),
+      this.prisma.invoice.groupBy({
+        by: ['currency'],
+        where: { status: 'OPEN', dueAt: { lt: now } },
+        _sum: { total: true },
+        _count: { _all: true },
+      }),
+      this.prisma.tenant.findMany({
+        where: { createdAt: { gte: seriesStart } },
+        select: { createdAt: true },
+      }),
+    ]);
 
     const rows: SubscriptionLike[] = subscriptions.map((subscription: any) => ({
       id: subscription.id,
@@ -240,15 +274,22 @@ export class MetricsService {
       tenantCounts[group.status] = (tenantCounts[group.status] ?? 0) + count;
     }
 
-    const collectedRows = payments
-      .filter(
-        (payment) =>
-          new Date(payment.receivedAt).getTime() >= windowStart.getTime(),
-      )
-      .map((payment) => ({
-        amount: Number(payment.amount),
-        currency: payment.currency,
-      }));
+    const collectedByCurrency = collectedGroups
+      .map((group: any) => ({
+        currency: group.currency || 'BDT',
+        amount: roundMoney(Number(group._sum?.amount ?? 0)),
+        payments:
+          typeof group._count === 'number'
+            ? group._count
+            : (group._count?._all ?? 0),
+      }))
+      .sort(
+        (a, b) => b.amount - a.amount || a.currency.localeCompare(b.currency),
+      );
+    const collectedCount = collectedByCurrency.reduce(
+      (sum, row) => sum + row.payments,
+      0,
+    );
 
     const outstandingByCurrency = new Map<
       string,
@@ -260,30 +301,26 @@ export class MetricsService {
         overdueAmount: number;
       }
     >();
-    for (const invoice of invoices) {
-      const currency = invoice.currency || 'BDT';
-      const entry =
-        outstandingByCurrency.get(currency) ??
-        ({
-          currency,
-          openCount: 0,
-          openAmount: 0,
-          overdueCount: 0,
-          overdueAmount: 0,
-        } as {
-          currency: string;
-          openCount: number;
-          openAmount: number;
-          overdueCount: number;
-          overdueAmount: number;
-        });
-      entry.openCount += 1;
-      entry.openAmount += Number(invoice.total);
-      if (new Date(invoice.dueAt).getTime() < now.getTime()) {
-        entry.overdueCount += 1;
-        entry.overdueAmount += Number(invoice.total);
-      }
-      outstandingByCurrency.set(currency, entry);
+    const groupCount = (group: any): number =>
+      typeof group._count === 'number'
+        ? group._count
+        : (group._count?._all ?? 0);
+    for (const group of openGroups as any[]) {
+      const currency = group.currency || 'BDT';
+      outstandingByCurrency.set(currency, {
+        currency,
+        openCount: groupCount(group),
+        openAmount: Number(group._sum?.total ?? 0),
+        overdueCount: 0,
+        overdueAmount: 0,
+      });
+    }
+    for (const group of overdueGroups as any[]) {
+      const currency = group.currency || 'BDT';
+      const entry = outstandingByCurrency.get(currency);
+      if (!entry) continue;
+      entry.overdueCount = groupCount(group);
+      entry.overdueAmount = Number(group._sum?.total ?? 0);
     }
 
     const outstandingByCurrencyRows = [...outstandingByCurrency.values()]
@@ -315,12 +352,12 @@ export class MetricsService {
     }));
     const monthIndex = new Map(months.map((row, index) => [row.month, index]));
 
-    for (const payment of payments) {
-      if ((payment.currency || 'BDT') !== primaryCurrency) continue;
-      const index = monthIndex.get(monthKey(new Date(payment.receivedAt)));
+    for (const row of seriesRows) {
+      if ((row.currency || 'BDT') !== primaryCurrency) continue;
+      const index = monthIndex.get(row.month);
       if (index === undefined) continue;
       months[index].collected = roundMoney(
-        months[index].collected + Number(payment.amount),
+        months[index].collected + Number(row.amount),
       );
     }
     for (const tenant of tenants) {
@@ -409,8 +446,8 @@ export class MetricsService {
       },
       collections: {
         windowDays: window,
-        payments: collectedRows.length,
-        byCurrency: sumBy(collectedRows),
+        payments: collectedCount,
+        byCurrency: collectedByCurrency,
         outstanding: {
           open: {
             count: primaryOutstanding?.openCount ?? 0,
