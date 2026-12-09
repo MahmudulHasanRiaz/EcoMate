@@ -36,7 +36,10 @@ pub mod types;
 pub mod xlsx_reader;
 
 #[cfg(feature = "napi")]
-mod napi;
+// pub (like analytics/media): a private mod makes clippy
+// --all-targets --features napi fail dead-code on the napi exports
+// in the lib-test target, where nothing calls them from Rust.
+pub mod napi;
 
 pub use invoice::{parse_invoice_file, ParseAlias, ParseError, ParseInput};
 pub use types::ParsedInvoice;

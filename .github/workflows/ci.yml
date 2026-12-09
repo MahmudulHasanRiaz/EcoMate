@@ -477,9 +477,12 @@ jobs:
           npx tsc -b
           npx vite build
 
-  # Rust quality gate for the analytics compute core
-  # (apps/analytics-compute, baked into the backend image as a napi-rs
-  # .node addon — see apps/backend/Dockerfile analytics-native stage).
+  # Rust quality gate for the three Rust compute cores
+  # (apps/analytics-compute, apps/courier-settlement-parse,
+  # apps/media-compute — all baked into the backend image as napi-rs
+  # .node addons, see apps/backend/Dockerfile *-native stages).
+  # Courier/media flags stay OFF in the image; this gate proves the
+  # artifacts build/load so a later flip cannot ship a broken .node.
   # STANDALONE like go-quality; build-backend needs it. Its `if` matches
   # build-backend's exactly (all/backend) so the skipped-need trap
   # cannot silently skip the backend build. The .node smoke here proves
@@ -489,7 +492,7 @@ jobs:
   # analytics-compute-rs-parity.spec.ts (runs when
   # ANALYTICS_COMPUTE_NATIVE_PATH points at a built .node).
   rust-quality:
-    name: rust quality (analytics-compute)
+    name: rust quality (analytics+courier+media)
     if: inputs.all == true || inputs.backend == true
     runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 30
@@ -513,7 +516,9 @@ jobs:
           path: |
             ~/.cargo/registry
             apps/analytics-compute/target
-          key: analytics-compute-${{ runner.os }}-${{ hashFiles('apps/analytics-compute/Cargo.lock') }}
+            apps/courier-settlement-parse/target
+            apps/media-compute/target
+          key: rust-cores-${{ runner.os }}-${{ hashFiles('apps/analytics-compute/Cargo.lock', 'apps/courier-settlement-parse/Cargo.lock', 'apps/media-compute/Cargo.lock') }}
 
       - name: cargo fmt check
         working-directory: apps/analytics-compute
@@ -540,6 +545,42 @@ jobs:
           test -n "$lib"
           cp "$lib" analytics-compute.node
           node -e "const m=require('./analytics-compute.node'); const input=JSON.stringify({range:['2026-09-01T00:00:00.000Z','2026-09-30T17:59:59.999Z'],orders:[{id:'o1',total:'1000',subtotal:'1000',shippingCharge:'80',discount:'0',discountType:'flat',status:'Delivered',timeline:[{status:'Delivered',timestamp:'2026-09-10T04:00:00.000Z'}],dispatchDeliveredAt:null,createdAt:null,paymentOptionType:'FULL_PAYMENT',shippingCost:null,shippingCostSource:null,items:[{productId:'p1',variantId:null,price:'500',quantity:'2',costSnapshot:'60',costType:'actual',isManual:false,manualName:null,addonAmount:'0',addonCostAmount:'0'}],payments:[],refunds:[],receivedReturns:[],codCollection:null}],bookedOrders:[],cashPayments:[],consumptions:[],expenses:[]}); const r=JSON.parse(m.computePnlSync(input)); if(Number(r.grossSales.amount)!==1000) throw new Error('grossSales mismatch'); m.computePnlAsync(input).then(o=>{if(Number(JSON.parse(o).netSales.amount)!==1000) throw new Error('netSales mismatch'); console.log('analytics-compute .node smoke ok');}).catch(e=>{console.error(e);process.exit(1)});"
+
+      - name: courier-settlement-parse fmt + clippy + test
+        working-directory: apps/courier-settlement-parse
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features napi -- -D warnings
+          cargo test --locked
+          cargo test --locked --features napi
+
+      - name: Build courier .node and smoke-load it in Node
+        working-directory: apps/courier-settlement-parse
+        run: |
+          cargo build --release --locked --features napi
+          lib=$(ls target/release/libcourier_settlement_parse.so target/release/libcourier_settlement_parse.dylib 2>/dev/null | head -1)
+          test -n "$lib"
+          cp "$lib" courier-settlement-parse.node
+          node -e "const m=require('./courier-settlement-parse.node'); if(typeof m.parseInvoiceAsync!=='function'||typeof m.parseInvoiceSync!=='function') throw new Error('courier-parse exports missing'); let threw=false; try{m.parseInvoiceSync(Buffer.from('not an invoice'),JSON.stringify({filename:'gate.txt',mimeType:'text/plain',tzOffsetMinutes:0}));}catch(e){threw=true;} if(!threw) throw new Error('courier-parse gate: garbage input must reject'); console.log('courier-settlement-parse .node smoke ok');"
+
+      - name: media-compute fmt + clippy + test
+        working-directory: apps/media-compute
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features napi -- -D warnings
+          cargo test --locked
+          cargo test --locked --features napi
+
+      - name: Build media .node and smoke-load it in Node
+        working-directory: apps/media-compute
+        run: |
+          cargo build --release --locked --features napi
+          lib=$(ls target/release/libmedia_compute.so target/release/libmedia_compute.dylib 2>/dev/null | head -1)
+          test -n "$lib"
+          cp "$lib" media-compute.node
+          node -e "const m=require('./media-compute.node'); const r=JSON.parse(m.fingerprintBatchSync([Buffer.from([255,216,255,224,0,16])],['image/jpeg'])); if(!r[0].magicValid||r[0].size!==6) throw new Error('media-compute fingerprint mismatch'); m.classifyManifestsAsync([null]).then(out=>{if(JSON.parse(out)[0].hasUsableDerivative!==false) throw new Error('media-compute classify mismatch'); console.log('media-compute .node smoke ok');}).catch(e=>{console.error(e);process.exit(1)});"
 
   # Go quality gate for go-api (Round 2). STANDALONE job on
   # purpose: it is NOT folded into guards/unit, and build-go-api

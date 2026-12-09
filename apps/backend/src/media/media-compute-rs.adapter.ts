@@ -30,10 +30,11 @@
  *
  * Loading candidates mirror the analytics-compute adapter:
  * `MEDIA_COMPUTE_NATIVE_PATH`, `@ecomate/media-compute`, then local
- * `.node` build outputs. Packaging the `.node` into the backend image
- * (musl target for the Alpine runner) is the remaining rollout step —
- * until then the flag simply has no native binding to load and JS
- * serves everything, which is the safe default.
+ * `.node` build outputs. The `.node` is baked into the backend image
+ * by the Dockerfile media-native musl stage (flag stays OFF until
+ * Boss flips it); with the flag on, the first probe logs one line —
+ * loaded (candidate) or JS fallback (every candidate's failure
+ * reason) — so a flip is provable from the log.
  */
 
 import { createHash } from 'crypto';
@@ -92,7 +93,9 @@ let nativeBinding: MediaComputeNative | null | undefined;
 let nativeLoadWarned = false;
 let lastEngineUsed: 'rust-native' | 'js-fallback' = 'js-fallback';
 
-function tryRequire(path: string): MediaComputeNative | null {
+function tryRequire(
+  path: string,
+): { binding: MediaComputeNative } | { error: string } {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mod = require(path);
@@ -103,11 +106,14 @@ function tryRequire(path: string): MediaComputeNative | null {
       typeof candidate.signBatchAsync === 'function' &&
       typeof candidate.classifyManifestsAsync === 'function'
     ) {
-      return candidate as MediaComputeNative;
+      return { binding: candidate as MediaComputeNative };
     }
-    return null;
-  } catch {
-    return null;
+    return { error: 'module loaded but napi exports missing' };
+  } catch (err) {
+    // Reason only (error code + first message line): paths, never secrets.
+    const e = err as NodeJS.ErrnoException;
+    const firstLine = (e?.message ?? String(err)).split('\n')[0].slice(0, 200);
+    return { error: e?.code ? `${e.code}: ${firstLine}` : firstLine };
   }
 }
 
@@ -124,24 +130,38 @@ function loadNative(): MediaComputeNative | null {
     // apps/media-compute), from source and compiled layouts.
     '../../../media-compute/media-compute.node',
     '../../../media-compute/media-compute.linux-x64-gnu.node',
+    // Baked into the backend image by the Dockerfile media-native
+    // stage at /app/media-compute/media-compute.node (also set as
+    // MEDIA_COMPUTE_NATIVE_PATH there); from dist/media -> /app.
     '../../media-compute/media-compute.node',
+    '../../media-compute/media-compute.linux-x64-musl.node',
     // Runner image layout: /app/media-compute.node next to dist/.
     '../../../media-compute.node',
   );
+  const failures: string[] = [];
   for (const candidate of candidates) {
-    const loaded = tryRequire(candidate);
-    if (loaded) {
-      nativeBinding = loaded;
-      return loaded;
+    const result = tryRequire(candidate);
+    if ('error' in result) {
+      failures.push(`${candidate} (${result.error})`);
+      continue;
     }
+    nativeBinding = result.binding;
+    // One info line at first load: a flag flip must be provable from
+    // the log (vs silently on JS fallback).
+    // eslint-disable-next-line no-console
+    console.log(
+      `[media-compute] native Rust binding loaded (${candidate}); MEDIA_COMPUTE_RUST=1 serving via Rust, JS fallback retained.`,
+    );
+    return result.binding;
   }
   nativeBinding = null;
   if (!nativeLoadWarned) {
     nativeLoadWarned = true;
     // eslint-disable-next-line no-console
     console.warn(
-      '[media-compute] MEDIA_COMPUTE_RUST=1 but native binding not found; ' +
-        'using JS media compute fallback. Build it with `napi build --release` ' +
+      '[media-compute] MEDIA_COMPUTE_RUST=1 but native binding NOT loaded; ' +
+        `using JS media compute fallback. Tried: ${failures.join('; ')}. ` +
+        'Build it with `cargo build --release --features napi` ' +
         'in apps/media-compute, or set MEDIA_COMPUTE_NATIVE_PATH.',
     );
   }

@@ -18,7 +18,7 @@ crate-type = ["cdylib", "rlib"]
 # `--features napi` (same model as apps/analytics-compute).
 [features]
 default = []
-napi = ["dep:napi", "dep:napi-derive"]
+napi = ["dep:napi", "dep:napi-derive", "dep:napi-build"]
 
 [dependencies]
 # RustCrypto current stable line (verified 2026-12-09 via crates.io):
@@ -36,3 +36,19 @@ rayon = "1"
 # Optional Node-API binding (feature `napi` only).
 napi = { version = "3", optional = true }
 napi-derive = { version = "3", optional = true }
+
+# napi-build is a build-dependency only for the Node-API binding; it is
+# optional and tied to the `napi` feature (see build.rs). This crate
+# shipped without build.rs/napi-build (unlike analytics/courier): the
+# cdylib happened to link on Linux, but napi-rs requires the setup for
+# correct platform linker flags (macOS CI runner included).
+[build-dependencies]
+napi-build = { version = "2", optional = true }
+
+# Release profile for the shipped `.node`: stripped only, no
+# LTO/codegen-units=1 (same measured reasoning as analytics-compute).
+# panic MUST stay "unwind" (the default) — src/napi.rs relies on
+# catch_unwind so a panic rejects the Promise instead of aborting the
+# Node process. Never set panic = "abort" here.
+[profile.release]
+strip = true

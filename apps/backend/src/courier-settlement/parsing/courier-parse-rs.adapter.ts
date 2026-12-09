@@ -144,17 +144,22 @@ export function nativeJsonToParsedInvoice(json: string): ParsedInvoice {
 let nativeBinding: CourierParseNative | null | undefined;
 let nativeLoadWarned = false;
 
-function tryRequire(path: string): CourierParseNative | null {
+function tryRequire(
+  path: string,
+): { binding: CourierParseNative } | { error: string } {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     const mod = require(path);
     const candidate = (mod as any)?.default ?? mod;
     if (candidate && typeof candidate.parseInvoiceAsync === 'function') {
-      return candidate as CourierParseNative;
+      return { binding: candidate as CourierParseNative };
     }
-    return null;
-  } catch {
-    return null;
+    return { error: 'module loaded but parseInvoiceAsync export missing' };
+  } catch (err) {
+    // Reason only (error code + first message line): paths, never secrets.
+    const e = err as NodeJS.ErrnoException;
+    const firstLine = (e?.message ?? String(err)).split('\n')[0].slice(0, 200);
+    return { error: e?.code ? `${e.code}: ${firstLine}` : firstLine };
   }
 }
 
@@ -171,21 +176,37 @@ function loadNative(): CourierParseNative | null {
     // backend (dist/courier-settlement/parsing → apps/).
     '../../../courier-settlement-parse/courier-settlement-parse.node',
     '../../../courier-settlement-parse/courier-settlement-parse.linux-x64-gnu.node',
+    // Baked into the backend image by the Dockerfile courier-native
+    // stage at /app/courier-settlement-parse/courier-settlement-parse.node
+    // (also set as COURIER_PARSE_NATIVE_PATH there); the relative
+    // candidate above resolves to that same path from
+    // dist/courier-settlement/parsing.
+    '../../../courier-settlement-parse/courier-settlement-parse.linux-x64-musl.node',
   );
+  const failures: string[] = [];
   for (const candidate of candidates) {
-    const loaded = tryRequire(candidate);
-    if (loaded) {
-      nativeBinding = loaded;
-      return loaded;
+    const result = tryRequire(candidate);
+    if ('error' in result) {
+      failures.push(`${candidate} (${result.error})`);
+      continue;
     }
+    nativeBinding = result.binding;
+    // One info line at first load: a flag/parity flip must be
+    // provable from the log (vs silently on Node fallback).
+    // eslint-disable-next-line no-console
+    console.log(
+      `[courier-parse] native Rust binding loaded (${candidate}); COURIER_PARSE_RUST serving via Rust, Node fallback retained.`,
+    );
+    return result.binding;
   }
   nativeBinding = null;
   if (!nativeLoadWarned) {
     nativeLoadWarned = true;
     // eslint-disable-next-line no-console
     console.warn(
-      '[courier-parse] native binding not found; using Node parser fallback. ' +
-        'Build it with `napi build --release` in apps/courier-settlement-parse, or set COURIER_PARSE_NATIVE_PATH.',
+      '[courier-parse] native binding NOT loaded; using Node parser fallback. ' +
+        `Tried: ${failures.join('; ')}. ` +
+        'Build it with `cargo build --release --features napi` in apps/courier-settlement-parse, or set COURIER_PARSE_NATIVE_PATH.',
     );
   }
   return null;

@@ -31,6 +31,42 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cp target/release/libanalytics_compute.so /analytics-compute.node && \
     ls -lh /analytics-compute.node
 
+# Rust courier settlement parser (apps/courier-settlement-parse) -> .node.
+# Same musl pattern as analytics-native above, including the REQUIRED
+# -crt-static flag (without it cargo drops the cdylib on musl). Baked
+# into the runner so COURIER_PARSE_RUST can flip without a rebuild;
+# the flag itself is NOT set in the image (Boss flips it) and the
+# Node parser stays authoritative until then. Own WORKDIR + target
+# cache so the three Rust stages never share a target dir.
+FROM rust:1.100.1-alpine AS courier-native
+WORKDIR /src-courier
+RUN apk add --no-cache musl-dev
+COPY apps/courier-settlement-parse/Cargo.toml apps/courier-settlement-parse/Cargo.lock apps/courier-settlement-parse/build.rs ./
+COPY apps/courier-settlement-parse/src ./src
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src-courier/target \
+    RUSTFLAGS="-C target-feature=-crt-static" \
+    cargo build --release --locked --features napi && \
+    cp target/release/libcourier_settlement_parse.so /courier-settlement-parse.node && \
+    ls -lh /courier-settlement-parse.node
+
+# Rust media compute core (apps/media-compute) -> .node. Same musl
+# pattern as analytics-native above, including -crt-static. Baked
+# into the runner so MEDIA_COMPUTE_RUST can flip without a rebuild;
+# the flag itself is NOT set in the image (Boss flips it) and the JS
+# media compute stays authoritative until then.
+FROM rust:1.100.1-alpine AS media-native
+WORKDIR /src-media
+RUN apk add --no-cache musl-dev
+COPY apps/media-compute/Cargo.toml apps/media-compute/Cargo.lock apps/media-compute/build.rs ./
+COPY apps/media-compute/src ./src
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src-media/target \
+    RUSTFLAGS="-C target-feature=-crt-static" \
+    cargo build --release --locked --features napi && \
+    cp target/release/libmedia_compute.so /media-compute.node && \
+    ls -lh /media-compute.node
+
 FROM node:24.22.1-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
@@ -108,6 +144,19 @@ ENV ANALYTICS_COMPUTE_NATIVE_PATH=/app/analytics-compute/analytics-compute.node
 # one-order P&L through both entry points; any failure fails the build
 # here instead of degrading silently on staging.
 RUN node -e "const m=require('/app/analytics-compute/analytics-compute.node'); const input=JSON.stringify({range:['2026-09-01T00:00:00.000Z','2026-09-30T17:59:59.999Z'],orders:[{id:'o1',total:'1000',subtotal:'1000',shippingCharge:'80',discount:'0',discountType:'flat',status:'Delivered',timeline:[{status:'Delivered',timestamp:'2026-09-10T04:00:00.000Z'}],dispatchDeliveredAt:null,createdAt:null,paymentOptionType:'FULL_PAYMENT',shippingCost:null,shippingCostSource:null,items:[{productId:'p1',variantId:null,price:'500',quantity:'2',costSnapshot:'60',costType:'actual',isManual:false,manualName:null,addonAmount:'0',addonCostAmount:'0'}],payments:[],refunds:[],receivedReturns:[],codCollection:null}],bookedOrders:[],cashPayments:[],consumptions:[],expenses:[]}); const r=JSON.parse(m.computePnlSync(input)); if(r.grossSales.amount!=='1000'&&r.grossSales.amount!==1000&&Number(r.grossSales.amount)!==1000) throw new Error('native grossSales mismatch: '+JSON.stringify(r.grossSales)); m.computePnlAsync(input).then(out=>{const a=JSON.parse(out); if(Number(a.netSales.amount)!==1000) throw new Error('native async netSales mismatch'); console.log('analytics-compute native ok: grossSales',r.grossSales.amount,'netSales',a.netSales.amount);}).catch(e=>{console.error(e);process.exit(1)});"
+# Rust courier parser + media compute addons (see courier-native /
+# media-native stages). Adapters load via the *_NATIVE_PATH env first;
+# COURIER_PARSE_RUST / MEDIA_COMPUTE_RUST are deliberately NOT set
+# here — flags stay OFF until Boss flips them, JS/Node fallback is
+# authoritative until then. Load gates below still prove each .node
+# loads and executes in THIS runner image, so a later flag flip
+# cannot discover a broken (e.g. glibc-on-musl) artifact in prod.
+COPY --from=courier-native /courier-settlement-parse.node /app/courier-settlement-parse/courier-settlement-parse.node
+ENV COURIER_PARSE_NATIVE_PATH=/app/courier-settlement-parse/courier-settlement-parse.node
+RUN node -e "const m=require('/app/courier-settlement-parse/courier-settlement-parse.node'); if(typeof m.parseInvoiceAsync!=='function'||typeof m.parseInvoiceSync!=='function') throw new Error('courier-parse exports missing'); let threw=false; try{m.parseInvoiceSync(Buffer.from('not an invoice'),JSON.stringify({filename:'gate.txt',mimeType:'text/plain',tzOffsetMinutes:0}));}catch(e){threw=true;} if(!threw) throw new Error('courier-parse gate: garbage input must reject'); console.log('courier-settlement-parse native ok: exports present, garbage rejected');"
+COPY --from=media-native /media-compute.node /app/media-compute/media-compute.node
+ENV MEDIA_COMPUTE_NATIVE_PATH=/app/media-compute/media-compute.node
+RUN node -e "const m=require('/app/media-compute/media-compute.node'); const r=JSON.parse(m.fingerprintBatchSync([Buffer.from([255,216,255,224,0,16])],['image/jpeg'])); if(!r[0].magicValid||r[0].size!==6||typeof r[0].sha256!=='string'||r[0].sha256.length!==64) throw new Error('media-compute fingerprint mismatch: '+JSON.stringify(r)); m.classifyManifestsAsync([null]).then(out=>{const c=JSON.parse(out); if(c[0].hasUsableDerivative!==false) throw new Error('media-compute classify mismatch'); console.log('media-compute native ok: fingerprint',r[0].sha256.slice(0,12),'classify ok');}).catch(e=>{console.error(e);process.exit(1)});"
 COPY apps/backend/startup.sh ./startup.sh
 COPY apps/backend/scripts/resolve-failed-migrations.sh ./resolve-failed-migrations.sh
 COPY apps/backend/scripts/reconcile-hr-base.sql ./reconcile-hr-base.sql

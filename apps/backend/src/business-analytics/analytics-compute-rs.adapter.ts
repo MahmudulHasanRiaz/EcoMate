@@ -33,7 +33,13 @@
  *   timeline timestamp is passed through raw so Rust coerces it to
  *   undated, matching the TS `new Date('not-a-date')` → null rule.
  *
- * Loading: the native binding is resolved lazily and cached. Candidates,
+ * Loading: the native binding is probed EAGERLY when the engine is
+ * created (service construction, i.e. Nest startup) and cached, so the
+ * startup log always carries exactly one line proving which engine
+ * serves P&L — native loaded (with the candidate that loaded) or JS
+ * fallback (with every candidate's load failure reason). Before this,
+ * loading was lazy (first P&L request), so a healthy startup log had
+ * no analytics-compute line at all and proved nothing. Candidates,
  * in order: `ANALYTICS_COMPUTE_NATIVE_PATH` (explicit path, e.g. CI or a
  * local `napi build` output), the `@ecomate/analytics-compute` package
  * (future npm packaging of the crate), and the crate's local
@@ -270,13 +276,15 @@ export function nativeJsonToPnlResult(json: string): PnlResult {
 }
 
 // ---------------------------------------------------------------------------
-// Native loading (lazy, cached, never fatal)
+// Native loading (eager probe at engine creation, cached, never fatal)
 // ---------------------------------------------------------------------------
 
 let nativeBinding: AnalyticsComputeNative | null | undefined;
 let nativeLoadWarned = false;
 
-function tryRequire(path: string): AnalyticsComputeNative | null {
+function tryRequire(
+  path: string,
+): { binding: AnalyticsComputeNative } | { error: string } {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     const mod = require(path);
@@ -285,11 +293,14 @@ function tryRequire(path: string): AnalyticsComputeNative | null {
       candidate &&
       typeof candidate.computePnlAsync === 'function'
     ) {
-      return candidate as AnalyticsComputeNative;
+      return { binding: candidate as AnalyticsComputeNative };
     }
-    return null;
-  } catch {
-    return null;
+    return { error: 'module loaded but computePnlAsync export missing' };
+  } catch (err) {
+    // Reason only (error code + first message line): paths, never secrets.
+    const e = err as NodeJS.ErrnoException;
+    const firstLine = (e?.message ?? String(err)).split('\n')[0].slice(0, 200);
+    return { error: e?.code ? `${e.code}: ${firstLine}` : firstLine };
   }
 }
 
@@ -311,26 +322,34 @@ function loadNative(): AnalyticsComputeNative | null {
     '../../analytics-compute/analytics-compute.linux-x64-musl.node',
     '../../analytics-compute/analytics-compute.linux-x64-gnu.node',
   );
+  const failures: string[] = [];
   for (const candidate of candidates) {
-    const loaded = tryRequire(candidate);
-    if (loaded) {
-      nativeBinding = loaded;
-      // One info line at first load: staging logs must be able to prove
-      // the Rust engine is actually serving (vs silently on JS fallback).
-      // eslint-disable-next-line no-console
-      console.log(
-        `[analytics-compute] native Rust binding loaded (${candidate}); P&L compute via Rust, JS fallback retained.`,
-      );
-      return loaded;
+    const result = tryRequire(candidate);
+    if ('error' in result) {
+      failures.push(`${candidate} (${result.error})`);
+      continue;
     }
+    const loaded = result.binding;
+    nativeBinding = loaded;
+    // One info line at first load: staging logs must be able to prove
+    // the Rust engine is actually serving (vs silently on JS fallback).
+    // eslint-disable-next-line no-console
+    console.log(
+      `[analytics-compute] native Rust binding loaded (${candidate}); P&L compute via Rust, JS fallback retained.`,
+    );
+    return loaded;
   }
   nativeBinding = null;
   if (!nativeLoadWarned) {
     nativeLoadWarned = true;
-    // Single warn: native is an optimisation, not a requirement.
+    // Single warn WITH the reason per candidate: native is an
+    // optimisation, not a requirement, but a silent fallback must
+    // never be indistinguishable from a missing file vs a broken
+    // (e.g. glibc-on-musl) artifact in the startup log.
     // eslint-disable-next-line no-console
     console.warn(
-      '[analytics-compute] native binding not found; using JS computePnl fallback. ' +
+      '[analytics-compute] native binding NOT loaded; using JS computePnl fallback. ' +
+        `Tried: ${failures.join('; ')}. ` +
         'Build it with `cargo build --release --features napi` in apps/analytics-compute (see its README), or set ANALYTICS_COMPUTE_NATIVE_PATH.',
     );
   }
@@ -348,6 +367,11 @@ export function resetNativeBindingCacheForTests(): void {
 // ---------------------------------------------------------------------------
 
 export function createPnlComputeEngine(jsFallback: JsComputePnl): PnlComputeEngine {
+  // Eager startup probe: the service constructs this engine during
+  // Nest init, so loadNative's one success/fallback line lands in the
+  // startup log instead of waiting for the first P&L request (which
+  // may never come on a quiet staging box). Never throws.
+  loadNative();
   let last: 'rust-native' | 'js-fallback' = 'js-fallback';
   return {
     async computePnl(input: PnlInput): Promise<PnlResult> {
