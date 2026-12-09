@@ -115,6 +115,9 @@ export class InternalController {
       select: {
         id: true,
         slug: true,
+        // Display name for the no-storefront placeholder on the tenant's
+        // main domain (Boss domain model 2026-12-09).
+        name: true,
         status: true,
         trialEndsAt: true,
         graceEndsAt: true,
@@ -293,6 +296,7 @@ export class InternalController {
         return {
           id: tenant.id,
           slug: tenant.slug,
+          name: tenant.name,
           status: tenant.status,
           trialEndsAt: tenant.trialEndsAt,
           graceEndsAt: tenant.graceEndsAt,

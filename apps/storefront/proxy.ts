@@ -47,6 +47,8 @@ interface TenantResolvePayload {
    * — treated as enabled (fail open).
    */
   storefrontEnabled?: boolean;
+  /** Tenant display name for the branded no-storefront placeholder. */
+  tenantName?: string;
 }
 
 interface HostCacheEntry {
@@ -123,17 +125,28 @@ function notFoundHost(): NextResponse {
 }
 
 /**
- * Clean "storefront not enabled" state for a tenant whose plan/add-ons do
- * not include the `storefront` feature (Boss point 1: the storefront
- * itself is an add-on). This is a deliberate product state, not an
- * error — so it answers 200 with a plain self-contained page (no
- * storefront assets, so it renders even if the app shell is down).
- * noindex + no-store: the page must never be indexed, and must never be
- * cached anywhere — the moment the tenant enables the storefront, the
- * next request must see the real shop.
+ * Branded placeholder for a tenant without the `storefront` feature
+ * (Boss domain model 2026-12-09): the tenant's main domain is reserved
+ * for the storefront, so until they take it the root shows a temporary
+ * coming-soon page — tenant name, theme-aware EcoMate V2 mark as the
+ * fallback logo — never a dead 404. Landing pages stay public under
+ * /landing/<slug> on the same domain (gate below exempts them).
+ * Self-contained (no storefront assets) so it renders even if the app
+ * shell is down. 200 + noindex + no-store: never indexed, never
+ * cached — the moment the storefront is enabled, the next request
+ * must see the real shop.
  */
-function storefrontDisabledResponse(slug: string): NextResponse {
-  const safeSlug = slug.replace(/[<>&"]/g, "");
+function storefrontDisabledResponse(name: string): NextResponse {
+  const safeName = name.replace(/[<>&"]/g, "").trim();
+  const title = safeName || "Coming soon";
+  // EcoMate V2 Polished three-leaf mark (same paths as
+  // components/EcoMateLogo.tsx), theme-aware per brand guideline:
+  // #1446CB on light, #5B8CFF on dark.
+  const mark =
+    '<svg viewBox="0 0 192 192" xmlns="http://www.w3.org/2000/svg" fill="currentColor" role="img" aria-label="EcoMate">' +
+    '<path d="M 98.33 26.71 C 75.42 43.69 34.42 82.87 66.20 107.43 C 59.44 98.66 60.88 81.85 86.90 61.92 C 102.94 49.73 105.11 36.19 98.33 26.71 Z"/>' +
+    '<path d="M 115.08 56.21 C 92.17 73.19 51.17 112.37 82.95 136.93 C 76.19 128.16 77.63 111.35 103.65 91.42 C 119.69 79.23 121.86 65.69 115.08 56.21 Z"/>' +
+    '<path d="M 131.83 85.71 C 108.92 102.69 67.92 141.87 99.70 166.43 C 92.94 157.66 94.38 140.85 120.40 120.92 C 136.44 108.73 138.61 95.19 131.83 85.71 Z"/></svg>';
   const body = [
     "<!DOCTYPE html>",
     '<html lang="en">',
@@ -141,19 +154,22 @@ function storefrontDisabledResponse(slug: string): NextResponse {
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta name="robots" content="noindex">',
-    "<title>Store not enabled</title>",
+    `<title>${title}</title>`,
     "<style>",
-    "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#fafafa;color:#171717;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}",
+    ":root{color-scheme:light dark}",
+    "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#ffffff;color:#171717;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}",
     "main{text-align:center;padding:24px;max-width:420px}",
-    "h1{font-size:20px;margin:0 0 8px}",
+    ".mark{width:48px;height:48px;margin:0 auto 16px;color:#1446CB}",
+    ".mark svg{width:100%;height:100%;display:block}",
+    "h1{font-size:22px;margin:0 0 8px;letter-spacing:-0.02em}",
     "p{margin:0;color:#525252;font-size:14px;line-height:1.6}",
+    "@media (prefers-color-scheme:dark){body{background:#020923;color:#fafafa}.mark{color:#5B8CFF}p{color:#a3a3a3}}",
     "</style>",
     "</head>",
     "<body><main>",
-    "<h1>This online shop is not enabled.</h1>",
-    safeSlug
-      ? `<p>The store “${safeSlug}” has not enabled its public storefront yet. Please check back later.</p>`
-      : "<p>This store has not enabled its public storefront yet. Please check back later.</p>",
+    `<div class="mark">${mark}</div>`,
+    safeName ? `<h1>${safeName}</h1>` : "",
+    "<p>Coming soon. Our online shop is not enabled yet — please check back later.</p>",
     "</main></body>",
     "</html>",
   ].join("\n");
@@ -236,6 +252,10 @@ async function lookupTenantHost(
       storefrontEnabled:
         typeof body.storefrontEnabled === "boolean"
           ? body.storefrontEnabled
+          : undefined,
+      tenantName:
+        typeof body.tenantName === "string" && body.tenantName.trim()
+          ? body.tenantName.trim()
           : undefined,
     };
     // A disabled verdict expires fast (DISABLED_HOST_CACHE_TTL_MS) so a
@@ -325,17 +345,21 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  // Storefront add-on gate (Boss point 1): a tenant without the
-  // `storefront` feature gets the clean disabled state on every page
-  // request. Only an explicit `false` gates — undefined (a backend
-  // predating the field, rollout window) and an unreachable registry
-  // (resolved null) both fail open, so tenants WITH the feature see
-  // zero change. Admin and POS never pass through this proxy, so they
-  // are unaffected; /api + asset paths are exempt above.
-  if (resolved?.storefrontEnabled === false) {
-    return storefrontDisabledResponse(
-      resolved.slug || baseResolution?.slug || "",
-    );
+  // Storefront add-on gate (Boss domain model 2026-12-09): the main
+  // domain is reserved for the storefront. A tenant without the
+  // `storefront` feature gets the branded coming-soon placeholder on
+  // the root and every storefront page — but landing pages stay
+  // public via directory path (/landing/<slug>) on the same domain,
+  // with or without a storefront. Only an explicit `false` gates —
+  // undefined (a backend predating the field, rollout window) and an
+  // unreachable registry (resolved null) both fail open, so tenants
+  // WITH the feature see zero change. Admin and POS never pass
+  // through this proxy; /api + asset paths are exempt above (landing
+  // checkout/order calls ride /api, so they keep working too).
+  const isLandingPath =
+    pathname === "/landing" || pathname.startsWith("/landing/");
+  if (resolved?.storefrontEnabled === false && !isLandingPath) {
+    return storefrontDisabledResponse(resolved.tenantName || "");
   }
 
   const aliasNoindex = baseResolution?.isAlias === true;

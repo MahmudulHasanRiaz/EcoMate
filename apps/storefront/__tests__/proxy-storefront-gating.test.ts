@@ -46,18 +46,44 @@ describe('storefront proxy storefront-feature gate', () => {
       resolveResponse({
         tenantId: 'tenant-acme',
         slug: 'acme',
+        tenantName: 'Acme Store',
         storefrontEnabled: false,
       }),
     );
 
-    const res = await proxy(request('shop.example.com', '/products/x'));
+    const res = await proxy(request('shop.example.com', '/'));
     const text = await res.text();
 
     expect(res.status).toBe(200);
     expect(res.headers.get('x-robots-tag')).toBe('noindex');
     expect(res.headers.get('cache-control')).toBe('no-store');
-    expect(text).toContain('not enabled');
-    expect(text).toContain('acme');
+    // Branded coming-soon placeholder: tenant name + theme-aware mark.
+    expect(text).toContain('Acme Store');
+    expect(text).toContain('Coming soon');
+    expect(text).toContain('#1446CB');
+    expect(text).toContain('#5B8CFF');
+  });
+
+  it('keeps landing pages public without the storefront feature', async () => {
+    fetchMock.mockResolvedValue(
+      resolveResponse({
+        tenantId: 'tenant-acme',
+        slug: 'acme',
+        tenantName: 'Acme Store',
+        storefrontEnabled: false,
+      }),
+    );
+
+    const res = await proxy(request('shop.example.com', '/landing/offer-1'));
+    const text = await res.text();
+
+    expect(res.status).toBe(200);
+    expect(text).not.toContain('Coming soon');
+    expect(res.headers.get('cache-control')).not.toBe('no-store');
+    // Landing CSP still applies on the directory path.
+    expect(res.headers.get('content-security-policy')).toContain(
+      "default-src 'self'",
+    );
   });
 
   it('serves normally when the tenant has the storefront feature', async () => {
@@ -103,7 +129,7 @@ describe('storefront proxy storefront-feature gate', () => {
     const text = await res.text();
 
     expect(res.status).toBe(200);
-    expect(text).toContain('not enabled');
+    expect(text).toContain('Coming soon');
   });
 
   it('fails open when the registry cannot be reached', async () => {

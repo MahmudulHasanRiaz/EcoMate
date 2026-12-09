@@ -17,6 +17,7 @@ export interface PlatformRegistryResponse {
   tenants?: Array<{
     id: string;
     slug: string;
+    name?: string;
     status: string;
     hosts?: string[];
     mainHost?: string | null;
@@ -142,6 +143,7 @@ export class TenantRegistrySyncService
           return {
             id: tenant.id,
             slug: tenant.slug,
+            name: typeof tenant.name === 'string' ? tenant.name : undefined,
             status: tenant.status,
             hosts: Array.isArray(tenant.hosts) ? tenant.hosts : [],
             mainHost:

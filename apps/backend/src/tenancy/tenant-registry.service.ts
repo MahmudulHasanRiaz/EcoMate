@@ -8,6 +8,8 @@ import {
 export interface TenantRegistryRecord {
   id: string;
   slug: string;
+  /** Tenant display name (platform Tenant.name) for branded placeholder. */
+  name?: string;
   status: string;
   hosts: string[];
   /** Tenant's main/canonical host (platform isPrimary row), if known. */
