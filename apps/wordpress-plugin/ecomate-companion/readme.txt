@@ -43,6 +43,18 @@ HPOS (High-Performance Order Storage) and Cart/Checkout Blocks compatible.
 3. Settings → EcoMate Companion: enter API URL, Store ID, bridge secret,
    test the connection, then enable the checkout guard.
 
+== External services ==
+
+This plugin connects to the merchant's own EcoMate account (the API URL the
+merchant enters in settings) to verify checkout phone/IP block status, fetch
+entitled tracking configuration, mirror server-side tracking events, and
+capture incomplete checkouts. Requests are HMAC-signed with the merchant's
+bridge secret over HTTPS. No data is sent until the merchant configures the
+connection. When the merchant enables them, browser pixels load from Meta
+(connect.facebook.net), TikTok (analytics.tiktok.com), Google Analytics
+(www.googletagmanager.com) and Microsoft Clarity (www.clarity.ms) under those
+providers' terms and privacy policies.
+
 == Changelog ==
 
 = 0.2.0 =
@@ -58,3 +70,4 @@ HPOS (High-Performance Order Storage) and Cart/Checkout Blocks compatible.
 * Initial release: settings + verified connection test, signed checkout
   block check (classic + block checkout), COD/repeat order restrictions,
   Meta/TikTok/GA4/Clarity browser pixels.
+
