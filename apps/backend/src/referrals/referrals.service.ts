@@ -6,6 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
+import type { Prisma } from '@prisma/client';
 import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -435,7 +436,7 @@ function couponCodeFromDescription(description: string | null): string | null {
 }
 
 async function uniqueCouponCode(
-  tx: { coupon: { findFirst: (args: unknown) => Promise<unknown> } },
+  tx: Prisma.TransactionClient,
   leadId: string,
   kind: string,
 ): Promise<string> {

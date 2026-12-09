@@ -19,6 +19,15 @@ import { MarketingOAuthAppsClient } from './oauth/marketing-oauth-apps.client';
 import { isMarketingOAuthProvider } from './oauth/marketing-oauth-state';
 import type { LevelInsightRow } from './ad-provider.adapter';
 
+export interface MarketingSyncResult {
+  adAccountId: string;
+  imported?: number;
+  updated?: number;
+  totalSpend?: number;
+  skipped?: boolean;
+  reason?: string;
+}
+
 @Injectable()
 export class MarketingSyncService {
   private readonly logger = new Logger(MarketingSyncService.name);
@@ -51,21 +60,17 @@ export class MarketingSyncService {
     const accounts = await this.prisma.adAccount.findMany({
       where: { isActive: true },
     });
-    const results: Array<{
-      adAccountId: string;
-      imported?: number;
-      updated?: number;
-      totalSpend?: number;
-      skipped?: boolean;
-      reason?: string;
-    }> = [];
+    const results: MarketingSyncResult[] = [];
     for (const account of accounts) {
       results.push(await this.syncAdAccount(account.id, forceInsights));
     }
     return results;
   }
 
-  async syncAdAccount(adAccountId: string, forceInsights = false) {
+  async syncAdAccount(
+    adAccountId: string,
+    forceInsights = false,
+  ): Promise<MarketingSyncResult> {
     if (this.running.has(adAccountId)) {
       return { adAccountId, skipped: true, reason: 'already running' };
     }
@@ -77,7 +82,10 @@ export class MarketingSyncService {
     }
   }
 
-  private async doSync(adAccountId: string, forceInsights: boolean) {
+  private async doSync(
+    adAccountId: string,
+    forceInsights: boolean,
+  ): Promise<MarketingSyncResult> {
     const adAccount = await this.prisma.adAccount.findFirst({
       where: { id: adAccountId },
       include: { connection: { include: { platform: true } } },

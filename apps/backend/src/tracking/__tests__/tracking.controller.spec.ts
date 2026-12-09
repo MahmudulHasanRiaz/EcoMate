@@ -17,6 +17,7 @@ describe('TrackingController', () => {
     resolveForShopper: jest.Mock;
     resolveAdvancedMatching: jest.Mock;
     resolveFbLoginIdForShopper: jest.Mock;
+    resolveRawCustomerProfile: jest.Mock;
     isEnabled: jest.Mock;
   };
   let controller: TrackingController;
@@ -624,7 +625,7 @@ describe('TrackingController', () => {
       trackingContext.upsertContext.mockClear();
       await controller.trackEvent(
         { eventId: 'e-optout', eventName: 'purchase', ctxId: 'ctx-out' },
-        { ...req, cookies: { ecomate_tracking_optout: '1' } } as never,
+        { ...(req as object), cookies: { ecomate_tracking_optout: '1' } } as never,
       );
       expect(trackingCapture.capture).not.toHaveBeenCalled();
       expect(trackingContext.upsertContext).not.toHaveBeenCalled();

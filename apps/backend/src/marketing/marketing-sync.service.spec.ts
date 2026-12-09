@@ -158,7 +158,7 @@ describe('MarketingSyncService', () => {
     const [r1, r2] = await Promise.all([p1, p2]);
     const skipped = [r1, r2].find((r) => r.skipped === true);
     expect(skipped).toBeDefined();
-    expect(skipped.reason).toBe('already running');
+    expect(skipped?.reason).toBe('already running');
   });
 
   it('records error status and rethrows on ProviderError, still marking sync status', async () => {
