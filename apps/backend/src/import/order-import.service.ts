@@ -6,6 +6,7 @@ import { normalizePhone } from '../common/utils/phone-utils';
 import { randomUUID } from 'node:crypto';
 import { recognitionPatchFromTimeline } from '../orders/recognition-dates';
 import * as Papa from 'papaparse';
+import { parseImportCsvRust } from '../common/file-compute/file-compute-rs.adapter';
 import type {
   OrderImportRow,
   ParsedOrderItem,
@@ -52,11 +53,15 @@ export class OrderImportService {
     summary: OrderImportSummary;
     errors: OrderImportError[];
   }> {
-    const parsed = Papa.parse<RawOrderRow>(csvContent, {
-      header: true,
-      skipEmptyLines: true,
-      transformHeader: (h) => h.trim(),
-    });
+    // Rust parse behind FILE_COMPUTE_RUST=1; null falls back to
+    // PapaParse exactly as before (see import.service.ts).
+    const parsed =
+      (await parseImportCsvRust<RawOrderRow>(csvContent)) ??
+      Papa.parse<RawOrderRow>(csvContent, {
+        header: true,
+        skipEmptyLines: true,
+        transformHeader: (h) => h.trim(),
+      });
 
     const criticalErrors = parsed.errors.filter(
       (e) => e.code !== 'TooFewFields' && e.code !== 'TooManyFields',

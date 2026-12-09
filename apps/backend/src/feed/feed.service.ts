@@ -11,6 +11,10 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { GOOGLE_PRODUCT_TAXONOMY } from './data/google-product-taxonomy';
+import {
+  renderFeedItemsRust,
+  type FeedItemInput,
+} from '../common/file-compute/file-compute-rs.adapter';
 
 const PLATFORM_NAMESPACES: Record<string, string> = {
   meta: 'http://base.google.com/ns/1.0',
@@ -225,16 +229,16 @@ export class FeedService {
 
         if (products.length === 0) break;
 
+        // Collect the chunk's items first, then render the whole
+        // chunk in one call: Rust behind FILE_COMPUTE_RUST=1
+        // (stripHtml+escapeXml+mapToItemXml off the event loop,
+        // byte-identical XML), TS mapToItemXml otherwise.
+        const chunkItems: FeedItemInput[] = [];
         for (const product of products) {
           const hasVariants =
             product.type === 'variable' && product.variants.length > 0;
-          // Variant-invariant work, hoisted out of the per-variant loop:
-          // stripHtml over the full description, custom labels and the
-          // category lookup were previously redone for every variant.
-          const description = this.stripHtml(
-            product.shortDesc || product.description || '',
-            5000,
-          );
+          const descriptionRaw =
+            product.shortDesc || product.description || '';
           const productType = product.productCategories?.[0]?.category?.name;
           const customLabels = this.computeCustomLabels(product);
           const brand = product.brand?.name || storeName || 'Store Brand';
@@ -243,70 +247,82 @@ export class FeedService {
             for (const variant of product.variants) {
               const img = this.getImages(product, variant);
               const attr = this.getVariantAttributes(variant);
-              await this.writeChunk(
-                gzip,
-                this.mapToItemXml(
-                  {
-                    id: variant.sku || `${product.sku}-${variant.id}`,
-                    title: this.stripHtml(
-                      `${product.name} - ${variant.sku}`,
-                      150,
-                    ),
-                    description,
-                    link: `${process.env.STOREFRONT_URL || 'https://yourstore.com'}/products/${product.slug}?variant=${variant.id}`,
-                    imageLink: img.primary,
-                    additionalImageLinks: img.additional,
-                    availability:
-                      variant._availableStock === null || variant._availableStock > 0
-                        ? 'in stock'
-                        : 'out of stock',
-                    price: variant.price || product.basePrice,
-                    salePrice: variant.salePrice || product.salePrice,
-                    brand,
-                    productType,
-                    googleProductCategory: config.googleProductCategory,
-                    color: attr.color,
-                    size: attr.size,
-                    gender: attr.gender,
-                    material: attr.material,
-                    pattern: attr.pattern,
-                    customLabels,
-                    itemGroupId: product.id,
-                  },
-                  platform,
-                ),
-              );
+              chunkItems.push({
+                id: variant.sku || `${product.sku}-${variant.id}`,
+                titleRaw: `${product.name} - ${variant.sku}`,
+                descriptionRaw,
+                link: `${process.env.STOREFRONT_URL || 'https://yourstore.com'}/products/${product.slug}?variant=${variant.id}`,
+                imageLink: img.primary,
+                additionalImageLinks: img.additional,
+                availability:
+                  variant._availableStock === null || variant._availableStock > 0
+                    ? 'in stock'
+                    : 'out of stock',
+                price: variant.price || product.basePrice,
+                salePrice: variant.salePrice || product.salePrice,
+                brand,
+                productType,
+                googleProductCategory: config.googleProductCategory,
+                color: attr.color,
+                size: attr.size,
+                gender: attr.gender,
+                material: attr.material,
+                pattern: attr.pattern,
+                customLabels,
+                itemGroupId: product.id,
+              });
               productCount++;
             }
           } else {
             const img = this.getImages(product);
-            await this.writeChunk(
-              gzip,
-              this.mapToItemXml(
-                {
-                  id: product.sku || product.id,
-                  title: this.stripHtml(product.name, 150),
-                  description,
-                  link: `${process.env.STOREFRONT_URL || 'https://yourstore.com'}/products/${product.slug}`,
-                  imageLink: img.primary,
-                  additionalImageLinks: img.additional,
-                  availability:
-                    product._availableStock === null || product._availableStock > 0
-                      ? 'in stock'
-                      : 'out of stock',
-                  price: product.basePrice,
-                  salePrice: product.salePrice,
-                  brand,
-                  productType,
-                  googleProductCategory: config.googleProductCategory,
-                  customLabels,
-                  itemGroupId: undefined,
-                },
-                platform,
-              ),
-            );
+            chunkItems.push({
+              id: product.sku || product.id,
+              titleRaw: product.name,
+              descriptionRaw,
+              link: `${process.env.STOREFRONT_URL || 'https://yourstore.com'}/products/${product.slug}`,
+              imageLink: img.primary,
+              additionalImageLinks: img.additional,
+              availability:
+                product._availableStock === null || product._availableStock > 0
+                  ? 'in stock'
+                  : 'out of stock',
+              price: product.basePrice,
+              salePrice: product.salePrice,
+              brand,
+              productType,
+              googleProductCategory: config.googleProductCategory,
+              customLabels,
+              itemGroupId: undefined,
+            });
             productCount++;
           }
+        }
+
+        const rustXml = await renderFeedItemsRust(chunkItems);
+        if (rustXml !== null) {
+          await this.writeChunk(gzip, rustXml);
+        } else {
+          // JS fallback: stripHtml per product (cached by raw text
+          // within the chunk), mapToItemXml per item — the exact
+          // pre-slice rendering, one write per chunk.
+          const strippedDesc = new Map<string, string>();
+          let xml = '';
+          for (const item of chunkItems) {
+            let description = strippedDesc.get(item.descriptionRaw);
+            if (description === undefined) {
+              description = this.stripHtml(item.descriptionRaw, 5000);
+              strippedDesc.set(item.descriptionRaw, description);
+            }
+            xml += this.mapToItemXml(
+              {
+                ...item,
+                title: this.stripHtml(item.titleRaw, 150),
+                description,
+              },
+              platform,
+            );
+          }
+          await this.writeChunk(gzip, xml);
         }
 
         lastId = products[products.length - 1].id;

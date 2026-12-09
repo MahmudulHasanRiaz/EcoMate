@@ -14,6 +14,7 @@ import { StockService } from '../stock/stock.service';
 import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
 import { ProductsService } from '../products/products.service';
 import * as Papa from 'papaparse';
+import { parseImportCsvRust } from '../common/file-compute/file-compute-rs.adapter';
 import slugify from './utils/slugify';
 import {
   WooCommerceCsvRow,
@@ -89,11 +90,16 @@ export class ImportService {
     const mode = opts.mode || 'create';
     const dryRun = opts.dryRun || false;
 
-    const parsed = Papa.parse<WooCommerceCsvRow>(csvContent, {
-      header: true,
-      skipEmptyLines: true,
-      transformHeader: (h) => h.trim(),
-    });
+    // Rust parse behind FILE_COMPUTE_RUST=1 (off-loop, sliced
+    // delivery); null = flag off / no binding / native failure, and
+    // PapaParse runs exactly as before. Semantics are Papa-parity.
+    const parsed =
+      (await parseImportCsvRust<WooCommerceCsvRow>(csvContent)) ??
+      Papa.parse<WooCommerceCsvRow>(csvContent, {
+        header: true,
+        skipEmptyLines: true,
+        transformHeader: (h) => h.trim(),
+      });
 
     const criticalErrors = parsed.errors.filter(
       (e) => e.code !== 'TooFewFields' && e.code !== 'TooManyFields',
