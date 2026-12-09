@@ -284,8 +284,41 @@ export class MarketingConnectionsService {
 
     const existing = await this.prisma.adAccount.findFirst({
       where: { providerAccountId: dto.providerAccountId },
+      include: { connection: { select: { status: true } } },
     });
-    if (existing) throw new ConflictException('Ad account already connected');
+    if (existing) {
+      const isDisconnected =
+        !existing.isActive ||
+        existing.status === 'DISCONNECTED' ||
+        existing.connection?.status !== 'connected';
+      if (!isDisconnected) {
+        throw new ConflictException(
+          'This ad account is already connected. It already exists in Marketing Attribution — no duplicate was created.',
+        );
+      }
+      // Disconnected existing account: re-enable the same row on
+      // this connection, history preserved (Boss 2026-12-09).
+      const reEnabled = await this.prisma.adAccount.update({
+        where: { id: existing.id },
+        data: {
+          connectionId: connection.id,
+          name: dto.name,
+          status: dto.status ?? 'ACTIVE',
+          isActive: true,
+        },
+        include: { connection: { include: { platform: true } } },
+      });
+      await this.prisma.marketingAuditLog.create({
+        data: {
+          action: 'ad_account.re_enable',
+          entityType: 'ad_account',
+          entityId: reEnabled.id,
+          actorId: userId,
+          metadata: { providerAccountId: dto.providerAccountId },
+        },
+      });
+      return reEnabled;
+    }
 
     const adAccount = await this.prisma.adAccount.create({
       data: {
@@ -334,9 +367,14 @@ export class MarketingConnectionsService {
     for (const acc of accounts) {
       const existing = await this.prisma.adAccount.findFirst({
         where: { providerAccountId: acc.id },
+        include: { connection: { select: { status: true } } },
       });
       if (existing) {
-        if (existing.connectionId !== connection.id) {
+        const isDisconnected =
+          !existing.isActive ||
+          existing.status === 'DISCONNECTED' ||
+          existing.connection?.status !== 'connected';
+        if (existing.connectionId !== connection.id && !isDisconnected) {
           // Already connected under another connection in this tenant:
           // never silently re-point or mutate it from here.
           this.logger.warn(
@@ -344,9 +382,16 @@ export class MarketingConnectionsService {
           );
           continue;
         }
+        // Same connection, or a disconnected existing account being
+        // re-enabled onto this connection (history preserved).
         results.push(await this.prisma.adAccount.update({
           where: { id: existing.id },
-          data: { name: acc.name, status: 'ACTIVE', isActive: true },
+          data: {
+            connectionId: connection.id,
+            name: acc.name,
+            status: 'ACTIVE',
+            isActive: true,
+          },
         }));
         continue;
       }

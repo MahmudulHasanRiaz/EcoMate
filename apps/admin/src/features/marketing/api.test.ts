@@ -69,7 +69,7 @@ describe('marketing API helpers', () => {
       )
       expect(result.pendingId).toBe('p1')
       expect(result.accounts).toEqual([
-        { providerAccountId: 'act_1', name: 'A', currency: 'BDT', timezone: null, status: null, alreadyConnected: false },
+        { providerAccountId: 'act_1', name: 'A', currency: 'BDT', timezone: null, status: null, existingState: 'new', canReEnable: false, alreadyConnected: false },
       ])
     })
     it('accepts a bare accounts array and id field', () => {
@@ -93,6 +93,20 @@ describe('marketing API helpers', () => {
       expect(result.accounts.map((a) => a.providerAccountId)).toEqual(['act_1', 'act_2'])
       expect(result.accounts[0].alreadyConnected).toBe(true)
       expect(result.accounts[0].currency).toBe('BDT')
+    })
+    it('keeps a disconnected existing account selectable for re-enable', () => {
+      const result = normalizePendingOAuth(
+        { accounts: [
+          { providerAccountId: 'act_9', name: 'Old', existingState: 'disconnected', canReEnable: true },
+          { providerAccountId: 'act_8', name: 'Live', existingState: 'connected', alreadyConnected: true },
+        ] },
+        'p5',
+      )
+      expect(result.accounts[0].existingState).toBe('disconnected')
+      expect(result.accounts[0].canReEnable).toBe(true)
+      expect(result.accounts[0].alreadyConnected).toBe(false)
+      expect(result.accounts[1].alreadyConnected).toBe(true)
+      expect(result.accounts[1].canReEnable).toBe(false)
     })
   })
 

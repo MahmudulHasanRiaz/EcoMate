@@ -167,16 +167,43 @@ const PROVIDER_LABEL: Record<MarketingOAuthProvider, string> = {
 export class MarketingOAuthAppsClient {
   private readonly logger = new Logger(MarketingOAuthAppsClient.name);
   private static readonly TTL_MS = 60_000;
-  private cached: { value: MarketingOAuthApps; at: number } | null = null;
+  private cached: {
+    value: MarketingOAuthApps;
+    at: number;
+    /** False when the console config could not be read at all. */
+    fetched: boolean;
+  } | null = null;
 
   async getApps(): Promise<MarketingOAuthApps> {
+    return (await this.getAppsState()).value;
+  }
+
+  private async getAppsState(): Promise<{
+    value: MarketingOAuthApps;
+    fetched: boolean;
+  }> {
     const now = Date.now();
     if (this.cached && now - this.cached.at < MarketingOAuthAppsClient.TTL_MS) {
-      return this.cached.value;
+      return this.cached;
     }
-    const value = await this.fetchUncached();
-    this.cached = { value, at: now };
-    return value;
+    const state = await this.fetchUncached();
+    this.cached = { ...state, at: now };
+    return state;
+  }
+
+  /**
+   * Boss 2026-12-09: disabling a provider in the console pauses sync
+   * for its already-connected accounts (data/history stay). Paused
+   * ONLY on an explicit stored config with enabled=false — a config
+   * that was never stored (manual-token tenants) or a platform-api
+   * outage must not silently stop existing sync.
+   */
+  async providerSyncPaused(
+    provider: MarketingOAuthProvider,
+  ): Promise<boolean> {
+    const { value, fetched } = await this.getAppsState();
+    if (!fetched || !value.stored) return false;
+    return value[provider].enabled !== true;
   }
 
   /** Fail-closed per provider: disabled/unconfigured → 400, never a dead redirect. */
@@ -203,24 +230,30 @@ export class MarketingOAuthAppsClient {
     }));
   }
 
-  private async fetchUncached(): Promise<MarketingOAuthApps> {
+  private async fetchUncached(): Promise<{
+    value: MarketingOAuthApps;
+    fetched: boolean;
+  }> {
     const base = (process.env.PLATFORM_API_URL || '').replace(/\/+$/, '');
     const secret = process.env.INTERNAL_SERVICE_SECRET || '';
-    if (!base || !secret) return EMPTY;
+    if (!base || !secret) return { value: EMPTY, fetched: false };
     try {
       const res = await fetch(`${base}/internal/settings/marketing-attribution-apps`, {
         headers: { 'x-platform-service-token': secret },
         signal: AbortSignal.timeout(5000),
       });
-      if (!res.ok) return EMPTY;
-      return parseMarketingOAuthApps(await res.json().catch(() => null));
+      if (!res.ok) return { value: EMPTY, fetched: false };
+      return {
+        value: parseMarketingOAuthApps(await res.json().catch(() => null)),
+        fetched: true,
+      };
     } catch (error) {
       // Platform-api unreachable → all providers unconfigured (fail
       // closed). Never log credentials — none are in this message.
       this.logger.warn(
         `Marketing OAuth console config fetch failed, providers report unconfigured: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return EMPTY;
+      return { value: EMPTY, fetched: false };
     }
   }
 }

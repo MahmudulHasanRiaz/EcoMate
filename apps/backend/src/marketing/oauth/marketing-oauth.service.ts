@@ -279,21 +279,45 @@ export class MarketingOAuthService {
       where: {
         providerAccountId: { in: accounts.map((a) => a.providerAccountId) },
       },
-      select: { providerAccountId: true, connectionId: true },
+      select: {
+        providerAccountId: true,
+        connectionId: true,
+        isActive: true,
+        status: true,
+        connection: { select: { status: true } },
+      },
     });
     const localById = new Map(local.map((a) => [a.providerAccountId, a]));
     return {
       connectionId: connection.id,
       provider,
-      accounts: accounts.map((a) => ({
-        ...a,
-        connectedHere:
-          localById.get(a.providerAccountId)?.connectionId === connection.id,
-        connectedElsewhere: Boolean(
-          localById.has(a.providerAccountId) &&
-            localById.get(a.providerAccountId)?.connectionId !== connection.id,
-        ),
-      })),
+      accounts: accounts.map((a) => {
+        const existing = localById.get(a.providerAccountId);
+        // Boss 2026-12-09 duplicate handling: an account that is
+        // already connected is reported as existing (never
+        // duplicated); one that exists but is disconnected can be
+        // re-enabled onto this connection, history preserved.
+        const existingState = !existing
+          ? ('new' as const)
+          : existing.isActive &&
+              existing.status !== 'DISCONNECTED' &&
+              existing.connection?.status === 'connected'
+            ? ('connected' as const)
+            : ('disconnected' as const);
+        return {
+          ...a,
+          existingState,
+          canReEnable: existingState === 'disconnected',
+          connectedHere:
+            existingState === 'connected' &&
+            existing?.connectionId === connection.id,
+          connectedElsewhere: Boolean(
+            existingState === 'connected' &&
+              existing &&
+              existing.connectionId !== connection.id,
+          ),
+        };
+      }),
     };
   }
 
@@ -322,7 +346,12 @@ export class MarketingOAuthService {
     const byId = new Map(accounts.map((a) => [a.providerAccountId, a]));
 
     const connected: any[] = [];
-    const skipped: { providerAccountId: string; reason: string }[] = [];
+    const reEnabled: any[] = [];
+    const skipped: {
+      providerAccountId: string;
+      reason: string;
+      existingState?: string;
+    }[] = [];
     for (const id of [...new Set(providerAccountIds.map(String))]) {
       const acc = byId.get(id);
       if (!acc) {
@@ -337,9 +366,30 @@ export class MarketingOAuthService {
       }
       const existing = await this.prisma.adAccount.findFirst({
         where: { providerAccountId: id },
+        include: { connection: { select: { status: true } } },
       });
       if (existing) {
-        if (existing.connectionId === connection.id) {
+        const isDisconnected =
+          !existing.isActive ||
+          existing.status === 'DISCONNECTED' ||
+          existing.connection?.status !== 'connected';
+        if (isDisconnected) {
+          // Re-enable the SAME row on this connection (Boss
+          // 2026-12-09): campaigns/spend/P&L history stay attached,
+          // nothing is duplicated. Currency is kept from the
+          // existing row so historical records stay consistent.
+          const row = await this.prisma.adAccount.update({
+            where: { id: existing.id },
+            data: {
+              connectionId: connection.id,
+              name: acc.name,
+              status: acc.status,
+              isActive: true,
+            },
+          });
+          connected.push(row);
+          reEnabled.push(row);
+        } else if (existing.connectionId === connection.id) {
           connected.push(
             await this.prisma.adAccount.update({
               where: { id: existing.id },
@@ -349,7 +399,8 @@ export class MarketingOAuthService {
         } else {
           skipped.push({
             providerAccountId: id,
-            reason: 'already connected under another connection',
+            reason: 'already connected',
+            existingState: 'connected',
           });
         }
         continue;
@@ -375,10 +426,15 @@ export class MarketingOAuthService {
         entityType: 'connection',
         entityId: connection.id,
         actorId: userId,
-        metadata: { provider, connected: connected.length, skipped: skipped.length },
+        metadata: {
+          provider,
+          connected: connected.length,
+          reEnabled: reEnabled.length,
+          skipped: skipped.length,
+        },
       },
     });
-    return { connected, skipped };
+    return { connected, reEnabled, skipped };
   }
 
   /**
@@ -398,7 +454,9 @@ export class MarketingOAuthService {
       expiresAt: null,
       accounts: accounts.map((a) => ({
         ...a,
-        alreadyConnected: a.connectedHere || a.connectedElsewhere,
+        // Only a live connection blocks selection; a disconnected
+        // existing account stays selectable for re-enable.
+        alreadyConnected: a.existingState === 'connected',
       })),
     };
   }

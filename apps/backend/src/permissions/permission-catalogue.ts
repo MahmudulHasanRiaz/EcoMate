@@ -198,7 +198,9 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
   // Marketing Attribution ad-account access (Boss 2026-12-09): admin by
   // default, grantable to employees via access preset. manage_marketing
   // gates connect/disconnect/remove, entity on-off, product assignment
-  // and spend views; read-only attribution lists keep role gating.
+  // and mutations; view_marketing (or manage) gates ALL marketing
+  // reads incl. the older list/analysis/funding/payment endpoints
+  // (Boss 2026-12-09).
   { key: 'marketing', label: 'Marketing Attribution', group: 'MARKETING', feature: 'marketing_attribution', crud: false,
     extras: [
       { verb: 'view', label: 'View Marketing Attribution' },

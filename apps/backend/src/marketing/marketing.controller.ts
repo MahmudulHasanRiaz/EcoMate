@@ -12,7 +12,10 @@ import {
 } from '@nestjs/common';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../common/decorators/roles.decorator';
-import { Permissions } from '../common/decorators/permissions.decorator';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { MarketingPlatformsService } from './marketing-platforms.service';
 import { MarketingConnectionsService } from './marketing-connections.service';
@@ -43,6 +46,7 @@ export class MarketingController {
   ) {}
 
   @Get('platforms')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   async listPlatforms() {
     const [platforms, availability] = await Promise.all([
       this.platforms.list(),
@@ -60,6 +64,7 @@ export class MarketingController {
   }
 
   @Get('connections')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   listConnections(
     @Query('includeDisconnected') includeDisconnected?: string,
   ) {
@@ -76,6 +81,7 @@ export class MarketingController {
   }
 
   @Get('connections/:id')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   getConnection(@Param('id', ParseUUIDPipe) id: string) {
     return this.connections.findOne(id);
   }
@@ -120,6 +126,7 @@ export class MarketingController {
   }
 
   @Get('ad-accounts')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   listAdAccounts(
     @Query('page') page?: string,
     @Query('perPage') perPage?: string,
@@ -155,6 +162,7 @@ export class MarketingController {
   }
 
   @Get('ad-accounts/:id')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   getAdAccount(@Param('id', ParseUUIDPipe) id: string) {
     return this.connections.getAdAccount(id);
   }
@@ -199,6 +207,7 @@ export class MarketingController {
   }
 
   @Get('campaigns')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   listCampaigns(
     @Query('page') page?: string,
     @Query('perPage') perPage?: string,
@@ -221,6 +230,7 @@ export class MarketingController {
   }
 
   @Get('campaigns/:id')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   getCampaign(
     @Param('id', ParseUUIDPipe) id: string,
     @Query('fromDate') fromDate?: string,
@@ -257,6 +267,7 @@ export class MarketingController {
   }
 
   @Get('insights')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   listInsights(
     @Query('campaignId') campaignId?: string,
     @Query('adAccountId') adAccountId?: string,
@@ -277,6 +288,7 @@ export class MarketingController {
   }
 
   @Get('sessions')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   listSessions(
     @Query('page') page?: string,
     @Query('perPage') perPage?: string,
@@ -287,6 +299,7 @@ export class MarketingController {
   }
 
   @Get('attributions')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   listAttributions(
     @Query('page') page?: string,
     @Query('perPage') perPage?: string,
@@ -297,6 +310,7 @@ export class MarketingController {
   }
 
   @Post('attribution/rebuild')
+  @Permissions('manage_marketing')
   rebuildAttribution(
     @Body() dto: AttributionRebuildDto,
     @CurrentUser() user?: any,
@@ -310,16 +324,19 @@ export class MarketingController {
    * operator mapping instead of guessing.
    */
   @Get('campaign-aliases')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   listCampaignAliases() {
     return this.attribution.listCampaignAliases();
   }
 
   @Put('campaign-aliases')
+  @Permissions('manage_marketing')
   setCampaignAliases(@Body() dto: SetCampaignAliasesDto) {
     return this.attribution.setCampaignAliases(dto.aliases);
   }
 
   @Get('audit')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   listAudit(
     @Query('page') page?: string,
     @Query('perPage') perPage?: string,

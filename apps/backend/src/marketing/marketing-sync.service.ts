@@ -15,6 +15,8 @@ import {
 } from './ad-provider.adapter';
 import type { InsightRow } from './meta-graph.service';
 import { ProviderAdapterFactory } from './provider-factory';
+import { MarketingOAuthAppsClient } from './oauth/marketing-oauth-apps.client';
+import { isMarketingOAuthProvider } from './oauth/marketing-oauth-state';
 import type { LevelInsightRow } from './ad-provider.adapter';
 
 @Injectable()
@@ -32,6 +34,9 @@ export class MarketingSyncService {
     // Meta/Google/TikTok by platform slug. Without it only the default
     // (Meta) adapter exists and other platforms fail honestly.
     @Optional() private providerFactory?: ProviderAdapterFactory,
+    // Optional for unit harnesses; in the app it reports whether the
+    // console disabled this provider (sync paused, data kept).
+    @Optional() private oauthApps?: MarketingOAuthAppsClient,
   ) {}
 
   private providerFor(slug: string): AdProviderAdapter {
@@ -83,6 +88,22 @@ export class MarketingSyncService {
     }
 
     const providerSlug = adAccount.connection.platform.slug;
+    if (
+      this.oauthApps &&
+      isMarketingOAuthProvider(providerSlug) &&
+      (await this.oauthApps.providerSyncPaused(providerSlug))
+    ) {
+      // Provider disabled in console (Boss 2026-12-09): pause sync,
+      // keep all data/history. Re-enabling resumes automatically.
+      this.logger.log(
+        `Marketing sync paused for ad account ${adAccountId}: ${providerSlug} is disabled in the console`,
+      );
+      return {
+        adAccountId,
+        skipped: true,
+        reason: 'provider disabled in console — sync paused',
+      };
+    }
     const provider = this.providerFor(providerSlug);
     const mark = (stage: string, progressPct: number) =>
       this.prisma.marketingSyncStatus.upsert({

@@ -488,8 +488,13 @@ function OAuthAccountPicker({
     mutationFn: () => marketingApi.connections.oauthComplete({ pendingId, accountIds: [...selected] }),
     onSuccess: (res: any) => {
       const connected = res?.data?.connected?.length ?? selected.size
+      const reEnabled = res?.data?.reEnabled?.length ?? 0
       const skipped = res?.data?.skipped ?? []
-      toast.success(`Connected ${connected} ad account${connected === 1 ? '' : 's'}`)
+      toast.success(
+        reEnabled > 0
+          ? `Connected ${connected} ad account${connected === 1 ? '' : 's'} (${reEnabled} re-enabled, history kept)`
+          : `Connected ${connected} ad account${connected === 1 ? '' : 's'}`,
+      )
       if (skipped.length) {
         toast.error(
           `Skipped ${skipped.length}: ${skipped.map((x: any) => `${x.providerAccountId} (${x.reason})`).join('; ')}`,
@@ -562,6 +567,11 @@ function OAuthAccountPicker({
                 </button>
               </span>
             </div>
+            {accounts.some((a) => a.canReEnable) && (
+              <p className="text-xs text-muted-foreground">
+                Disconnected accounts can be re-enabled here — their history is kept, nothing is duplicated.
+              </p>
+            )}
             <div className="max-h-80 space-y-1 overflow-y-auto">
               {visible.map((a) => (
                 <label
@@ -585,8 +595,10 @@ function OAuthAccountPicker({
                     </span>
                   </span>
                   {a.alreadyConnected
-                    ? <Badge variant="muted">Connected</Badge>
-                    : a.status && <Badge variant="outline">{a.status}</Badge>}
+                    ? <Badge variant="muted">Already connected</Badge>
+                    : a.canReEnable
+                      ? <Badge variant="outline">Disconnected — re-enable</Badge>
+                      : a.status && <Badge variant="outline">{a.status}</Badge>}
                 </label>
               ))}
               {visible.length === 0 && (

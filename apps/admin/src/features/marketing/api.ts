@@ -55,6 +55,10 @@ export interface PendingOAuthAccount {
   status?: string | null
   /** Already connected to this tenant — shown disabled in the picker. */
   alreadyConnected?: boolean
+  /** Existing local state: connected (blocked), disconnected (re-enable), or new. */
+  existingState?: 'new' | 'connected' | 'disconnected'
+  /** Disconnected existing account — selecting re-enables it, history kept. */
+  canReEnable?: boolean
 }
 
 export interface PendingOAuthResponse {
@@ -77,18 +81,37 @@ export function normalizePendingOAuth(raw: unknown, pendingId: string): PendingO
     currency: a?.currency ?? null,
     timezone: a?.timezone ?? null,
     status: a?.status ?? null,
-    alreadyConnected: Boolean(a?.alreadyConnected || a?.connected || a?.connectedHere || a?.connectedElsewhere),
+    existingState: (a?.existingState === 'connected' || a?.existingState === 'disconnected'
+      ? a.existingState
+      : a?.alreadyConnected || a?.connected || a?.connectedHere || a?.connectedElsewhere
+        ? 'connected'
+        : 'new') as PendingOAuthAccount['existingState'],
+    canReEnable: Boolean(a?.canReEnable || a?.existingState === 'disconnected'),
+    alreadyConnected: Boolean(
+      a?.existingState === 'connected' ||
+        (!a?.existingState &&
+          (a?.alreadyConnected || a?.connected || a?.connectedHere || a?.connectedElsewhere)),
+    ),
   })).filter((a: PendingOAuthAccount) => a.providerAccountId !== '')
   // The same provider account can appear more than once (e.g. reachable
   // through two businesses/connections). Collapse duplicates by provider
-  // id so picker keys/selection stay unique; `alreadyConnected` wins.
+  // id so picker keys/selection stay unique; the strongest existing
+  // state wins (connected > disconnected > new).
+  const rank = (s?: string) => (s === 'connected' ? 2 : s === 'disconnected' ? 1 : 0)
   const byId = new Map<string, PendingOAuthAccount>()
   for (const a of mapped) {
     const prev = byId.get(a.providerAccountId)
-    byId.set(a.providerAccountId, prev
-      ? { ...prev, currency: prev.currency ?? a.currency, timezone: prev.timezone ?? a.timezone,
-          status: prev.status ?? a.status, alreadyConnected: prev.alreadyConnected || a.alreadyConnected }
-      : a)
+    if (!prev) { byId.set(a.providerAccountId, a); continue }
+    const winner = rank(a.existingState) > rank(prev.existingState) ? a : prev
+    byId.set(a.providerAccountId, {
+      ...prev,
+      currency: prev.currency ?? a.currency,
+      timezone: prev.timezone ?? a.timezone,
+      status: prev.status ?? a.status,
+      existingState: winner.existingState,
+      canReEnable: winner.existingState === 'disconnected',
+      alreadyConnected: winner.existingState === 'connected',
+    })
   }
   const accounts = [...byId.values()]
   return {

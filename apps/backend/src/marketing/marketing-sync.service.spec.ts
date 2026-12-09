@@ -213,6 +213,20 @@ describe('MarketingSyncService', () => {
     expect(connections.refreshLongLivedToken).not.toHaveBeenCalled();
   });
 
+  it('pauses sync when the provider is disabled in the console, data kept', async () => {
+    (prisma.adAccount.findFirst as jest.Mock).mockResolvedValue(mockAdAccount);
+    (service as any).oauthApps = {
+      providerSyncPaused: jest.fn().mockResolvedValue(true),
+    };
+    const res = await service.syncAdAccount('acct-1');
+    expect(res).toMatchObject({
+      adAccountId: 'acct-1',
+      skipped: true,
+      reason: 'provider disabled in console — sync paused',
+    });
+    expect(provider.listCampaigns).not.toHaveBeenCalled();
+  });
+
   it('syncAll iterates every active ad account', async () => {
     (prisma.adAccount.findMany as jest.Mock).mockResolvedValue([mockAdAccount, { ...mockAdAccount, id: 'acct-2' }]);
     const spy = jest.spyOn(service as any, 'syncAdAccount').mockResolvedValue({ adAccountId: 'x', skipped: false });

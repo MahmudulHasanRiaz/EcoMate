@@ -185,7 +185,13 @@ describe('MarketingOAuthService', () => {
     ]);
     prisma.adAccount.findFirst.mockImplementation(async ({ where }: any) =>
       where.providerAccountId === 'act_3'
-        ? { id: 'existing', connectionId: 'other-conn' }
+        ? {
+            id: 'existing',
+            connectionId: 'other-conn',
+            isActive: true,
+            status: 'ACTIVE',
+            connection: { status: 'connected' },
+          }
         : null,
     );
     prisma.adAccount.create.mockImplementation(async ({ data }: any) => ({
@@ -209,5 +215,68 @@ describe('MarketingOAuthService', () => {
       'act_3',
       'act_nope',
     ]);
+    expect(res.skipped[1]).toMatchObject({
+      reason: 'already connected',
+      existingState: 'connected',
+    });
+    expect(res.reEnabled).toEqual([]);
+  });
+
+  it('re-enables a disconnected existing account on the same row, no duplicate', async () => {
+    const { service, prisma } = makeService();
+    prisma.marketingConnection.findFirst.mockResolvedValue({
+      id: 'conn-2',
+      status: 'connected',
+      accessTokenEnc: 'enc:live-token',
+      platform: { slug: 'facebook' },
+    });
+    providers.listProviderAdAccounts.mockResolvedValue([
+      { providerAccountId: 'act_old', name: 'Old', currency: 'BDT', timezone: 'Asia/Dhaka', status: 'ACTIVE' },
+    ]);
+    prisma.adAccount.findFirst.mockResolvedValue({
+      id: 'acc-old',
+      connectionId: 'conn-dead',
+      isActive: false,
+      status: 'DISCONNECTED',
+      currency: 'BDT',
+      connection: { status: 'disconnected' },
+    });
+    prisma.adAccount.update.mockImplementation(async ({ where, data }: any) => ({
+      id: where.id,
+      ...data,
+    }));
+    const res = await service.selectAdAccounts('conn-2', ['act_old'], 'u-1');
+    expect(prisma.adAccount.create).not.toHaveBeenCalled();
+    expect(res.reEnabled).toHaveLength(1);
+    expect(res.connected[0]).toMatchObject({
+      id: 'acc-old',
+      connectionId: 'conn-2',
+      isActive: true,
+    });
+    expect(res.skipped).toEqual([]);
+  });
+
+  it('pending annotates connected vs disconnected existing accounts', async () => {
+    const { service, prisma } = makeService();
+    prisma.marketingConnection.findFirst.mockResolvedValue({
+      id: 'conn-2',
+      status: 'connected',
+      accessTokenEnc: 'enc:live-token',
+      platform: { slug: 'facebook' },
+    });
+    providers.listProviderAdAccounts.mockResolvedValue([
+      { providerAccountId: 'act_live', name: 'Live', currency: 'BDT', timezone: null, status: 'ACTIVE' },
+      { providerAccountId: 'act_old', name: 'Old', currency: 'BDT', timezone: null, status: 'ACTIVE' },
+      { providerAccountId: 'act_new', name: 'New', currency: 'BDT', timezone: null, status: 'ACTIVE' },
+    ]);
+    prisma.adAccount.findMany.mockResolvedValue([
+      { providerAccountId: 'act_live', connectionId: 'other', isActive: true, status: 'ACTIVE', connection: { status: 'connected' } },
+      { providerAccountId: 'act_old', connectionId: 'dead', isActive: false, status: 'DISCONNECTED', connection: { status: 'disconnected' } },
+    ]);
+    const res = await service.pendingAdAccounts('conn-2');
+    const byId = Object.fromEntries(res.accounts.map((a: any) => [a.providerAccountId, a]));
+    expect(byId['act_live']).toMatchObject({ existingState: 'connected', alreadyConnected: true, canReEnable: false });
+    expect(byId['act_old']).toMatchObject({ existingState: 'disconnected', alreadyConnected: false, canReEnable: true });
+    expect(byId['act_new']).toMatchObject({ existingState: 'new', alreadyConnected: false, canReEnable: false });
   });
 });
