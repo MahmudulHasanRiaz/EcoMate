@@ -54,6 +54,7 @@ describe('OwnTrackingService', () => {
       googleAdsLeadLabel: null,
       metaPixelId: null,
       tiktokPixelId: null,
+      consentRequired: false,
     });
     expect(service.getPublic().ga4.configured).toBe(false);
   });
@@ -106,6 +107,22 @@ describe('OwnTrackingService', () => {
     await expect(
       service.update({ clarityProjectId: 'has space!' }),
     ).rejects.toThrow();
+  });
+
+  it('consent banner defaults OFF and round-trips through update + reload', async () => {
+    const { service, stored } = build();
+    await service.onModuleInit();
+    expect(service.getPublic().consentRequired).toBe(false);
+    expect(service.getBrowserConfig().consentRequired).toBe(false);
+    const next = await service.update({ consentRequired: true });
+    expect(next.consentRequired).toBe(true);
+    expect(service.getBrowserConfig().consentRequired).toBe(true);
+    const second = build(stored);
+    await second.service.onModuleInit();
+    expect(second.service.getPublic().consentRequired).toBe(true);
+    // Partial update without the field keeps the operator choice.
+    const kept = await second.service.update({ clarityProjectId: 'abc123xyz' });
+    expect(kept.consentRequired).toBe(true);
   });
 
   it('disabled platform drops out of the browser config', async () => {

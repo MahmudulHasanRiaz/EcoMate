@@ -1,5 +1,6 @@
 import Script from 'next/script';
 import { fetchTrackingConfig } from '@/lib/tracking-config';
+import { ConsentGate } from './consent-gate';
 
 /**
  * EcoMate's own tracking tags (GA4, Clarity, Meta, TikTok, Google Ads)
@@ -8,9 +9,9 @@ import { fetchTrackingConfig } from '@/lib/tracking-config';
  * are afterInteractive/async — nothing blocks render. Ids are
  * format-validated server-side and JSON-encoded here.
  *
- * No cookie-consent banner exists on the landing today, so configured
- * tags load immediately; adding consent gating is a Boss decision
- * (noted in the tracking report), not silently invented here.
+ * Consent banner (Boss 2026-12-09): default OFF in console Settings →
+ * Tracking. When enabled, ConsentGate holds every tag below until the
+ * visitor accepts; declining keeps them blocked.
  */
 export async function TrackingScripts() {
   const config = await fetchTrackingConfig();
@@ -18,7 +19,7 @@ export async function TrackingScripts() {
   const json = (value: string) => JSON.stringify(value);
 
   return (
-    <>
+    <ConsentGate consentRequired={config.consentRequired}>
       {googleId ? (
         <>
           <Script
@@ -106,6 +107,6 @@ export async function TrackingScripts() {
           }}
         />
       ) : null}
-    </>
+    </ConsentGate>
   );
 }

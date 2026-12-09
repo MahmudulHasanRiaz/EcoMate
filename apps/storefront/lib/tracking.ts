@@ -369,6 +369,27 @@ let _metaInited = false;
 let _consentRequired = false;
 /** Whether the shopper has granted tracking consent (default granted when not required). */
 let _consentGranted = true;
+/**
+ * False until /tracking/config has resolved (TrackingScripts mount fetch).
+ * Beacons that must not fire before the tenant's consent requirement is
+ * known (page-view, context sync) wait for this instead of assuming the
+ * default-off state — otherwise a consent-enabled tenant leaks one
+ * pre-consent beacon per first load.
+ */
+let _consentResolved = false;
+
+/** Fired whenever consent state resolves or the shopper decides. */
+export const CONSENT_CHANGE_EVENT = 'ecomate:consent-change';
+
+function emitConsentChange() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(CONSENT_CHANGE_EVENT));
+  }
+}
+
+export function isConsentResolved(): boolean {
+  return _consentResolved;
+}
 /** Hard opt-out from the ecomate_tracking_optout cookie; suppresses all tracking. */
 let _optOut = typeof window !== 'undefined' && getCookie('ecomate_tracking_optout') !== '';
 
@@ -376,17 +397,21 @@ let _optOut = typeof window !== 'undefined' && getCookie('ecomate_tracking_optou
 export function setConsent(required: boolean, granted: boolean) {
   _consentRequired = required;
   _consentGranted = granted;
+  _consentResolved = true;
   debug('Consent state set:', { required: _consentRequired, granted: _consentGranted });
+  emitConsentChange();
 }
 
 /** Persist a consent decision to localStorage and flip the in-memory grant state (consent banner). */
 export function setTrackingConsent(granted: boolean) {
   _consentGranted = granted;
+  _consentResolved = true;
   try {
     localStorage.setItem('ecomate_tracking_consent', granted ? 'granted' : 'revoked');
   } catch {
     // storage unavailable — state still flips in memory
   }
+  emitConsentChange();
 }
 
 /** Master gate: opt-out always wins; consent grants only matter when consent is required. */

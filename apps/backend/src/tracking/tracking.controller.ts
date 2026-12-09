@@ -12,7 +12,7 @@ import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorato
 import * as fastify from 'fastify';
 import { TrackingCaptureService } from './tracking-capture.service';
 import { TrackingContextService } from './tracking-context.service';
-import { TrackingSettingsService } from './tracking-settings.service';
+import { CONSENT_REQUIRED_KEY, TrackingSettingsService } from './tracking-settings.service';
 import { IdentityResolutionService } from './identity-resolution.service';
 import { Public } from '../common/decorators/public.decorator';
 import { OwnScoped } from '../common/decorators/own-scoped.decorator';
@@ -315,7 +315,7 @@ export class TrackingController {
     const [consentRequired, advancedMatching, externalIdEnabled, platforms] =
       await Promise.all([
         this.trackingSettings.isEnabledOrDefault(
-          'tracking_consent_required',
+          CONSENT_REQUIRED_KEY,
           false,
           'TRACKING_CONSENT_REQUIRED',
         ),

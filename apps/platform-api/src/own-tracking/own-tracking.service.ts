@@ -33,6 +33,12 @@ import { SettingsService } from '../settings/settings.service';
 export const OWN_TRACKING_SETTING_KEY = 'own_tracking';
 
 export interface OwnTrackingInternal {
+  /**
+   * Consent banner on the landing page (Boss 2026-12-09): default OFF.
+   * When ON, landing tracking scripts load only after the visitor
+   * accepts the banner.
+   */
+  consentRequired: boolean;
   ga4: { measurementId: string; apiSecret?: string; enabled: boolean };
   clarity: { projectId: string; enabled: boolean };
   googleAds: {
@@ -63,6 +69,7 @@ export interface OwnTrackingPublic {
     configured: boolean;
     enabled: boolean;
   };
+  consentRequired: boolean;
   /** Read-only status of the reused ad_tracking credentials. */
   meta: { pixelId: string; hasToken: boolean; enabled: boolean };
   tiktok: { pixelId: string; hasToken: boolean; enabled: boolean };
@@ -77,6 +84,7 @@ export interface OwnTrackingBrowserConfig {
   googleAdsLeadLabel: string | null;
   metaPixelId: string | null;
   tiktokPixelId: string | null;
+  consentRequired: boolean;
 }
 
 export interface OwnTrackingEvent {
@@ -127,6 +135,7 @@ const LABEL_RE = /^[A-Za-z0-9_-]{0,60}$/;
 
 function defaults(): OwnTrackingInternal {
   return {
+    consentRequired: false,
     ga4: { measurementId: '', enabled: true },
     clarity: { projectId: '', enabled: true },
     googleAds: {
@@ -184,6 +193,7 @@ export class OwnTrackingService implements OnModuleInit {
     }
     if (!isRecord(stored)) return;
     const next = defaults();
+    next.consentRequired = asBool(stored.consentRequired, false);
     if (isRecord(stored.ga4)) {
       next.ga4.measurementId = asString(stored.ga4.measurementId);
       next.ga4.enabled = asBool(stored.ga4.enabled, true);
@@ -225,6 +235,7 @@ export class OwnTrackingService implements OnModuleInit {
     const ad = this.settings.getAdTracking();
     const { ga4, clarity, googleAds } = this.config;
     return {
+      consentRequired: this.config.consentRequired,
       ga4: {
         measurementId: ga4.measurementId,
         hasApiSecret: Boolean(ga4.apiSecret),
@@ -279,6 +290,7 @@ export class OwnTrackingService implements OnModuleInit {
         pub.meta.enabled && pub.meta.pixelId ? pub.meta.pixelId : null,
       tiktokPixelId:
         pub.tiktok.enabled && pub.tiktok.pixelId ? pub.tiktok.pixelId : null,
+      consentRequired: pub.consentRequired,
     };
   }
 
@@ -297,8 +309,10 @@ export class OwnTrackingService implements OnModuleInit {
     googleAdsSignupLabel?: string;
     googleAdsLeadLabel?: string;
     googleAdsEnabled?: boolean;
+    consentRequired?: boolean;
   }): Promise<OwnTrackingPublic> {
     const next: OwnTrackingInternal = {
+      consentRequired: this.config.consentRequired,
       ga4: { ...this.config.ga4 },
       clarity: { ...this.config.clarity },
       googleAds: { ...this.config.googleAds },
@@ -361,8 +375,12 @@ export class OwnTrackingService implements OnModuleInit {
     if (input.googleAdsEnabled !== undefined) {
       next.googleAds.enabled = input.googleAdsEnabled;
     }
+    if (input.consentRequired !== undefined) {
+      next.consentRequired = input.consentRequired;
+    }
 
     const stored: Record<string, unknown> = {
+      consentRequired: next.consentRequired,
       ga4: {
         measurementId: next.ga4.measurementId,
         enabled: next.ga4.enabled,

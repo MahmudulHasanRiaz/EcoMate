@@ -13,6 +13,8 @@ export interface OwnTrackingBrowserConfig {
   googleAdsLeadLabel: string | null;
   metaPixelId: string | null;
   tiktokPixelId: string | null;
+  /** Consent banner switch (console Settings → Tracking). Default false. */
+  consentRequired: boolean;
 }
 
 export const EMPTY_TRACKING_CONFIG: OwnTrackingBrowserConfig = {
@@ -23,6 +25,7 @@ export const EMPTY_TRACKING_CONFIG: OwnTrackingBrowserConfig = {
   googleAdsLeadLabel: null,
   metaPixelId: null,
   tiktokPixelId: null,
+  consentRequired: false,
 };
 
 function platformApiBase(): string {
@@ -59,6 +62,7 @@ export async function fetchTrackingConfig(): Promise<OwnTrackingBrowserConfig> {
       googleAdsLeadLabel: asId(record.googleAdsLeadLabel),
       metaPixelId: asId(record.metaPixelId),
       tiktokPixelId: asId(record.tiktokPixelId),
+      consentRequired: record.consentRequired === true,
     };
   } catch {
     return EMPTY_TRACKING_CONFIG;

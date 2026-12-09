@@ -44,6 +44,10 @@ export const DEFAULT_REFERRAL_SETTINGS: ReferralSettings = {
 };
 
 const SETTINGS_KEY = 'referral_settings';
+/** Caps mirror ReferralSettingsDto — enforced again here so a stored or
+ *  bypassed value can never mint above them. */
+export const MAX_REWARD_POISHA = 10_000_000; // 100,000 BDT
+export const MAX_MIN_ORDER_POISHA = 100_000_000; // 1,000,000 BDT
 const MAX_LEADS_PER_DAY = 20;
 
 /** Exact poisha -> BDT decimal string for Prisma Decimal columns. */
@@ -74,9 +78,9 @@ export class ReferralsService {
       const parsed = JSON.parse(row.value) as Partial<ReferralSettings>;
       return {
         enabled: parsed.enabled !== false,
-        rewardAmountPoisha: intOr(parsed.rewardAmountPoisha, 0),
-        friendRewardAmountPoisha: intOr(parsed.friendRewardAmountPoisha, 0),
-        minOrderPoisha: intOr(parsed.minOrderPoisha, 0),
+        rewardAmountPoisha: Math.min(intOr(parsed.rewardAmountPoisha, 0), MAX_REWARD_POISHA),
+        friendRewardAmountPoisha: Math.min(intOr(parsed.friendRewardAmountPoisha, 0), MAX_REWARD_POISHA),
+        minOrderPoisha: Math.min(intOr(parsed.minOrderPoisha, 0), MAX_MIN_ORDER_POISHA),
         rewardTrigger: parsed.rewardTrigger === 'placed' ? 'placed' : 'delivered',
       };
     } catch {
@@ -85,6 +89,20 @@ export class ReferralsService {
   }
 
   async updateSettings(dto: ReferralSettingsDto): Promise<ReferralSettings> {
+    // Service-level validation (DTO is the first line; this keeps the
+    // invariant if the DTO is ever bypassed). 0 = no reward, always valid.
+    for (const [field, value, max] of [
+      ['rewardAmountPoisha', dto.rewardAmountPoisha, MAX_REWARD_POISHA],
+      ['friendRewardAmountPoisha', dto.friendRewardAmountPoisha, MAX_REWARD_POISHA],
+      ['minOrderPoisha', dto.minOrderPoisha, MAX_MIN_ORDER_POISHA],
+    ] as const) {
+      if (value !== undefined && (!Number.isInteger(value) || value < 0 || value > max)) {
+        throw new BadRequestException(`${field} must be an integer between 0 and ${max} poisha`);
+      }
+    }
+    if (dto.rewardTrigger !== undefined && dto.rewardTrigger !== 'delivered' && dto.rewardTrigger !== 'placed') {
+      throw new BadRequestException("rewardTrigger must be 'delivered' or 'placed'");
+    }
     const next = { ...(await this.getSettings()), ...definedOnly(dto) };
     await this.prisma.systemSetting.upsert({
       where: { tenantId_key: tenantCompound({ key: SETTINGS_KEY }) },

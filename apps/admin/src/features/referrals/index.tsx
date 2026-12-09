@@ -171,9 +171,31 @@ function ExpandedRow({ referral, expanded, onToggle }: { referral: Record<string
 
 
 const poishaToTaka = (poisha: number) => String(poisha / 100)
-const takaToPoisha = (taka: string) => {
+// Caps mirror the backend DTO (100,000 BDT reward / 1,000,000 BDT min order).
+const MAX_REWARD_BDT = 100_000
+const MAX_MIN_ORDER_BDT = 1_000_000
+
+interface ReferralSettingsForm {
+  enabled: boolean
+  reward: string
+  friendReward: string
+  minOrder: string
+  rewardTrigger: ReferralSettings['rewardTrigger']
+}
+
+const toForm = (s: ReferralSettings): ReferralSettingsForm => ({
+  enabled: s.enabled,
+  reward: poishaToTaka(s.rewardAmountPoisha),
+  friendReward: poishaToTaka(s.friendRewardAmountPoisha),
+  minOrder: poishaToTaka(s.minOrderPoisha),
+  rewardTrigger: s.rewardTrigger ?? 'delivered',
+})
+
+/** BDT string -> integer poisha, or null when empty/invalid/over the cap. */
+const takaToPoisha = (taka: string, maxBdt: number): number | null => {
+  if (!/^\d+(\.\d{1,2})?$/.test(taka.trim())) return null
   const value = Math.round(Number(taka) * 100)
-  return Number.isFinite(value) && value >= 0 ? value : null
+  return Number.isFinite(value) && value >= 0 && value <= maxBdt * 100 ? value : null
 }
 
 function ReferralSettingsCard() {
@@ -182,20 +204,41 @@ function ReferralSettingsCard() {
     queryKey: ['referral-settings'],
     queryFn: () => settingsApi.getSettings().then((r) => r.data),
   })
-  const [form, setForm] = useState<ReferralSettings | null>(null)
-  useEffect(() => { if (data && !form) setForm(data) }, [data, form])
+  // Amounts are edited as strings so typing/clearing/decimals behave;
+  // conversion to integer poisha happens once, on save.
+  const [form, setForm] = useState<ReferralSettingsForm | null>(null)
+  useEffect(() => { if (data && !form) setForm(toForm(data)) }, [data, form])
   const save = useMutation({
     mutationFn: (dto: ReferralSettings) => settingsApi.updateSettings(dto),
-    onSuccess: () => {
+    onSuccess: (r) => {
       toast.success('Referral settings saved')
+      // Resync from the server's stored values, never stale local state.
+      if (r.data) setForm(toForm(r.data))
       queryClient.invalidateQueries({ queryKey: ['referral-settings'] })
     },
     onError: () => toast.error('Could not save referral settings'),
   })
   if (!form) return null
+  const handleSave = () => {
+    const rewardAmountPoisha = takaToPoisha(form.reward, MAX_REWARD_BDT)
+    const friendRewardAmountPoisha = takaToPoisha(form.friendReward, MAX_REWARD_BDT)
+    const minOrderPoisha = takaToPoisha(form.minOrder, MAX_MIN_ORDER_BDT)
+    if (rewardAmountPoisha === null || friendRewardAmountPoisha === null || minOrderPoisha === null) {
+      toast.error(`Enter amounts between 0 and ${MAX_REWARD_BDT.toLocaleString()} BDT (minimum order up to ${MAX_MIN_ORDER_BDT.toLocaleString()} BDT). Use 0 for no reward.`)
+      return
+    }
+    save.mutate({
+      enabled: form.enabled,
+      rewardAmountPoisha,
+      friendRewardAmountPoisha,
+      minOrderPoisha,
+      rewardTrigger: form.rewardTrigger,
+    })
+  }
   const amountField = (
     label: string,
-    key: 'rewardAmountPoisha' | 'friendRewardAmountPoisha' | 'minOrderPoisha',
+    key: 'reward' | 'friendReward' | 'minOrder',
+    maxBdt: number,
   ) => (
     <div className='space-y-1'>
       <Label htmlFor={`referral-${key}`}>{label}</Label>
@@ -203,12 +246,10 @@ function ReferralSettingsCard() {
         id={`referral-${key}`}
         type='number'
         min='0'
+        max={maxBdt}
         step='0.01'
-        value={poishaToTaka(form[key])}
-        onChange={(e) => {
-          const poisha = takaToPoisha(e.target.value)
-          if (poisha !== null) setForm({ ...form, [key]: poisha })
-        }}
+        value={form[key]}
+        onChange={(e) => setForm({ ...form, [key]: e.target.value })}
       />
     </div>
   )
@@ -222,14 +263,14 @@ function ReferralSettingsCard() {
         <Switch checked={form.enabled} onCheckedChange={(v) => setForm({ ...form, enabled: v })} aria-label='Referral program enabled' />
       </div>
       <div className='grid gap-3 sm:grid-cols-3'>
-        {amountField('Referrer reward (BDT)', 'rewardAmountPoisha')}
-        {amountField('Friend reward (BDT)', 'friendRewardAmountPoisha')}
-        {amountField('Minimum order (BDT)', 'minOrderPoisha')}
+        {amountField('Referrer reward (BDT)', 'reward', MAX_REWARD_BDT)}
+        {amountField('Friend reward (BDT)', 'friendReward', MAX_REWARD_BDT)}
+        {amountField('Minimum order (BDT)', 'minOrder', MAX_MIN_ORDER_BDT)}
       </div>
       <div className='space-y-1 sm:max-w-xs'>
         <Label htmlFor='referral-rewardTrigger'>Issue reward when</Label>
         <Select
-          value={form.rewardTrigger ?? 'delivered'}
+          value={form.rewardTrigger}
           onValueChange={(v: string) => setForm({ ...form, rewardTrigger: v as ReferralSettings['rewardTrigger'] })}
         >
           <SelectTrigger id='referral-rewardTrigger'><SelectValue /></SelectTrigger>
@@ -240,7 +281,7 @@ function ReferralSettingsCard() {
         </Select>
         <p className='text-xs text-muted-foreground'>Delivered is safer for cash on delivery: a placed order can still be refused or returned unpaid.</p>
       </div>
-      <Button size='sm' disabled={save.isPending} onClick={() => save.mutate(form)}>Save settings</Button>
+      <Button size='sm' disabled={save.isPending} onClick={handleSave}>Save settings</Button>
     </CardContent></Card>
   )
 }

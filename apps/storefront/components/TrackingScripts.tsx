@@ -62,6 +62,11 @@ export default function TrackingScripts() {
   // Wave-2.3 — whether /tracking/config has been resolved; all scripts stay
   // suppressed until we know tracking is allowed.
   const [consentChecked, setConsentChecked] = useState(false);
+  // Consent banner (Boss 2026-12-09): shown only when the tenant enabled
+  // it in Tracking settings (consentRequired) and the shopper has not
+  // decided yet. Default OFF tenant-side = never rendered.
+  const [consentRequired, setConsentRequired] = useState(false);
+  const [consentDecision, setConsentDecision] = useState<'granted' | 'revoked' | null>(null);
   // Bumped by window.__ecomateSetConsent so a later grant/revoke re-renders and
   // (un)mounts the scripts against the fresh module consent state.
   const [consentVersion, setConsentVersion] = useState(0);
@@ -87,6 +92,7 @@ export default function TrackingScripts() {
         if (cancelled) return;
         const required = !!d.consentRequired;
         let granted = true;
+        let decision: 'granted' | 'revoked' | null = null;
         if (required) {
           let stored: string | null = null;
           try {
@@ -94,8 +100,11 @@ export default function TrackingScripts() {
           } catch {
             /* storage unavailable — treat as not granted */
           }
+          decision = stored === 'granted' || stored === 'revoked' ? stored : null;
           granted = stored === 'granted';
         }
+        setConsentRequired(required);
+        setConsentDecision(decision);
         setConsent(required, granted);
         setConsentChecked(true);
       })
@@ -119,6 +128,7 @@ export default function TrackingScripts() {
   useEffect(() => {
     (window as any).__ecomateSetConsent = (granted: boolean) => {
       setTrackingConsent(granted);
+      setConsentDecision(granted ? 'granted' : 'revoked');
       setConsentVersion((v) => v + 1);
     };
     return () => {
@@ -134,6 +144,7 @@ export default function TrackingScripts() {
     setGa4MeasurementId(gaMeasurementId);
     if (!gaMeasurementId) return;
     const timer = setTimeout(() => {
+      if (!isTrackingAllowed()) return;
       const gaSessionId = getGaSessionId(gaMeasurementId);
       if (!gaSessionId) return;
       const identifiers = collectIdentifiers();
@@ -149,18 +160,23 @@ export default function TrackingScripts() {
     // wins) so the landing page's utm/click-id/referrer survive to checkout.
     captureLandingAttribution();
     setTrackingConfig(config.meta.purchaseMode || 'instant', config.tiktok.purchaseMode || 'instant');
-    syncContext(); // begin tracking-context capture on mount (ctxId + identifiers + url + referrer)
-    captureMarketingSession(); // landing-session capture for marketing attribution (best-effort)
+    // No context/marketing send until the consent requirement is known
+    // and tracking is allowed; this effect re-runs when consent resolves
+    // or the shopper accepts (consentChecked/consentVersion deps below).
+    if (consentChecked && isTrackingAllowed()) {
+      syncContext(); // begin tracking-context capture (ctxId + identifiers + url + referrer)
+      captureMarketingSession(); // landing-session capture for marketing attribution (best-effort)
+    }
     // P1 fix: re-sync shortly after load so _fbp/_fbc created by fbevents.js
     // (lazyOnload) reach the context row — the mount-time sync races the pixel
     // script and would otherwise miss the cookies (empty fbp/fbc coverage).
     const resync = setTimeout(() => {
-      syncContext();
+      if (isTrackingAllowed()) syncContext();
     }, 3000);
     return () => clearTimeout(resync);
     // metaIdsKey is the stable identity of the pixel-id set (see above).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [metaIdsKey, tiktokCode, config.meta.purchaseMode, config.tiktok.purchaseMode]);
+  }, [metaIdsKey, tiktokCode, config.meta.purchaseMode, config.tiktok.purchaseMode, consentChecked, consentVersion]);
 
   // Wave-2.1 — resolve the shopper's stable external_id for the Pixel. Endpoint
   // returns null when the flag is off or there is no linked CustomerProfile, so
@@ -170,6 +186,9 @@ export default function TrackingScripts() {
       setIdentity({ ready: true, externalId: null });
       return;
     }
+    // Identity resolution is tracking: wait until consent is known and
+    // allowed. Declined shoppers never trigger it (no scripts either).
+    if (!consentChecked || !isTrackingAllowed()) return;
     let cancelled = false;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 2500);
@@ -195,7 +214,7 @@ export default function TrackingScripts() {
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [user]);
+  }, [user, consentChecked, consentVersion]);
 
   // Wave-2.1 — once the pixel id and identity are both known, arm the data-driven
   // Meta init. Meta events buffer in initMetaPixel until this runs (init-first).
@@ -214,7 +233,13 @@ export default function TrackingScripts() {
   // Wave-2.3 — consent/opt-out: until /tracking/config resolves (or on revoke /
   // opt-out) suppress ALL tracking tags; nothing must load for a non-consenting
   // shopper. `consentVersion` re-evaluates this on later global consent flips.
-  if (!consentChecked || !isTrackingAllowed()) return null;
+  // While undecided, the banner is the only thing rendered.
+  if (!consentChecked || !isTrackingAllowed()) {
+    if (consentChecked && consentRequired && consentDecision === null) {
+      return <ConsentBanner onDecision={(granted) => (window as any).__ecomateSetConsent?.(granted)} />;
+    }
+    return null;
+  }
 
   return (
     <>
@@ -314,5 +339,49 @@ export default function TrackingScripts() {
         `}}
       />
     </>
+  );
+}
+
+/**
+ * Minimal consent banner. English only (one language per surface),
+ * tenant-theme-aware via the storefront brand CSS variables, compact
+ * bottom card. Accept loads the tracking scripts; Decline keeps every
+ * script and beacon blocked. The decision persists in localStorage
+ * (`ecomate_tracking_consent`) so it is asked once.
+ */
+function ConsentBanner({ onDecision }: { onDecision: (granted: boolean) => void }) {
+  return (
+    <div
+      role="region"
+      aria-label="Cookie consent"
+      className="fixed inset-x-3 bottom-3 z-[99998] mx-auto max-w-md rounded-lg border p-3 shadow-lg sm:inset-x-auto sm:right-4 sm:mx-0"
+      style={{
+        backgroundColor: 'var(--color-brand-bg, #ffffff)',
+        color: 'var(--color-brand-dark, #0a0a0a)',
+        borderColor: 'var(--color-brand-border, #e5e7eb)',
+      }}
+    >
+      <p className="text-sm">
+        We use cookies to measure visits and improve your shopping experience.
+      </p>
+      <div className="mt-2 flex gap-2">
+        <button
+          type="button"
+          onClick={() => onDecision(true)}
+          className="rounded-md px-3 py-1.5 text-sm font-medium text-white"
+          style={{ backgroundColor: 'var(--color-brand-blue, #1446cb)' }}
+        >
+          Accept
+        </button>
+        <button
+          type="button"
+          onClick={() => onDecision(false)}
+          className="rounded-md border px-3 py-1.5 text-sm font-medium"
+          style={{ borderColor: 'var(--color-brand-border, #e5e7eb)' }}
+        >
+          Decline
+        </button>
+      </div>
+    </div>
   );
 }

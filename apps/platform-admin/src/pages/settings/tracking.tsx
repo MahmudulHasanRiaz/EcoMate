@@ -28,6 +28,7 @@ interface OwnTracking {
     configured: boolean;
     enabled: boolean;
   };
+  consentRequired: boolean;
   meta: { pixelId: string; hasToken: boolean; enabled: boolean };
   tiktok: { pixelId: string; hasToken: boolean; enabled: boolean };
 }
@@ -46,6 +47,7 @@ export function TrackingSection({ onSaved, onError }: SettingsSectionProps) {
   const [adsSignupLabel, setAdsSignupLabel] = useState('');
   const [adsLeadLabel, setAdsLeadLabel] = useState('');
   const [adsEnabled, setAdsEnabled] = useState(true);
+  const [consentRequired, setConsentRequired] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -63,6 +65,7 @@ export function TrackingSection({ onSaved, onError }: SettingsSectionProps) {
         setAdsSignupLabel(data.googleAds.signupLabel);
         setAdsLeadLabel(data.googleAds.leadLabel);
         setAdsEnabled(data.googleAds.enabled);
+        setConsentRequired(data.consentRequired === true);
       })
       .catch((err: unknown) => {
         if (!cancelled) onError(errorMessage(err));
@@ -90,6 +93,7 @@ export function TrackingSection({ onSaved, onError }: SettingsSectionProps) {
         googleAdsSignupLabel: adsSignupLabel.trim(),
         googleAdsLeadLabel: adsLeadLabel.trim(),
         googleAdsEnabled: adsEnabled,
+        consentRequired,
       };
       if (clearSecret) body.ga4ApiSecret = '';
       else if (ga4Secret) body.ga4ApiSecret = ga4Secret;
@@ -306,6 +310,28 @@ export function TrackingSection({ onSaved, onError }: SettingsSectionProps) {
           : ''}
         {config.tiktok.enabled ? '' : ' — disabled'}
       </p>
+
+      <div className="section-divider" aria-hidden="true" />
+      <div className="card-head">
+        <div>
+          <h3 className="subsection-title">Consent banner</h3>
+          <p className="muted-note">
+            When on, landing page visitors see a consent banner and no
+            tracking script loads until they accept. Default off.
+          </p>
+        </div>
+      </div>
+      <div className="domain-flags">
+        <label>
+          <input
+            type="checkbox"
+            checked={consentRequired}
+            onChange={(e) => setConsentRequired(e.target.checked)}
+            disabled={!isSuperadmin}
+          />
+          Require consent on the landing page
+        </label>
+      </div>
 
       {!isSuperadmin ? (
         <p className="muted-note">

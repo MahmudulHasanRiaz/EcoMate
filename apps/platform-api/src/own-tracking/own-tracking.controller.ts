@@ -44,6 +44,7 @@ export class UpdateOwnTrackingDto {
   @IsOptional() @IsString() @MaxLength(60) googleAdsSignupLabel?: string;
   @IsOptional() @IsString() @MaxLength(60) googleAdsLeadLabel?: string;
   @IsOptional() @IsBoolean() googleAdsEnabled?: boolean;
+  @IsOptional() @IsBoolean() consentRequired?: boolean;
 }
 
 /** Browser relay payload: allowlisted event + shared dedup id + match keys. */

@@ -37,6 +37,13 @@ export const GA4_API_SECRET_KEY = 'tracking_ga4_api_secret';
 export const GA4_SERVER_EVENTS_KEY = 'tracking_ga4_server_events_enabled';
 export const CLARITY_ENABLED_KEY = 'tracking_clarity_enabled';
 export const CLARITY_PROJECT_ID_KEY = 'tracking_clarity_project_id';
+/**
+ * Consent banner switch (Boss 2026-12-09): default OFF. When the tenant
+ * turns it on in Tracking settings, the storefront shows a consent
+ * banner and blocks every tracking script/beacon until the shopper
+ * accepts. Absent/'false' = no banner, tracking as configured.
+ */
+export const CONSENT_REQUIRED_KEY = 'tracking_consent_required';
 
 /** GA4 measurement ids look like `G-XXXXXXXXXX` (alphanumeric suffix). */
 export function isValidGa4MeasurementId(value: string | null | undefined): boolean {

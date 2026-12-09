@@ -157,6 +157,66 @@ describe('ReferralsService.convertLead concurrency', () => {
   });
 });
 
+describe('ReferralsService settings (tenant-determined reward)', () => {
+  it('defaults are reward-free: 0/0 mints no coupon on conversion', async () => {
+    const prisma = makePrisma();
+    prisma.systemSetting.findFirst.mockResolvedValue(null);
+    const lead = {
+      id: '11111111-2222-3333-4444-555555555555',
+      referralId: 'r1', status: 'pending', orderId: null,
+    };
+    prisma.referralLead.findFirst.mockResolvedValue(lead);
+    prisma.referralLead.update.mockResolvedValue({ ...lead, status: 'converted' });
+    prisma.referral.findFirst.mockResolvedValue({ totalReward: '0.00' });
+    const svc = new ReferralsService(prisma as never);
+    await expect(svc.getSettings()).resolves.toMatchObject({
+      rewardAmountPoisha: 0, friendRewardAmountPoisha: 0, minOrderPoisha: 0,
+    });
+    const result = await svc.convertLead(lead.id, 'order-1', 60000);
+    expect(result.converted).toBe(true);
+    expect(prisma.coupon.create).not.toHaveBeenCalled();
+    expect(prisma.referralReward.create).not.toHaveBeenCalled();
+  });
+
+  it('persists tenant-set amounts and issuance uses exactly those', async () => {
+    const prisma = makePrisma();
+    const svc = new ReferralsService(prisma as never);
+    const saved = await svc.updateSettings({
+      rewardAmountPoisha: 25000, friendRewardAmountPoisha: 0,
+    });
+    expect(saved.rewardAmountPoisha).toBe(25000);
+    expect(prisma.systemSetting.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          value: expect.stringContaining('"rewardAmountPoisha":25000'),
+        }),
+      }),
+    );
+  });
+
+  it('rejects negative, fractional and over-cap amounts', async () => {
+    const svc = new ReferralsService(makePrisma() as never);
+    await expect(svc.updateSettings({ rewardAmountPoisha: -1 })).rejects.toThrow('rewardAmountPoisha');
+    await expect(svc.updateSettings({ friendRewardAmountPoisha: 1.5 })).rejects.toThrow('friendRewardAmountPoisha');
+    await expect(svc.updateSettings({ rewardAmountPoisha: 10_000_001 })).rejects.toThrow('rewardAmountPoisha');
+    await expect(svc.updateSettings({ minOrderPoisha: 100_000_001 })).rejects.toThrow('minOrderPoisha');
+  });
+
+  it('clamps corrupt over-cap stored values instead of minting them', async () => {
+    const prisma = makePrisma();
+    prisma.systemSetting.findFirst.mockResolvedValue({
+      value: JSON.stringify({
+        enabled: true, rewardAmountPoisha: 999_000_000,
+        friendRewardAmountPoisha: -5, minOrderPoisha: 'x',
+      }),
+    });
+    const svc = new ReferralsService(prisma as never);
+    await expect(svc.getSettings()).resolves.toMatchObject({
+      rewardAmountPoisha: 10_000_000, friendRewardAmountPoisha: 0, minOrderPoisha: 0,
+    });
+  });
+});
+
 describe('ReferralsService.convertForOrder (auto-issuance hook)', () => {
   const pendingLead = {
     id: '11111111-2222-3333-4444-555555555555',

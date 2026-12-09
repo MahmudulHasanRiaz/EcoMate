@@ -201,6 +201,16 @@ describe('feature-content', () => {
     ).toHaveLength(8);
   });
 
+  it('seeds Microsoft Clarity at the Boss-approved placeholder 149 BDT/month (console-editable, create-only seed)', () => {
+    const row = ADD_ON_SEED_ROWS.find((r) => r.slug === 'integration-clarity');
+    expect(row).toMatchObject({
+      name: 'Microsoft Clarity',
+      price: 149,
+      features: ['integration_clarity'],
+    });
+    expect(row?.isPublic ?? true).toBe(true);
+  });
+
   it('seeds one add-on row per batch feature with a positive placeholder price', () => {
     // Shared keys appear in several per-provider rows (each provider
     // bundle grants the umbrella + the four sync keys), so coverage is

@@ -54,6 +54,7 @@ export function TrackingSettings() {
   const [ga4ApiSecret, setGa4ApiSecret] = useState('')
   const [ga4ApiSecretSet, setGa4ApiSecretSet] = useState(false)
   const [ga4ServerEvents, setGa4ServerEvents] = useState(false)
+  const [consentRequired, setConsentRequired] = useState(false)
   const [clarityEnabled, setClarityEnabled] = useState(false)
   const [clarityProjectId, setClarityProjectId] = useState('')
   // Paid-feature gating: GA4 and Clarity are separate Tracking features.
@@ -99,6 +100,7 @@ export function TrackingSettings() {
       setGa4ApiSecret('')
       setGa4ApiSecretSet(settings.tracking_ga4_api_secret_set === 'true')
       setGa4ServerEvents(settings.tracking_ga4_server_events_enabled === 'true')
+      setConsentRequired(settings.tracking_consent_required === 'true')
       setClarityEnabled(settings.tracking_clarity_enabled === 'true')
       setClarityProjectId(settings.tracking_clarity_project_id || '')
       setMetaDestinations(settings.tracking_meta_destinations || '')
@@ -152,6 +154,7 @@ export function TrackingSettings() {
       { key: 'tracking_ga4_measurement_id', value: ga4MeasurementId.trim() },
       { key: 'tracking_ga4_api_secret', value: ga4ApiSecret },
       { key: 'tracking_ga4_server_events_enabled', value: String(ga4ServerEvents) },
+      { key: 'tracking_consent_required', value: String(consentRequired) },
       { key: 'tracking_clarity_enabled', value: String(clarityEnabled) },
       { key: 'tracking_clarity_project_id', value: clarityProjectId.trim() },
     ]
@@ -186,6 +189,24 @@ export function TrackingSettings() {
             </p>
           </div>
           <Switch checked={relayEnabled} onCheckedChange={setRelayEnabled} aria-label='Tracking pipeline relay enabled' />
+        </CardContent>
+      </Card>
+
+      {/* Consent banner — default OFF. When ON, the storefront shows a
+          consent banner and loads no tracking script until the shopper
+          accepts. Applies to every provider below. */}
+      <Card className='overflow-hidden border-none shadow-md bg-gradient-to-br from-background to-muted/20'>
+        <CardContent className='flex items-center justify-between gap-4 py-4'>
+          <div className='min-w-0'>
+            <div className='flex items-center gap-2 font-medium'>
+              <Radio className='h-4 w-4 shrink-0 text-primary' />
+              Consent banner
+            </div>
+            <p className='mt-0.5 text-xs text-muted-foreground'>
+              When ON, shoppers see a consent banner on the storefront and no tracking script loads until they accept. When OFF, tracking loads as configured with no banner.
+            </p>
+          </div>
+          <Switch checked={consentRequired} onCheckedChange={setConsentRequired} aria-label='Consent banner enabled' />
         </CardContent>
       </Card>
 
