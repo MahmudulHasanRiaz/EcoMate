@@ -8,6 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { PaymentStatus } from '@prisma/client';
 import { CacheService } from '../cache/cache.service';
 import { CodMismatchService } from '../cod-mismatch/cod-mismatch.service';
+import { deriveOrderDue } from '../common/finance/order-due';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -124,7 +125,27 @@ export class CustomerCreditService {
       throw new BadRequestException('Credit amount must be a positive number');
     }
     const result = await this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.findFirst({ where: { id: orderId } });
+      // Lock the order row first (same lock payments.create/verify take,
+      // same order-then-customer order everywhere = no deadlock cycle):
+      // without it a payment landing concurrently could cover the due
+      // while this apply also spends credit against it.
+      await tx.$queryRawUnsafe(
+        'SELECT id FROM "Order" WHERE id = $1 FOR UPDATE',
+        orderId,
+      );
+      const order = await tx.order.findFirst({
+        where: { id: orderId },
+        include: {
+          payments: {
+            select: {
+              amount: true,
+              status: true,
+              gatewayCode: true,
+              appliedCreditAmount: true,
+            },
+          },
+        },
+      });
       if (!order) throw new NotFoundException('Order not found');
       const customerId = (order as any).customerId;
       if (!customerId) {
@@ -143,7 +164,22 @@ export class CustomerCreditService {
         _sum: { amount: true },
       });
       const bal = Number(agg._sum.amount ?? 0);
-      const use = round2(Math.min(requested, bal));
+      // Cap at what the order still owes (audit 2026-12-09): previously
+      // only the balance clamped the apply, so staff could burn credit
+      // far beyond the order total (or double-apply on a retry) and the
+      // excess vanished — no overpay grant runs on this path. Due uses
+      // the ONE shared formula (row-less PAID orders owe 0).
+      const { due } = deriveOrderDue({
+        total: (order as any).total,
+        payments: (order as any).payments,
+        paymentStatus: (order as any).paymentStatus,
+      });
+      if (due <= 0) {
+        throw new BadRequestException(
+          'Order has no outstanding due — credit cannot be applied',
+        );
+      }
+      const use = round2(Math.min(requested, bal, due));
       if (use <= 0) throw new BadRequestException('No credit available');
       const now = new Date();
       const payment = await tx.payment.create({

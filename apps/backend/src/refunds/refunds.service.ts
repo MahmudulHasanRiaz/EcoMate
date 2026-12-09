@@ -297,6 +297,45 @@ export class RefundsService {
       sourcePaymentId: string | null;
     }[] = [];
     const refund = await this.prisma.$transaction(async (tx) => {
+      // Race guard (audit 2026-12-09): the outstanding check above ran
+      // OUTSIDE this transaction with no lock, so two concurrent refunds
+      // (or a refund racing a payment verify) could both pass it and
+      // over-refund past what was collected. Lock the order row — the
+      // same lock payments.create/verify take — then re-read the ledger
+      // and re-apply the cap under the lock before any write.
+      if (typeof (tx as any).$queryRawUnsafe === 'function') {
+        await (tx as any).$queryRawUnsafe(
+          'SELECT id FROM "Order" WHERE id = $1 FOR UPDATE',
+          dto.orderId,
+        );
+        const [paidNow, legacyNow] = await Promise.all([
+          tx.payment.aggregate({
+            where: { orderId: dto.orderId, status: 'PAID' },
+            _sum: { amount: true },
+          }),
+          tx.refund.aggregate({
+            where: {
+              orderId: dto.orderId,
+              status: { in: ['approved', 'completed'] },
+              method: null,
+            },
+            _sum: { amount: true },
+          }),
+        ]);
+        const outstandingNow =
+          Number(paidNow._sum.amount || 0) -
+          Number(legacyNow._sum.amount || 0);
+        if (dto.amount > outstandingNow) {
+          throw new BadRequestException(
+            `Refund amount (${dto.amount}) exceeds the amount actually paid less prior refunds (outstanding refundable: ${outstandingNow})`,
+          );
+        }
+        if (dto.cancelToo && dto.amount < outstandingNow) {
+          throw new BadRequestException(
+            `Refund with cancel requires a FULL refund: ${outstandingNow - dto.amount} would still be outstanding after this partial refund of ${dto.amount}. Refund the full outstanding balance to cancel atomically.`,
+          );
+        }
+      }
       const createdRefunds: any[] = [];
       const refundEntries: any[] = [];
       const at = new Date().toISOString();

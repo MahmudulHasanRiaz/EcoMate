@@ -105,6 +105,11 @@ describe('terminal heartbeat + day close', () => {
     const svc = new ChannelEntitiesService(prisma);
     const z: any = await svc.dayCloseReport('w1', '2026-12-04');
     expect(z.expectedCash).toBe(1450); expect(z.openSessions).toBe(1);
+    expect(z.date).toBe('2026-12-04');
+    // Asia/Dhaka day: 2026-12-04 00:00 Dhaka = 2026-12-03T18:00:00Z.
+    const range = prisma.order.findMany.mock.calls[0][0].where.createdAt;
+    expect(range.gte.toISOString()).toBe('2026-12-03T18:00:00.000Z');
+    expect(range.lt.toISOString()).toBe('2026-12-04T18:00:00.000Z');
   });
 });
 

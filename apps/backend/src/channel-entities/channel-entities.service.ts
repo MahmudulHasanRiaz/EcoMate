@@ -6,7 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import type { AssignStaffDto, CreateEntityDto, CreateShowroomDto, DayCloseDto, TerminalDto, TerminalHeartbeatDto, UpdateEntityDto, UpdateShowroomDto, UpdateTerminalDto } from './channel-entities.dto';
 import { MESSAGING_PLATFORMS } from './channel-entities.dto';
 import { dedupedIssueCountsByStore } from '../stores/sync/issue-message';
-import { startOfDhakaDay } from '../common/utils/dhaka-time';
+import { dhakaDateString, dhakaDayRange, startOfDhakaDay } from '../common/utils/dhaka-time';
 
 const blank = (v: unknown) => (v === undefined ? undefined : v === '' || v === null ? null : v);
 function clean<T extends object>(dto: T, keys: string[]) {
@@ -339,7 +339,10 @@ export class ChannelEntitiesService {
   /** Z report for one day: sessions, sales by payment, refunds, cash expected. */
   async dayCloseReport(showroomId: string, date?: string) {
     await this.mustShowroom(showroomId);
-    const day = date ? new Date(`${date}T00:00:00`) : new Date(new Date().setHours(0, 0, 0, 0));
+    // Asia/Dhaka business day (audit 2026-12-09): server-local midnight
+    // is UTC midnight in production, which bucketed 00:00-05:59 Dhaka
+    // sales/refunds into the previous day's Z report.
+    const day = date ? dhakaDayRange(date).start! : startOfDhakaDay();
     const next = new Date(day.getTime() + 86400000);
     const range = { gte: day, lt: next };
     const [sessions, orders, refundAgg] = await Promise.all([
@@ -357,7 +360,7 @@ export class ChannelEntitiesService {
     const opening = sessions.reduce((a, s) => a + Number(s.openingBalance), 0);
     const cash = byPayment.get('cash') ?? 0;
     const refunds = Number(refundAgg._sum.amount ?? 0);
-    return { date: day.toISOString().slice(0, 10), orders: orders.length,
+    return { date: dhakaDateString(day), orders: orders.length,
       sales: orders.reduce((a, o) => a + Number(o.total), 0),
       byPayment: [...byPayment].map(([method, amount]) => ({ method, amount })),
       refunds, refundCount: refundAgg._count, openingBalance: opening,

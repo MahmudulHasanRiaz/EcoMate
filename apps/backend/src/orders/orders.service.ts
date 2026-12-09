@@ -2922,7 +2922,10 @@ export class OrdersService {
         const rawValue = Number(couponRow.value);
 
         if (couponRow.type === 'percentage') {
-          let cappedPercent = rawValue;
+          // Clamp to 100 like the manual-discount branch below (audit
+          // 2026-12-09): a legacy coupon over 100% discounted more than
+          // the subtotal (total floored at 0, stored discount inflated).
+          let cappedPercent = Math.min(100, Math.max(0, rawValue));
           if (couponRow.percentageCap) {
             const maxPctOfSubtotal =
               (Number(couponRow.percentageCap) / Number(discountBase)) * 100;

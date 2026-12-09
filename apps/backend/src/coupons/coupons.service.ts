@@ -137,7 +137,21 @@ export class CouponsService {
     });
   }
 
+  /** Percentage coupons are bounded 0-100 (mirrors discounts.service);
+   *  an unbounded value discounted more than the order subtotal. */
+  private assertValidValue(type: string, value: number) {
+    if (type === 'percentage' && (value < 0 || value > 100)) {
+      throw new BadRequestException(
+        'A percentage coupon must be between 0 and 100',
+      );
+    }
+    if (type !== 'percentage' && type !== 'flat') {
+      throw new BadRequestException('Coupon type must be flat or percentage');
+    }
+  }
+
   async create(dto: CreateCouponDto) {
+    this.assertValidValue(dto.type || 'flat', dto.value);
     const existing = await this.prisma.coupon.findFirst({
       where: { code: dto.code },
     });
@@ -159,7 +173,14 @@ export class CouponsService {
   }
 
   async update(id: string, dto: UpdateCouponDto) {
-    await this.findOne(id);
+    const current = await this.findOne(id);
+    // Validate the EFFECTIVE type+value pair: switching a flat 500 coupon
+    // to percentage (or raising a percentage past 100) must not slip past
+    // by only sending one of the two fields.
+    this.assertValidValue(
+      dto.type ?? current.type,
+      dto.value ?? Number(current.value),
+    );
     if (dto.code) {
       const existing = await this.prisma.coupon.findFirst({
         where: { code: dto.code },

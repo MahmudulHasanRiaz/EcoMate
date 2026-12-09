@@ -209,6 +209,38 @@ describe('CustomerCreditService.applyCredit (clamped, never negative)', () => {
     expect(res.balance).toBe(0);
   });
 
+  it('apply clamps to outstanding due, never burns credit past the total', async () => {
+    // Balance 200, order total 1000 with 950 already PAID -> due 50.
+    mockPrisma.order.findFirst.mockResolvedValue({
+      id: 'order-1',
+      customerId: 'cust-1',
+      total: 1000,
+      paymentStatus: 'PARTIAL_PAID',
+      payments: [
+        { amount: 950, status: 'PAID', gatewayCode: 'bkash', appliedCreditAmount: null },
+      ],
+    });
+    const res: any = await service.applyCredit('order-1', 200, 'staff-1');
+    expect(res.applied).toBe(50);
+    expect(res.balance).toBe(150);
+  });
+
+  it('apply on a fully-paid order → 400, no credit burned', async () => {
+    mockPrisma.order.findFirst.mockResolvedValue({
+      id: 'order-1',
+      customerId: 'cust-1',
+      total: 1000,
+      paymentStatus: 'PAID',
+      payments: [
+        { amount: 1000, status: 'PAID', gatewayCode: 'bkash', appliedCreditAmount: null },
+      ],
+    });
+    await expect(service.applyCredit('order-1', 100, 'staff-1')).rejects.toThrow(
+      /no outstanding due/,
+    );
+    expect(mockPrisma.payment.create).not.toHaveBeenCalled();
+  });
+
   it('apply with 0 balance → 400', async () => {
     ledger = [];
     await expect(service.applyCredit('order-1', 100, 'staff-1')).rejects.toThrow(

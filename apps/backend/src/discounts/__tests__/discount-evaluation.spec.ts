@@ -114,6 +114,16 @@ describe('discount evaluation engine (D19 + V2)', () => {
     expect(res2.totalDiscount).toBe(90);
   });
 
+  it('percentage over 100 is clamped at the line total (legacy rule)', () => {
+    const res = evaluateDiscounts(
+      [rule({ type: 'percentage', value: 150 })],
+      [line({ quantity: 1, unitPrice: 60 })],
+      CATS,
+      NOW,
+    );
+    expect(res.totalDiscount).toBe(60);
+  });
+
   it('per line, the largest discount wins (no stacking of automatic rules)', () => {
     const res = evaluateDiscounts(
       [
