@@ -313,6 +313,40 @@ function resolveCanonicalDomain(
   return derived.ok ? derived.origin : '';
 }
 
+
+/**
+ * SECURITY (2026-12-09 audit): SystemSetting rows hold live credentials
+ * (storage_r2_secret_key, courier_hoorin_api_key, marketing_app_secret,
+ * marketing_webhook_app_secret, …), but GET /system-settings redacted
+ * only smtp_pass + the tracking tokens — every other secret was returned
+ * in plaintext to any staff role on the endpoint (employee included).
+ * Redaction is now pattern-based so a future secret-bearing key is
+ * covered by default, not by remembering to extend a list. Presence is
+ * reported as `<key>_set`; the write path treats an empty (or mask)
+ * submission for such a key as "keep the stored one", so editors that
+ * round-trip the redacted map cannot wipe a credential.
+ */
+const SECRET_SETTING_KEY_RE =
+  /(secret|password|passwd|_pass$|access_token|api_key|private_key|credential)/i;
+
+export function isSecretSettingKey(key: string): boolean {
+  return SECRET_SETTING_KEY_RE.test(key);
+}
+
+export function redactSecretSettings(
+  map: Record<string, string>,
+): Record<string, string> {
+  for (const key of Object.keys(map)) {
+    // smtp_pass keeps its historical '********' mask (set by the caller).
+    if (key.endsWith('_set') || key === 'smtp_pass') continue;
+    if (isSecretSettingKey(key) && map[key]) {
+      map[`${key}_set`] = 'true';
+      map[key] = '';
+    }
+  }
+  return map;
+}
+
 @Controller('system-settings')
 export class SystemSettingsController {
   constructor(
@@ -358,6 +392,9 @@ export class SystemSettingsController {
     const map: Record<string, string> = {};
     for (const s of settings) map[s.key] = s.value;
     if (map['smtp_pass']) map['smtp_pass'] = '********';
+    // Pattern-based sweep for every other secret-bearing key
+    // (storage/courier/marketing credentials — see redactSecretSettings).
+    redactSecretSettings(map);
 
     // SECRET REDACTION (Step 3). Provider access tokens must not be returned in a
     // list/read response — a settings dump, a support screenshot, or a browser
@@ -1487,7 +1524,15 @@ export class SystemSettingsController {
   @Permissions('view_system_settings')
   @RequiresFeature('admin_settings')
   async getStorageConfig() {
-    return this.storage.getConfig();
+    const cfg = await this.storage.getConfig();
+    // SECURITY (2026-12-09 audit): getConfig() carries the live R2/S3
+    // secret key for internal callers; this HTTP response must only
+    // report whether one is set.
+    return {
+      ...cfg,
+      r2SecretKey: undefined,
+      r2SecretKeySet: Boolean(cfg.r2SecretKey),
+    };
   }
 
   @Post(':key')
@@ -1536,10 +1581,8 @@ export class SystemSettingsController {
     // means "keep the stored one" (the GET handler never returns the token). This
     // is what makes redaction non-destructive.
     if (
-      value === '' &&
-      (key === 'tracking_meta_access_token' ||
-        key === 'tracking_tiktok_access_token' ||
-        key === 'tracking_ga4_api_secret')
+      (value === '' || value === '********') &&
+      isSecretSettingKey(key)
     ) {
       const stored = await this.prisma.systemSetting.findFirst({
         where: { key },

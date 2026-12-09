@@ -43,6 +43,58 @@ import { PrismaService } from '../prisma/prisma.service';
  */
 export const CACHE_VERSION_KEY = 'cache_version';
 
+/**
+ * SECURITY (2026-12-09 audit): the revalidation call carries the shared
+ * REVALIDATION_SECRET header. Its destination falls back to the tenant's
+ * own `storefront_url` SystemSetting, which any staff role on the
+ * settings endpoint can write — without a destination check, a tenant
+ * could point it at an attacker host (secret disclosure, reusable
+ * against every tenant's storefront) or at an internal service (SSRF
+ * POST from the backend's network position). Compose normally sets
+ * STOREFRONT_INTERNAL_URL (operator config, always trusted); the public
+ * fallback is trusted only over https to this tenant's canonical host
+ * or an operator-configured env host.
+ */
+export function isTrustedRevalidateBase(
+  base: string,
+  opts: {
+    internalUrlConfigured: boolean;
+    canonicalHost?: string | null;
+    envHosts?: Array<string | undefined>;
+  },
+): boolean {
+  if (opts.internalUrlConfigured) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(base);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol === 'http:') {
+    // Local development only — never send the secret over plaintext to
+    // a non-loopback host.
+    return (
+      process.env.NODE_ENV !== 'production' &&
+      (host === 'localhost' || host === '127.0.0.1' || host === '::1')
+    );
+  }
+  if (parsed.protocol !== 'https:') return false;
+  const trusted = new Set<string>();
+  if (opts.canonicalHost) trusted.add(opts.canonicalHost.toLowerCase());
+  for (const envHost of opts.envHosts ?? []) {
+    if (!envHost) continue;
+    try {
+      trusted.add(new URL(envHost).hostname.toLowerCase());
+    } catch {
+      trusted.add(envHost.trim().toLowerCase());
+    }
+  }
+  return trusted.has(host);
+}
+
+
 export type PurgeLayerStatus =
   | 'purged'
   | 'skipped'
@@ -258,9 +310,28 @@ export class CachePurgeService {
       // routes /api/* to THIS backend at the edge, so a public-URL call
       // only reaches the storefront route via the exact-path Caddy
       // exception. Internal keeps Purge Cache working regardless.
-      const base = (
-        process.env['STOREFRONT_INTERNAL_URL']?.trim() || url
-      ).replace(/\/+$/, '');
+      const internalUrl = process.env['STOREFRONT_INTERNAL_URL']?.trim();
+      const base = (internalUrl || url).replace(/\/+$/, '');
+      if (
+        !isTrustedRevalidateBase(base, {
+          internalUrlConfigured: Boolean(internalUrl),
+          canonicalHost: getTenantContext()?.canonicalHost,
+          envHosts: [
+            process.env['STOREFRONT_URL'],
+            process.env['CLIENT_DOMAIN']
+              ? `https://${process.env['CLIENT_DOMAIN']}`
+              : undefined,
+          ],
+        })
+      ) {
+        return {
+          status: 'failed',
+          detail:
+            'Storefront revalidation was NOT sent: the configured ' +
+            'storefront URL is not this tenant\'s canonical host (the ' +
+            'revalidation secret is never sent to an unverified host).',
+        };
+      }
       const revalidateUrl =
         `${base}/api/revalidate` +
         `?tags=products,config&tenantId=${encodeURIComponent(tenantId)}`;

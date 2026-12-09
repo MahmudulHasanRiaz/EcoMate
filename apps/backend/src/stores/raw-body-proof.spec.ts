@@ -164,10 +164,15 @@ describe('P0 proof (4) — existing webhook verifiers unchanged', () => {
     );
   });
 
-  it('marketing + courier verifiers keep JSON.stringify and stay decoupled', () => {
+  it('marketing verifier uses the captured raw body; courier stays decoupled', () => {
+    // Security audit 2026-12-09: the marketing Meta webhook previously
+    // HMAC'd JSON.stringify(parsedBody) (not the bytes Meta signed) and
+    // failed open when no secret was configured. It now verifies over
+    // the captured raw body and fails closed; the capture covers its
+    // exact route. The courier verifier keeps its own mechanism.
     const marketing = readSource('marketing/marketing-webhooks.controller.ts');
-    expect(marketing).toMatch(/JSON\.stringify\(payload\)/);
-    expect(marketing).not.toMatch(/raw-body-capture|isStoreWebhookPath/);
+    expect(marketing).toMatch(/rawBody/);
+    expect(marketing).not.toMatch(/JSON\.stringify\(payload\)/);
 
     const courier = readSource('courier-manager/webhook-verifier.ts');
     expect(courier).toMatch(/JSON\.stringify\(body\)/);
@@ -232,7 +237,7 @@ describe('P0 proof (6) — maintenance/restore gate covers the new paths', () =>
     expect(sample.startsWith('/api/')).toBe(true);
     // … and non-webhook routes never enter the capture path.
     expect(isStoreWebhookPath('/api/products')).toBe(false);
-    expect(isStoreWebhookPath('/api/marketing/webhooks/meta')).toBe(false);
+    expect(isStoreWebhookPath('/api/marketing/webhooks/meta')).toBe(true);
     expect(isStoreWebhookPath('/api/products?x=/api/webhooks/stores/')).toBe(
       false,
     );

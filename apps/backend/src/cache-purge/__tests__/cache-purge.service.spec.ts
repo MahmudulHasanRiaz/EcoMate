@@ -1,5 +1,6 @@
 import { CachePurgeService } from '../cache-purge.service';
 import { CacheService } from '../../cache/cache.service';
+import { runWithTenant } from '../../tenancy/tenant-context';
 
 /**
  * Cache-purge service tests (P0 stale-bundle round, 2026-11-12).
@@ -271,7 +272,18 @@ describe('CachePurgeService', () => {
       { ok: true, status: 200, body: { revalidated: true } },
     ]);
 
-    const result = await service.purgeAll();
+    // Security audit 2026-12-09: the secret-bearing revalidation call
+    // only goes to a tenant-setting URL when it is this tenant's
+    // canonical host — run inside that tenant context.
+    const result = await runWithTenant(
+      {
+        tenantId: TENANT_ID,
+        slug: 'test',
+        status: 'active',
+        canonicalHost: 'settings.example.com',
+      },
+      () => service.purgeAll(),
+    );
 
     expect(result.storefrontUrl).toBe('https://settings.example.com');
     expect(calls[0].url).toContain('https://settings.example.com/api/revalidate');

@@ -25,6 +25,13 @@ export const INBOX_WEBHOOK_PREFIX = '/api/webhooks/inbox/';
 export const BRIDGE_TRACKING_PATH = '/api/store-bridge/v1/tracking/events';
 /** Bridge incomplete-order capture: same raw-byte HMAC need, exact route. */
 export const BRIDGE_INCOMPLETE_PATH = '/api/store-bridge/v1/incomplete-orders';
+/**
+ * Marketing Meta webhook (security audit 2026-12-09): the
+ * x-hub-signature-256 HMAC covers the raw JSON bytes, so this one POST
+ * route needs the same capture. Exact route only — the GET verification
+ * echo on the same path carries no body and is untouched in practice.
+ */
+export const MARKETING_META_WEBHOOK_PATH = '/api/marketing/webhooks/meta';
 
 /**
  * The 413 for an oversized webhook body. Thrown from a Fastify preParsing
@@ -46,7 +53,8 @@ export function isStoreWebhookPath(url: string): boolean {
     pathname.startsWith(STORE_WEBHOOK_PREFIX) ||
     pathname.startsWith(INBOX_WEBHOOK_PREFIX) ||
     pathname === BRIDGE_TRACKING_PATH ||
-    pathname === BRIDGE_INCOMPLETE_PATH
+    pathname === BRIDGE_INCOMPLETE_PATH ||
+    pathname === MARKETING_META_WEBHOOK_PATH
   );
 }
 
