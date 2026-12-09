@@ -477,6 +477,69 @@ jobs:
           npx tsc -b
           npx vite build
 
+  # Rust quality gate for the analytics compute core
+  # (apps/analytics-compute, baked into the backend image as a napi-rs
+  # .node addon — see apps/backend/Dockerfile analytics-native stage).
+  # STANDALONE like go-quality; build-backend needs it. Its `if` matches
+  # build-backend's exactly (all/backend) so the skipped-need trap
+  # cannot silently skip the backend build. The .node smoke here proves
+  # the cdylib loads + computes on the runner's Node; the shipped musl
+  # artifact is proven again by the Dockerfile native-load gate, and
+  # Rust-vs-JS parity lives in the backend Jest spec
+  # analytics-compute-rs-parity.spec.ts (runs when
+  # ANALYTICS_COMPUTE_NATIVE_PATH points at a built .node).
+  rust-quality:
+    name: rust quality (analytics-compute)
+    if: inputs.all == true || inputs.backend == true
+    runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Node (for the .node load smoke)
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24.22.1
+
+      - name: Set up Rust (pinned, with clippy + rustfmt)
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache cargo registry + target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/analytics-compute/target
+          key: analytics-compute-${{ runner.os }}-${{ hashFiles('apps/analytics-compute/Cargo.lock') }}
+
+      - name: cargo fmt check
+        working-directory: apps/analytics-compute
+        run: cargo fmt --check
+
+      - name: cargo clippy (pure core + napi binding)
+        working-directory: apps/analytics-compute
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features napi -- -D warnings
+
+      - name: cargo test (pure core + napi binding)
+        working-directory: apps/analytics-compute
+        run: |
+          cargo test --locked
+          cargo test --locked --features napi
+
+      - name: Build .node and smoke-load it in Node
+        working-directory: apps/analytics-compute
+        run: |
+          cargo build --release --locked --features napi
+          # cdylib name differs per OS (.so Linux, .dylib macOS runner).
+          lib=$(ls target/release/libanalytics_compute.so target/release/libanalytics_compute.dylib 2>/dev/null | head -1)
+          test -n "$lib"
+          cp "$lib" analytics-compute.node
+          node -e "const m=require('./analytics-compute.node'); const input=JSON.stringify({range:['2026-09-01T00:00:00.000Z','2026-09-30T17:59:59.999Z'],orders:[{id:'o1',total:'1000',subtotal:'1000',shippingCharge:'80',discount:'0',discountType:'flat',status:'Delivered',timeline:[{status:'Delivered',timestamp:'2026-09-10T04:00:00.000Z'}],dispatchDeliveredAt:null,createdAt:null,paymentOptionType:'FULL_PAYMENT',shippingCost:null,shippingCostSource:null,items:[{productId:'p1',variantId:null,price:'500',quantity:'2',costSnapshot:'60',costType:'actual',isManual:false,manualName:null,addonAmount:'0',addonCostAmount:'0'}],payments:[],refunds:[],receivedReturns:[],codCollection:null}],bookedOrders:[],cashPayments:[],consumptions:[],expenses:[]}); const r=JSON.parse(m.computePnlSync(input)); if(Number(r.grossSales.amount)!==1000) throw new Error('grossSales mismatch'); m.computePnlAsync(input).then(o=>{if(Number(JSON.parse(o).netSales.amount)!==1000) throw new Error('netSales mismatch'); console.log('analytics-compute .node smoke ok');}).catch(e=>{console.error(e);process.exit(1)});"
+
   # Go quality gate for go-api (Round 2). STANDALONE job on
   # purpose: it is NOT folded into guards/unit, and build-go-api
   # needs ONLY this job. The skipped-need trap: a build whose `needs`
@@ -590,7 +653,7 @@ jobs:
   # raised 360min timeout (slow ghcr.io uplink from the Mac), frontends 120.
   # All builds wait for the gates, so broken tests can no longer ship.
   build-backend:
-    needs: [guards, unit, rls-gates]
+    needs: [guards, unit, rls-gates, rust-quality]
     if: inputs.all == true || inputs.backend == true
     uses: ./.github/workflows/build-service-image.yml
     with:

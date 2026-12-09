@@ -55,12 +55,14 @@ import type {
   PnlResult,
 } from './analytics-pnl.service';
 
-/** Structural shape of the napi-rs binding (`#[napi]` exports). */
+/** Structural shape of the napi-rs binding (`#[napi]` exports —
+ * napi-derive exposes Rust snake_case as JS camelCase, verified against
+ * the built .node: `computePnlAsync` / `computePnlSync`). */
 export interface AnalyticsComputeNative {
   /** AsyncTask entry point — runs on the libuv worker pool. */
-  compute_pnl_async(input: string): Promise<string>;
+  computePnlAsync(input: string): Promise<string>;
   /** Sync entry point — NOT used on the hot path (would block the loop). */
-  compute_pnl_sync(input: string): string;
+  computePnlSync(input: string): string;
 }
 
 export interface PnlComputeEngine {
@@ -281,7 +283,7 @@ function tryRequire(path: string): AnalyticsComputeNative | null {
     const candidate = (mod as any)?.default ?? mod;
     if (
       candidate &&
-      typeof candidate.compute_pnl_async === 'function'
+      typeof candidate.computePnlAsync === 'function'
     ) {
       return candidate as AnalyticsComputeNative;
     }
@@ -299,15 +301,26 @@ function loadNative(): AnalyticsComputeNative | null {
   }
   candidates.push(
     '@ecomate/analytics-compute',
-    // Crate-local build output (`napi build --release` in
-    // `apps/analytics-compute`), resolved relative to the compiled backend.
+    // Baked into the backend image by the Dockerfile Rust stage at
+    // /app/analytics-compute/analytics-compute.node (also set as
+    // ANALYTICS_COMPUTE_NATIVE_PATH there); resolved relative to the
+    // compiled backend (dist/business-analytics -> /app). The platform
+    // variants cover a crate-local `cargo build --features napi` output
+    // copied next to the crate during local development.
     '../../analytics-compute/analytics-compute.node',
+    '../../analytics-compute/analytics-compute.linux-x64-musl.node',
     '../../analytics-compute/analytics-compute.linux-x64-gnu.node',
   );
   for (const candidate of candidates) {
     const loaded = tryRequire(candidate);
     if (loaded) {
       nativeBinding = loaded;
+      // One info line at first load: staging logs must be able to prove
+      // the Rust engine is actually serving (vs silently on JS fallback).
+      // eslint-disable-next-line no-console
+      console.log(
+        `[analytics-compute] native Rust binding loaded (${candidate}); P&L compute via Rust, JS fallback retained.`,
+      );
       return loaded;
     }
   }
@@ -318,7 +331,7 @@ function loadNative(): AnalyticsComputeNative | null {
     // eslint-disable-next-line no-console
     console.warn(
       '[analytics-compute] native binding not found; using JS computePnl fallback. ' +
-        'Build it with `napi build --release` in apps/analytics-compute, or set ANALYTICS_COMPUTE_NATIVE_PATH.',
+        'Build it with `cargo build --release --features napi` in apps/analytics-compute (see its README), or set ANALYTICS_COMPUTE_NATIVE_PATH.',
     );
   }
   return null;
@@ -341,7 +354,7 @@ export function createPnlComputeEngine(jsFallback: JsComputePnl): PnlComputeEngi
       const native = loadNative();
       if (native) {
         try {
-          const json = await native.compute_pnl_async(pnlInputToNativeJson(input));
+          const json = await native.computePnlAsync(pnlInputToNativeJson(input));
           last = 'rust-native';
           return nativeJsonToPnlResult(json);
         } catch (err) {
@@ -374,11 +387,14 @@ export function createPnlComputeEngine(jsFallback: JsComputePnl): PnlComputeEngi
 
 /**
  * Compare a native result against the JS result field-by-field.
- * Money fields compare exactly (both engines must agree to the paisa);
- * ratios (`actualPct`, margins, `recognitionRate`) compare within 1e-9
- * relative tolerance, because the Rust ratios are exact `Decimal`
- * divisions while the TS ones are `f64`. Returns human-readable
- * mismatches (empty = identical within tolerance).
+ * Money fields must agree to the paisa: |diff| < 0.005 (half a paisa).
+ * Exact equality is wrong here — the JS engine sums in f64 and leaves
+ * dust (478.70000000000005) where Rust Decimal is exact (478.7); a real
+ * one-paisa divergence (0.01) still fails. Ratios (`actualPct`,
+ * margins, `recognitionRate`) compare within 1e-9 relative tolerance,
+ * because the Rust ratios are exact `Decimal` divisions while the TS
+ * ones are `f64`. Returns human-readable mismatches (empty = identical
+ * within tolerance).
  */
 export function comparePnlResults(a: PnlResult, b: PnlResult): string[] {
   const mismatches: string[] = [];
@@ -404,7 +420,7 @@ export function comparePnlResults(a: PnlResult, b: PnlResult): string[] {
         if (Math.abs(x - y) > tol) {
           mismatches.push(`${path}: ${x} vs ${y} (ratio)`);
         }
-      } else if (x !== y) {
+      } else if (Math.abs(x - y) >= 0.005) {
         mismatches.push(`${path}: ${x} vs ${y}`);
       }
       return;

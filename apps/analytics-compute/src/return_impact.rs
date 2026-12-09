@@ -37,6 +37,7 @@ pub struct ReturnDamageLogEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReceivedReturnLine {
     pub product_id: Option<String>,
     pub variant_id: Option<String>,
@@ -130,6 +131,7 @@ pub fn parse_return_damage(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReceivedReturnEvent {
     pub id: String,
     pub status: String,

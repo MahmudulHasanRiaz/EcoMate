@@ -569,6 +569,7 @@ pub const OTHER_COSTS_STATE: CostState = CostState::NotApplicable;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MarketingConsumptionRow {
     pub calculated_cost: Decimal,
     /// `None` covers both NULL spendDate and unparseable spendDate strings

@@ -48,6 +48,7 @@ pub enum CodCollectionState {
 /// carries the canonical reason and null amounts; the `actual`/`partial`
 /// variant carries the settlement figures.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CodCollection {
     pub state: CodCollectionState,
     pub amount_collected: Option<Decimal>,

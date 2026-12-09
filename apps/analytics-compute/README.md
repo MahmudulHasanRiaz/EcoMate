@@ -138,27 +138,64 @@ Rust toolchain in the VM). rustup was installed from
 install the same way, then `rustup default stable` (the minimal profile
 does not include clippy/rustfmt — `rustup component add clippy rustfmt`).
 
-## Native build & packaging (follow-up, not done in this piece)
+## Native build & packaging (wired 2026-12-09)
+
+The `.node` artifact ships **inside the backend image** — there is no
+npm package. Current napi-rs v3 setup: `crate-type = ["cdylib", "rlib"]`
+in `Cargo.toml`, `build.rs` calling `napi_build::setup()` (feature-gated,
+`napi-build` 2.x as an optional build-dependency), `napi`/`napi-derive`
+3.x behind the `napi` Cargo feature, release profile stripped (no LTO —
+build-time cost measured, gain negligible here) with panic=unwind (required by the `catch_unwind` boundary — never
+`panic = "abort"`).
 
 ```sh
-napi build --release   # in apps/analytics-compute, produces the .node artifact
+# Local build + load check (host platform):
+cargo build --release --locked --features napi
+cp target/release/libanalytics_compute.so analytics-compute.node   # .dylib on macOS
+ANALYTICS_COMPUTE_NATIVE_PATH=$PWD/analytics-compute.node \
+  npx jest analytics-compute-rs-parity   # from apps/backend
 ```
 
-Per current napi-rs practice, the `.node` binary is built per platform
-in CI and tested as the packed npm package, not just via the local dev
-command. The adapter's load candidates (`ANALYTICS_COMPUTE_NATIVE_PATH`,
-`@ecomate/analytics-compute`) are the wiring points; CI packaging and
-the backend Jest parity harness (native vs JS on the existing P&L spec
-fixtures via `comparePnlResults`) are the remaining rollout steps,
-along with a seeded-tenant before/after (cold-cache latency, rows
-loaded) once the sibling pieces wire the call sites. No benchmarks are
-claimed here: none were measured.
+Why no `@napi-rs/cli`: the CLI is npm packaging/loader tooling
+(per-platform optional packages, generated `index.js` loader). This is a
+single-platform internal artifact baked into one image and `require()`d
+directly by the adapter, so cargo's cdylib output renamed to `.node` is
+the whole packaging step — and keeping a `package.json` out of this
+folder keeps it out of the npm workspaces graph (same precedent as
+`apps/inbox-intake`). If the addon is ever published or multi-platform,
+adopt the CLI + loader then.
+
+Wiring:
+
+- `apps/backend/Dockerfile` `analytics-native` stage
+  (`rust:1.100.1-alpine`, musl to match the `node:*-alpine` runner —
+  a glibc `.node` would not load there) builds
+  `cargo build --release --locked --features napi`; the runner copies
+  the artifact to `/app/analytics-compute/analytics-compute.node`, sets
+  `ANALYTICS_COMPUTE_NATIVE_PATH`, and a native-load gate `require()`s it
+  and computes a one-order P&L through both entry points — a broken
+  artifact fails the image build, pre-deploy. On the arm64 self-hosted
+  runner the stage builds emulated for linux/amd64 (cache mounts keep
+  repeats incremental).
+- CI `rust-quality` job (`.github/workflows/ci.yml`, gated like
+  `build-backend`, which now needs it): fmt, clippy `-D warnings`
+  (core + napi), `cargo test` (core + napi), release `.node` build +
+  Node load smoke.
+- Runtime: the adapter logs one line when the native binding loads and
+  one warn when it falls back to JS, so staging logs prove which engine
+  serves P&L. JS fallback is permanent, not a migration shim.
+- Parity: `apps/backend/src/business-analytics/__tests__/analytics-compute-rs-parity.spec.ts`
+  — Rust vs JS on real-shape cohorts (discount leftover cents, partial,
+  received-return damage, return/refund crossover, COD, fees,
+  marketing/expenses, empty), exact on money; skips when no native
+  binding is loadable, fallback cases always run.
 
 ## Layout
 
 ```text
 apps/analytics-compute/
-  Cargo.toml            # rust_decimal 1.x, serde, chrono, rayon; napi optional
+  Cargo.toml            # rust_decimal 1.x, serde, chrono, rayon; napi optional, cdylib+rlib
+  build.rs              # napi_build::setup(), gated on the napi feature
   Cargo.lock
   README.md             # this file
   src/lib.rs            # module map + port table

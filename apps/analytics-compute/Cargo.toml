@@ -8,13 +8,17 @@ license = "MIT OR Apache-2.0"
 [lib]
 name = "analytics_compute"
 path = "src/lib.rs"
+# cdylib: Node.js loads the resulting shared library as a `.node` addon
+# (napi-rs requirement). rlib stays so `cargo test` and any future Rust
+# consumer keep linking the pure core normally.
+crate-type = ["cdylib", "rlib"]
 
 # The `napi` feature adds the Node.js binding (`src/napi.rs`). It is off
 # by default so `cargo test` exercises the pure core with no Node-API
 # dependency; CI builds the `.node` artifact with `--features napi`.
 [features]
 default = []
-napi = ["dep:napi", "dep:napi-derive"]
+napi = ["dep:napi", "dep:napi-derive", "dep:napi-build"]
 
 [dependencies]
 # rust_decimal 1.x is the stable, patched line (upstream `main` is an
@@ -30,3 +34,18 @@ napi-derive = { version = "3", optional = true }
 
 [dev-dependencies]
 rust_decimal_macros = "1"
+
+# napi-build is a build-dependency only for the Node-API binding; it is
+# optional and tied to the `napi` feature (see build.rs).
+[build-dependencies]
+napi-build = { version = "2", optional = true }
+
+# Release profile for the shipped `.node`: stripped only. Deliberately
+# NO lto/codegen-units=1: measured locally, thin-LTO + 1 codegen unit
+# made the release build >5 min on a small VM (and the Docker stage
+# builds emulated on the arm64 CI runner) for negligible gain on this
+# Decimal/Rayon workload. panic MUST stay "unwind" (the default) —
+# src/napi.rs relies on catch_unwind so a panic rejects the Promise
+# instead of aborting the Node process. Never set panic = "abort" here.
+[profile.release]
+strip = true

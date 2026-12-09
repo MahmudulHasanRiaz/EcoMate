@@ -1,3 +1,29 @@
+# Rust analytics compute core (apps/analytics-compute) -> Node-API addon.
+# Built in a musl Rust stage because the runner is node:*-alpine (musl):
+# a glibc .node would fail to load there and silently drop P&L to the JS
+# fallback. The crate is a cdylib (napi-rs v3); cargo's shared library IS
+# the .node file (the @napi-rs/cli is only npm packaging/loader tooling,
+# which this single-platform internal artifact does not use — the TS
+# adapter require()s the .node directly). --locked: Cargo.lock is the
+# pinned dependency set. Cache mounts keep the registry + target warm on
+# the self-hosted runner; the artifact is copied out in the same RUN
+# because cache-mount contents do not land in the image layer.
+# NOTE: buildx targets linux/amd64, so on the arm64 self-hosted runner
+# this stage runs emulated — first build is slow, cache mounts make
+# repeats incremental. A build failure here FAILS the image build
+# (loud, pre-deploy) rather than shipping a silently JS-only backend;
+# the runtime JS fallback still covers a load failure in production.
+FROM rust:1.100.1-alpine AS analytics-native
+WORKDIR /src
+RUN apk add --no-cache musl-dev
+COPY apps/analytics-compute/Cargo.toml apps/analytics-compute/Cargo.lock apps/analytics-compute/build.rs ./
+COPY apps/analytics-compute/src ./src
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked --features napi && \
+    cp target/release/libanalytics_compute.so /analytics-compute.node && \
+    ls -lh /analytics-compute.node
+
 FROM node:24.22.1-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
@@ -64,6 +90,17 @@ COPY --from=builder /app/apps/backend/public ./public
 # before the image is pushed. This is the check that would have caught the
 # better-auth crash-loop at build time instead of on staging.
 RUN node --input-type=module -e "for (const m of ['better-auth', 'better-auth/adapters/prisma', 'better-auth/crypto', 'better-auth/node', 'better-auth/plugins', '@aws-sdk/client-s3', '@aws-sdk/lib-storage', '@bull-board/api', '@bull-board/api/bullMQAdapter', '@bull-board/fastify', '@ecomate/feature-flags', '@ecomate/shared-types', '@fastify/compress', '@fastify/cookie', '@fastify/helmet', '@fastify/multipart', '@fastify/static', '@nestjs/bullmq', '@nestjs/common', '@nestjs/config', '@nestjs/core', '@nestjs/jwt', '@nestjs/mapped-types', '@nestjs/passport', '@nestjs/platform-express', '@nestjs/platform-fastify', '@nestjs/platform-socket.io', '@nestjs/websockets', '@socket.io/redis-adapter', '@socket.io/redis-emitter', '@prisma/adapter-pg', '@prisma/client', '@sentry/node', 'bcryptjs', 'bullmq', 'class-transformer', 'class-validator', 'cron-parser', 'dotenv', 'dotenv/config', 'exceljs-hardened', 'fastify', 'ioredis', 'ipaddr.js', 'ms', 'multer', 'nestjs-pino', 'nodemailer', 'papaparse', 'passport-jwt', 'pg', 'prisma/config', 'prom-client', 'reflect-metadata', 'rxjs', 'sharp', 'socket.io', 'tar', 'uuid']) { await import(m); console.log('runtime dep ok:', m); }"
+# Rust P&L compute addon (see analytics-native stage). The adapter loads
+# it via ANALYTICS_COMPUTE_NATIVE_PATH first, then its relative
+# candidates; on any load failure it logs once and serves the JS
+# computePnl fallback — correct P&L either way, Rust is the optimisation.
+COPY --from=analytics-native /analytics-compute.node /app/analytics-compute/analytics-compute.node
+ENV ANALYTICS_COMPUTE_NATIVE_PATH=/app/analytics-compute/analytics-compute.node
+# Native-load gate: a green build must mean the .node actually loads and
+# computes in THIS runner image (musl, this Node). Require it and run a
+# one-order P&L through both entry points; any failure fails the build
+# here instead of degrading silently on staging.
+RUN node -e "const m=require('/app/analytics-compute/analytics-compute.node'); const input=JSON.stringify({range:['2026-09-01T00:00:00.000Z','2026-09-30T17:59:59.999Z'],orders:[{id:'o1',total:'1000',subtotal:'1000',shippingCharge:'80',discount:'0',discountType:'flat',status:'Delivered',timeline:[{status:'Delivered',timestamp:'2026-09-10T04:00:00.000Z'}],dispatchDeliveredAt:null,createdAt:null,paymentOptionType:'FULL_PAYMENT',shippingCost:null,shippingCostSource:null,items:[{productId:'p1',variantId:null,price:'500',quantity:'2',costSnapshot:'60',costType:'actual',isManual:false,manualName:null,addonAmount:'0',addonCostAmount:'0'}],payments:[],refunds:[],receivedReturns:[],codCollection:null}],bookedOrders:[],cashPayments:[],consumptions:[],expenses:[]}); const r=JSON.parse(m.computePnlSync(input)); if(r.grossSales.amount!=='1000'&&r.grossSales.amount!==1000&&Number(r.grossSales.amount)!==1000) throw new Error('native grossSales mismatch: '+JSON.stringify(r.grossSales)); m.computePnlAsync(input).then(out=>{const a=JSON.parse(out); if(Number(a.netSales.amount)!==1000) throw new Error('native async netSales mismatch'); console.log('analytics-compute native ok: grossSales',r.grossSales.amount,'netSales',a.netSales.amount);}).catch(e=>{console.error(e);process.exit(1)});"
 COPY apps/backend/startup.sh ./startup.sh
 COPY apps/backend/scripts/resolve-failed-migrations.sh ./resolve-failed-migrations.sh
 COPY apps/backend/scripts/reconcile-hr-base.sql ./reconcile-hr-base.sql

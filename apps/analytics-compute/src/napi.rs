@@ -63,6 +63,7 @@ impl Task for ComputePnlTask {
 }
 
 /// Compute the P&L for a whole cohort without blocking the event loop.
+/// JS name: `computePnlAsync` (napi-derive camelCases the export).
 ///
 /// `input` is the `PnlInput` JSON string (money as strings, dates as
 /// RFC 3339 — see `boundary` docs). Resolves to the `PnlResult` JSON
@@ -73,7 +74,8 @@ pub fn compute_pnl_async(input: String) -> AsyncTask<ComputePnlTask> {
     AsyncTask::new(ComputePnlTask { input })
 }
 
-/// Synchronous variant for small cohorts / tests. Only for work known to
+/// Synchronous variant for small cohorts / tests. JS name:
+/// `computePnlSync`. Only for work known to
 /// be fast — the async entry point above is the default for production
 /// calls, because a large cohort would block the event loop here.
 #[napi]
