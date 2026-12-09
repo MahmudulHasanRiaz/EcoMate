@@ -1,48 +1,66 @@
 /**
- * Legacy media re-key backfill.
+ * Legacy media re-key backfill (per tenant).
  * Design source: docs/saas/storage-signed-urls-migration.md §3-§4.
+ * Decision logic: src/storage/rekey-plan.ts (pure, unit-tested).
  *
  * Goal: copy every legacy-keyed object (t/<tenantId>/…, flat, flat
  * derivatives/, courier-settlement/<sha>-…) to its categorized
- * tenants/<tenantId>/<category>/… key and rewrite Media.url to the
- * stable /api/files?key=… form, so STORAGE_LEGACY_PUBLIC_UPLOADS can be
- * turned OFF and /uploads serves nothing.
+ * tenants/<tenantId>/<category>/… key and rewrite Media.url,
+ * Media.blurUrl (when stored) and every derivativeManifest entry to
+ * the stable /api/files?key=… form, so STORAGE_LEGACY_PUBLIC_UPLOADS
+ * can be turned OFF and /uploads serves nothing.
  *
  * Safety contract:
  *  - DRY-RUN is the default; --apply is required to copy or write.
- *  - Copy, never move: the legacy object is NOT deleted in this run
- *    (StorageService.copyObject). Deletion is a separate, later pass
- *    after flag-off proof + soak. Rollback = flag back ON.
- *  - Idempotent: a row whose url already resolves to a new key is
- *    skipped; re-running after a partial apply only does the rest.
- *    Rows are scanned with an id cursor, so --limit caps the number of
- *    re-key actions (not rows scanned) and a small-limit first pass
- *    never blocks later passes from reaching the remaining rows.
- *  - Per-row failure is recorded and the run continues; the summary
- *    must show failed=0 and exception=0 before the flag may go off.
- *  - Private/backup namespaces (private-local/, private-r2/, backups/)
- *    are never re-keyed.
- *  - A legacy key naming a DIFFERENT tenant than the Media row is an
- *    exception, never silently re-homed into the row's tenant.
- *  - Flat keys take the tenant from the Media row's tenantId; foreign
- *    URLs are exceptions, never guessed.
+ *  - --tenant=<uuid> is REQUIRED and the whole run executes inside
+ *    runWithTenant(). PrismaService resolves the tenant from ALS
+ *    context or DEFAULT_TENANT_ID (compose default is the empty
+ *    fallback UUID) and RLS scopes every query to it — without the
+ *    context this script silently scans ZERO rows and fakes a clean
+ *    inventory. There is deliberately no all-tenants mode: loop the
+ *    tenant list in the runbook, one invocation per tenant.
+ *  - The run refuses to trust its own scan: scanned rows are checked
+ *    against prisma.media.count() inside the same tenant context, and
+ *    a mismatch (or total=0 without --allow-empty) exits non-zero.
+ *  - Copy, never move: legacy objects are NOT deleted (deletion is a
+ *    separate, later, proof-gated pass). Rollback = legacy flag back
+ *    ON, or --rollback=<apply-report.json> --apply to restore the
+ *    exact old url/blurUrl/manifest values from the report.
+ *  - Idempotent + resumable: already-new rows skip; a destination
+ *    object that already exists with the source's exact size is
+ *    treated as an already-completed copy (crash between copy and DB
+ *    update); --after=<mediaId> resumes the id cursor; --limit caps
+ *    re-key ACTIONS per run, never rows scanned.
+ *  - Never overwrite: a destination that exists with a DIFFERENT size,
+ *    or two different legacy objects planning onto one new key
+ *    (findDestinationCollisions), is an exception — the row is left
+ *    untouched for human review.
+ *  - Verified copies: source must exist (statObject) before copying,
+ *    destination size must equal source size after copying, and only
+ *    then is the row updated — guarded by the old url
+ *    (updateMany where id+tenantId+url) so a concurrent re-upload is
+ *    never clobbered.
+ *  - Legacy R2 public-base URLs resolve through the live storage
+ *    config (storage_r2_public_url / endpoint / bucket); without that
+ *    context they would be permanent exceptions.
+ *  - Private/backup namespaces are never re-keyed; cross-tenant keys
+ *    (legacy or new) are exceptions, never re-homed.
+ *  - Exit codes: 0 clean; 2 = exceptions and/or failures present
+ *    (dry-run included — the flag-off proof gate is a dry-run that
+ *    exits 0 with rekey=0); 1 = the run itself broke.
  *
- * Scope limit: only Media.url is rewritten. blurUrl /
- * derivativeManifest entries and denormalized copies of the old URL
- * (Product.images Json, variant/combo images, branding logoUrl fields,
- * CMS HTML) still point at the legacy form afterwards. They keep
- * working while the legacy flag is ON and via storageKeyFromUrl
- * parsing, but flag-off proof must include a sweep of those surfaces.
+ * Scope limit: denormalized copies of old URLs outside Media
+ * (Product.images Json, variant/combo images, branding logoUrl
+ * fields, CMS HTML) are NOT rewritten here. They keep working while
+ * the legacy flag is ON and via storageKeyFromUrl parsing, but
+ * flag-off proof must include the sweep in the runbook.
  *
- * RLS note: Media is tenant-scoped (FORCE RLS on the app role). Run
- * per tenant with app.tenant_id set, or with the owner DSN used by
- * the other prisma/scripts backfills. Verify scanned counts against a
- * per-tenant count before trusting a zero.
- *
- * Usage:
- *   cd apps/backend
- *   npx tsx prisma/scripts/rekey-legacy-media.ts [--apply] [--tenant=<uuid>] [--limit=500] [--out=<dir>]
- *   (--limit caps re-key actions per run; omit for no cap)
+ * Usage (inside the tenant-api container / backend checkout):
+ *   npx tsx prisma/scripts/rekey-legacy-media.ts --tenant=<uuid>
+ *   npx tsx prisma/scripts/rekey-legacy-media.ts --tenant=<uuid> --apply --limit=50
+ *   npx tsx prisma/scripts/rekey-legacy-media.ts --tenant=<uuid> --apply
+ *   npx tsx prisma/scripts/rekey-legacy-media.ts --tenant=<uuid> --rollback=<report.json> --apply
+ * Options: --limit=<n> --after=<mediaId> --out=<dir> --allow-empty
  */
 import 'reflect-metadata';
 import { promises as fs } from 'node:fs';
@@ -52,26 +70,11 @@ import { AppModule } from '../../src/app.module';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { StorageService } from '../../src/storage/storage.service';
 import {
-  buildFileUrl,
-  categorizeStorageKey,
-  isLegacyStorageKey,
-  normalizeStorageFolder,
-  parseStorageKey,
-  STORAGE_CATEGORIES,
-  storageKeyFromUrl,
-  type StorageCategory,
-} from '../../src/storage/storage-keys';
-
-interface RowPlan {
-  mediaId: string;
-  tenantId: string;
-  action: 'skip-new' | 'skip-private' | 'rekey' | 'exception';
-  oldUrl: string;
-  oldKey: string | null;
-  newKey: string | null;
-  newUrl: string | null;
-  detail: string;
-}
+  findDestinationCollisions,
+  planRekeyRow,
+  type RekeyRowPlan,
+} from '../../src/storage/rekey-plan';
+import { runWithTenant } from '../../src/tenancy/tenant-context';
 
 const PAGE_SIZE = 500;
 const UUID_RE =
@@ -82,198 +85,274 @@ function argValue(name: string): string | undefined {
   return hit ? hit.slice(name.length + 3) : undefined;
 }
 
+interface RunReport {
+  mode: 'dry-run' | 'apply' | 'rollback-dry-run' | 'rollback-apply';
+  tenantId: string;
+  provider: string | null;
+  limit: number | null;
+  after: string | null;
+  totalRows: number;
+  scanned: number;
+  counts: Record<string, number>;
+  copied: number;
+  alreadyCopied: number;
+  verified: number;
+  updated: number;
+  failed: number;
+  exceptions: number;
+  plans: RekeyRowPlan[];
+}
+
+async function rollback(
+  prisma: PrismaService,
+  tenantId: string,
+  reportPath: string,
+  apply: boolean,
+): Promise<number> {
+  const prior = JSON.parse(await fs.readFile(reportPath, 'utf8')) as RunReport;
+  if (prior.tenantId !== tenantId) {
+    throw new Error(
+      `rollback report is for tenant ${prior.tenantId}, not ${tenantId}`,
+    );
+  }
+  let restored = 0;
+  let failed = 0;
+  for (const plan of prior.plans) {
+    if (plan.action !== 'rekey') continue;
+    if (!apply) {
+      restored += 1;
+      continue;
+    }
+    // Guard on the NEW url: only restore rows still pointing where
+    // the apply run left them. Legacy objects were never deleted,
+    // so the old values serve again immediately (flag ON).
+    const result = await prisma.media.updateMany({
+      where: { id: plan.mediaId, tenantId, url: plan.newUrl },
+      data: {
+        url: plan.oldUrl,
+        blurUrl: plan.oldBlurUrl,
+        derivativeManifest: plan.oldManifest ?? undefined,
+      },
+    });
+    if (result.count === 1) restored += 1;
+    else failed += 1;
+  }
+  console.log(
+    `[rekey-legacy-media] mode=${apply ? 'ROLLBACK-APPLY' : 'ROLLBACK-DRY-RUN'} tenant=${tenantId} restored=${restored} failed=${failed}`,
+  );
+  return failed > 0 ? 2 : 0;
+}
+
 async function main(): Promise<void> {
   const apply = process.argv.includes('--apply');
   const tenantId = argValue('tenant');
-  if (tenantId && !UUID_RE.test(tenantId)) {
-    throw new Error(`--tenant must be a uuid, got: ${tenantId}`);
+  if (!tenantId || !UUID_RE.test(tenantId)) {
+    throw new Error(
+      '--tenant=<uuid> is required (no all-tenants mode: RLS scopes the scan to one tenant; loop tenants in the runbook)',
+    );
   }
   const limitRaw = argValue('limit');
   const limit = limitRaw === undefined ? undefined : Number(limitRaw);
   if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) {
     throw new Error(`--limit must be a positive integer, got: ${limitRaw}`);
   }
+  const after = argValue('after');
   const outDir = argValue('out') ?? 'rekey-legacy-media-report';
+  const rollbackPath = argValue('rollback');
 
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: ['error', 'warn'],
   });
-  const plans: RowPlan[] = [];
-  let scanned = 0;
-  let rekeyActions = 0;
-  let copied = 0;
-  let failed = 0;
   try {
     const prisma = app.get(PrismaService);
     const storage = app.get(StorageService);
 
-    let cursor: string | undefined;
-    for (;;) {
-      if (limit !== undefined && rekeyActions >= limit) break;
-      const rows = await prisma.media.findMany({
-        where: tenantId ? { tenantId } : undefined,
-        orderBy: { id: 'asc' },
-        take: PAGE_SIZE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-        select: { id: true, tenantId: true, url: true, folder: true },
-      });
-      if (rows.length === 0) break;
-      cursor = rows[rows.length - 1]!.id;
+    // Everything DB-touching runs inside the tenant ALS context so
+    // PrismaService + RLS scope to THIS tenant, not DEFAULT_TENANT_ID.
+    const exitCode = await runWithTenant(
+      { tenantId, slug: 'rekey-legacy-media' },
+      async () => {
+        if (rollbackPath) {
+          return rollback(prisma, tenantId, rollbackPath, apply);
+        }
 
-      for (const row of rows) {
-        if (limit !== undefined && rekeyActions >= limit) break;
-        scanned += 1;
-        const found = storageKeyFromUrl(row.url);
-        if (!found) {
-          plans.push({
-            mediaId: row.id,
-            tenantId: row.tenantId,
-            action: 'exception',
-            oldUrl: row.url,
-            oldKey: null,
-            newKey: null,
-            newUrl: null,
-            detail:
-              'url does not resolve to a storage key (foreign/data URL); human review',
-          });
-          continue;
-        }
-        const parsed = parseStorageKey(found.key);
-        if (!parsed || !isLegacyStorageKey(found.key)) {
-          plans.push({
-            mediaId: row.id,
-            tenantId: row.tenantId,
-            action: 'skip-new',
-            oldUrl: row.url,
-            oldKey: found.key,
-            newKey: found.key,
-            newUrl: buildFileUrl(found.key),
-            detail: 'already a new-scheme key',
-          });
-          continue;
-        }
-        if (
-          parsed.kind === 'legacy' &&
-          (parsed.legacyKind === 'private' || parsed.legacyKind === 'backup')
-        ) {
-          plans.push({
-            mediaId: row.id,
-            tenantId: row.tenantId,
-            action: 'skip-private',
-            oldUrl: row.url,
-            oldKey: found.key,
-            newKey: found.key,
-            newUrl: null,
-            detail: 'private/backup namespace; never re-keyed',
-          });
-          continue;
-        }
-        if (
-          parsed.kind === 'legacy' &&
-          parsed.tenantId &&
-          parsed.tenantId !== row.tenantId
-        ) {
-          plans.push({
-            mediaId: row.id,
-            tenantId: row.tenantId,
-            action: 'exception',
-            oldUrl: row.url,
-            oldKey: found.key,
-            newKey: null,
-            newUrl: null,
-            detail: `legacy key names tenant ${parsed.tenantId} but Media row belongs to ${row.tenantId}; human review, never re-home across tenants`,
-          });
-          continue;
-        }
-        // Media.folder is authoritative for browsing but its head may be a
-        // custom folder, not a storage category; only a known category may
-        // be passed through, everything else lands in 'media'.
-        const folderHead = normalizeStorageFolder(row.folder).split('/')[0] ?? '';
-        const category: StorageCategory = (
-          STORAGE_CATEGORIES as readonly string[]
-        ).includes(folderHead)
-          ? (folderHead as StorageCategory)
-          : 'media';
-        const newKey = categorizeStorageKey(found.key, {
-          tenantId: row.tenantId,
-          category,
-        });
-        if (newKey === found.key) {
-          plans.push({
-            mediaId: row.id,
-            tenantId: row.tenantId,
-            action: 'exception',
-            oldUrl: row.url,
-            oldKey: found.key,
-            newKey,
-            newUrl: null,
-            detail:
-              'categorizeStorageKey returned the legacy key unchanged (no tenant context?); human review',
-          });
-          continue;
-        }
-        rekeyActions += 1;
-        const plan: RowPlan = {
-          mediaId: row.id,
-          tenantId: row.tenantId,
-          action: 'rekey',
-          oldUrl: row.url,
-          oldKey: found.key,
-          newKey,
-          newUrl: buildFileUrl(newKey),
-          detail: apply ? 'copy + rewrite' : 'would copy + rewrite',
+        const config = await storage.getConfig();
+        const urlContext = {
+          r2PublicUrl: config.r2PublicUrl,
+          r2Endpoint: config.r2Endpoint,
+          r2Bucket: config.r2Bucket,
         };
-        plans.push(plan);
-        if (!apply) continue;
-        try {
-          await storage.copyObject(found.key, newKey);
-          await prisma.media.update({
-            where: { id: row.id },
-            data: { url: plan.newUrl! },
-          });
-          copied += 1;
-        } catch (error) {
-          failed += 1;
-          plan.action = 'exception';
-          plan.detail = `apply failed: ${error instanceof Error ? error.message : String(error)}`;
+
+        const totalRows = await prisma.media.count();
+        if (totalRows === 0 && !process.argv.includes('--allow-empty')) {
+          throw new Error(
+            `tenant ${tenantId} has 0 Media rows in scope — refusing to report a clean inventory (wrong tenant? RLS scope? pass --allow-empty only if truly empty)`,
+          );
         }
-      }
-      if (rows.length < PAGE_SIZE) break;
-    }
+
+        const plans: RekeyRowPlan[] = [];
+        let scanned = 0;
+        let rekeyActions = 0;
+        let cursor: string | undefined = after;
+        for (;;) {
+          if (limit !== undefined && rekeyActions >= limit) break;
+          const rows = await prisma.media.findMany({
+            where: { tenantId },
+            orderBy: { id: 'asc' },
+            take: PAGE_SIZE,
+            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+            select: {
+              id: true,
+              tenantId: true,
+              url: true,
+              blurUrl: true,
+              derivativeManifest: true,
+              folder: true,
+            },
+          });
+          if (rows.length === 0) break;
+          cursor = rows[rows.length - 1]!.id;
+          for (const row of rows) {
+            if (limit !== undefined && rekeyActions >= limit) break;
+            scanned += 1;
+            const plan = planRekeyRow(row, urlContext);
+            if (plan.action === 'rekey') rekeyActions += 1;
+            plans.push(plan);
+          }
+          if (rows.length < PAGE_SIZE) break;
+        }
+
+        // Destination collisions are exceptions before anything copies.
+        const collisions = findDestinationCollisions(plans);
+        for (const plan of plans) {
+          const hit = plan.fields.find(
+            (f) => f.action === 'rekey' && f.newKey && collisions.has(f.newKey),
+          );
+          if (hit) {
+            plan.action = 'exception';
+            hit.detail = `destination collision: ${hit.newKey} is also the target of ${collisions.get(hit.newKey!)!.firstOldKey}; human review, never overwrite`;
+          }
+        }
+
+        let copied = 0;
+        let alreadyCopied = 0;
+        let verified = 0;
+        let updated = 0;
+        let failed = 0;
+
+        if (apply) {
+          for (const plan of plans) {
+            if (plan.action !== 'rekey') continue;
+            try {
+              for (const field of plan.fields) {
+                if (field.action !== 'rekey') continue;
+                const source = await storage.statObject(field.oldKey!);
+                if (!source) {
+                  throw new Error(
+                    `source object missing: ${field.oldKey} (row left untouched)`,
+                  );
+                }
+                const dest = await storage.statObject(field.newKey!);
+                if (dest && dest.size === source.size) {
+                  alreadyCopied += 1; // resume: copy landed, DB had not
+                } else if (dest) {
+                  throw new Error(
+                    `destination exists with different size (${dest.size} != ${source.size}): ${field.newKey}; never overwrite`,
+                  );
+                } else {
+                  await storage.copyObject(field.oldKey!, field.newKey!);
+                  copied += 1;
+                }
+                const afterCopy = await storage.statObject(field.newKey!);
+                if (!afterCopy || afterCopy.size !== source.size) {
+                  throw new Error(
+                    `copy verification failed for ${field.newKey}: size ${afterCopy?.size ?? 'missing'} != source ${source.size}`,
+                  );
+                }
+                verified += 1;
+              }
+              const result = await prisma.media.updateMany({
+                where: { id: plan.mediaId, tenantId, url: plan.oldUrl },
+                data: {
+                  url: plan.newUrl,
+                  blurUrl: plan.newBlurUrl,
+                  ...(plan.newManifest
+                    ? { derivativeManifest: plan.newManifest }
+                    : {}),
+                },
+              });
+              if (result.count !== 1) {
+                throw new Error(
+                  'row url changed concurrently; copy is orphaned (harmless), row left as-is — re-run to re-plan',
+                );
+              }
+              updated += 1;
+            } catch (error) {
+              failed += 1;
+              plan.action = 'exception';
+              plan.fields.push({
+                field: '(apply)',
+                action: 'exception',
+                oldValue: plan.oldUrl,
+                oldKey: null,
+                newKey: null,
+                newValue: null,
+                detail: `apply failed: ${error instanceof Error ? error.message : String(error)}`,
+              });
+            }
+          }
+        }
+
+        const counts: Record<string, number> = {};
+        for (const p of plans) counts[p.action] = (counts[p.action] ?? 0) + 1;
+        const exceptions = counts['exception'] ?? 0;
+
+        // A full scan (no limit/after) must account for every row.
+        const fullScan = limit === undefined && !after;
+        if (fullScan && scanned !== totalRows) {
+          throw new Error(
+            `scan mismatch: scanned=${scanned} but count=${totalRows} in tenant scope — inventory is not trustworthy`,
+          );
+        }
+
+        const report: RunReport = {
+          mode: apply ? 'apply' : 'dry-run',
+          tenantId,
+          provider: config.provider,
+          limit: limit ?? null,
+          after: after ?? null,
+          totalRows,
+          scanned,
+          counts,
+          copied,
+          alreadyCopied,
+          verified,
+          updated,
+          failed,
+          exceptions,
+          plans,
+        };
+        await fs.mkdir(outDir, { recursive: true });
+        const reportPath = path.join(
+          outDir,
+          `rekey.${tenantId}.${apply ? 'apply' : 'dry-run'}.json`,
+        );
+        await fs.writeFile(
+          reportPath,
+          JSON.stringify(report, null, 2) + '\n',
+          'utf8',
+        );
+        console.log(
+          `[rekey-legacy-media] mode=${apply ? 'APPLY' : 'DRY-RUN'} tenant=${tenantId} provider=${config.provider} total=${totalRows} scanned=${scanned} counts=${JSON.stringify(counts)} copied=${copied} alreadyCopied=${alreadyCopied} verified=${verified} updated=${updated} failed=${failed}`,
+        );
+        console.log(`  report: ${reportPath}`);
+        return failed > 0 || exceptions > 0 ? 2 : 0;
+      },
+    );
+    if (exitCode !== 0) process.exit(exitCode);
   } finally {
     await app.close();
   }
-
-  const counts: Record<string, number> = {};
-  for (const p of plans) counts[p.action] = (counts[p.action] ?? 0) + 1;
-  await fs.mkdir(outDir, { recursive: true });
-  const reportPath = path.join(
-    outDir,
-    `rekey.${tenantId ?? 'all-tenants'}.${apply ? 'apply' : 'dry-run'}.json`,
-  );
-  await fs.writeFile(
-    reportPath,
-    JSON.stringify(
-      {
-        mode: apply ? 'apply' : 'dry-run',
-        tenantId: tenantId ?? null,
-        limit: limit ?? null,
-        scanned,
-        counts,
-        copied,
-        failed,
-        plans,
-      },
-      null,
-      2,
-    ) + '\n',
-    'utf8',
-  );
-  console.log(
-    `[rekey-legacy-media] mode=${apply ? 'APPLY' : 'DRY-RUN'} scanned=${scanned} counts=${JSON.stringify(counts)} copied=${copied} failed=${failed}`,
-  );
-  console.log(`  report: ${reportPath}`);
-  if (failed > 0) process.exit(2);
 }
 
 main().catch((err) => {

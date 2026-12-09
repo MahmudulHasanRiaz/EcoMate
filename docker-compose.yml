@@ -288,6 +288,17 @@ services:
       BACKUP_QUEUE_DRAIN_TIMEOUT: ${BACKUP_QUEUE_DRAIN_TIMEOUT:-7200000}
       BACKUP_DOWNLOAD_TTL_MS: ${BACKUP_DOWNLOAD_TTL_MS:-3600000}
       BACKUP_RESTORE_DATABASE_URL: ${BACKUP_RESTORE_DATABASE_URL:-}
+      # Legacy-media migration window (signed-URLs Slice 2): when
+      # 'true', tenant-api serves legacy /uploads keys (t/<tenant>/...,
+      # flat) and /api/files serves legacy keys unsigned. Default
+      # empty = OFF (fail closed). Boss sequence: set 'true' in the
+      # Portainer stack env BEFORE the re-key backfill, flip back to
+      # empty only after the proof bar in the runbook passes. This
+      # passthrough MUST exist or the stack env value never reaches
+      # the container. NOTE: the storefront /uploads rewrite targets
+      # the media nginx service (UPLOADS_URL), which does not read
+      # this flag — see the media service deny rules + runbook.
+      STORAGE_LEGACY_PUBLIC_UPLOADS: ${STORAGE_LEGACY_PUBLIC_UPLOADS:-}
       CSP_CONNECT_SRC: ${CSP_CONNECT_SRC:-}
       META_PIXEL_ID: ${META_PIXEL_ID:-}
       META_ACCESS_TOKEN: ${META_ACCESS_TOKEN:-}
@@ -1101,6 +1112,18 @@ services:
             sendfile on;
             tcp_nopush on;
             access_log off;
+            # Signed-URLs Slice 2: the static tree must never serve
+            # the new hierarchy or sensitive namespaces, on any host,
+            # whatever the legacy flag says. Legacy t/<tenant>/... and
+            # flat keys stay served here ONLY for the migration
+            # window; closing the window = point UPLOADS_URL at
+            # tenant-api (flag-governed) or 404 /uploads/ here too.
+            location ~ ^/uploads/(tenants|platform|backups|private-local|private-r2|courier-settlement)/ {
+                return 404;
+            }
+            location ~ ^/uploads/t/[^/]+/courier-settlement/ {
+                return 404;
+            }
             location /uploads/derivatives/ {
                 try_files $$uri =404;
                 add_header Content-Security-Policy "sandbox" always;

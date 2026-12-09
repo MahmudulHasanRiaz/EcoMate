@@ -1,6 +1,6 @@
 import { Readable, Writable } from 'stream';
 import { createWriteStream, existsSync } from 'fs';
-import { copyFile, mkdir, rename, unlink, writeFile } from 'fs/promises';
+import { copyFile, mkdir, rename, stat, unlink, writeFile } from 'fs/promises';
 import { pipeline } from 'stream/promises';
 import { Upload } from '@aws-sdk/lib-storage';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -33,6 +33,7 @@ jest.mock('@aws-sdk/client-s3', () => {
     PutObjectCommand: Command,
     GetObjectCommand: Command,
     CopyObjectCommand: Command,
+    HeadObjectCommand: Command,
     DeleteObjectCommand: Command,
     DeleteObjectsCommand: Command,
     ListObjectsV2Command: Command,
@@ -57,6 +58,7 @@ jest.mock('fs/promises', () => {
     mkdir: jest.fn(),
     rename: jest.fn(),
     copyFile: jest.fn(),
+    stat: jest.fn(),
   };
 });
 
@@ -70,6 +72,7 @@ describe('StorageService streaming writes', () => {
   const mockedWriteFile = jest.mocked(writeFile);
   const mockedRename = jest.mocked(rename);
   const mockedCopyFile = jest.mocked(copyFile);
+  const mockedStat = jest.mocked(stat);
   const mockedUnlink = jest.mocked(unlink);
   const mockedMkdir = jest.mocked(mkdir);
   const mockedPipeline = jest.mocked(pipeline);
@@ -390,4 +393,36 @@ describe('StorageService streaming writes', () => {
     await service.copyObject('photo.jpg', 'photo.jpg');
     expect(mockedCopyFile).not.toHaveBeenCalled();
   });
+  it('statObject returns local size, null on ENOENT, refuses private namespaces', async () => {
+    const service = localService();
+    mockedStat.mockResolvedValue({ size: 1234 } as any);
+    await expect(service.statObject('t/x/photo.jpg')).resolves.toEqual({
+      size: 1234,
+    });
+    mockedStat.mockRejectedValue(Object.assign(new Error('nope'), { code: 'ENOENT' }));
+    await expect(service.statObject('t/x/missing.jpg')).resolves.toBeNull();
+    await expect(service.statObject('backups/a.tar.gz')).rejects.toThrow(
+      'private/backup',
+    );
+  });
+
+  it('statObject heads R2 objects and maps 404 to null', async () => {
+    const service = r2Service();
+    mockS3Send.mockResolvedValue({ ContentLength: 99 });
+    await expect(
+      service.statObject('tenants/x/media/photo.jpg'),
+    ).resolves.toEqual({ size: 99 });
+    expect(mockS3Send.mock.calls[0][0].input).toEqual({
+      Bucket: 'bucket',
+      Key: 'tenants/x/media/photo.jpg',
+    });
+    mockS3Send.mockRejectedValue(
+      Object.assign(new Error('not found'), {
+        name: 'NotFound',
+        $metadata: { httpStatusCode: 404 },
+      }),
+    );
+    await expect(service.statObject('tenants/x/media/gone.jpg')).resolves.toBeNull();
+  });
+
 });

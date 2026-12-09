@@ -13,6 +13,7 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   CopyObjectCommand,
+  HeadObjectCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
   ListObjectsV2Command,
@@ -41,6 +42,7 @@ import {
   rename,
   copyFile,
   rm,
+  stat,
 } from 'fs/promises';
 import { createReadStream, createWriteStream } from 'fs';
 import {
@@ -1231,6 +1233,49 @@ export class StorageService {
       await mkdir(parentDir, { recursive: true });
     }
     await copyFile(this.localMediaPath(oldKey), this.localMediaPath(newKey));
+  }
+
+  /**
+   * Size of a stored object, or null when it does not exist.
+   * Server-side callers only (backfill verification): the legacy-media
+   * re-key script stats source + destination so a copy is verified
+   * byte-size-equal before the Media row is rewritten, a pre-existing
+   * destination with a different size is never overwritten, and a
+   * missing source fails the row instead of rewriting it to a 404.
+   * Private/backup namespaces are refused, exactly as in copyObject.
+   */
+  async statObject(key: string): Promise<{ size: number } | null> {
+    this.assertSafeStorageKey(key);
+    if (
+      key.startsWith(PRIVATE_LOCAL_BACKUP_PREFIX) ||
+      key.startsWith(PRIVATE_R2_BACKUP_PREFIX) ||
+      key.startsWith('backups/')
+    ) {
+      throw new InternalServerErrorException(
+        'Stat must not touch private/backup namespaces',
+      );
+    }
+    const config = await this.getConfig();
+    if (isS3Provider(config)) {
+      const client = this.getS3Client(config);
+      try {
+        const head = await client.send(
+          new HeadObjectCommand({ Bucket: config.r2Bucket!, Key: key }),
+        );
+        return { size: head.ContentLength ?? 0 };
+      } catch (err: any) {
+        const status = err?.$metadata?.httpStatusCode;
+        if (status === 404 || err?.name === 'NotFound') return null;
+        throw err;
+      }
+    }
+    try {
+      const info = await stat(this.localMediaPath(key));
+      return { size: info.size };
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') return null;
+      throw err;
+    }
   }
 
   /**
