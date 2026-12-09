@@ -303,8 +303,8 @@ export class RefundsService {
       // over-refund past what was collected. Lock the order row — the
       // same lock payments.create/verify take — then re-read the ledger
       // and re-apply the cap under the lock before any write.
-      if (typeof (tx as any).$queryRawUnsafe === 'function') {
-        await (tx as any).$queryRawUnsafe(
+      if (typeof tx.$queryRawUnsafe === 'function') {
+        await tx.$queryRawUnsafe(
           'SELECT id FROM "Order" WHERE id = $1 FOR UPDATE',
           dto.orderId,
         );

@@ -93,7 +93,7 @@ func (f *RedisFairness) Acquire(ctx context.Context, tenantID string) (func(), b
 	}, true, nil
 }
 
-// TryAcquire/Release are test helpers over Acquire.
+// TryAcquire is a test helper over Acquire (Release pairs with it).
 func (f *RedisFairness) TryAcquire(ctx context.Context, tenantID string) (bool, error) {
 	_, ok, err := f.Acquire(ctx, tenantID)
 	return ok, err

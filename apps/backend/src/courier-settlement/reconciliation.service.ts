@@ -164,9 +164,10 @@ export class CourierSettlementReconciliationService {
       select: { id: true, orderId: true, consignmentId: true, trackingCode: true, credentialSetId: true },
     });
     for (const d of dispatches) {
+      if (!d.orderId) continue;
       const ref = { id: d.id, orderId: d.orderId, credentialSetId: d.credentialSetId ?? null };
-      if (d.consignmentId && d.orderId) indexes.dispatchByConsignment.set(norm(d.consignmentId), ref);
-      if (d.trackingCode && d.orderId) indexes.dispatchByTracking.set(norm(d.trackingCode), ref);
+      if (d.consignmentId) indexes.dispatchByConsignment.set(norm(d.consignmentId), ref);
+      if (d.trackingCode) indexes.dispatchByTracking.set(norm(d.trackingCode), ref);
     }
 
     const orders = await this.prisma.order.findMany({
