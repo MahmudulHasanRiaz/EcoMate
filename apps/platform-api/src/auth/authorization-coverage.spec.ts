@@ -36,6 +36,8 @@ const PUBLIC_CONTROLLERS: Record<string, string> = {
   PublicPlansController: 'public plan catalogue for the landing page',
   PublicBrandingController:
     'public branding for the console login page (platform name + logo/favicon URLs only, no tenant data)',
+  PublicOwnTrackingController:
+    'public own-tracking for landing + console browser tags (browser-safe pixel ids only in config; event relay allowlisted + per-IP rate-limited; secrets never returned)',
   PublicBlogController:
     'public blog for the landing (published posts only, cacheable)',
   PublicCaseStudiesController:
@@ -151,7 +153,7 @@ const AREA_CONTROLLERS: Record<string, string[]> = {
   Domains: ['DomainsAdminController'],
   Usage: ['UsageController'],
   Metrics: ['MetricsController'],
-  Settings: ['SettingsController'],
+  Settings: ['SettingsController', 'OwnTrackingSettingsController'],
   Users: ['UsersController'],
   Audit: ['AuditController'],
   Leads: ['LeadsController'],
@@ -259,6 +261,7 @@ describe('authorization coverage', () => {
       'MediaController',
       'MetricsController',
       'MfaController',
+      'OwnTrackingSettingsController',
       'PlanChangeRequestsController',
       'PlansController',
       'PricingController',
@@ -272,6 +275,7 @@ describe('authorization coverage', () => {
       'PublicLandingContentController',
       'PublicLeadsController',
       'PublicMediaController',
+      'PublicOwnTrackingController',
       'PublicPlansController',
       'PublicTenantLookupController',
       'QuotesController',

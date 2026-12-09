@@ -13,10 +13,13 @@ describe('feature-content', () => {
     expect(contentKeys).toHaveLength(96);
   });
 
-  it('classifies 69 initial / 27 add-on', () => {
+  // 68/28 (2026-12-09): integration_clarity added as a Tracking add-on
+  // (+1 add-on) and admin_referrals merged into the single
+  // storefront_referral flag (-1 initial); net catalogue stays 96.
+  it('classifies 68 initial / 28 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
-    expect(kinds.filter((k) => k === 'initial')).toHaveLength(69);
-    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(27);
+    expect(kinds.filter((k) => k === 'initial')).toHaveLength(68);
+    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(28);
   });
 
   it('classifies the six backend-gated admin keys as initial (fix #3)', () => {
