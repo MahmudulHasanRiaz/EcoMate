@@ -341,9 +341,14 @@ func TestResumeNamesStampingLimit(t *testing.T) {
 	ctx := context.Background()
 	env.st.SetUserProfile(tenant, "u1", "Alice", "Admin")
 	mediaID := "gone-media"
+	// Explicit older timestamp: resume pages oldest-first by
+	// (createdAt, id) with limit 100, and same-millisecond creates
+	// tie-break on random UUIDs — without this the attachment can
+	// legitimately fall past the first page (flaky, ~6/106).
 	if _, _, err := env.st.CreateMessage(ctx, &domain.Message{
 		TenantID: tenant, ConversationID: env.convID, Direction: domain.DirectionOutbound,
 		Body: "", Status: domain.StatusSent, SenderUserID: strPtr("u1"),
+		CreatedAt:  time.Now().Add(-time.Minute),
 		Attachment: &domain.Attachment{Kind: "image", URL: "/x.jpg", MediaID: &mediaID},
 	}); err != nil {
 		t.Fatal(err)
@@ -365,9 +370,20 @@ func TestResumeNamesStampingLimit(t *testing.T) {
 	}
 	if resume["nextCursor"] == nil {
 		t.Error("nextCursor nil with more pages")
+	} else {
+		// Cursor page holds exactly the remaining 6 fillers.
+		page2 := a.emit(2, "resume", map[string]any{
+			"conversationId": env.convID, "cursor": resume["nextCursor"],
+		})
+		if msgs2, _ := page2["messages"].([]any); len(msgs2) != 6 {
+			t.Errorf("resume cursor page = %d, want 6", len(msgs2))
+		}
+		if page2["nextCursor"] != nil {
+			t.Errorf("cursor page nextCursor = %v, want nil", page2["nextCursor"])
+		}
 	}
-	// Same-millisecond creates order by id, so find the outbound
-	// attachment message in the page rather than assuming position.
+	// Attachment is strictly oldest, so it is on the first page;
+	// find it by attachment rather than assuming position.
 	var found map[string]any
 	for _, m := range msgs {
 		mm := m.(map[string]any)
