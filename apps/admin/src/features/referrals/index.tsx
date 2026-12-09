@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiClient } from '@/lib/api-client'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -11,6 +11,11 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Button } from '@/components/ui/button'
 import { ChevronDown, ChevronRight, Gift } from 'lucide-react'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
+import { toast } from 'sonner'
+import { referralsApi as settingsApi, type ReferralSettings } from './api'
 
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
@@ -52,6 +57,7 @@ export function Referrals() {
             <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
           </div>
         )}
+        <ReferralSettingsCard />
         <Card><CardContent className='p-0'>
           <Table>
             <TableHeader><TableRow><TableHead></TableHead><TableHead>Referrer</TableHead><TableHead>Email</TableHead><TableHead>Code</TableHead><TableHead>Referrals</TableHead><TableHead>Reward</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
@@ -87,6 +93,21 @@ export function Referrals() {
 function ExpandedRow({ referral, expanded, onToggle }: { referral: Record<string, unknown>; expanded: boolean; onToggle: () => void }) {
   const ref = referral as { id: string; code: string; totalReferrals: number; totalReward: string; isActive: boolean; referrer: { id: string; firstName: string; lastName: string; email: string; phoneNumber: string }; _count: { leads: number } }
 
+  const queryClient = useQueryClient()
+  const toggleActive = useMutation({
+    mutationFn: (isActive: boolean) => settingsApi.setActive(ref.id, isActive),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['referrals'] }),
+    onError: () => toast.error('Could not update referral code'),
+  })
+  const convertLead = useMutation({
+    mutationFn: (leadId: string) => settingsApi.convertLead(leadId),
+    onSuccess: () => {
+      toast.success('Reward issued')
+      queryClient.invalidateQueries({ queryKey: ['referral-leads', ref.id] })
+      queryClient.invalidateQueries({ queryKey: ['referrals'] })
+    },
+    onError: () => toast.error('Could not issue reward'),
+  })
   const { data: leadsData, isLoading: leadsLoading, isError: leadsError, error: leadsErrorObj, refetch: refetchLeads } = useQuery({
     queryKey: ['referral-leads', ref.id],
     queryFn: () => referralsApi.getLeads(ref.id).then(r => r.data),
@@ -106,7 +127,7 @@ function ExpandedRow({ referral, expanded, onToggle }: { referral: Record<string
         <TableCell className='font-mono font-medium'>{ref.code}</TableCell>
         <TableCell>{ref.totalReferrals}</TableCell>
         <TableCell>৳{ref.totalReward}</TableCell>
-        <TableCell><Badge className={ref.isActive ? 'bg-green-500' : ''}>{ref.isActive ? 'Active' : 'Inactive'}</Badge></TableCell>
+        <TableCell onClick={(e) => e.stopPropagation()}><div className='flex items-center gap-2'><Badge className={ref.isActive ? 'bg-green-500' : ''}>{ref.isActive ? 'Active' : 'Inactive'}</Badge><Switch checked={ref.isActive} onCheckedChange={(v) => toggleActive.mutate(v)} aria-label='Referral code active' /></div></TableCell>
       </TableRow>
       {expanded && (
         <TableRow>
@@ -130,6 +151,9 @@ function ExpandedRow({ referral, expanded, onToggle }: { referral: Record<string
                         {l['status'] as string}
                       </Badge>
                       {!!l['rewardGiven'] && <Gift className='h-3.5 w-3.5 text-green-500' />}
+                      {l['status'] === 'pending' && (
+                        <Button variant='outline' size='sm' disabled={convertLead.isPending} onClick={() => convertLead.mutate(l['id'] as string)}>Issue reward</Button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -141,5 +165,67 @@ function ExpandedRow({ referral, expanded, onToggle }: { referral: Record<string
         </TableRow>
       )}
     </>
+  )
+}
+
+
+const poishaToTaka = (poisha: number) => String(poisha / 100)
+const takaToPoisha = (taka: string) => {
+  const value = Math.round(Number(taka) * 100)
+  return Number.isFinite(value) && value >= 0 ? value : null
+}
+
+function ReferralSettingsCard() {
+  const queryClient = useQueryClient()
+  const { data } = useQuery({
+    queryKey: ['referral-settings'],
+    queryFn: () => settingsApi.getSettings().then((r) => r.data),
+  })
+  const [form, setForm] = useState<ReferralSettings | null>(null)
+  useEffect(() => { if (data && !form) setForm(data) }, [data, form])
+  const save = useMutation({
+    mutationFn: (dto: ReferralSettings) => settingsApi.updateSettings(dto),
+    onSuccess: () => {
+      toast.success('Referral settings saved')
+      queryClient.invalidateQueries({ queryKey: ['referral-settings'] })
+    },
+    onError: () => toast.error('Could not save referral settings'),
+  })
+  if (!form) return null
+  const amountField = (
+    label: string,
+    key: 'rewardAmountPoisha' | 'friendRewardAmountPoisha' | 'minOrderPoisha',
+  ) => (
+    <div className='space-y-1'>
+      <Label htmlFor={`referral-${key}`}>{label}</Label>
+      <Input
+        id={`referral-${key}`}
+        type='number'
+        min='0'
+        step='0.01'
+        value={poishaToTaka(form[key])}
+        onChange={(e) => {
+          const poisha = takaToPoisha(e.target.value)
+          if (poisha !== null) setForm({ ...form, [key]: poisha })
+        }}
+      />
+    </div>
+  )
+  return (
+    <Card><CardContent className='p-4 space-y-4'>
+      <div className='flex items-center justify-between gap-3'>
+        <div>
+          <p className='text-sm font-medium'>Referral program</p>
+          <p className='text-xs text-muted-foreground'>Customers share a link from their account page. Rewards are single-use coupons issued on a qualifying order. Set an amount to 0 for no reward.</p>
+        </div>
+        <Switch checked={form.enabled} onCheckedChange={(v) => setForm({ ...form, enabled: v })} aria-label='Referral program enabled' />
+      </div>
+      <div className='grid gap-3 sm:grid-cols-3'>
+        {amountField('Referrer reward (BDT)', 'rewardAmountPoisha')}
+        {amountField('Friend reward (BDT)', 'friendRewardAmountPoisha')}
+        {amountField('Minimum order (BDT)', 'minOrderPoisha')}
+      </div>
+      <Button size='sm' disabled={save.isPending} onClick={() => save.mutate(form)}>Save settings</Button>
+    </CardContent></Card>
   )
 }

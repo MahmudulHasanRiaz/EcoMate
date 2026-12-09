@@ -302,16 +302,17 @@ export class TrackingController {
 
   /**
    * Wave-2.3: public, read-only tracking configuration the storefront needs to
-   * behave correctly — whether consent is required (consent UI gating) and
-   * whether Advanced Matching is armed (server flag gate). No secrets, no
-   * provider ids; safe for unauthenticated exposure under the storefront
+   * behave correctly — whether consent is required (consent UI gating),
+   * whether Advanced Matching is armed (server flag gate), and the public
+   * browser ids for GA4 / Microsoft Clarity when entitled + configured.
+   * No secrets; safe for unauthenticated exposure under the storefront
    * rate-limit policy.
    */
   @Public()
   @RateLimitPolicy('storefront')
   @Get('config')
   async trackingConfig() {
-    const [consentRequired, advancedMatching, externalIdEnabled] =
+    const [consentRequired, advancedMatching, externalIdEnabled, platforms] =
       await Promise.all([
         this.trackingSettings.isEnabledOrDefault(
           'tracking_consent_required',
@@ -324,8 +325,18 @@ export class TrackingController {
           'TRACKING_ADVANCED_MATCHING',
         ),
         this.identityResolution.isEnabled(),
+        // Public browser ids only (GA4 measurement id / Clarity project id),
+        // already entitlement- + enabled- + validity-gated server-side.
+        // Null = platform hidden on the storefront. Never the API secret.
+        this.trackingSettings.getPublicPlatforms(),
       ]);
-    return { consentRequired, advancedMatching, externalIdEnabled };
+    return {
+      consentRequired,
+      advancedMatching,
+      externalIdEnabled,
+      ga4: platforms.ga4,
+      clarity: platforms.clarity,
+    };
   }
 
   private mapEventType(name: string): TrackingEventType | 'PageView' | undefined {

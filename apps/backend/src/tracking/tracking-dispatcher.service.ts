@@ -53,6 +53,8 @@ interface ConfigSnapshot {
    * legacy-identity target per provider.
    */
   destinations?: CapturedDestinationRef[];
+  /** Capture-time GA4 server-events opt-in (settings toggle). */
+  ga4ServerEvents?: boolean;
 }
 
 /**
@@ -302,6 +304,16 @@ export class TrackingDispatcherService {
     // so server Measurement Protocol dispatch is allowed even in instant mode. The
     // offline signal is `actionSource = physical_store` at capture time.
     const serverOnly = actionSource === 'physical_store';
+    // GA4 server-events toggle (capture-time): server Purchase/Refund may
+    // dispatch alongside the browser gtag event — GA4 deduplicates
+    // `purchase` on transaction_id, and the snapshot eventId UNIQUE +
+    // dispatch-row unique key prevent EcoMate-side duplicates. Other
+    // browser-fired funnel events stay browser-only (GA4 MP has no
+    // event-level dedup, so a server copy would double-count).
+    const ga4ServerOnly =
+      serverOnly ||
+      (!!config.ga4ServerEvents &&
+        (eventType === 'Purchase' || eventType === 'Refund'));
 
     // Live destination list, read once per dispatch. Used ONLY to detect a
     // destination REMOVED after capture — never to add one (a destination added
@@ -384,7 +396,11 @@ export class TrackingDispatcherService {
         continue;
       }
 
-      if (!adapter.supports(eventType, { serverOnly })) {
+      if (
+        !adapter.supports(eventType, {
+          serverOnly: target.provider === 'ga4' ? ga4ServerOnly : serverOnly,
+        })
+      ) {
         await this.recordSkipped(source, target.provider, target.destinationId, qj);
         continue;
       }
@@ -1191,12 +1207,15 @@ export class TrackingDispatcherService {
           testEventCode:
             (await this.settings.getTestEventCode('tiktok')) ?? undefined,
         };
-      case 'ga4':
-        // env-only: GA4 has no DB flag (configSnapshot.enabledProviders used env presence).
+      case 'ga4': {
+        // Tenant settings first, legacy env fallback (resolved in one place
+        // so browser + server can never point at different GA4 properties).
+        const ga4 = await this.settings.getGa4ServerConfig();
         return {
-          measurementId: this.config.get('GA_MEASUREMENT_ID') || undefined,
-          apiSecret: this.config.get('GA_API_SECRET') || undefined,
+          measurementId: ga4.measurementId,
+          apiSecret: ga4.apiSecret,
         };
+      }
       case 'google_ads':
         return {
           conversionId: this.config.get('GA_ADS_CONVERSION_ID') || undefined,
@@ -1220,6 +1239,7 @@ export class TrackingDispatcherService {
       fbp: identifiers.meta?.fbp?.value,
       fbc: identifiers.meta?.fbc?.value,
       gaClientId: identifiers.google?.gaClientId?.value,
+      gaSessionId: identifiers.google?.gaSessionId?.value,
       gclid: identifiers.google?.gclid?.value,
       ttclid: identifiers.tiktok?.ttclid?.value,
     };

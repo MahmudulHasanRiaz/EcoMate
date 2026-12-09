@@ -72,7 +72,6 @@ describe('FeatureFlagsService', () => {
     it('iterate until stable — deps resolved when feature with shared dep excluded', () => {
       const svc = new FeatureFlagsService();
       // admin_reviews depends on storefront_reviews
-      // admin_referrals depends on storefront_referral
       // Both storefront_reviews and storefront_referral depend on storefront
       // Input has all deps met → all kept
       const result = svc.validateDependencies([
@@ -80,14 +79,12 @@ describe('FeatureFlagsService', () => {
         'storefront_reviews',
         'storefront_referral',
         'admin_reviews',
-        'admin_referrals',
       ]);
       expect(result).toEqual([
         'storefront',
         'storefront_reviews',
         'storefront_referral',
         'admin_reviews',
-        'admin_referrals',
       ]);
     });
   });

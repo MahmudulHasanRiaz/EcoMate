@@ -69,7 +69,7 @@ describe('feature-content', () => {
     );
   });
 
-  it('classifies the Boss §0 add-on batch as add-on (18 keys) + the 8 External Stores keys + Unified Inbox', () => {
+  it('classifies the Boss §0 add-on batch as add-on (19 keys) + the 8 External Stores keys + Unified Inbox', () => {
     expect(ADD_ON_BATCH.sort()).toEqual(
       [
         'storefront',
@@ -83,6 +83,7 @@ describe('feature-content', () => {
         'integration_tiktok',
         'integration_meta',
         'integration_google_ads',
+        'integration_clarity',
         'marketing_attribution',
         'image_resize_proxy',
         's3_storage',

@@ -117,7 +117,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No server-side conversion events are sent; ad platforms only see browser-side events, so reported conversions can undercount.',
   },
 
-  // ── D: Tracking & Analytics Integrations (4) ──
+  // ── D: Tracking & Analytics Integrations (5) ──
   integration_ga4: {
     kind: ADD_ON,
     category: 'D: Tracking & Analytics Integrations',
@@ -149,6 +149,14 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Google Ads conversion tracking on the storefront: purchases reported back to Google Ads.',
     withoutAccess:
       'No Google Ads conversion tracking; purchases are not reported to Google Ads.',
+  },
+  integration_clarity: {
+    kind: ADD_ON,
+    category: 'D: Tracking & Analytics Integrations',
+    scope:
+      'Microsoft Clarity on the storefront: heatmaps and session recordings of shopper behaviour.',
+    withoutAccess:
+      'No Microsoft Clarity on the storefront; no heatmaps or session recordings.',
   },
 
   // ── E: Core Admin — Operation (12) ──
@@ -398,7 +406,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No job-posting or application management in the HR panel; the public careers page stays up but shows no openings.',
   },
 
-  // ── J: Marketing & Content (10) ──
+  // ── J: Marketing & Content (9) ──
   admin_email_campaigns: {
     kind: INITIAL,
     category: 'J: Marketing & Content',
@@ -453,14 +461,6 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Product feeds: generate catalogue feeds for Meta, Google, and other shopping channels.',
     withoutAccess:
       'No product feeds; catalogues cannot be exported to shopping channels.',
-  },
-  admin_referrals: {
-    kind: INITIAL,
-    category: 'J: Marketing & Content',
-    scope:
-      'Referral management in the admin panel: track referred customers and referral rewards.',
-    withoutAccess:
-      'No referral management; referred customers and rewards cannot be tracked.',
   },
   marketing_attribution: {
     kind: ADD_ON,
@@ -961,12 +961,20 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     sortOrder: 53,
   },
   {
+    slug: 'integration-clarity',
+    name: 'Microsoft Clarity',
+    description: 'Microsoft Clarity heatmaps and session recordings on the storefront.',
+    price: 149,
+    features: ['integration_clarity'],
+    sortOrder: 54,
+  },
+  {
     slug: 'offline-conversion',
     name: 'Offline Conversion Tracking',
     description: 'Server-side conversion events sent to ad platforms.',
     price: 299,
     features: ['offline_conversion'],
-    sortOrder: 54,
+    sortOrder: 55,
     // Not enforced in code yet — private until the gate is wired.
     isPublic: false,
   },
@@ -977,7 +985,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
       'Ad spend, funding, and revenue attribution across ad platforms.',
     price: 399,
     features: ['marketing_attribution'],
-    sortOrder: 55,
+    sortOrder: 56,
   },
   {
     slug: 'storefront-order-tracking',
@@ -985,7 +993,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     description: 'Let customers track their order status from the storefront.',
     price: 99,
     features: ['storefront_order_tracking'],
-    sortOrder: 60,
+    sortOrder: 61,
   },
   {
     slug: 'storefront-flying-cart',
@@ -993,7 +1001,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     description: 'Slide-out mini cart on the storefront.',
     price: 99,
     features: ['storefront_flying_cart'],
-    sortOrder: 61,
+    sortOrder: 62,
   },
   {
     slug: 'storefront-reviews',
@@ -1001,7 +1009,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     description: 'Public product reviews with staff moderation.',
     price: 99,
     features: ['storefront_reviews'],
-    sortOrder: 62,
+    sortOrder: 63,
   },
   {
     slug: 'storefront-wishlist',
@@ -1009,7 +1017,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     description: 'Customer wishlists on the storefront.',
     price: 99,
     features: ['storefront_wishlist'],
-    sortOrder: 63,
+    sortOrder: 64,
   },
   {
     slug: 'storefront-referral',
@@ -1017,7 +1025,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     description: 'Customer referral links and rewards.',
     price: 149,
     features: ['storefront_referral'],
-    sortOrder: 64,
+    sortOrder: 65,
   },
   {
     slug: 'image-resize-proxy',
@@ -1025,7 +1033,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     description: 'On-the-fly resized image variants for faster pages.',
     price: 99,
     features: ['image_resize_proxy'],
-    sortOrder: 70,
+    sortOrder: 71,
     // Not enforced in code yet — private until the gate is wired.
     isPublic: false,
   },
@@ -1035,7 +1043,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     description: 'Media and uploads on S3-compatible object storage.',
     price: 199,
     features: ['s3_storage'],
-    sortOrder: 71,
+    sortOrder: 72,
     // Not enforced in code yet — private until the gate is wired.
     isPublic: false,
   },
@@ -1045,7 +1053,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     description: "Scheduled backups of the store's database.",
     price: 199,
     features: ['db_backup'],
-    sortOrder: 72,
+    sortOrder: 73,
     // Not enforced in code yet — private until the gate is wired.
     isPublic: false,
   },
@@ -1072,7 +1080,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     ],
     // D16: this provider's own store cap (per-provider, not a shared pool).
     limits: { woocommerce_stores: 3 },
-    sortOrder: 90,
+    sortOrder: 91,
     isPublic: false,
   },
   {
@@ -1090,7 +1098,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
       'admin_sync_center',
     ],
     limits: { shopify_stores: 3 },
-    sortOrder: 91,
+    sortOrder: 92,
     isPublic: false,
   },
   {
@@ -1108,7 +1116,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
       'admin_sync_center',
     ],
     limits: { custom_stores: 3 },
-    sortOrder: 92,
+    sortOrder: 93,
     isPublic: false,
   },
   // Unified Inbox V1 (roadmap §7): separate add-on, console-configurable.
@@ -1123,7 +1131,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
       'Messenger, Instagram, WhatsApp, TikTok, and website chat in one inbox, with assignment, tags, saved replies, and customer order context. Website live chat also requires the Storefront feature.',
     price: 399,
     features: ['admin_unified_inbox'],
-    sortOrder: 93,
+    sortOrder: 94,
     isPublic: false,
   },
 ];

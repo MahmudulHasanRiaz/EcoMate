@@ -368,6 +368,7 @@ export class SystemSettingsController {
     for (const key of [
       'tracking_meta_access_token',
       'tracking_tiktok_access_token',
+      'tracking_ga4_api_secret',
     ]) {
       if (map[key]) {
         map[`${key}_set`] = 'true';
@@ -1537,7 +1538,8 @@ export class SystemSettingsController {
     if (
       value === '' &&
       (key === 'tracking_meta_access_token' ||
-        key === 'tracking_tiktok_access_token')
+        key === 'tracking_tiktok_access_token' ||
+        key === 'tracking_ga4_api_secret')
     ) {
       const stored = await this.prisma.systemSetting.findFirst({
         where: { key },

@@ -225,21 +225,117 @@ describe('TrackingSettingsService', () => {
     expect(snap.validatedStatuses).toEqual({ meta: '', tiktok: '' });
   });
 
-  it('buildConfigSnapshot records env-configured ga4/google_ads and resolved policy', async () => {
+  it('buildConfigSnapshot: GA4 server events need the settings toggle (env alone no longer dispatches)', async () => {
     findFirst.mockImplementation(({ where }) =>
       where.key === 'tracking_meta_validated_status'
         ? Promise.resolve({ key: where.key, value: 'Confirmed' })
         : Promise.resolve(null),
     );
-    config.set('GA_MEASUREMENT_ID', 'G-XXXX');
+    config.set('GA_MEASUREMENT_ID', 'G-XXXXXX');
     config.set('GA_API_SECRET', 'SECRET');
     config.set('GA_ADS_CONVERSION_ID', 'AW-123');
 
     const snap = await service.buildConfigSnapshot();
 
-    expect(snap.enabledProviders).toContain('ga4');
+    // Browser GA4 stays flat; metered server events are opt-in via toggle.
+    expect(snap.enabledProviders).not.toContain('ga4');
+    expect(snap.ga4ServerEvents).toBe(false);
     expect(snap.enabledProviders).toContain('google_ads');
     expect((snap.validatedStatuses as any).meta).toBe('Confirmed');
     expect(snap.enabledProviders).not.toContain('meta');
+  });
+
+  describe('GA4 + Clarity platform config (Boss 2026-12-09)', () => {
+    const useSettings = (map: Record<string, string>) => {
+      findFirst.mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          map[where.key] !== undefined
+            ? { key: where.key, value: map[where.key] }
+            : null,
+        ),
+      );
+    };
+
+    beforeEach(() => {
+      config.set('GA_MEASUREMENT_ID', '');
+      config.set('GA_API_SECRET', '');
+    });
+
+    it('tenant GA4 config wins; explicit disable beats env', async () => {
+      useSettings({
+        tracking_ga4_enabled: 'true',
+        tracking_ga4_measurement_id: 'G-TENANT123',
+      });
+      await expect(service.getGa4BrowserConfig()).resolves.toEqual({
+        measurementId: 'G-TENANT123',
+      });
+
+      config.set('GA_MEASUREMENT_ID', 'G-ENV12345');
+      useSettings({ tracking_ga4_enabled: 'false' });
+      await expect(service.getGa4BrowserConfig()).resolves.toBeNull();
+    });
+
+    it('legacy env GA4 works only while tenant made no explicit choice', async () => {
+      config.set('GA_MEASUREMENT_ID', 'G-ENV12345');
+      useSettings({});
+      await expect(service.getGa4BrowserConfig()).resolves.toEqual({
+        measurementId: 'G-ENV12345',
+      });
+    });
+
+    it('invalid measurement id is hidden, never fake-connected', async () => {
+      useSettings({
+        tracking_ga4_enabled: 'true',
+        tracking_ga4_measurement_id: 'not-an-id',
+      });
+      await expect(service.getGa4BrowserConfig()).resolves.toBeNull();
+    });
+
+    it('server config requires toggle + secret; snapshot joins work set', async () => {
+      useSettings({
+        tracking_ga4_enabled: 'true',
+        tracking_ga4_measurement_id: 'G-TENANT123',
+        tracking_ga4_api_secret: 'tenant-secret',
+        tracking_ga4_server_events_enabled: 'true',
+      });
+      const server = await service.getGa4ServerConfig();
+      expect(server.enabled).toBe(true);
+      expect(server.measurementId).toBe('G-TENANT123');
+      const snap = await service.buildConfigSnapshot();
+      expect(snap.enabledProviders).toContain('ga4');
+      expect(snap.ga4ServerEvents).toBe(true);
+      // Secret never lands in the snapshot (copied into replay archive).
+      expect(JSON.stringify(snap)).not.toContain('tenant-secret');
+    });
+
+    it('Clarity needs enabled + valid project id', async () => {
+      useSettings({
+        tracking_clarity_enabled: 'true',
+        tracking_clarity_project_id: 'abc123xyz9',
+      });
+      await expect(service.getClarityConfig()).resolves.toEqual({
+        projectId: 'abc123xyz9',
+      });
+      useSettings({ tracking_clarity_enabled: 'true', tracking_clarity_project_id: 'bad id!' });
+      await expect(service.getClarityConfig()).resolves.toBeNull();
+      useSettings({ tracking_clarity_project_id: 'abc123xyz9' });
+      await expect(service.getClarityConfig()).resolves.toBeNull();
+    });
+
+    it('entitlement gate hides unentitled platforms', async () => {
+      const gated = new TrackingSettingsService(prisma, config, {
+        canUse: (key: string) => key === 'integration_ga4',
+      } as any);
+      useSettings({
+        tracking_ga4_enabled: 'true',
+        tracking_ga4_measurement_id: 'G-TENANT123',
+        tracking_clarity_enabled: 'true',
+        tracking_clarity_project_id: 'abc123xyz9',
+      });
+      await expect(gated.getPublicPlatforms()).resolves.toEqual({
+        ga4: { measurementId: 'G-TENANT123' },
+        clarity: null,
+      });
+    });
   });
 });

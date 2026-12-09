@@ -167,7 +167,7 @@ export const sidebarData: SidebarData = {
             { title: 'Help', url: '/op/marketing/help', icon: HelpCircle },
           ],
         }, 'Growth'),
-        inSection({ title: 'Referrals', url: '/op/referrals', icon: UserPlus, feature: 'admin_referrals' }, 'Growth'),
+        inSection({ title: 'Referrals', url: '/op/referrals', icon: UserPlus, feature: 'storefront_referral' }, 'Growth'),
         // Landing Pages is its own Growth item, NOT part of Sales Channels
         // (Boss decision; route unchanged).
         inSection({ title: 'Landing Pages', url: '/op/landing-pages', icon: FileText, feature: 'admin_landing_pages' }, 'Growth'),

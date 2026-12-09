@@ -4,67 +4,291 @@ import {
   BadRequestException,
   ConflictException,
 } from '@nestjs/common';
+import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
+import { tenantCompound } from '../tenancy/tenant-context';
 import { ClaimReferralDto } from './dto/claim-referral.dto';
+import { ReferralSettingsDto } from './dto/referral-settings.dto';
+
+export interface ReferralSettings {
+  enabled: boolean;
+  rewardAmountPoisha: number;
+  friendRewardAmountPoisha: number;
+  minOrderPoisha: number;
+}
+
+/**
+ * Defaults are deliberately reward-free: the tenant admin sets the
+ * economics in Referrals → Settings before any coupon can be minted.
+ * Boss/tenant confirmation of amounts is required — code never invents
+ * a reward value.
+ */
+export const DEFAULT_REFERRAL_SETTINGS: ReferralSettings = {
+  enabled: true,
+  rewardAmountPoisha: 0,
+  friendRewardAmountPoisha: 0,
+  minOrderPoisha: 0,
+};
+
+const SETTINGS_KEY = 'referral_settings';
+const MAX_LEADS_PER_DAY = 20;
+
+/** Exact poisha -> BDT decimal string for Prisma Decimal columns. */
+export function poishaToBdt(poisha: number): string {
+  const sign = poisha < 0 ? '-' : '';
+  const abs = Math.abs(Math.trunc(poisha));
+  return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
+}
 
 @Injectable()
 export class ReferralsService {
   constructor(private prisma: PrismaService) {}
 
+  async getSettings(): Promise<ReferralSettings> {
+    const row = await this.prisma.systemSetting.findFirst({
+      where: { key: SETTINGS_KEY },
+    });
+    if (!row) return { ...DEFAULT_REFERRAL_SETTINGS };
+    try {
+      const parsed = JSON.parse(row.value) as Partial<ReferralSettings>;
+      return {
+        enabled: parsed.enabled !== false,
+        rewardAmountPoisha: intOr(parsed.rewardAmountPoisha, 0),
+        friendRewardAmountPoisha: intOr(parsed.friendRewardAmountPoisha, 0),
+        minOrderPoisha: intOr(parsed.minOrderPoisha, 0),
+      };
+    } catch {
+      return { ...DEFAULT_REFERRAL_SETTINGS };
+    }
+  }
+
+  async updateSettings(dto: ReferralSettingsDto): Promise<ReferralSettings> {
+    const next = { ...(await this.getSettings()), ...definedOnly(dto) };
+    await this.prisma.systemSetting.upsert({
+      where: { tenantId_key: tenantCompound({ key: SETTINGS_KEY }) },
+      create: { key: SETTINGS_KEY, value: JSON.stringify(next) },
+      update: { value: JSON.stringify(next) },
+    });
+    return next;
+  }
+
   async getOrCreateReferral(userId: string) {
+    const settings = await this.getSettings();
     let referral = await this.prisma.referral.findFirst({
       where: { referrerId: userId },
+      include: { rewards: { orderBy: { givenAt: 'desc' }, take: 20 } },
     });
     if (!referral) {
       const code = await this.generateUniqueCode();
       referral = await this.prisma.referral.create({
         data: { code, referrerId: userId },
+        include: { rewards: true },
       });
     }
-    return referral;
+    const [pending, converted] = await Promise.all([
+      this.prisma.referralLead.count({
+        where: { referralId: referral.id, status: 'pending' },
+      }),
+      this.prisma.referralLead.count({
+        where: { referralId: referral.id, status: 'converted' },
+      }),
+    ]);
+    return {
+      ...referral,
+      totalReward: String(referral.totalReward),
+      rewards: referral.rewards.map((r) => ({
+        ...r,
+        amount: String(r.amount),
+        couponCode: couponCodeFromDescription(r.description),
+      })),
+      pendingReferrals: pending,
+      convertedReferrals: converted,
+      settings: {
+        enabled: settings.enabled,
+        rewardAmountPoisha: settings.rewardAmountPoisha,
+        friendRewardAmountPoisha: settings.friendRewardAmountPoisha,
+        minOrderPoisha: settings.minOrderPoisha,
+      },
+    };
+  }
+
+  /** Public, PII-free check for the referred-friend landing page. */
+  async validateCode(code: string) {
+    const settings = await this.getSettings();
+    if (!settings.enabled) return { valid: false as const };
+    const referral = await this.prisma.referral.findFirst({
+      where: { code: code.trim().toUpperCase() },
+      select: { isActive: true },
+    });
+    if (!referral?.isActive) return { valid: false as const };
+    return {
+      valid: true as const,
+      rewardAmountPoisha: settings.rewardAmountPoisha,
+      friendRewardAmountPoisha: settings.friendRewardAmountPoisha,
+      minOrderPoisha: settings.minOrderPoisha,
+    };
   }
 
   async claimReferral(dto: ClaimReferralDto) {
+    const settings = await this.getSettings();
+    if (!settings.enabled) {
+      throw new BadRequestException('Referral program is not available');
+    }
+    const phone = normalizePhone(dto.phone);
+    if (!phone) throw new BadRequestException('Enter a valid mobile number');
     const referral = await this.prisma.referral.findFirst({
-      where: { code: dto.code },
+      where: { code: dto.code.trim().toUpperCase() },
+      include: { referrer: { select: { phoneNumber: true } } },
     });
     if (!referral) throw new NotFoundException('Invalid referral code');
-    if (!referral.isActive)
+    if (!referral.isActive) {
       throw new BadRequestException('Referral code is inactive');
-
+    }
+    // Anti-self-referral: the referrer's own number can never claim.
+    if (phoneVariants(referral.referrer.phoneNumber).includes(phone)) {
+      throw new BadRequestException('You cannot use your own referral code');
+    }
+    // One attribution per phone per tenant, across all referrers.
     const existing = await this.prisma.referralLead.findFirst({
-      where: { referralId: referral.id, phone: dto.phone },
+      where: { phone: { in: phoneVariants(phone) } },
     });
     if (existing) {
-      throw new ConflictException(
-        'Phone number already claimed this referral code',
-      );
+      throw new ConflictException('This number has already used a referral code');
     }
+    // Referred friends must be new customers: a phone that already ordered
+    // cannot be attributed (prevents retroactive/fraudulent attribution).
+    const priorCustomer = await this.prisma.customerProfile.findFirst({
+      where: { phone: { in: phoneVariants(phone) } },
+      select: { id: true, _count: { select: { orders: true } } },
+    });
+    if (priorCustomer && priorCustomer._count.orders > 0) {
+      throw new ConflictException('This number is already a customer');
+    }
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const recent = await this.prisma.referralLead.count({
+      where: { referralId: referral.id, createdAt: { gte: since } },
+    });
+    if (recent >= MAX_LEADS_PER_DAY) {
+      throw new BadRequestException('Referral limit reached for today');
+    }
+    const lead = await this.prisma.referralLead.create({
+      data: { referralId: referral.id, phone, name: dto.name?.trim() || null },
+    });
+    return { id: lead.id, status: lead.status };
+  }
 
-    return this.prisma.referralLead.create({
-      data: {
-        referralId: referral.id,
-        phone: dto.phone,
-        name: dto.name,
-      },
+  /**
+   * Convert a pending lead on a qualifying order and issue coupon rewards.
+   * Idempotent: a converted/rewarded lead is returned unchanged, so order
+   * hooks may retry safely. Money in/out is integer poisha.
+   */
+  async convertLead(leadId: string, orderId?: string, orderTotalPoisha?: number) {
+    const settings = await this.getSettings();
+    if (
+      orderTotalPoisha !== undefined &&
+      settings.minOrderPoisha > 0 &&
+      orderTotalPoisha < settings.minOrderPoisha
+    ) {
+      return { converted: false as const, reason: 'below_min_order' as const };
+    }
+    return this.prisma.$transaction(async (tx) => {
+      const lead = await tx.referralLead.findFirst({ where: { id: leadId } });
+      if (!lead) throw new NotFoundException('Referral lead not found');
+      if (lead.status === 'converted') {
+        return { converted: true as const, alreadyConverted: true, lead };
+      }
+      if (lead.status !== 'pending') {
+        return { converted: false as const, reason: 'not_pending' as const, lead };
+      }
+      const rewards: { couponCode: string; amountPoisha: number; for: string }[] = [];
+      let referrerTotalPoisha = 0;
+      for (const [kind, amountPoisha] of [
+        ['referrer', settings.rewardAmountPoisha],
+        ['friend', settings.friendRewardAmountPoisha],
+      ] as const) {
+        if (amountPoisha <= 0) continue;
+        const couponCode = await uniqueCouponCode(tx, lead.id, kind);
+        await tx.coupon.create({
+          data: {
+            code: couponCode,
+            type: 'flat',
+            value: poishaToBdt(amountPoisha),
+            maxUses: 1,
+            maxUsesPerCustomer: 1,
+            isActive: true,
+          },
+        });
+        await tx.referralReward.create({
+          data: {
+            referralId: lead.referralId,
+            type: 'coupon',
+            amount: poishaToBdt(amountPoisha),
+            description: `coupon:${couponCode}:${kind}`,
+          },
+        });
+        rewards.push({ couponCode, amountPoisha, for: kind });
+        if (kind === 'referrer') referrerTotalPoisha += amountPoisha;
+      }
+      const updatedLead = await tx.referralLead.update({
+        where: { id: lead.id },
+        data: {
+          status: 'converted',
+          orderId: orderId ?? lead.orderId,
+          rewardGiven: rewards.length > 0,
+          rewardAmount:
+            referrerTotalPoisha > 0 ? poishaToBdt(referrerTotalPoisha) : null,
+        },
+      });
+      const referral = await tx.referral.findFirst({
+        where: { id: lead.referralId },
+        select: { totalReward: true },
+      });
+      const priorPoisha = Math.round(Number(referral?.totalReward ?? 0) * 100);
+      await tx.referral.update({
+        where: { id: lead.referralId },
+        data: {
+          totalReferrals: { increment: 1 },
+          totalReward: poishaToBdt(priorPoisha + referrerTotalPoisha),
+        },
+      });
+      return { converted: true as const, alreadyConverted: false, lead: updatedLead, rewards };
     });
   }
 
+  /**
+   * Order-hook entry point (coordinator wires this into order creation —
+   * orders module is outside referral ownership): match a pending lead by
+   * the ordering phone and convert it. No match is a quiet no-op.
+   */
+  async convertForOrder(phone: string, orderId: string, orderTotalPoisha: number) {
+    const normalized = normalizePhone(phone);
+    if (!normalized) return { converted: false as const, reason: 'invalid_phone' as const };
+    const lead = await this.prisma.referralLead.findFirst({
+      where: { phone: { in: phoneVariants(normalized) }, status: 'pending' },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!lead) return { converted: false as const, reason: 'no_lead' as const };
+    return this.convertLead(lead.id, orderId, orderTotalPoisha);
+  }
+
+  async setActive(id: string, isActive: boolean) {
+    const referral = await this.prisma.referral.findFirst({ where: { id } });
+    if (!referral) throw new NotFoundException('Referral not found');
+    return this.prisma.referral.update({ where: { id }, data: { isActive } });
+  }
+
   async findAll(page = 1, perPage = 20) {
+    const take = Math.min(Math.max(perPage, 1), 100);
+    const skip = (Math.max(page, 1) - 1) * take;
     const [data, total] = await Promise.all([
       this.prisma.referral.findMany({
-        skip: (page - 1) * perPage,
-        take: perPage,
+        skip,
+        take,
         orderBy: { createdAt: 'desc' },
         include: {
           referrer: {
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-              email: true,
-              phoneNumber: true,
-            },
+            select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true },
           },
           _count: { select: { leads: true } },
         },
@@ -72,8 +296,8 @@ export class ReferralsService {
       this.prisma.referral.count(),
     ]);
     return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      data: data.map((r) => ({ ...r, totalReward: String(r.totalReward) })),
+      meta: { total, page, perPage: take, totalPages: Math.ceil(total / take) },
     };
   }
 
@@ -82,45 +306,38 @@ export class ReferralsService {
       where: { id },
       include: {
         referrer: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-            phoneNumber: true,
-          },
+          select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true },
         },
         leads: { orderBy: { createdAt: 'desc' }, take: 50 },
       },
     });
     if (!referral) throw new NotFoundException('Referral not found');
-    return referral;
+    return { ...referral, totalReward: String(referral.totalReward) };
   }
 
   async findLeads(referralId: string, page = 1, perPage = 20) {
+    const take = Math.min(Math.max(perPage, 1), 100);
+    const skip = (Math.max(page, 1) - 1) * take;
     const [data, total] = await Promise.all([
       this.prisma.referralLead.findMany({
         where: { referralId },
-        skip: (page - 1) * perPage,
-        take: perPage,
+        skip,
+        take,
         orderBy: { createdAt: 'desc' },
         include: {
           order: {
-            select: {
-              id: true,
-              displayId: true,
-              total: true,
-              statusId: true,
-              createdAt: true,
-            },
+            select: { id: true, displayId: true, total: true, statusId: true, createdAt: true },
           },
         },
       }),
       this.prisma.referralLead.count({ where: { referralId } }),
     ]);
     return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      data: data.map((l) => ({
+        ...l,
+        rewardAmount: l.rewardAmount == null ? null : String(l.rewardAmount),
+      })),
+      meta: { total, page, perPage: take, totalPages: Math.ceil(total / take) },
     };
   }
 
@@ -128,12 +345,45 @@ export class ReferralsService {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     for (let attempt = 0; attempt < 5; attempt++) {
       let code = '';
-      for (let i = 0; i < 8; i++) {
-        code += chars[Math.floor(Math.random() * chars.length)];
-      }
+      for (let i = 0; i < 8; i++) code += chars[randomInt(chars.length)];
       const exists = await this.prisma.referral.findFirst({ where: { code } });
       if (!exists) return code;
     }
     throw new Error('Unable to generate unique referral code after 5 attempts');
   }
+}
+
+function intOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? value
+    : fallback;
+}
+
+function definedOnly(dto: ReferralSettingsDto): Partial<ReferralSettings> {
+  const out: Partial<ReferralSettings> = {};
+  if (dto.enabled !== undefined) out.enabled = dto.enabled;
+  if (dto.rewardAmountPoisha !== undefined) out.rewardAmountPoisha = dto.rewardAmountPoisha;
+  if (dto.friendRewardAmountPoisha !== undefined) out.friendRewardAmountPoisha = dto.friendRewardAmountPoisha;
+  if (dto.minOrderPoisha !== undefined) out.minOrderPoisha = dto.minOrderPoisha;
+  return out;
+}
+
+function couponCodeFromDescription(description: string | null): string | null {
+  const match = description?.match(/^coupon:([^:]+):/);
+  return match ? match[1] : null;
+}
+
+async function uniqueCouponCode(
+  tx: { coupon: { findFirst: (args: unknown) => Promise<unknown> } },
+  leadId: string,
+  kind: string,
+): Promise<string> {
+  const suffix = leadId.replace(/-/g, '').slice(0, 8).toUpperCase();
+  const base = `REF-${suffix}-${kind === 'referrer' ? 'R' : 'F'}`;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = attempt === 0 ? base : `${base}${attempt}`;
+    const exists = await tx.coupon.findFirst({ where: { code } });
+    if (!exists) return code;
+  }
+  throw new Error('Unable to generate unique referral coupon code');
 }

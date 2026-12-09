@@ -20,11 +20,12 @@ export const FEATURES: Record<string, FeatureFlag> = {
   seo_suite: { key: 'seo_suite', enabled: true, dependencies: ['storefront'] },
   offline_conversion: { key: 'offline_conversion', enabled: true },
 
-  // ── D: Tracking & Analytics Integrations (4) ──
+  // ── D: Tracking & Analytics Integrations (5) ──
   integration_ga4: { key: 'integration_ga4', enabled: true, dependencies: ['storefront'] },
   integration_tiktok: { key: 'integration_tiktok', enabled: true, dependencies: ['storefront'] },
   integration_meta: { key: 'integration_meta', enabled: true, dependencies: ['storefront'] },
   integration_google_ads: { key: 'integration_google_ads', enabled: true, dependencies: ['storefront'] },
+  integration_clarity: { key: 'integration_clarity', enabled: true, dependencies: ['storefront'] },
 
   // ── E: Core Admin — Operation (12) ──
   admin_products: { key: 'admin_products', enabled: true },
@@ -103,7 +104,6 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // (was backend-gated but missing from the catalogue).
   admin_cms: { key: 'admin_cms', enabled: true },
   admin_product_feeds: { key: 'admin_product_feeds', enabled: true, dependencies: ['admin_products'] },
-  admin_referrals: { key: 'admin_referrals', enabled: true, dependencies: ['storefront_referral'] },
   marketing_attribution: { key: 'marketing_attribution', enabled: true },
   // Unified Inbox V1 (roadmap §7): Messenger/Instagram/WhatsApp/TikTok/
   // Website chat in one admin workplace. Separate add-on — never in the

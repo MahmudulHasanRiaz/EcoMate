@@ -19,6 +19,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ProviderHeader, PurchaseTimingFields } from './tracking-ui'
 import { OrderSourcePolicy } from './order-source-policy'
 import { PageInfo } from '@/components/page-info'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 export function TrackingSettings() {
   const queryClient = useQueryClient()
@@ -48,6 +49,21 @@ export function TrackingSettings() {
   const [tiktokPurchaseMode, setTiktokPurchaseMode] = useState('instant')
   const [tiktokValidatedStatus, setTiktokValidatedStatus] = useState('')
   const [relayEnabled, setRelayEnabled] = useState(false)
+  const [ga4Enabled, setGa4Enabled] = useState(false)
+  const [ga4MeasurementId, setGa4MeasurementId] = useState('')
+  const [ga4ApiSecret, setGa4ApiSecret] = useState('')
+  const [ga4ApiSecretSet, setGa4ApiSecretSet] = useState(false)
+  const [ga4ServerEvents, setGa4ServerEvents] = useState(false)
+  const [clarityEnabled, setClarityEnabled] = useState(false)
+  const [clarityProjectId, setClarityProjectId] = useState('')
+  // Paid-feature gating: GA4 and Clarity are separate Tracking features.
+  // Until entitlements load, keep tabs visible (no flash of missing UI);
+  // once loaded, a platform the plan does not include is hidden entirely.
+  const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
+  const hasGa4Feature = useEntitlementsStore((s) => s.hasFeature('integration_ga4'))
+  const hasClarityFeature = useEntitlementsStore((s) => s.hasFeature('integration_clarity'))
+  const showGa4 = !entitlementsLoaded || hasGa4Feature
+  const showClarity = !entitlementsLoaded || hasClarityFeature
   // Step 3 — the destination array is edited as a raw JSON string by the card and
   // written back verbatim (the server validates it).
   const [metaDestinations, setMetaDestinations] = useState('')
@@ -75,6 +91,16 @@ export function TrackingSettings() {
       setTiktokPurchaseMode(settings.tracking_tiktok_purchase_mode || 'instant')
       setTiktokValidatedStatus(settings.tracking_tiktok_validated_status || '')
       setRelayEnabled(settings.tracking_relay_enabled === 'true')
+      setGa4Enabled(settings.tracking_ga4_enabled === 'true')
+      setGa4MeasurementId(settings.tracking_ga4_measurement_id || '')
+      // The API secret is write-only: the server redacts it on read and
+      // reports presence via tracking_ga4_api_secret_set. Empty on save
+      // means "keep the stored secret".
+      setGa4ApiSecret('')
+      setGa4ApiSecretSet(settings.tracking_ga4_api_secret_set === 'true')
+      setGa4ServerEvents(settings.tracking_ga4_server_events_enabled === 'true')
+      setClarityEnabled(settings.tracking_clarity_enabled === 'true')
+      setClarityProjectId(settings.tracking_clarity_project_id || '')
       setMetaDestinations(settings.tracking_meta_destinations || '')
     }
   }, [settings])
@@ -91,6 +117,18 @@ export function TrackingSettings() {
     }
     if (tiktokPurchaseMode === 'validated' && !tiktokValidatedStatus) {
       toast.error('Please select a trigger status for TikTok Purchase event');
+      return;
+    }
+    if (ga4Enabled && !/^G-[A-Za-z0-9]{4,20}$/.test(ga4MeasurementId.trim())) {
+      toast.error('Enter a valid GA4 Measurement ID (for example G-XXXXXXXXXX)');
+      return;
+    }
+    if (ga4Enabled && ga4ServerEvents && !ga4ApiSecret && !ga4ApiSecretSet) {
+      toast.error('GA4 server-side events need a Measurement Protocol API secret');
+      return;
+    }
+    if (clarityEnabled && !/^[A-Za-z0-9]{6,20}$/.test(clarityProjectId.trim())) {
+      toast.error('Enter a valid Microsoft Clarity Project ID');
       return;
     }
     const updates = [
@@ -110,6 +148,12 @@ export function TrackingSettings() {
       { key: 'tracking_tiktok_validated_status', value: tiktokValidatedStatus },
       { key: 'tracking_relay_enabled', value: String(relayEnabled) },
       { key: 'tracking_meta_destinations', value: metaDestinations },
+      { key: 'tracking_ga4_enabled', value: String(ga4Enabled) },
+      { key: 'tracking_ga4_measurement_id', value: ga4MeasurementId.trim() },
+      { key: 'tracking_ga4_api_secret', value: ga4ApiSecret },
+      { key: 'tracking_ga4_server_events_enabled', value: String(ga4ServerEvents) },
+      { key: 'tracking_clarity_enabled', value: String(clarityEnabled) },
+      { key: 'tracking_clarity_project_id', value: clarityProjectId.trim() },
     ]
 
     Promise.all(updates.map(u => setMut.mutateAsync(u)))
@@ -147,7 +191,7 @@ export function TrackingSettings() {
 
       {/* Provider navigation — one provider's configuration visible at a time. */}
       <Tabs defaultValue='meta' className='w-full'>
-        <TabsList className='grid w-full grid-cols-3 sm:w-auto sm:min-w-[24rem]' aria-label='Tracking providers'>
+        <TabsList className='grid w-full grid-cols-2 sm:w-auto sm:min-w-[24rem] sm:grid-cols-4' aria-label='Tracking providers'>
           <TabsTrigger value='meta' className='gap-2'>
             <span className={metaEnabled ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />
             Meta
@@ -156,7 +200,18 @@ export function TrackingSettings() {
             <span className={tiktokEnabled ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />
             TikTok
           </TabsTrigger>
-          <TabsTrigger value='ga4' className='gap-2'>GA4</TabsTrigger>
+          {showGa4 && (
+            <TabsTrigger value='ga4' className='gap-2'>
+              <span className={ga4Enabled ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />
+              GA4
+            </TabsTrigger>
+          )}
+          {showClarity && (
+            <TabsTrigger value='clarity' className='gap-2'>
+              <span className={clarityEnabled ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />
+              Clarity
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value='meta' className='mt-6 space-y-6'>
@@ -365,57 +420,99 @@ export function TrackingSettings() {
           </Card>
         </TabsContent>
 
-        {/* GA4 — env-driven, no destinations. Compact read-only panel. */}
+        {/* GA4 — tenant-configured. Browser tracking is flat; server-side
+            events are an opt-in toggle inside this feature (metered). */}
+        {showGa4 && (
         <TabsContent value='ga4' className='mt-6 space-y-6'>
           <Card className='overflow-hidden border-none shadow-md bg-gradient-to-br from-background to-muted/20'>
             <CardHeader className='pb-4'>
-              <div className='flex items-center gap-2 mb-1'>
-                <h3 className='text-base font-semibold'>Google Analytics 4 (GA4)</h3>
-                <Badge variant='secondary'>Managed via environment</Badge>
-              </div>
+              <ProviderHeader title='Google Analytics 4 (GA4)' enabled={ga4Enabled} onToggle={setGa4Enabled} />
               <CardDescription>
-                Client-side tracking via gtag.js. Configure via env vars: <code>NEXT_PUBLIC_GA_MEASUREMENT_ID</code>.
+                Storefront traffic and sales in Google Analytics. Separate from Google Ads tracking.
               </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className={ga4Enabled ? 'space-y-4' : 'space-y-4 opacity-50 pointer-events-none'}>
               <div className='grid gap-4 sm:grid-cols-2'>
                 <div className='space-y-2'>
-                  <Label htmlFor='ga-measurement-id'>Measurement ID</Label>
+                  <Label htmlFor='ga4-measurement-id'>Measurement ID</Label>
                   <Input
-                    id='ga-measurement-id'
-                    value=''
-                    readOnly
-                    placeholder='Set via NEXT_PUBLIC_GA_MEASUREMENT_ID env var'
-                    className='bg-background/50 text-muted-foreground'
+                    id='ga4-measurement-id'
+                    value={ga4MeasurementId}
+                    onChange={e => setGa4MeasurementId(e.target.value)}
+                    placeholder='G-XXXXXXXXXX'
+                    className='bg-background/50'
                   />
-                  <p className='text-xs text-muted-foreground'>
-                    Configured server-side via <code>GA_MEASUREMENT_ID</code> and <code>GA_API_SECRET</code>.
-                  </p>
                 </div>
                 <div className='space-y-2'>
-                  <Label htmlFor='ga-ads-id'>Google Ads Conversion ID</Label>
+                  <Label htmlFor='ga4-api-secret'>API Secret (server events)</Label>
                   <Input
-                    id='ga-ads-id'
-                    value=''
-                    readOnly
-                    placeholder='Set via GA_ADS_CONVERSION_ID env var'
-                    className='bg-background/50 text-muted-foreground'
+                    id='ga4-api-secret'
+                    type='password'
+                    value={ga4ApiSecret}
+                    onChange={e => setGa4ApiSecret(e.target.value)}
+                    placeholder={ga4ApiSecretSet ? '•••••••• (stored)' : 'Measurement Protocol API secret'}
+                    className='bg-background/50'
                   />
                 </div>
               </div>
-              <div className='mt-4'>
-                <a
-                  href='https://developers.google.com/analytics/devguides/collection/ga4'
-                  target='_blank'
-                  rel='noreferrer'
-                  className='text-sm text-primary hover:underline inline-flex items-center gap-1'
-                >
-                  GA4 setup guide <ExternalLink className='h-3 w-3' />
-                </a>
+              <div className='flex items-center justify-between rounded-lg border bg-background/50 px-3 py-2'>
+                <div className='space-y-0.5'>
+                  <Label htmlFor='ga4-server-events'>Server-side events</Label>
+                  <p className='text-xs text-muted-foreground'>
+                    Also send purchase and refund events from the server (deduplicated, counted like Meta/TikTok server events). Browser tracking stays flat.
+                  </p>
+                </div>
+                <Switch id='ga4-server-events' checked={ga4ServerEvents} onCheckedChange={setGa4ServerEvents} />
               </div>
+              <a
+                href='https://developers.google.com/analytics/devguides/collection/ga4'
+                target='_blank'
+                rel='noreferrer'
+                className='text-sm text-primary hover:underline inline-flex items-center gap-1'
+              >
+                GA4 setup guide <ExternalLink className='h-3 w-3' />
+              </a>
             </CardContent>
           </Card>
         </TabsContent>
+        )}
+
+        {/* Microsoft Clarity — browser-only heatmaps and session replay. */}
+        {showClarity && (
+        <TabsContent value='clarity' className='mt-6 space-y-6'>
+          <Card className='overflow-hidden border-none shadow-md bg-gradient-to-br from-background to-muted/20'>
+            <CardHeader className='pb-4'>
+              <ProviderHeader title='Microsoft Clarity' enabled={clarityEnabled} onToggle={setClarityEnabled} />
+              <CardDescription>
+                Heatmaps and session recordings on the storefront.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className={clarityEnabled ? 'space-y-4' : 'space-y-4 opacity-50 pointer-events-none'}>
+              <div className='space-y-2 sm:max-w-sm'>
+                <Label htmlFor='clarity-project-id'>Project ID</Label>
+                <Input
+                  id='clarity-project-id'
+                  value={clarityProjectId}
+                  onChange={e => setClarityProjectId(e.target.value)}
+                  placeholder='abc123xyz9'
+                  className='bg-background/50'
+                />
+                <p className='text-xs text-muted-foreground'>
+                  Clarity project → Settings → Overview → Project ID.
+                </p>
+              </div>
+              <a
+                href='https://clarity.microsoft.com'
+                target='_blank'
+                rel='noreferrer'
+                className='text-sm text-primary hover:underline inline-flex items-center gap-1'
+              >
+                Open Microsoft Clarity <ExternalLink className='h-3 w-3' />
+              </a>
+            </CardContent>
+          </Card>
+        </TabsContent>
+        )}
       </Tabs>
 
       <div className='sticky bottom-4 flex items-center justify-between gap-4 p-4 bg-muted/80 backdrop-blur rounded-xl border border-dashed border-muted-foreground/20 shadow-lg'>

@@ -21,7 +21,7 @@ export interface ContextMerged {
 }
 
 /** Cookie-based identifiers rotate across sessions: replace-when-newer, never clear. */
-const ROTATING = new Set(['fbp', 'fbc', 'gclid', 'ttclid', '_ga', 'gaClientId', 'fbclid', '_ttp']);
+const ROTATING = new Set(['fbp', 'fbc', 'gclid', 'ttclid', '_ga', 'gaClientId', 'gaSessionId', 'fbclid', '_ttp']);
 
 /**
  * Synthesize a Meta `fbc` cookie value from a `fbclid` URL parameter (Meta's

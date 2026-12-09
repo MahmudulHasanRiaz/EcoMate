@@ -45,7 +45,6 @@ const FEATURE_ERROR_MESSAGES: Record<string, string> = {
   admin_landing_pages: 'Landing page builder is not included in your current plan.',
   admin_cms_pages: 'CMS page builder is not included in your current plan.',
   admin_product_feeds: 'Product feed generator is not included in your current plan.',
-  admin_referrals: 'Referral management is not included in your current plan.',
   admin_inventory: 'Inventory management is not included in your current plan.',
   admin_warehouses: 'Warehouse management is not included in your current plan.',
   admin_inventory_valuation: 'Inventory valuation is not included in your current plan.',

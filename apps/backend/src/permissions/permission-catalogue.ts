@@ -185,7 +185,7 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
   { key: 'discounts', label: 'Discounts', group: 'MARKETING', feature: 'admin_coupons', crud: true },
   { key: 'landing_pages', label: 'Landing Pages', group: 'MARKETING', crud: true },
   { key: 'cms_pages', label: 'CMS Pages', group: 'MARKETING', crud: true },
-  { key: 'referrals', label: 'Referrals', group: 'MARKETING', crud: true },
+  { key: 'referrals', label: 'Referrals', group: 'MARKETING', feature: 'storefront_referral', crud: true },
   { key: 'sales_channel', label: 'Sales Channels', group: 'MARKETING', crud: true },
   // Unified Inbox V1 (roadmap §7): CRUD view/create/edit/delete_inbox,
   // plus assign_inbox (assign conversations) and manage_channels_inbox
