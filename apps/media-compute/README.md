@@ -95,6 +95,25 @@ napi build --release   # in apps/media-compute, produces the .node artifact
 The backend runner is Alpine (musl), so the artifact must be built
 for `x86_64-unknown-linux-musl` and copied into the image (adapter
 candidates include `/app/media-compute.node` and
-`MEDIA_COMPUTE_NATIVE_PATH`). Until that packaging lands, setting
-`MEDIA_COMPUTE_RUST=1` finds no binding, warns once, and JS serves
-everything — the safe default. The flag defaults OFF.
+`MEDIA_COMPUTE_NATIVE_PATH`; the Dockerfile media-native stage bakes
+it in). If no binding loads, the adapter warns once and JS serves
+everything — the safe default. Both flags default OFF.
+
+## Rollout (shadow parity first)
+
+```sh
+# default: JS compute, byte-for-byte as before
+MEDIA_COMPUTE_RUST_PARITY=1  # shadow: both compute, JS returned, mismatches logged
+MEDIA_COMPUTE_RUST=1         # Rust first, JS fallback on any native failure
+MEDIA_COMPUTE_NATIVE_PATH=/path/to/media-compute.node
+```
+
+Parity wins over the serving flag, so a soak can never serve Rust
+results by accident. Mismatch logs carry paths/verdicts only — never
+the signing secret, a signature, a signed URL, or file content. Soak
+sequence: enable parity on staging, confirm the one-line
+`native Rust binding loaded … shadow mode` log (absence = binding not
+found, JS only, soak not running), watch for
+`[media-compute] parity mismatch` across real ingest / push-media /
+backfill traffic, and only then flip `MEDIA_COMPUTE_RUST=1` (parity
+off) with the same loaded-binding log as flip proof.

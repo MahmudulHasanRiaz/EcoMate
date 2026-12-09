@@ -129,6 +129,61 @@ describe('courier-parse-rs adapter', () => {
     expect(logs.some((l) => l.includes('rows[0].net'))).toBe(true);
   });
 
+  it('parity mode compares the error surface, Node error still thrown', async () => {
+    const unknown = { buffer: Buffer.from('foo,bar\n1,2\n'), filename: 'unknown.csv' };
+    // Both engines refuse with the identical message: silent.
+    const nodeErr = await parseInvoiceFileNode(unknown).catch((e: Error) => e);
+    const logs: string[] = [];
+    const sameEngine = createCourierParseEngine(parseInvoiceFileNode, {
+      mode: () => 'parity',
+      loadNative: () => ({
+        parseInvoiceAsync: async () => {
+          throw new Error((nodeErr as Error).message);
+        },
+        parseInvoiceSync: () => {
+          throw new Error('unused');
+        },
+      }),
+      log: (m) => logs.push(m),
+    });
+    await expect(sameEngine.parse(unknown)).rejects.toThrow(FileTypeUnsupportedError);
+    expect(logs).toEqual([]);
+
+    // Rust accepting what Node refuses is a parity mismatch.
+    const nodeResult = await parseInvoiceFileNode({
+      buffer: Buffer.from(PATHAO_CSV),
+      filename: 'pathao.csv',
+    });
+    const acceptsEngine = createCourierParseEngine(parseInvoiceFileNode, {
+      mode: () => 'parity',
+      loadNative: () => fakeNative(JSON.stringify(nodeResult)),
+      log: (m) => logs.push(m),
+    });
+    await expect(acceptsEngine.parse(unknown)).rejects.toThrow(
+      FileTypeUnsupportedError,
+    );
+    expect(logs.some((l) => l.includes('Rust parsed successfully'))).toBe(true);
+
+    // Rust refusing with a different message is a parity mismatch.
+    logs.length = 0;
+    const differsEngine = createCourierParseEngine(parseInvoiceFileNode, {
+      mode: () => 'parity',
+      loadNative: () => ({
+        parseInvoiceAsync: async () => {
+          throw new Error('some other refusal');
+        },
+        parseInvoiceSync: () => {
+          throw new Error('unused');
+        },
+      }),
+      log: (m) => logs.push(m),
+    });
+    await expect(differsEngine.parse(unknown)).rejects.toThrow(
+      FileTypeUnsupportedError,
+    );
+    expect(logs.some((l) => l.includes('some other refusal'))).toBe(true);
+  });
+
   it('revives NaN sentinel, dates, and the sparse header slot', () => {
     const inv = nativeJsonToParsedInvoice(
       JSON.stringify({

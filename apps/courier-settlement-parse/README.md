@@ -98,9 +98,24 @@ COURIER_PARSE_NATIVE_PATH=/path/to/courier-settlement-parse.node
 Any native failure (missing artifact, parse error, unsupported
 provider, zip-bomb refusal) falls back to Node, so the error
 surface is exactly today's whenever Rust cannot prove the same
-result. The `.node` artifact is not yet built into the backend
-image (same packaging gap as analytics-compute): until CI builds
-it per-platform, the flag simply stays on the Node fallback.
+result. The `.node` artifact is baked into the backend image by the
+Dockerfile courier-native stage (adapter candidates include
+`/app/courier-settlement-parse/courier-settlement-parse.node` and
+`COURIER_PARSE_NATIVE_PATH`); if no binding loads, the adapter warns
+once and Node serves everything. Both flags default OFF.
+
+Parity mode compares the error surface as well as successful
+parses: Node refusing a file Rust accepts (or refusing with a
+different message) logs a `parity mismatch`, and the Node error is
+still the one thrown. Soak sequence: enable parity on staging,
+confirm the one-line `native Rust binding loaded` log (absence =
+binding not found, Node only, soak not running), import real
+invoices for every provider (Pathao/CarryBee/RedX CSV, Steadfast
+XLSX) plus a refused file, watch for
+`[courier-parse] parity mismatch` — the two documented `raw.*`
+xlsx representation gaps above are expected noise to quantify, any
+finance-field mismatch is a stop — and only then flip
+`COURIER_PARSE_RUST=1` (parity off).
 
 ## Build, test, lint
 

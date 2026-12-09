@@ -2,10 +2,16 @@
  * Rust media-compute adapter — NestJS side of `apps/media-compute`
  * (Round 6 media pipeline).
  *
- * Behind `MEDIA_COMPUTE_RUST=1`: when the flag is off (the default)
- * every call runs the existing JS implementation and the native
- * binding is never even probed, so behaviour is byte-identical to
- * before this slice. When the flag is on and a native `.node` binding
+ * Behind `MEDIA_COMPUTE_RUST=1`: when both flags are off (the
+ * default) every call runs the existing JS implementation and the
+ * native binding is never even probed, so behaviour is byte-identical
+ * to before this slice. `MEDIA_COMPUTE_RUST_PARITY=1` is the rollout
+ * shadow mode (mirrors `COURIER_PARSE_RUST_PARITY`): JS always
+ * computes and its result is returned, Rust runs alongside and any
+ * mismatch is logged — flip parity on staging first, soak, then flip
+ * `MEDIA_COMPUTE_RUST`. Parity wins over the serving flag, so a soak
+ * can never accidentally serve Rust results. When the serving flag
+ * is on and a native `.node` binding
  * loads, batch work (ingest fingerprint, signed-URL minting, manifest
  * classification) runs in Rust as napi-rs AsyncTasks off the event
  * loop; any native failure falls back to JS for that call. A correct
@@ -89,6 +95,13 @@ export function mediaComputeRustEnabled(
   return env['MEDIA_COMPUTE_RUST'] === '1';
 }
 
+/** Shadow mode: JS result returned, Rust compared, mismatches logged. */
+export function mediaComputeParityEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env['MEDIA_COMPUTE_RUST_PARITY'] === '1';
+}
+
 let nativeBinding: MediaComputeNative | null | undefined;
 let nativeLoadWarned = false;
 let lastEngineUsed: 'rust-native' | 'js-fallback' = 'js-fallback';
@@ -118,7 +131,7 @@ function tryRequire(
 }
 
 function loadNative(): MediaComputeNative | null {
-  if (!mediaComputeRustEnabled()) return null;
+  if (!mediaComputeRustEnabled() && !mediaComputeParityEnabled()) return null;
   if (nativeBinding !== undefined) return nativeBinding;
   const candidates: string[] = [];
   if (process.env.MEDIA_COMPUTE_NATIVE_PATH) {
@@ -150,7 +163,10 @@ function loadNative(): MediaComputeNative | null {
     // the log (vs silently on JS fallback).
     // eslint-disable-next-line no-console
     console.log(
-      `[media-compute] native Rust binding loaded (${candidate}); MEDIA_COMPUTE_RUST=1 serving via Rust, JS fallback retained.`,
+      `[media-compute] native Rust binding loaded (${candidate}); ` +
+        (mediaComputeParityEnabled()
+          ? 'MEDIA_COMPUTE_RUST_PARITY=1 shadow mode: JS serves, Rust compared.'
+          : 'MEDIA_COMPUTE_RUST=1 serving via Rust, JS fallback retained.'),
     );
     return result.binding;
   }
@@ -159,7 +175,7 @@ function loadNative(): MediaComputeNative | null {
     nativeLoadWarned = true;
     // eslint-disable-next-line no-console
     console.warn(
-      '[media-compute] MEDIA_COMPUTE_RUST=1 but native binding NOT loaded; ' +
+      '[media-compute] MEDIA_COMPUTE_RUST/PARITY=1 but native binding NOT loaded; ' +
         `using JS media compute fallback. Tried: ${failures.join('; ')}. ` +
         'Build it with `cargo build --release --features napi` ' +
         'in apps/media-compute, or set MEDIA_COMPUTE_NATIVE_PATH.',
@@ -184,6 +200,82 @@ export function __setMediaComputeNativeForTests(
 
 export function mediaComputeLastEngine(): 'rust-native' | 'js-fallback' {
   return lastEngineUsed;
+}
+
+// ---------------------------------------------------------------------------
+// Parity comparison (shadow mode; mismatch text never carries secrets,
+// signed URLs, or file content — paths and verdicts only)
+// ---------------------------------------------------------------------------
+
+export function compareFingerprintBatches(
+  js: IngestFingerprint[],
+  rust: IngestFingerprint[],
+): string[] {
+  if (js.length !== rust.length) {
+    return [`fingerprint length ${js.length} vs ${rust.length}`];
+  }
+  const out: string[] = [];
+  js.forEach((a, i) => {
+    const b = rust[i];
+    if (a.sha256 !== b.sha256) out.push(`fingerprint[${i}].sha256 differs`);
+    if (a.size !== b.size) out.push(`fingerprint[${i}].size ${a.size} vs ${b.size}`);
+    if (a.magicValid !== b.magicValid) {
+      out.push(`fingerprint[${i}].magicValid ${a.magicValid} vs ${b.magicValid}`);
+    }
+    if (a.duplicateOf !== b.duplicateOf) {
+      out.push(`fingerprint[${i}].duplicateOf ${a.duplicateOf} vs ${b.duplicateOf}`);
+    }
+  });
+  return out;
+}
+
+export function compareSignBatches(
+  js: SignBatchEntry[],
+  rust: SignBatchEntry[],
+): string[] {
+  if (js.length !== rust.length) return [`sign length ${js.length} vs ${rust.length}`];
+  const out: string[] = [];
+  js.forEach((a, i) => {
+    const b = rust[i];
+    if (a.ok !== b.ok) out.push(`sign[${i}].ok ${a.ok} vs ${b.ok}`);
+    // Byte-identical URL is the contract; never log either URL (sig).
+    else if (a.ok && a.url !== b.url) out.push(`sign[${i}].url differs`);
+    else if (!a.ok && a.error !== b.error) {
+      out.push(`sign[${i}].error ${a.error} vs ${b.error}`);
+    }
+  });
+  return out;
+}
+
+export function compareManifestClasses(
+  js: ManifestClass[],
+  rust: ManifestClass[],
+): string[] {
+  if (js.length !== rust.length) {
+    return [`classify length ${js.length} vs ${rust.length}`];
+  }
+  const out: string[] = [];
+  js.forEach((a, i) => {
+    const b = rust[i];
+    if (a.hasUsableDerivative !== b.hasUsableDerivative) {
+      out.push(
+        `classify[${i}].hasUsableDerivative ${a.hasUsableDerivative} vs ${b.hasUsableDerivative}`,
+      );
+    }
+    if (a.missingAvif !== b.missingAvif) {
+      out.push(`classify[${i}].missingAvif ${a.missingAvif} vs ${b.missingAvif}`);
+    }
+  });
+  return out;
+}
+
+function logParityMismatches(what: string, mismatches: string[]): void {
+  if (mismatches.length === 0) return;
+  // eslint-disable-next-line no-console
+  console.warn(
+    `[media-compute] parity mismatch (${what}, ${mismatches.length}): ` +
+      mismatches.slice(0, 10).join('; '),
+  );
 }
 
 function warnNativeFailure(what: string, err: unknown): void {
@@ -236,11 +328,18 @@ export async function fingerprintIngestBatch(
         items.map((i) => i.mimetype),
       );
       const parsed = JSON.parse(json) as IngestFingerprint[];
-      if (Array.isArray(parsed) && parsed.length === items.length) {
-        lastEngineUsed = 'rust-native';
-        return parsed;
+      if (!Array.isArray(parsed) || parsed.length !== items.length) {
+        throw new Error('native fingerprint batch shape mismatch');
       }
-      throw new Error('native fingerprint batch shape mismatch');
+      if (mediaComputeParityEnabled()) {
+        // Shadow: JS result stands, Rust only compared.
+        const js = jsFingerprintBatch(items);
+        logParityMismatches('fingerprint', compareFingerprintBatches(js, parsed));
+        lastEngineUsed = 'js-fallback';
+        return js;
+      }
+      lastEngineUsed = 'rust-native';
+      return parsed;
     } catch (err) {
       warnNativeFailure('fingerprint', err);
     }
@@ -283,6 +382,20 @@ export async function signLocalMediaBatch(
   secret: string,
   nowMs: number = Date.now(),
 ): Promise<SignBatchEntry[]> {
+  const jsSign = (): SignBatchEntry[] =>
+    keys.map((key) => {
+      try {
+        return {
+          ok: true,
+          url: signLocalMediaUrl(key, expiresInSeconds, secret, nowMs),
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
   const native = loadNative();
   if (native && keys.length > 0) {
     try {
@@ -293,23 +406,23 @@ export async function signLocalMediaBatch(
         nowMs,
       );
       const parsed = JSON.parse(json) as SignBatchEntry[];
-      if (Array.isArray(parsed) && parsed.length === keys.length) {
-        lastEngineUsed = 'rust-native';
-        return parsed;
+      if (!Array.isArray(parsed) || parsed.length !== keys.length) {
+        throw new Error('native sign batch shape mismatch');
       }
-      throw new Error('native sign batch shape mismatch');
+      if (mediaComputeParityEnabled()) {
+        const js = jsSign();
+        logParityMismatches('sign', compareSignBatches(js, parsed));
+        lastEngineUsed = 'js-fallback';
+        return js;
+      }
+      lastEngineUsed = 'rust-native';
+      return parsed;
     } catch (err) {
       warnNativeFailure('sign batch', err);
     }
   }
   lastEngineUsed = 'js-fallback';
-  return keys.map((key) => {
-    try {
-      return { ok: true, url: signLocalMediaUrl(key, expiresInSeconds, secret, nowMs) };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
-    }
-  });
+  return jsSign();
 }
 
 // ---------------------------------------------------------------------------
@@ -319,6 +432,14 @@ export async function signLocalMediaBatch(
 export async function classifyManifests(
   manifests: unknown[],
 ): Promise<ManifestClass[]> {
+  const jsClassify = (): ManifestClass[] =>
+    manifests.map((m) => {
+      const manifest = m as Record<string, unknown> | null | undefined;
+      return {
+        hasUsableDerivative: manifestHasUsableDerivative(manifest),
+        missingAvif: manifestMissingAvif(manifest),
+      };
+    });
   const native = loadNative();
   if (native && manifests.length > 0) {
     try {
@@ -328,21 +449,21 @@ export async function classifyManifests(
         ),
       );
       const parsed = JSON.parse(json) as ManifestClass[];
-      if (Array.isArray(parsed) && parsed.length === manifests.length) {
-        lastEngineUsed = 'rust-native';
-        return parsed;
+      if (!Array.isArray(parsed) || parsed.length !== manifests.length) {
+        throw new Error('native manifest classification shape mismatch');
       }
-      throw new Error('native manifest classification shape mismatch');
+      if (mediaComputeParityEnabled()) {
+        const js = jsClassify();
+        logParityMismatches('classify', compareManifestClasses(js, parsed));
+        lastEngineUsed = 'js-fallback';
+        return js;
+      }
+      lastEngineUsed = 'rust-native';
+      return parsed;
     } catch (err) {
       warnNativeFailure('manifest classification', err);
     }
   }
   lastEngineUsed = 'js-fallback';
-  return manifests.map((m) => {
-    const manifest = m as Record<string, unknown> | null | undefined;
-    return {
-      hasUsableDerivative: manifestHasUsableDerivative(manifest),
-      missingAvif: manifestMissingAvif(manifest),
-    };
-  });
+  return jsClassify();
 }

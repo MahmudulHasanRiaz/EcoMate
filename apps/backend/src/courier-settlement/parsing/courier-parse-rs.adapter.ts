@@ -263,8 +263,35 @@ export function createCourierParseEngine(
       }
       if (currentMode === 'parity') {
         // Shadow: Node result is returned; Rust is only compared.
-        const nodeResult = await nodeParse(input);
+        // The error surface is compared too: a soak that only sees
+        // successful parses would miss Rust accepting a file Node
+        // refuses (or refusing with a different message) — exactly
+        // the fail-closed branches that must not drift.
         last = 'node-fallback';
+        let nodeResult: ParsedInvoice;
+        try {
+          nodeResult = await nodeParse(input);
+        } catch (nodeErr) {
+          const nodeMsg =
+            nodeErr instanceof Error ? nodeErr.message : String(nodeErr);
+          try {
+            await parseNative(native, input);
+            log(
+              `[courier-parse] parity mismatch for "${input.filename}": ` +
+                `Node threw "${nodeMsg}" but Rust parsed successfully`,
+            );
+          } catch (rustErr) {
+            const rustMsg =
+              rustErr instanceof Error ? rustErr.message : String(rustErr);
+            if (rustMsg !== nodeMsg) {
+              log(
+                `[courier-parse] parity mismatch for "${input.filename}": ` +
+                  `Node threw "${nodeMsg}" but Rust threw "${rustMsg}"`,
+              );
+            }
+          }
+          throw nodeErr;
+        }
         try {
           const rustResult = await parseNative(native, input);
           const mismatches = compareParsedInvoices(nodeResult, rustResult);

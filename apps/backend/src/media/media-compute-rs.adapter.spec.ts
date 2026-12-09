@@ -16,9 +16,13 @@ import { createHash, createHmac } from 'crypto';
 import {
   __setMediaComputeNativeForTests,
   classifyManifests,
+  compareFingerprintBatches,
+  compareManifestClasses,
+  compareSignBatches,
   fingerprintIngest,
   fingerprintIngestBatch,
   mediaComputeLastEngine,
+  mediaComputeParityEnabled,
   resetMediaComputeNativeCacheForTests,
   signLocalMediaBatch,
   type MediaComputeNative,
@@ -79,11 +83,15 @@ function fakeNative(overrides: Partial<MediaComputeNative> = {}): MediaComputeNa
 
 describe('media-compute adapter', () => {
   const prevFlag = process.env.MEDIA_COMPUTE_RUST;
+  const prevParity = process.env.MEDIA_COMPUTE_RUST_PARITY;
 
   afterEach(() => {
     if (prevFlag === undefined) delete process.env.MEDIA_COMPUTE_RUST;
     else process.env.MEDIA_COMPUTE_RUST = prevFlag;
+    if (prevParity === undefined) delete process.env.MEDIA_COMPUTE_RUST_PARITY;
+    else process.env.MEDIA_COMPUTE_RUST_PARITY = prevParity;
     resetMediaComputeNativeCacheForTests();
+    jest.restoreAllMocks();
   });
 
   it('flag off: JS fingerprint matches direct crypto + magic gate', async () => {
@@ -177,6 +185,115 @@ describe('media-compute adapter', () => {
     ).toBe(true);
     expect(bad.ok).toBe(false);
     expect(bad.error).toContain('Unsafe storage key');
+  });
+
+  it('parity flag parsing (default off, only 1 enables)', () => {
+    expect(mediaComputeParityEnabled({})).toBe(false);
+    expect(mediaComputeParityEnabled({ MEDIA_COMPUTE_RUST_PARITY: '1' })).toBe(true);
+    expect(mediaComputeParityEnabled({ MEDIA_COMPUTE_RUST_PARITY: '0' })).toBe(false);
+  });
+
+  it('parity mode: JS result returned, matching Rust logs nothing', async () => {
+    delete process.env.MEDIA_COMPUTE_RUST;
+    process.env.MEDIA_COMPUTE_RUST_PARITY = '1';
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const native = fakeNative();
+    __setMediaComputeNativeForTests(native);
+    const out = await fingerprintIngest(PNG, 'image/png');
+    expect(out.sha256).toBe(createHash('sha256').update(PNG).digest('hex'));
+    expect(native.fingerprintBatchAsync).toHaveBeenCalledTimes(1);
+    expect(mediaComputeLastEngine()).toBe('js-fallback');
+    const nowMs = 1_893_455_100_000;
+    const [signed] = await signLocalMediaBatch(
+      ['tenants/x/a b.jpg'],
+      900,
+      'test-secret',
+      nowMs,
+    );
+    expect(signed.url).toBe(
+      signLocalMediaUrl('tenants/x/a b.jpg', 900, 'test-secret', nowMs),
+    );
+    expect(await classifyManifests([{ small: 'u' }])).toEqual([
+      { hasUsableDerivative: true, missingAvif: true },
+    ]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('parity mode wins over serving flag and logs drift without secrets', async () => {
+    process.env.MEDIA_COMPUTE_RUST = '1';
+    process.env.MEDIA_COMPUTE_RUST_PARITY = '1';
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    __setMediaComputeNativeForTests(
+      fakeNative({
+        fingerprintBatchAsync: jest.fn(async () =>
+          JSON.stringify([
+            { magicValid: true, sha256: 'deadbeef', size: 999, duplicateOf: null },
+          ]),
+        ),
+        signBatchAsync: jest.fn(async () =>
+          JSON.stringify([{ ok: true, url: '/uploads/x?exp=1&sig=deadbeef' }]),
+        ),
+        classifyManifestsAsync: jest.fn(async () =>
+          JSON.stringify([{ hasUsableDerivative: false, missingAvif: false }]),
+        ),
+      }),
+    );
+    // JS values stand everywhere despite the serving flag also being on.
+    const out = await fingerprintIngest(PNG, 'image/png');
+    expect(out.sha256).toBe(createHash('sha256').update(PNG).digest('hex'));
+    const nowMs = 1_893_455_100_000;
+    const [signed] = await signLocalMediaBatch(['a.jpg'], 900, 'test-secret', nowMs);
+    expect(signed.url).toBe(signLocalMediaUrl('a.jpg', 900, 'test-secret', nowMs));
+    expect(await classifyManifests([{ small: 'u' }])).toEqual([
+      { hasUsableDerivative: true, missingAvif: true },
+    ]);
+    expect(mediaComputeLastEngine()).toBe('js-fallback');
+    const logged = warn.mock.calls.map((c) => c.join(' ')).join('\n');
+    expect(logged).toContain('parity mismatch (fingerprint');
+    expect(logged).toContain('fingerprint[0].sha256 differs');
+    expect(logged).toContain('parity mismatch (sign');
+    expect(logged).toContain('sign[0].url differs');
+    expect(logged).toContain('parity mismatch (classify');
+    // Never the secret, a signature, or a signed URL.
+    expect(logged).not.toContain('test-secret');
+    expect(logged).not.toContain('sig=');
+    expect(logged).not.toContain('deadbeef');
+  });
+
+  it('parity mode: native failure never breaks the JS result', async () => {
+    delete process.env.MEDIA_COMPUTE_RUST;
+    process.env.MEDIA_COMPUTE_RUST_PARITY = '1';
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    __setMediaComputeNativeForTests(
+      fakeNative({
+        fingerprintBatchAsync: jest.fn(async () => {
+          throw new Error('native exploded');
+        }),
+      }),
+    );
+    const out = await fingerprintIngest(PNG, 'image/png');
+    expect(out.sha256).toBe(createHash('sha256').update(PNG).digest('hex'));
+    expect(mediaComputeLastEngine()).toBe('js-fallback');
+  });
+
+  it('compare helpers pin exact parity semantics', () => {
+    expect(
+      compareFingerprintBatches(
+        [{ sha256: 'a', size: 1, magicValid: true, duplicateOf: null }],
+        [{ sha256: 'a', size: 1, magicValid: true, duplicateOf: 0 }],
+      ),
+    ).toEqual(['fingerprint[0].duplicateOf null vs 0']);
+    expect(
+      compareSignBatches([{ ok: false, error: 'Unsafe storage key: x' }], [
+        { ok: false, error: 'Unsafe storage key: x' },
+      ]),
+    ).toEqual([]);
+    expect(
+      compareManifestClasses(
+        [{ hasUsableDerivative: true, missingAvif: true }],
+        [{ hasUsableDerivative: true, missingAvif: false }],
+      ),
+    ).toEqual(['classify[0].missingAvif true vs false']);
   });
 
   it('classify manifests matches the JS predicates', async () => {
