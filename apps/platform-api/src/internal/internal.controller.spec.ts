@@ -101,6 +101,18 @@ function makeController() {
       tiktok: { enabled: false, clientId: null, clientSecret: null },
       stored: true,
     }),
+    getMarketingAttributionApps: jest.fn().mockReturnValue({
+      meta: { enabled: true, appId: 'app', appSecret: 'secret' },
+      google: {
+        enabled: false,
+        clientId: null,
+        clientSecret: null,
+        developerToken: null,
+        loginCustomerId: null,
+      },
+      tiktok: { enabled: false, appId: null, appSecret: null },
+      stored: true,
+    }),
     getBillingSettings: jest.fn().mockReturnValue({
       minDepositBdt: 2000,
       refundPolicy: { enabled: false, periodDays: null },
@@ -962,6 +974,13 @@ describe('InternalController — inbox channel apps + bindings', () => {
     const { controller, settings } = makeController();
     const result = await controller.inboxChannelAppsSettings();
     expect(settings.getInboxChannelApps).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ stored: true });
+  });
+
+  it('settings/marketing-attribution-apps returns the full stored config', async () => {
+    const { controller, settings } = makeController();
+    const result = await controller.marketingAttributionAppsSettings();
+    expect(settings.getMarketingAttributionApps).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ stored: true });
   });
 

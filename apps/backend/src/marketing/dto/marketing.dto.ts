@@ -5,9 +5,13 @@ import {
   IsNumber,
   IsDateString,
   IsArray,
+  ArrayMinSize,
+  ArrayMaxSize,
   ValidateNested,
   Min,
   MaxLength,
+  IsIn,
+  IsUUID,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -358,4 +362,57 @@ export class ReconcilePaymentDto {
   @IsNumber()
   @Min(0)
   processingFee?: number;
+}
+export class SelectAdAccountsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(250)
+  @IsString({ each: true })
+  @MaxLength(64, { each: true })
+  providerAccountIds: string[];
+}
+
+export class SetEntityStatusDto {
+  @IsIn(['ACTIVE', 'PAUSED'])
+  status: 'ACTIVE' | 'PAUSED';
+}
+
+export class AssignProductsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @IsUUID('all', { each: true })
+  productIds: string[];
+}
+
+/** Admin OAuth start contract: POST /marketing/connections/oauth/:platform/start */
+export class StartMarketingOAuthDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  returnTo?: string;
+
+  @IsOptional()
+  @IsUUID()
+  reconnectConnectionId?: string;
+}
+
+/** Admin OAuth picker completion: pendingId is the callback-created connection id. */
+export class CompleteMarketingOAuthDto {
+  @IsUUID()
+  pendingId: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(250)
+  @IsString({ each: true })
+  @MaxLength(64, { each: true })
+  accountIds: string[];
+}
+
+/** Singular product assignment (admin cell): null clears the assignment. */
+export class AssignSingleProductDto {
+  @IsOptional()
+  @IsUUID()
+  productId?: string | null;
 }

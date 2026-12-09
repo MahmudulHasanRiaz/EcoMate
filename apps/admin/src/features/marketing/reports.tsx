@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { BarChart3, TrendingUp, TrendingDown, RefreshCw, Scale } from 'lucide-react'
-import { marketingApi, money, fmtDate } from './api'
+import { marketingApi, money, fmtDate, apiErrorMessage } from './api'
+import { DateRangeFilter, presetRange, type DateRange } from './product-assignment'
 import { apiClient } from '@/lib/api-client'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -14,10 +15,22 @@ import {
   Table, TableHeader, TableRow, TableHead, TableBody, TableCell,
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Link } from '@tanstack/react-router'
+import { MarketingAccessGate, useMarketingAccess } from './access'
 
 export function MarketingReports() {
+  return (
+    <MarketingAccessGate title="Reports">
+      <MarketingReportsPage />
+    </MarketingAccessGate>
+  )
+}
+
+function MarketingReportsPage() {
   const queryClient = useQueryClient()
   const [period, setPeriod] = useState('day')
+  const [range, setRange] = useState<DateRange>(() => presetRange(30))
+  const { canManage } = useMarketingAccess()
 
   const periodLabels: Record<string, string> = {
     day: 'Daily',
@@ -28,24 +41,24 @@ export function MarketingReports() {
   }
 
   const { data: overview, isLoading } = useQuery({
-    queryKey: ['marketing-analysis-overview', period],
-    queryFn: () => apiClient.get('/marketing/analysis/overview', { params: { period } }).then(r => r.data as any),
+    queryKey: ['marketing-analysis-overview', period, range],
+    queryFn: () => apiClient.get('/marketing/analysis/overview', { params: { period, ...range } }).then(r => r.data as any),
   })
   const { data: kpis } = useQuery({
-    queryKey: ['marketing-analysis-kpis'],
-    queryFn: () => marketingApi.analysis.kpis().then(r => r.data as any),
+    queryKey: ['marketing-analysis-kpis', range],
+    queryFn: () => marketingApi.analysis.kpis(range).then(r => r.data as any),
   })
   const { data: perf } = useQuery({
-    queryKey: ['marketing-analysis-campaign-performance'],
-    queryFn: () => marketingApi.campaigns.list({ page: 1, perPage: 50 }).then(r => r.data),
+    queryKey: ['marketing-analysis-campaign-performance', range],
+    queryFn: () => marketingApi.campaigns.list({ page: 1, perPage: 50, ...range }).then(r => r.data),
   })
   const { data: profitability } = useQuery({
-    queryKey: ['marketing-analysis-profitability'],
-    queryFn: () => marketingApi.analysis.profitability().then(r => r.data as any),
+    queryKey: ['marketing-analysis-profitability', range],
+    queryFn: () => marketingApi.analysis.profitability(range).then(r => r.data as any),
   })
   const { data: fundingPnl } = useQuery({
-    queryKey: ['marketing-funding-pnl'],
-    queryFn: () => marketingApi.analysis.fundingPnL().then(r => r.data as any),
+    queryKey: ['marketing-funding-pnl', range],
+    queryFn: () => marketingApi.analysis.fundingPnL(range).then(r => r.data as any),
   })
 
   const recalcMut = useMutation({
@@ -55,7 +68,7 @@ export function MarketingReports() {
       ;['marketing-analysis-overview', 'marketing-analysis-kpis', 'marketing-analysis-profitability'].forEach((k) =>
         queryClient.invalidateQueries({ queryKey: [k] }))
     },
-    onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Recalculate failed'),
+    onError: (e: any) => toast.error(apiErrorMessage(e, 'Recalculate failed')),
   })
 
   const series = useMemo(() => ((overview?.series ?? []) as any[]).slice(-30), [overview])
@@ -78,7 +91,7 @@ export function MarketingReports() {
           <h1 className="text-lg font-semibold">Reports</h1>
         </div>
         <div className="ml-auto flex items-center gap-2">
-          <Button variant="outline" size="sm" disabled={recalcMut.isPending} onClick={() => recalcMut.mutate()}>
+          <Button variant="outline" size="sm" disabled={!canManage || recalcMut.isPending} onClick={() => recalcMut.mutate()}>
             <RefreshCw className={`mr-1 h-4 w-4 ${recalcMut.isPending ? 'animate-spin' : ''}`} />
             Recalculate summaries
           </Button>
@@ -87,6 +100,9 @@ export function MarketingReports() {
         </div>
       </Header>
       <Main>
+        <div className="mb-3">
+          <DateRangeFilter value={range} onChange={setRange} />
+        </div>
         {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
         {!isLoading && (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -147,21 +163,33 @@ export function MarketingReports() {
                         <TableHead>Campaign</TableHead>
                         <TableHead>Ad account</TableHead>
                         <TableHead>Status</TableHead>
+                        <TableHead className="text-right">Spend</TableHead>
+                        <TableHead className="hidden md:table-cell">Product</TableHead>
                         <TableHead className="text-right">Budget/day</TableHead>
                         <TableHead className="text-right">Attributed orders</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {(perf?.data ?? []).length === 0 && (
-                        <TableRow><TableCell colSpan={5} className="py-6 text-center text-sm text-muted-foreground">
+                        <TableRow><TableCell colSpan={7} className="py-6 text-center text-sm text-muted-foreground">
                           No campaigns yet. Connect an ad account and run a sync.
                         </TableCell></TableRow>
                       )}
                       {(perf?.data ?? []).map((c) => (
                         <TableRow key={c.id}>
-                          <TableCell className="text-sm font-medium">{c.name}</TableCell>
+                          <TableCell className="text-sm font-medium">
+                            <Link to="/op/marketing/campaigns/$id" params={{ id: c.id }} className="hover:underline">
+                              {c.name}
+                            </Link>
+                          </TableCell>
                           <TableCell className="text-sm">{c.adAccount?.name ?? '—'}</TableCell>
-                          <TableCell><span className="text-xs">{c.status}</span></TableCell>
+                          <TableCell><span className="text-xs">{c.effectiveStatus ?? c.status}</span></TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {c.spend != null ? money(Number(c.spend)) : '—'}
+                          </TableCell>
+                          <TableCell className="hidden text-sm md:table-cell">
+                            {c.assignedProduct?.name ?? c.suggestedProduct?.name ?? '—'}
+                          </TableCell>
                           <TableCell className="text-right tabular-nums">{c.dailyBudget ? `$${Number(c.dailyBudget).toFixed(2)}` : '—'}</TableCell>
                           <TableCell className="text-right tabular-nums">{c._count?.orderAttributions ?? 0}</TableCell>
                         </TableRow>
@@ -177,10 +205,10 @@ export function MarketingReports() {
                 <CardContent className="p-0">
                   <div className="flex items-center justify-between border-b px-4 py-2">
                     <p className="text-xs text-muted-foreground">Order-total share of campaign day spend (product_value).</p>
-                    <Button variant="outline" size="sm" onClick={() => marketingApi.analysis.rebuildAllocations().then(() => {
+                    <Button variant="outline" size="sm" disabled={!canManage} onClick={() => marketingApi.analysis.rebuildAllocations(range).then(() => {
                       toast.success('Allocations rebuilt')
                       queryClient.invalidateQueries({ queryKey: ['marketing-analysis-profitability'] })
-                    })}>
+                    }).catch((e: any) => toast.error(apiErrorMessage(e, 'Rebuild failed')))}>
                       <Scale className="mr-1 h-3 w-3" />Rebuild allocations
                     </Button>
                   </div>

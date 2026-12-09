@@ -49,6 +49,17 @@ function makeController() {
           'https://auth.staging.em.commercians.com/api/better-auth/callback/google',
       },
     }),
+    getMarketingAttributionAppsPublic: jest.fn().mockReturnValue({
+      meta: { enabled: false, hasAppId: false, hasAppSecret: false, configured: false, missing: ['Meta enabled'] },
+      google: { enabled: false, hasClientId: false, hasClientSecret: false, hasDeveloperToken: false, hasLoginCustomerId: false, configured: false, missing: ['Google enabled'] },
+      tiktok: { enabled: false, hasAppId: false, hasAppSecret: false, configured: false, missing: ['TikTok enabled'] },
+      urls: { publicApiBaseUrlConfigured: false, oauthCallbacks: { meta: '', google: '', tiktok: '' } },
+    }),
+    updateMarketingAttributionApps: jest.fn().mockResolvedValue({
+      meta: { enabled: true, hasAppId: true, hasAppSecret: true, configured: true, missing: [] },
+      google: { enabled: false, configured: false },
+      tiktok: { enabled: false, configured: false },
+    }),
     getSaasSms: jest.fn().mockReturnValue({ unit: 'PER_SMS', pricePerUnit: null }),
     updateSaasSms: jest
       .fn()
@@ -429,6 +440,38 @@ describe('SettingsController — OAuth providers', () => {
       }),
     );
     expect(result.providers.google.configured).toBe(true);
+  });
+});
+
+describe('SettingsController — Marketing Attribution apps', () => {
+  it('returns the masked public view (never the secrets)', () => {
+    const { controller, settings } = makeController();
+    const result = controller.getMarketingAttributionApps();
+    expect(settings.getMarketingAttributionAppsPublic).toHaveBeenCalled();
+    expect(JSON.stringify(result)).not.toContain('secret-value');
+    expect(result.meta.configured).toBe(false);
+  });
+
+  it('updates one provider independently and audits the public view', async () => {
+    const { controller, settings, audit } = makeController();
+    const result = await controller.updateMarketingAttributionApps(
+      { meta: { enabled: true, appId: 'm-id', appSecret: 'm-secret' } } as any,
+      { id: 'admin-1' } as any,
+    );
+    expect(settings.updateMarketingAttributionApps).toHaveBeenCalledWith({
+      meta: { enabled: true, appId: 'm-id', appSecret: 'm-secret' },
+    });
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'settings.marketing-attribution-apps.update',
+        entityId: 'marketing_attribution_apps',
+      }),
+    );
+    // Audit before/after are the public view — no secret value in them.
+    const auditArg = (audit.record as jest.Mock).mock.calls.at(-1)[0];
+    expect(JSON.stringify(auditArg)).not.toContain('m-secret');
+    expect(result.meta.configured).toBe(true);
+    expect(result.google.configured).toBe(false);
   });
 });
 

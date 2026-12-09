@@ -140,7 +140,7 @@ export class MetaGraphService {
 
   async listAds(adAccountId: string, accessToken: string) {
     const body = await this.request(`${adAccountId}/ads`, accessToken, {
-      fields: 'id,adset_id,campaign_id,name,status,effective_status,created_time',
+      fields: 'id,adset_id,campaign_id,name,status,effective_status,created_time,creative{id,name,object_story_spec}',
       limit: 250,
     });
     return (body.data ?? []) as Record<string, any>[];
@@ -155,17 +155,19 @@ export class MetaGraphService {
     accessToken: string,
     since: string,
     until: string,
+    level: 'campaign' | 'adset' | 'ad' = 'campaign',
   ) {
     const rows: InsightRow[] = [];
     let nextPath: string | undefined;
+    const idField =
+      level === 'campaign' ? 'campaign_id' : level === 'adset' ? 'adset_id' : 'ad_id';
 
     do {
       const body = nextPath
         ? await this.requestPath(nextPath, accessToken)
         : await this.request(`${adAccountId}/insights`, accessToken, {
-            level: 'campaign',
-            fields:
-              'campaign_id,campaign_name,impressions,reach,clicks,ctr,cpc,cpm,spend,frequency,actions,action_values,purchase_roas',
+            level,
+            fields: `${idField},impressions,reach,clicks,ctr,cpc,cpm,spend,frequency,actions,action_values,purchase_roas`,
             time_increment: 1,
             since,
             until,
@@ -210,7 +212,7 @@ export class MetaGraphService {
       if (action.action_type === 'purchase') purchaseValue += Number(action.value);
     }
     return {
-      campaignId: d.campaign_id,
+      campaignId: d.campaign_id ?? d.adset_id ?? d.ad_id,
       date: d.date_start,
       impressions: Number(d.impressions ?? 0),
       reach: Number(d.reach ?? 0),

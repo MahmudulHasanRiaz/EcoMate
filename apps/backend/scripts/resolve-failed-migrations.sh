@@ -43,6 +43,8 @@
 #     indexes; all-or-none classification).
 # v9: Probe for 20261209110000_drop_exact_duplicate_indexes (11 exact-
 #     duplicate non-unique indexes dropped; all-or-none classification).
+# v10: Probe for 20261209120000_marketing_product_assignment (one new
+#     table + RLS; table presence classifies applied/not-applied).
 
 set -e
 
@@ -1005,6 +1007,24 @@ probe_ddl() {
       if [ "$idx" = "0" ]; then
         echo "APPLIED"
       elif [ "$idx" = "11" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261209120000_marketing_product_assignment)
+      # DDL: single CREATE TABLE (transactional with its indexes, FKs,
+      # RLS policy + tenant guard trigger). Table present -> applied;
+      # absent -> not applied. No partial state is possible from this
+      # migration alone.
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_tables WHERE tablename = 'MarketingProductAssignment';"
+      )"
+      if [ "$tbl" = "1" ]; then
+        echo "APPLIED"
+      elif [ "$tbl" = "0" ]; then
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"

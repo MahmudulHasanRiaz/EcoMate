@@ -7,6 +7,8 @@ import {
   ProviderAd,
   ProviderError,
   ProviderErrorCategory,
+  type LevelInsightRow,
+  type MarketingEntityLevel,
 } from './ad-provider.adapter';
 
 /**
@@ -162,6 +164,10 @@ export class MetaProviderAdapter implements AdProviderAdapter {
       creativeId: a.creative?.id,
       creativeName: a.creative?.name,
       status: a.status ?? 'UNKNOWN',
+      landingUrl:
+        a.creative?.object_story_spec?.link_data?.link ??
+        a.creative?.object_story_spec?.video_data?.call_to_action?.value?.link ??
+        undefined,
     }));
   }
 
@@ -177,6 +183,48 @@ export class MetaProviderAdapter implements AdProviderAdapter {
 
   async resumeCampaign(accessToken: string, providerCampaignId: string) {
     await this.metaGraph.request(providerCampaignId, accessToken, {}, 'POST', { status: 'ACTIVE' });
+  }
+
+  /** Campaign / ad set / ad on-off: same Graph status field at every level. */
+  async setEntityStatus(
+    accessToken: string,
+    _level: MarketingEntityLevel,
+    providerEntityId: string,
+    status: 'ACTIVE' | 'PAUSED',
+  ): Promise<void> {
+    await this.metaGraph.request(providerEntityId, accessToken, {}, 'POST', {
+      status,
+    });
+  }
+
+  async fetchAdSetInsights(
+    accessToken: string,
+    accountId: string,
+    dateRange: { since: string; until: string },
+  ): Promise<LevelInsightRow[]> {
+    const rows = await this.metaGraph.fetchInsights(
+      accountId,
+      accessToken,
+      dateRange.since,
+      dateRange.until,
+      'adset',
+    );
+    return rows.map((r) => ({ ...r, entityId: r.campaignId }));
+  }
+
+  async fetchAdInsights(
+    accessToken: string,
+    accountId: string,
+    dateRange: { since: string; until: string },
+  ): Promise<LevelInsightRow[]> {
+    const rows = await this.metaGraph.fetchInsights(
+      accountId,
+      accessToken,
+      dateRange.since,
+      dateRange.until,
+      'ad',
+    );
+    return rows.map((r) => ({ ...r, entityId: r.campaignId }));
   }
 
   // ── Account-level methods ─────────────────────────────────────────────

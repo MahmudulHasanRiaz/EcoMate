@@ -459,6 +459,24 @@ export class InternalController {
   }
 
   /**
+   * Marketing Attribution platform-app config for the tenant backend
+   * (Meta/Google/TikTok ad-account connect; each provider
+   * independently enabled). Returns the FULL stored config INCLUDING
+   * the decrypted secrets plus `stored` (false while no console row
+   * exists — every provider is then unavailable; there is no env
+   * fallback). Behind the InternalServiceGuard like
+   * settings/inbox-channel-apps; never expose to the console — the
+   * console uses GET /settings/marketing-attribution-apps (masked
+   * public view). The backend must derive tenant-facing availability
+   * from `enabled` + required fields per provider and must never
+   * forward the secrets to a tenant surface or a log line.
+   */
+  @Get('settings/marketing-attribution-apps')
+  async marketingAttributionAppsSettings() {
+    return this.settings.getMarketingAttributionApps();
+  }
+
+  /**
    * Claim a Unified Inbox channel account for one tenant. The
    * (channel, externalAccountId) unique row is the global registry:
    * a claim by another tenant is a generic 409 (no identifying data

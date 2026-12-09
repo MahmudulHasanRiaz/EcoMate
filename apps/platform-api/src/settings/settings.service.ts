@@ -55,6 +55,15 @@ import {
   type InboxChannelAppsSettings,
   type InboxChannelAppsSettingsPublic,
 } from './inbox-channel-apps';
+import {
+  DEFAULT_MARKETING_ATTRIBUTION_APPS_SETTINGS,
+  MARKETING_ATTRIBUTION_APPS_SETTING_KEY,
+  MARKETING_ATTRIBUTION_SECRET_FIELDS,
+  toMarketingAttributionAppsPublic,
+  validateMarketingAttributionApps,
+  type MarketingAttributionAppsSettings,
+  type MarketingAttributionAppsSettingsPublic,
+} from './marketing-attribution-apps';
 import { LeadStatus } from '../generated/prisma/client';
 import {
   DEFAULT_ORGANIZATION_LIMIT,
@@ -273,6 +282,8 @@ export interface AllSettings {
   shopifyOAuth: ShopifyOAuthSettingsPublic;
   /** Unified Inbox channel apps — the `inbox_channel_apps` row. */
   inboxChannelApps: InboxChannelAppsSettingsPublic;
+  /** Marketing Attribution platform apps — the `marketing_attribution_apps` row. */
+  marketingAttributionApps: MarketingAttributionAppsSettingsPublic;
   /** Max organizations per user (D12) — the `organization_limit` row. */
   organizationLimit: { limit: number; source: 'setting' | 'default' };
   /** Billing enforcement settings (2C) — the `billing_settings` row. */
@@ -505,6 +516,21 @@ export class SettingsService implements OnModuleInit {
     tiktok: { ...DEFAULT_INBOX_CHANNEL_APPS_SETTINGS.tiktok },
   };
   private inboxChannelAppsStored = false;
+  /**
+   * Stored Marketing Attribution platform-app config (decrypted
+   * secrets held in memory, same posture as the inbox channel-app
+   * secrets). The tenant backend reads it through
+   * GET /internal/settings/marketing-attribution-apps.
+   * `marketingAttributionAppsStored` distinguishes "no console row
+   * yet" from a saved-but-disabled row (authoritative: that provider
+   * connect is off). Each provider toggles independently.
+   */
+  private marketingAttributionApps: MarketingAttributionAppsSettings = {
+    meta: { ...DEFAULT_MARKETING_ATTRIBUTION_APPS_SETTINGS.meta },
+    google: { ...DEFAULT_MARKETING_ATTRIBUTION_APPS_SETTINGS.google },
+    tiktok: { ...DEFAULT_MARKETING_ATTRIBUTION_APPS_SETTINGS.tiktok },
+  };
+  private marketingAttributionAppsStored = false;
   private adTracking: AdTrackingSettingsInternal = defaultAdTracking();
   /**
    * Organization limit (D12) — cached like every other setting (loaded
@@ -554,6 +580,7 @@ export class SettingsService implements OnModuleInit {
       oauth: this.getOAuthPublic(),
       shopifyOAuth: this.getShopifyOAuthPublic(),
       inboxChannelApps: this.getInboxChannelAppsPublic(),
+      marketingAttributionApps: this.getMarketingAttributionAppsPublic(),
       adTracking: this.getAdTracking(),
       organizationLimit: this.getOrganizationLimit(),
       billing: this.getBillingSettings(),
@@ -821,6 +848,31 @@ export class SettingsService implements OnModuleInit {
   /** Public channel-apps view: secrets never leave this service. */
   getInboxChannelAppsPublic(): InboxChannelAppsSettingsPublic {
     return toInboxChannelAppsPublic(this.inboxChannelApps);
+  }
+
+  /**
+   * Full stored Marketing Attribution app config (INCLUDING the
+   * decrypted secrets) for the tenant backend
+   * (GET /internal/settings/marketing-attribution-apps). Never expose
+   * via a console API — the controller uses
+   * getMarketingAttributionAppsPublic(). `stored` is false while no
+   * console row exists (every provider unavailable; no env fallback).
+   * Deep copy.
+   */
+  getMarketingAttributionApps(): MarketingAttributionAppsSettings & {
+    stored: boolean;
+  } {
+    return {
+      meta: { ...this.marketingAttributionApps.meta },
+      google: { ...this.marketingAttributionApps.google },
+      tiktok: { ...this.marketingAttributionApps.tiktok },
+      stored: this.marketingAttributionAppsStored,
+    };
+  }
+
+  /** Public attribution-apps view: secrets never leave this service. */
+  getMarketingAttributionAppsPublic(): MarketingAttributionAppsSettingsPublic {
+    return toMarketingAttributionAppsPublic(this.marketingAttributionApps);
   }
 
   /**
@@ -1528,6 +1580,111 @@ export class SettingsService implements OnModuleInit {
     return this.getInboxChannelAppsPublic();
   }
 
+  /**
+   * Update the stored Marketing Attribution platform-app config. Per
+   * provider, omitted fields keep their stored value; an explicit
+   * empty string clears the field (secrets included); `enabled`
+   * omitted keeps its stored value. Providers are independent: one
+   * provider may be enabled while the others stay disabled drafts.
+   * The secrets are re-encrypted at rest by store(); the cache is
+   * reloaded (decrypted) afterwards. Returns the public view (never
+   * the secrets).
+   */
+  async updateMarketingAttributionApps(input: {
+    meta?: Partial<MarketingAttributionAppsSettings['meta']>;
+    google?: Partial<MarketingAttributionAppsSettings['google']>;
+    tiktok?: Partial<MarketingAttributionAppsSettings['tiktok']>;
+  }): Promise<MarketingAttributionAppsSettingsPublic> {
+    const stored = await this.readMarketingAttributionAppsStored();
+    const current: Partial<MarketingAttributionAppsSettings> = isRecord(
+      stored,
+    )
+      ? (stored as Partial<MarketingAttributionAppsSettings>)
+      : {};
+    const pick = (
+      next: string | null | undefined,
+      prev: unknown,
+      field: string,
+      maxLength = 512,
+    ): string | null => {
+      const value =
+        next === undefined || next === null
+          ? asString(prev as string) || null
+          : next.trim() || null;
+      if (value !== null && value.length > maxLength) {
+        throw new BadRequestException(
+          `${field} must be at most ${maxLength} characters`,
+        );
+      }
+      return value;
+    };
+    const metaPrev: Partial<MarketingAttributionAppsSettings['meta']> =
+      current.meta ?? {};
+    const googlePrev: Partial<MarketingAttributionAppsSettings['google']> =
+      current.google ?? {};
+    const tiktokPrev: Partial<MarketingAttributionAppsSettings['tiktok']> =
+      current.tiktok ?? {};
+    const next: MarketingAttributionAppsSettings = {
+      meta: {
+        enabled:
+          input.meta?.enabled !== undefined
+            ? input.meta.enabled
+            : asBoolean(metaPrev.enabled, false),
+        appId: pick(input.meta?.appId, metaPrev.appId, 'meta appId'),
+        appSecret: pick(
+          input.meta?.appSecret,
+          metaPrev.appSecret,
+          'meta appSecret',
+        ),
+      },
+      google: {
+        enabled:
+          input.google?.enabled !== undefined
+            ? input.google.enabled
+            : asBoolean(googlePrev.enabled, false),
+        clientId: pick(
+          input.google?.clientId,
+          googlePrev.clientId,
+          'google clientId',
+        ),
+        clientSecret: pick(
+          input.google?.clientSecret,
+          googlePrev.clientSecret,
+          'google clientSecret',
+        ),
+        developerToken: pick(
+          input.google?.developerToken,
+          googlePrev.developerToken,
+          'google developerToken',
+        ),
+        loginCustomerId: pick(
+          input.google?.loginCustomerId,
+          googlePrev.loginCustomerId,
+          'google loginCustomerId',
+          32,
+        ),
+      },
+      tiktok: {
+        enabled:
+          input.tiktok?.enabled !== undefined
+            ? input.tiktok.enabled
+            : asBoolean(tiktokPrev.enabled, false),
+        appId: pick(input.tiktok?.appId, tiktokPrev.appId, 'tiktok appId'),
+        appSecret: pick(
+          input.tiktok?.appSecret,
+          tiktokPrev.appSecret,
+          'tiktok appSecret',
+        ),
+      },
+    };
+    const validationError = validateMarketingAttributionApps(next);
+    if (validationError) throw new BadRequestException(validationError);
+    await this.store(MARKETING_ATTRIBUTION_APPS_SETTING_KEY, next);
+    await this.loadMarketingAttributionApps();
+    this.logger.log('Marketing attribution app settings updated');
+    return this.getMarketingAttributionAppsPublic();
+  }
+
   /** Mirror of updateSaasSmtp for the SMS rate rules (unit PER_SMS|PER_1000). */
   async updateSaasSms(input: {
     unit?: string;
@@ -1804,6 +1961,7 @@ export class SettingsService implements OnModuleInit {
     await this.loadOAuth();
     await this.loadShopifyOAuth();
     await this.loadInboxChannelApps();
+    await this.loadMarketingAttributionApps();
     await this.loadSaasSms();
     await this.loadAdTracking();
     const organizationLimit = await this.readStored(
@@ -1975,6 +2133,48 @@ export class SettingsService implements OnModuleInit {
         clientId: asString(tiktok.clientId) || null,
         clientSecret: asString(tiktok.clientSecret) || null,
         authUrl: asString(tiktok.authUrl) || null,
+      },
+    };
+  }
+
+  /**
+   * Marketing Attribution app setting: the stored PlatformSetting,
+   * defensively parsed (a malformed row falls back to all providers
+   * disabled, never crashing the boot). The secrets arrive decrypted
+   * via readMarketingAttributionAppsStored.
+   */
+  private async loadMarketingAttributionApps(): Promise<void> {
+    const stored = await this.readMarketingAttributionAppsStored();
+    if (!isRecord(stored)) {
+      this.marketingAttributionApps = {
+        meta: { ...DEFAULT_MARKETING_ATTRIBUTION_APPS_SETTINGS.meta },
+        google: { ...DEFAULT_MARKETING_ATTRIBUTION_APPS_SETTINGS.google },
+        tiktok: { ...DEFAULT_MARKETING_ATTRIBUTION_APPS_SETTINGS.tiktok },
+      };
+      this.marketingAttributionAppsStored = false;
+      return;
+    }
+    const meta = isRecord(stored.meta) ? stored.meta : {};
+    const google = isRecord(stored.google) ? stored.google : {};
+    const tiktok = isRecord(stored.tiktok) ? stored.tiktok : {};
+    this.marketingAttributionAppsStored = true;
+    this.marketingAttributionApps = {
+      meta: {
+        enabled: asBoolean(meta.enabled, false),
+        appId: asString(meta.appId) || null,
+        appSecret: asString(meta.appSecret) || null,
+      },
+      google: {
+        enabled: asBoolean(google.enabled, false),
+        clientId: asString(google.clientId) || null,
+        clientSecret: asString(google.clientSecret) || null,
+        developerToken: asString(google.developerToken) || null,
+        loginCustomerId: asString(google.loginCustomerId) || null,
+      },
+      tiktok: {
+        enabled: asBoolean(tiktok.enabled, false),
+        appId: asString(tiktok.appId) || null,
+        appSecret: asString(tiktok.appSecret) || null,
       },
     };
   }
@@ -2417,6 +2617,59 @@ export class SettingsService implements OnModuleInit {
     return next;
   }
 
+  /**
+   * Read the stored marketing_attribution_apps setting with each
+   * secret (meta.appSecret, google.clientSecret,
+   * google.developerToken, tiktok.appSecret) decrypted when it is
+   * ciphertext. A secret that cannot be decrypted disables just that
+   * provider (same posture as readInboxChannelAppsStored). A legacy
+   * PLAINTEXT secret is returned as-is for this boot and re-encrypted
+   * at rest (when a key is configured).
+   */
+  private async readMarketingAttributionAppsStored(): Promise<unknown> {
+    const stored = await this.readStored(
+      MARKETING_ATTRIBUTION_APPS_SETTING_KEY,
+    );
+    if (!isRecord(stored)) return stored;
+    let migrated = false;
+    const next: Record<string, unknown> = { ...stored };
+    for (const [provider, field] of MARKETING_ATTRIBUTION_SECRET_FIELDS) {
+      const row = next[provider];
+      if (!isRecord(row)) continue;
+      const secret = asString(row[field]);
+      if (!secret) continue;
+      if (EncryptionService.isEncrypted(secret)) {
+        try {
+          next[provider] = { ...row, [field]: this.encryption.decrypt(secret) };
+        } catch (err) {
+          this.logger.error(
+            `Stored marketing attribution ${provider} ${field} cannot be decrypted (APP_ENCRYPTION_KEY missing or rotated); ${provider} attribution connect is disabled until the secret is re-entered: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          next[provider] = { ...row, [field]: undefined, enabled: false };
+        }
+      } else if (this.encryption.isConfigured()) {
+        migrated = true;
+      }
+    }
+    if (migrated) {
+      try {
+        await this.store(MARKETING_ATTRIBUTION_APPS_SETTING_KEY, stored);
+        this.logger.log(
+          'Migrated legacy plaintext marketing attribution app secrets to encrypted storage',
+        );
+      } catch (err) {
+        this.logger.warn(
+          `Marketing attribution app secret re-encryption failed; using the plaintext row this boot: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+    return next;
+  }
+
   private async store(key: string, value: unknown): Promise<void> {
     // The SMTP password is encrypted at rest (AES-256-GCM); every other
     // setting is stored as-is. An already-encrypted value is left alone.
@@ -2488,6 +2741,24 @@ export class SettingsService implements OnModuleInit {
         const secret = asString(row[field]);
         if (secret && !EncryptionService.isEncrypted(secret)) {
           next[channel] = { ...row, [field]: this.encryption.encrypt(secret) };
+        }
+      }
+      value = next;
+    }
+    // Marketing Attribution app secrets, encrypted the same way, per
+    // provider (meta.appSecret, google.clientSecret,
+    // google.developerToken, tiktok.appSecret).
+    if (key === MARKETING_ATTRIBUTION_APPS_SETTING_KEY && isRecord(value)) {
+      const next: Record<string, unknown> = { ...value };
+      for (const [provider, field] of MARKETING_ATTRIBUTION_SECRET_FIELDS) {
+        const row = next[provider];
+        if (!isRecord(row)) continue;
+        const secret = asString(row[field]);
+        if (secret && !EncryptionService.isEncrypted(secret)) {
+          next[provider] = {
+            ...row,
+            [field]: this.encryption.encrypt(secret),
+          };
         }
       }
       value = next;

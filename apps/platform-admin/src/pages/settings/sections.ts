@@ -15,6 +15,7 @@ import {
   Percent,
   Send,
   Smartphone,
+  Target,
   Users,
   Wrench,
   type LucideIcon,
@@ -28,6 +29,7 @@ import { MediaSection } from './media';
 import { OrganizationLimitSection } from './organization-limit';
 import { RetentionSection } from './retention';
 import { InboxChannelsSection } from './inbox-channels';
+import { MarketingAttributionSection } from './marketing-attribution';
 import { OAuthSection } from './oauth';
 import { PaymentMethodsSection } from './payment-methods';
 import { SaasSmsSection } from './saas-sms';
@@ -145,6 +147,13 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     icon: MessagesSquare,
     group: 'Auth',
     component: InboxChannelsSection,
+  },
+  {
+    id: 'marketing-attribution',
+    label: 'Marketing attribution',
+    icon: Target,
+    group: 'Auth',
+    component: MarketingAttributionSection,
   },
   {
     id: 'maintenance',

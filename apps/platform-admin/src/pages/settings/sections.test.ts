@@ -28,13 +28,15 @@ describe('settings sections registry', () => {
     // SaaS SMS (SMS-balance rate + expiry) are the 12th and 13th;
     // OAuth providers (Google/GitHub/Facebook) are the 14th;
     // Inbox channel apps (Meta/WhatsApp/TikTok) are the 15th;
-    // Media retention (Slice 3) is the 16th.
+    // Media retention (Slice 3) is the 16th; Marketing attribution
+    // platform apps (Meta/Google/TikTok) are the 17th.
     expect(SETTINGS_SECTIONS.map((s) => s.id).sort()).toEqual([
       'ad-tracking',
       'branding',
       'inbox-channels',
       'landing',
       'maintenance',
+      'marketing-attribution',
       'media',
       'oauth',
       'organization-limit',

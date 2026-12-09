@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { MarketingConnectionsService } from './marketing-connections.service';
 import { MarketingConsumptionService } from './marketing-consumption.service';
@@ -14,6 +14,8 @@ import {
   ProviderAd,
 } from './ad-provider.adapter';
 import type { InsightRow } from './meta-graph.service';
+import { ProviderAdapterFactory } from './provider-factory';
+import type { LevelInsightRow } from './ad-provider.adapter';
 
 @Injectable()
 export class MarketingSyncService {
@@ -23,10 +25,22 @@ export class MarketingSyncService {
   constructor(
     private prisma: PrismaService,
     private connections: MarketingConnectionsService,
-    @Inject(AD_PROVIDER_ADAPTER) private provider: AdProviderAdapter,
+    @Inject(AD_PROVIDER_ADAPTER) private defaultProvider: AdProviderAdapter,
     private consumption: MarketingConsumptionService,
     private allocation: MarketingAllocationService,
+    // Optional for unit harnesses; in the app the factory dispatches
+    // Meta/Google/TikTok by platform slug. Without it only the default
+    // (Meta) adapter exists and other platforms fail honestly.
+    @Optional() private providerFactory?: ProviderAdapterFactory,
   ) {}
+
+  private providerFor(slug: string): AdProviderAdapter {
+    // In the app the factory is always present and dispatches strictly
+    // by slug (Google/TikTok never sync through Meta). The fallback
+    // only serves unit harnesses that inject a single fake adapter.
+    if (this.providerFactory) return this.providerFactory.getAdapter(slug);
+    return this.defaultProvider;
+  }
 
   async syncAll(forceInsights = false) {
     const accounts = await this.prisma.adAccount.findMany({
@@ -69,6 +83,7 @@ export class MarketingSyncService {
     }
 
     const providerSlug = adAccount.connection.platform.slug;
+    const provider = this.providerFor(providerSlug);
     const mark = (stage: string, progressPct: number) =>
       this.prisma.marketingSyncStatus.upsert({
         where: { adAccountId },
@@ -85,11 +100,11 @@ export class MarketingSyncService {
     try {
       // ── Campaigns ──────────────────────────────────────────────────
       await mark('campaigns', 10);
-      const campaigns = await this.provider.withTokenRefresh(
+      const campaigns = await provider.withTokenRefresh(
         adAccount.connection,
         (c) => this.connections.getDecryptedToken(c),
         (id) => this.connections.refreshLongLivedToken(id),
-        (t) => this.provider.listCampaigns(t, adAccount.providerAccountId),
+        (t) => provider.listCampaigns(t, adAccount.providerAccountId),
       );
 
       const campaignMap = new Map<
@@ -145,11 +160,11 @@ export class MarketingSyncService {
         update: { stage: 'adsets', progressPct: 30 },
         create: { adAccountId, provider: providerSlug, stage: 'adsets', status: 'running', progressPct: 30 },
       });
-      const adSets = await this.provider.withTokenRefresh(
+      const adSets = await provider.withTokenRefresh(
         adAccount.connection,
         (c) => this.connections.getDecryptedToken(c),
         (id) => this.connections.refreshLongLivedToken(id),
-        (t) => this.provider.listAdSets(t, adAccount.providerAccountId),
+        (t) => provider.listAdSets(t, adAccount.providerAccountId),
       );
       const adSetMap = new Map<string, string>();
       for (const s of adSets) {
@@ -184,12 +199,13 @@ export class MarketingSyncService {
         update: { stage: 'ads', progressPct: 45 },
         create: { adAccountId, provider: providerSlug, stage: 'ads', status: 'running', progressPct: 45 },
       });
-      const ads = await this.provider.withTokenRefresh(
+      const ads = await provider.withTokenRefresh(
         adAccount.connection,
         (c) => this.connections.getDecryptedToken(c),
         (id) => this.connections.refreshLongLivedToken(id),
-        (t) => this.provider.listAds(t, adAccount.providerAccountId),
+        (t) => provider.listAds(t, adAccount.providerAccountId),
       );
+      const adMap = new Map<string, string>();
       for (const ad of ads) {
         const targetSetId = adSetMap.get(ad.providerAdSetId);
         if (!targetSetId) continue;
@@ -202,15 +218,17 @@ export class MarketingSyncService {
             where: { id: existing.id },
             data: this.adData(ad, targetSetId),
           });
+          adMap.set(ad.providerAdId, existing.id);
         } else {
           imported++;
-          await this.prisma.marketingAd.create({
+          const createdAd = await this.prisma.marketingAd.create({
             data: {
               adSetId: targetSetId,
               providerAdId: ad.providerAdId,
               ...this.adData(ad, targetSetId),
             },
           });
+          adMap.set(ad.providerAdId, createdAd.id);
         }
       }
 
@@ -238,11 +256,11 @@ export class MarketingSyncService {
 
       let insightRows: InsightRow[] = [];
       try {
-        insightRows = await this.provider.withTokenRefresh(
+        insightRows = await provider.withTokenRefresh(
           adAccount.connection,
           (c) => this.connections.getDecryptedToken(c),
           (id) => this.connections.refreshLongLivedToken(id),
-          (t) => this.provider.fetchInsights(t, adAccount.providerAccountId, { since: sinceStr, until: untilStr }),
+          (t) => provider.fetchInsights(t, adAccount.providerAccountId, { since: sinceStr, until: untilStr }),
         );
       } catch (err) {
         const translated = err instanceof ProviderError ? err : undefined;
@@ -259,6 +277,19 @@ export class MarketingSyncService {
       }
 
       const totalSpend = await this.applyInsights(campaignMap, insightRows);
+
+      // Ad-set / ad level daily spend (same window). Best-effort: a
+      // level-insights failure must not fail the whole sync, and this
+      // spend is NOT consumed again — campaign-level consumption above
+      // is the single P&L entry point (no double-count).
+      await this.applyLevelInsights(
+        provider,
+        adAccount,
+        adSetMap,
+        adMap,
+        sinceStr,
+        untilStr,
+      );
 
       await this.allocation.runCampaignSpendAllocations();
 
@@ -351,6 +382,79 @@ export class MarketingSyncService {
       lastSyncedAt: new Date(),
       creativeId: a.creativeId ?? null,
       creativeName: a.creativeName ?? null,
+      landingUrl: a.landingUrl ?? null,
+    };
+  }
+
+  private async applyLevelInsights(
+    provider: AdProviderAdapter,
+    adAccount: any,
+    adSetMap: Map<string, string>,
+    adMap: Map<string, string>,
+    sinceStr: string,
+    untilStr: string,
+  ): Promise<void> {
+    const fetchLevel = async (
+      level: 'adset' | 'ad',
+    ): Promise<LevelInsightRow[]> => {
+      const fn =
+        level === 'adset' ? provider.fetchAdSetInsights : provider.fetchAdInsights;
+      if (!fn) return [];
+      return provider.withTokenRefresh(
+        adAccount.connection,
+        (c) => this.connections.getDecryptedToken(c),
+        (id) => this.connections.refreshLongLivedToken(id),
+        (t) =>
+          fn.call(provider, t, adAccount.providerAccountId, {
+            since: sinceStr,
+            until: untilStr,
+          }),
+      );
+    };
+    try {
+      for (const row of await fetchLevel('adset')) {
+        const adSetId = adSetMap.get(row.entityId);
+        if (!adSetId) continue;
+        const date = new Date(`${row.date}T00:00:00Z`);
+        const data = this.levelInsightData(row);
+        await this.prisma.marketingAdSetInsight.upsert({
+          where: { adSetId_date: { adSetId, date } },
+          update: data,
+          create: { adSetId, date, ...data },
+        });
+      }
+      for (const row of await fetchLevel('ad')) {
+        const adId = adMap.get(row.entityId);
+        if (!adId) continue;
+        const date = new Date(`${row.date}T00:00:00Z`);
+        const data = this.levelInsightData(row);
+        await this.prisma.marketingAdInsight.upsert({
+          where: { adId_date: { adId, date } },
+          update: data,
+          create: { adId, date, ...data },
+        });
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Level insights skipped for ${adAccount.id}: ${err instanceof Error ? err.message : err}`,
+      );
+    }
+  }
+
+  private levelInsightData(row: LevelInsightRow) {
+    return {
+      impressions: row.impressions,
+      reach: row.reach,
+      clicks: row.clicks,
+      cpc: row.cpc || null,
+      cpm: row.cpm || null,
+      ctr: row.ctr || null,
+      spend: row.spend,
+      purchases: row.purchases,
+      purchaseValue: row.purchaseValue || null,
+      roas: row.roas || null,
+      frequency: row.frequency || null,
+      syncedAt: new Date(),
     };
   }
 

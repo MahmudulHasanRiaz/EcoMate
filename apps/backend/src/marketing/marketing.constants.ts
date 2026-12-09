@@ -8,7 +8,7 @@ export const MARKETING_PLATFORMS = [
 export const REQUEST_TIMEOUT_MS = 20_000;
 
 export const SYNC_INTERVAL_SETTING = 'marketing_sync_interval_hours';
-export const DEFAULT_SYNC_INTERVAL_HOURS = 6;
+export const DEFAULT_SYNC_INTERVAL_HOURS = 1; // Boss 2026-12-09: hourly spend sync (+ Sync now)
 
 export const WEBHOOK_VERIFY_TOKEN_SETTING = 'marketing_webhook_verify_token';
 export const WEBHOOK_APP_SECRET_SETTING = 'marketing_webhook_app_secret';

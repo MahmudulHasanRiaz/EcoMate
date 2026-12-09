@@ -14,6 +14,8 @@ import { MarketingSnapshotService } from './marketing-snapshot.service';
 import { MarketingPaymentService } from './marketing-payment.service';
 import { MetaGraphService } from './meta-graph.service';
 import { MetaProviderAdapter } from './meta-provider.adapter';
+import { GoogleProviderAdapter } from './google-provider.adapter';
+import { TikTokProviderAdapter } from './tiktok-provider.adapter';
 import { ProviderAdapterFactory } from './provider-factory';
 import { AdProviderAdapter, AD_PROVIDER_ADAPTER } from './ad-provider.adapter';
 import { MarketingSyncProcessor } from './marketing-sync.processor';
@@ -24,6 +26,14 @@ import { MarketingSnapshotController } from './marketing-snapshot.controller';
 import { MarketingCaptureController } from './marketing-capture.controller';
 import { MarketingWebhooksController } from './marketing-webhooks.controller';
 import { MarketingPaymentController } from './marketing-payment.controller';
+import {
+  MarketingOAuthAdminController,
+  MarketingOAuthController,
+} from './oauth/marketing-oauth.controller';
+import { MarketingOAuthService } from './oauth/marketing-oauth.service';
+import { MarketingOAuthAppsClient } from './oauth/marketing-oauth-apps.client';
+import { MarketingEntitiesController } from './marketing-entities.controller';
+import { MarketingEntitiesService } from './marketing-entities.service';
 import { MARKETING_QUEUE, DEFAULT_SYNC_INTERVAL_HOURS, SYNC_INTERVAL_SETTING } from './marketing.constants';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/utils/encryption';
@@ -46,6 +56,9 @@ import { processorsEnabled, schedulersEnabled } from '../common/worker-mode';
     MarketingCaptureController,
     MarketingWebhooksController,
     MarketingPaymentController,
+    MarketingOAuthController,
+    MarketingOAuthAdminController,
+    MarketingEntitiesController,
   ],
   providers: [
     MarketingPlatformsService,
@@ -60,8 +73,13 @@ import { processorsEnabled, schedulersEnabled } from '../common/worker-mode';
     MarketingPaymentService,
     MetaGraphService,
     MetaProviderAdapter,
+    GoogleProviderAdapter,
+    TikTokProviderAdapter,
     { provide: AD_PROVIDER_ADAPTER, useClass: MetaProviderAdapter },
     ProviderAdapterFactory,
+    MarketingOAuthService,
+    MarketingOAuthAppsClient,
+    MarketingEntitiesService,
     EncryptionService,
     // Worker split (WORKER_MODE): the processor runs only in `worker`/`all`
     // modes. In `api` mode the queue itself (registerQueue above) stays —

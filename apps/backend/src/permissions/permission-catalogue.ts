@@ -195,6 +195,15 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
       { verb: 'assign', label: 'Assign Inbox Conversations' },
       { verb: 'manage_channels', label: 'Manage Inbox Channels' },
     ] },
+  // Marketing Attribution ad-account access (Boss 2026-12-09): admin by
+  // default, grantable to employees via access preset. manage_marketing
+  // gates connect/disconnect/remove, entity on-off, product assignment
+  // and spend views; read-only attribution lists keep role gating.
+  { key: 'marketing', label: 'Marketing Attribution', group: 'MARKETING', feature: 'marketing_attribution', crud: false,
+    extras: [
+      { verb: 'view', label: 'View Marketing Attribution' },
+      { verb: 'manage', label: 'Manage Ad Accounts & Campaigns' },
+    ] },
   { key: 'expenses', label: 'Expenses', group: 'MARKETING', crud: true },
   { key: 'expense_categories', label: 'Expense Categories', group: 'MARKETING', crud: true },
   { key: 'financial_periods', label: 'Financial Periods', group: 'MARKETING', crud: true },

@@ -45,6 +45,7 @@ describe('MarketingConnectionsService', () => {
     systemSetting: { findFirst: jest.fn() },
     marketingCampaign: { findFirst: jest.fn(), update: jest.fn() },
     adAccount: {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       findMany: jest.fn(),
       count: jest.fn(),
       create: jest.fn(),
@@ -61,7 +62,7 @@ describe('MarketingConnectionsService', () => {
         MarketingConnectionsService,
         { provide: PrismaService, useValue: mockPrisma() },
         { provide: MarketingPlatformsService, useValue: { ensureDefaults: jest.fn() } },
-        { provide: ProviderAdapterFactory, useValue: { getAdapter: jest.fn().mockReturnValue(mockAdapter) } },
+        { provide: ProviderAdapterFactory, useValue: { getAdapter: jest.fn().mockReturnValue(mockAdapter), hasAdapter: jest.fn().mockReturnValue(true) } },
         { provide: EncryptionService, useValue: mockEncryption },
       ],
     }).compile();
@@ -72,7 +73,7 @@ describe('MarketingConnectionsService', () => {
 
   it('stores tokens ENCRYPTED at rest and sanitizes them on every response', async () => {
     (prisma.marketingPlatform.findFirst as jest.Mock).mockResolvedValue(mockPlatform);
-    mockAdapter.validateConnection.mockResolvedValue({ providerUserId: 'user-123' });
+    mockAdapter.validateConnection.mockResolvedValue({ valid: true, providerUserId: 'user-123' });
     (prisma.marketingConnection.create as jest.Mock).mockImplementation(async ({ data }: any) => ({
       id: 'conn-1',
       platform: mockPlatform,
@@ -123,6 +124,13 @@ describe('MarketingConnectionsService', () => {
     const res = await service.disconnect('conn-1', 'user-1');
     expect(res.status).toBe('disconnected');
     expect(prisma.marketingConnection.delete).not.toHaveBeenCalled();
+    const updateArgs = (prisma.marketingConnection.update as jest.Mock).mock.calls[0][0];
+    expect(updateArgs.data.accessTokenEnc).toBe('');
+    expect(updateArgs.data.refreshTokenEnc).toBeNull();
+    expect(prisma.adAccount.updateMany).toHaveBeenCalledWith({
+      where: { connectionId: 'conn-1' },
+      data: { isActive: false },
+    });
   });
 
   it('getDecryptedToken decrypts both token and refresh token', async () => {
@@ -208,8 +216,9 @@ describe('MarketingConnectionsService', () => {
           }),
         }),
       );
-      expect(JSON.stringify(res)).not.toContain('accessTokenEnc');
-      expect(JSON.stringify(res)).not.toContain('EAAG-new-token');
+      // Internal row (encrypted fields) for withTokenRefresh; the HTTP
+      // controller sanitizes. Plaintext must never appear.
+      expect(JSON.stringify(res)).not.toContain('"EAAG-new-token"');
     });
 
     it('returns null when the provider call fails instead of throwing', async () => {
@@ -359,7 +368,7 @@ describe('MarketingConnectionsService', () => {
       mockAdapter.listAdAccounts.mockResolvedValue([
         { id: 'act_111', name: 'Updated', currency: 'USD', timezone_name: 'UTC', account_status: 1 },
       ]);
-      (prisma.adAccount.findFirst as jest.Mock).mockResolvedValue({ id: 'acc-existing', providerAccountId: 'act_111' });
+      (prisma.adAccount.findFirst as jest.Mock).mockResolvedValue({ id: 'acc-existing', providerAccountId: 'act_111', connectionId: 'conn-1' });
       (prisma.adAccount.update as jest.Mock).mockImplementation(async ({ data }: any) => ({ id: 'acc-existing', ...data }));
 
       const res = await service.discoverAdAccounts({ connectionId: 'conn-1' });

@@ -4,6 +4,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/utils/encryption';
@@ -15,6 +16,16 @@ import {
   AddAdAccountDto,
 } from './dto/marketing.dto';
 import { MARKETING_PLATFORMS } from './marketing.constants';
+import {
+  MarketingOAuthAppsClient,
+  marketingProviderConfigured,
+} from './oauth/marketing-oauth-apps.client';
+import {
+  refreshProviderToken,
+  revokeProviderToken,
+  MarketingOAuthProviderError,
+} from './oauth/marketing-oauth.providers';
+import { isMarketingOAuthProvider } from './oauth/marketing-oauth-state';
 
 const APP_ID_SETTING = 'marketing_app_id';
 const APP_SECRET_SETTING = 'marketing_app_secret';
@@ -28,6 +39,9 @@ export class MarketingConnectionsService {
     private encryption: EncryptionService,
     private platforms: MarketingPlatformsService,
     private providerFactory: ProviderAdapterFactory,
+    // Optional so unit tests / minimal harnesses without the OAuth
+    // providers still construct; in the app module it is always present.
+    @Optional() private oauthApps?: MarketingOAuthAppsClient,
   ) {}
 
   async create(dto: CreateConnectionDto, userId?: string) {
@@ -42,17 +56,28 @@ export class MarketingConnectionsService {
       );
     }
 
-    let providerUserId = dto.providerUserId;
-    if (!providerUserId) {
-      const adapter = this.providerFactory.getAdapter(platform.slug);
-      try {
-        const result = await adapter.validateConnection(dto.accessToken);
-        providerUserId = result.providerUserId;
-      } catch (err) {
-        throw new BadRequestException(
-          `Token validation failed: ${err instanceof Error ? err.message : 'unknown error'}`,
-        );
+    // Manual-token connect is the advanced fallback; OAuth connect
+    // (marketing/oauth/) is the primary path. The token is ALWAYS
+    // validated with the provider — a client-supplied providerUserId
+    // must never skip validation, and the adapter's {valid:false}
+    // (it swallows provider errors) must not persist a dead token.
+    if (!this.providerFactory.hasAdapter(platform.slug)) {
+      throw new BadRequestException(
+        `Manual token connect is not available for "${platform.slug}". Use one-click OAuth connect instead.`,
+      );
+    }
+    const adapter = this.providerFactory.getAdapter(platform.slug);
+    let providerUserId: string | undefined;
+    try {
+      const result = await adapter.validateConnection(dto.accessToken);
+      if (!result.valid || !result.providerUserId) {
+        throw new Error('provider rejected the token');
       }
+      providerUserId = result.providerUserId;
+    } catch (err) {
+      throw new BadRequestException(
+        `Token validation failed: ${err instanceof Error ? err.message : 'unknown error'}`,
+      );
     }
 
     const connection = await this.prisma.marketingConnection.create({
@@ -82,8 +107,14 @@ export class MarketingConnectionsService {
     return this.sanitize(connection);
   }
 
-  async list() {
+  /**
+   * Main list hides disconnected connections by default (Boss
+   * 2026-12-09: history stays, viewable on demand via
+   * ?includeDisconnected=true).
+   */
+  async list(includeDisconnected = false) {
     const connections = await this.prisma.marketingConnection.findMany({
+      where: includeDisconnected ? {} : { status: { not: 'disconnected' } },
       orderBy: { createdAt: 'desc' },
       include: {
         platform: true,
@@ -92,7 +123,11 @@ export class MarketingConnectionsService {
     });
     return connections.map((c) => {
       const { accessTokenEnc, refreshTokenEnc, ...rest } = c as any;
-      return rest;
+      // Admin remove semantics: canDelete mirrors remove() exactly —
+      // full delete only with zero ad accounts (any account, synced
+      // or not, means history may exist → disconnect-only).
+      const hasActivity = (c._count?.adAccounts ?? 0) > 0;
+      return { ...rest, hasActivity, canDelete: !hasActivity };
     });
   }
 
@@ -124,6 +159,9 @@ export class MarketingConnectionsService {
       const adapter = this.providerFactory.getAdapter(connWithPlatform?.platform?.slug ?? 'facebook');
       try {
         const result = await adapter.validateConnection(dto.accessToken);
+        if (!result.valid || !result.providerUserId) {
+          throw new Error('provider rejected the token');
+        }
         data.providerUserId = result.providerUserId;
       } catch (err) {
         throw new BadRequestException(
@@ -156,11 +194,47 @@ export class MarketingConnectionsService {
   async disconnect(id: string, userId?: string) {
     const existing = await this.prisma.marketingConnection.findFirst({
       where: { id },
+      include: { platform: true },
     });
     if (!existing) throw new NotFoundException('Connection not found');
+    // Best-effort provider-side revocation, then wipe stored tokens:
+    // a disconnected connection must not retain usable credentials.
+    // History (ad accounts, campaigns, funding) is preserved.
+    let revoked = false;
+    const slug = (existing as any).platform?.slug ?? '';
+    if (
+      this.oauthApps &&
+      isMarketingOAuthProvider(slug) &&
+      existing.accessTokenEnc
+    ) {
+      try {
+        const apps = await this.oauthApps.getApps();
+        if (marketingProviderConfigured(apps, slug)) {
+          revoked = await revokeProviderToken(slug, apps, {
+            accessToken: this.encryption.decrypt(existing.accessTokenEnc),
+            refreshToken: existing.refreshTokenEnc
+              ? this.encryption.decrypt(existing.refreshTokenEnc)
+              : null,
+          });
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Provider token revocation failed for connection ${id}: ${err instanceof Error ? err.message : err}`,
+        );
+      }
+    }
     const connection = await this.prisma.marketingConnection.update({
       where: { id },
-      data: { status: 'disconnected' },
+      data: {
+        status: 'disconnected',
+        accessTokenEnc: '',
+        refreshTokenEnc: null,
+        tokenExpiry: null,
+      },
+    });
+    await this.prisma.adAccount.updateMany({
+      where: { connectionId: id },
+      data: { isActive: false },
     });
     await this.prisma.marketingAuditLog.create({
       data: {
@@ -168,11 +242,18 @@ export class MarketingConnectionsService {
         entityType: 'connection',
         entityId: id,
         actorId: userId,
+        metadata: { providerRevoked: revoked },
       },
     });
     return this.sanitize(connection as any);
   }
 
+  /**
+   * Remove semantics (Boss 2026-12-09): only a brand-new connection
+   * with NO EcoMate activity can be fully deleted. Anything with ad
+   * accounts / campaigns / funding / spend history is soft-disconnected
+   * instead — history stays, hidden from the main list by default.
+   */
   async remove(id: string, userId?: string) {
     const existing = await this.prisma.marketingConnection.findFirst({
       where: { id },
@@ -180,9 +261,8 @@ export class MarketingConnectionsService {
     });
     if (!existing) throw new NotFoundException('Connection not found');
     if (existing._count.adAccounts > 0) {
-      throw new ConflictException(
-        'Connection has ad accounts. Remove them first.',
-      );
+      const disconnected = await this.disconnect(id, userId);
+      return { success: true, deleted: false, disconnected: true, connection: disconnected };
     }
     await this.prisma.marketingConnection.delete({ where: { id } });
     await this.prisma.marketingAuditLog.create({
@@ -193,7 +273,7 @@ export class MarketingConnectionsService {
         actorId: userId,
       },
     });
-    return { success: true };
+    return { success: true, deleted: true, disconnected: false };
   }
 
   async addAdAccount(dto: AddAdAccountDto, userId?: string) {
@@ -256,9 +336,17 @@ export class MarketingConnectionsService {
         where: { providerAccountId: acc.id },
       });
       if (existing) {
+        if (existing.connectionId !== connection.id) {
+          // Already connected under another connection in this tenant:
+          // never silently re-point or mutate it from here.
+          this.logger.warn(
+            `Skipping ad account ${acc.id}: already connected under connection ${existing.connectionId}`,
+          );
+          continue;
+        }
         results.push(await this.prisma.adAccount.update({
           where: { id: existing.id },
-          data: { name: acc.name, status: 'ACTIVE' },
+          data: { name: acc.name, status: 'ACTIVE', isActive: true },
         }));
         continue;
       }
@@ -312,18 +400,44 @@ export class MarketingConnectionsService {
     });
   }
 
+  /**
+   * Same remove semantics at ad-account level: full delete only when
+   * brand-new (no campaigns, funding, payments, insights or product
+   * assignments); otherwise deactivate + disconnect its connection
+   * link stays for history, hidden from the main list by default.
+   */
   async removeAdAccount(id: string, userId?: string) {
     const existing = await this.prisma.adAccount.findFirst({
       where: { id },
       include: {
-        _count: { select: { campaigns: true, fundingEntries: true } },
+        _count: {
+          select: { campaigns: true, fundingEntries: true, payments: true },
+        },
       },
     });
     if (!existing) throw new NotFoundException('Ad account not found');
-    if (existing._count.campaigns > 0 || existing._count.fundingEntries > 0) {
-      throw new ConflictException(
-        'Ad account has synced campaigns or funding. Deactivate it instead.',
-      );
+    const [insightCount, assignmentCount] = await Promise.all([
+      this.prisma.marketingCampaignInsight.count({
+        where: { campaign: { adAccountId: id } },
+      }),
+      (this.prisma as any).marketingProductAssignment?.count({
+        where: {
+          OR: [
+            { campaign: { adAccountId: id } },
+            { adSet: { campaign: { adAccountId: id } } },
+            { ad: { adSet: { campaign: { adAccountId: id } } } },
+          ],
+        },
+      })?.catch(() => 0) ?? Promise.resolve(0),
+    ]);
+    const hasActivity =
+      existing._count.campaigns > 0 ||
+      existing._count.fundingEntries > 0 ||
+      existing._count.payments > 0 ||
+      insightCount > 0 ||
+      assignmentCount > 0;
+    if (hasActivity) {
+      return this.disconnectAdAccount(id, userId);
     }
     await this.prisma.adAccount.delete({ where: { id } });
     await this.prisma.marketingAuditLog.create({
@@ -334,18 +448,59 @@ export class MarketingConnectionsService {
         actorId: userId,
       },
     });
-    return { success: true };
+    return { success: true, deleted: true, disconnected: false };
   }
 
-  async listAdAccountsPaginated(page = 1, perPage = 20, connectionId?: string) {
-    const where: any = {};
+  /**
+   * Disconnect-only removal (admin contract): stop sync, keep all
+   * history, hide from the main list. Never deletes.
+   */
+  async disconnectAdAccount(id: string, userId?: string) {
+    const existing = await this.prisma.adAccount.findFirst({
+      where: { id },
+    });
+    if (!existing) throw new NotFoundException('Ad account not found');
+    const updated = await this.prisma.adAccount.update({
+      where: { id },
+      data: { isActive: false, status: 'DISCONNECTED' },
+    });
+    await this.prisma.marketingAuditLog.create({
+      data: {
+        action: 'ad_account.soft_disconnect',
+        entityType: 'ad_account',
+        entityId: id,
+        actorId: userId,
+      },
+    });
+    return { success: true, deleted: false, disconnected: true, adAccount: updated };
+  }
+
+  async listAdAccountsPaginated(
+    page = 1,
+    perPage = 20,
+    connectionId?: string,
+    includeInactive = false,
+  ) {
+    const where: any = includeInactive ? {} : { isActive: true };
     if (connectionId) where.connectionId = connectionId;
     const [data, total] = await Promise.all([
       this.prisma.adAccount.findMany({
         where,
         include: {
-          connection: { include: { platform: true } },
-          _count: { select: { campaigns: true } },
+          // Select, never include: the connection row carries
+          // encrypted token fields that must not reach a tenant.
+          connection: {
+            select: {
+              id: true,
+              status: true,
+              providerUserId: true,
+              createdAt: true,
+              platform: true,
+            },
+          },
+          _count: {
+            select: { campaigns: true, fundingEntries: true, payments: true },
+          },
           syncStatus: true,
         },
         orderBy: { createdAt: 'desc' },
@@ -355,7 +510,16 @@ export class MarketingConnectionsService {
       this.prisma.adAccount.count({ where }),
     ]);
     return {
-      data,
+      // hasActivity/canDelete mirror removeAdAccount(): insights and
+      // assignments imply a campaign row, so campaign/funding/payment
+      // counts are the complete activity signal.
+      data: data.map((a: any) => {
+        const hasActivity =
+          (a._count?.campaigns ?? 0) > 0 ||
+          (a._count?.fundingEntries ?? 0) > 0 ||
+          (a._count?.payments ?? 0) > 0;
+        return { ...a, hasActivity, canDelete: !hasActivity };
+      }),
       total,
       page,
       perPage,
@@ -367,7 +531,15 @@ export class MarketingConnectionsService {
     const adAccount = await this.prisma.adAccount.findFirst({
       where: { id },
       include: {
-        connection: { include: { platform: true } },
+        connection: {
+          select: {
+            id: true,
+            status: true,
+            providerUserId: true,
+            createdAt: true,
+            platform: true,
+          },
+        },
         syncStatus: true,
         campaigns: { orderBy: { name: 'asc' } },
       },
@@ -382,12 +554,27 @@ export class MarketingConnectionsService {
     adAccountId?: string,
     status?: string,
     search?: string,
+    fromDate?: string,
+    toDate?: string,
   ) {
     const where: any = {};
     if (adAccountId) where.adAccountId = adAccountId;
-    if (status) where.status = status;
+    if (status === 'ARCHIVED') {
+      // Archived/old is a local flag as well as a provider status.
+      where.OR = [{ status: 'ARCHIVED' }, { isArchived: true }];
+    } else if (status === 'DELETED') {
+      where.OR = [{ status: 'DELETED' }, { deletedFromProvider: true }];
+    } else if (status) {
+      where.status = status;
+    }
     if (search) {
-      where.OR = [{ name: { contains: search, mode: 'insensitive' } }];
+      const searchOr = [{ name: { contains: search, mode: 'insensitive' } }];
+      if (where.OR) {
+        where.AND = [{ OR: where.OR }, { OR: searchOr }];
+        delete where.OR;
+      } else {
+        where.OR = searchOr;
+      }
     }
     const [data, total] = await Promise.all([
       this.prisma.marketingCampaign.findMany({
@@ -402,8 +589,15 @@ export class MarketingConnectionsService {
       }),
       this.prisma.marketingCampaign.count({ where }),
     ]);
+    // Admin contract: with a date range, each campaign carries spend
+    // aggregates + product assignment/suggestion for that range.
+    // Without a range the payload is exactly as before.
+    const enriched =
+      fromDate || toDate
+        ? await this.enrichEntities('campaign', data as any[], fromDate, toDate)
+        : data;
     return {
-      data,
+      data: enriched,
       total,
       page,
       perPage,
@@ -411,16 +605,204 @@ export class MarketingConnectionsService {
     };
   }
 
-  async getCampaign(id: string) {
+  async getCampaign(id: string, fromDate?: string, toDate?: string) {
     const campaign = await this.prisma.marketingCampaign.findFirst({
       where: { id },
       include: {
-        adAccount: { include: { connection: { include: { platform: true } } } },
+        adAccount: {
+          include: {
+            connection: {
+              select: {
+                id: true,
+                status: true,
+                providerUserId: true,
+                createdAt: true,
+                platform: true,
+              },
+            },
+          },
+        },
         adSets: { include: { ads: true } },
       },
     });
     if (!campaign) throw new NotFoundException('Campaign not found');
-    return campaign;
+    const [enrichedCampaign] = await this.enrichEntities(
+      'campaign',
+      [campaign as any],
+      fromDate,
+      toDate,
+    );
+    const adSets = await this.enrichEntities(
+      'adset',
+      (campaign.adSets ?? []) as any[],
+      fromDate,
+      toDate,
+    );
+    for (const adSet of adSets) {
+      adSet.ads = await this.enrichEntities(
+        'ad',
+        (adSet.ads ?? []) as any[],
+        fromDate,
+        toDate,
+      );
+    }
+    return { ...enrichedCampaign, adSets };
+  }
+
+  /**
+   * Additive admin fields per entity: spend/impressions/clicks/
+   * purchases aggregated over [fromDate, toDate] (only when a range
+   * is given), assignedProduct (manual wins over auto) +
+   * assignedProducts (full multi list) + assignmentSource, and a
+   * suggestedProduct for unassigned entities (landing-URL slug 0.95,
+   * name/slug match 0.8 — same signals as the entities service;
+   * attributed-order mix stays on the suggestions endpoint).
+   */
+  private async enrichEntities(
+    level: 'campaign' | 'adset' | 'ad',
+    entities: any[],
+    fromDate?: string,
+    toDate?: string,
+  ): Promise<any[]> {
+    if (entities.length === 0) return entities;
+    const ids = entities.map((e) => e.id);
+    const fkKey =
+      level === 'campaign' ? 'campaignId' : level === 'adset' ? 'adSetId' : 'adId';
+
+    const [assignments, spendById] = await Promise.all([
+      this.prisma.marketingProductAssignment.findMany({
+        where: { level, [fkKey]: { in: ids } },
+        orderBy: { createdAt: 'asc' },
+      }),
+      fromDate || toDate
+        ? this.spendAggregates(level, ids, fromDate, toDate)
+        : Promise.resolve(new Map<string, any>()),
+    ]);
+
+    const productIds = [...new Set(assignments.map((a: any) => a.productId))];
+    const products = productIds.length
+      ? await this.prisma.product.findMany({
+          where: { id: { in: productIds } },
+          select: { id: true, name: true },
+        })
+      : [];
+    const productById = new Map(products.map((x: any) => [x.id, x]));
+    const assignmentsByEntity = new Map<string, any[]>();
+    for (const a of assignments as any[]) {
+      const key = a[fkKey];
+      if (!assignmentsByEntity.has(key)) assignmentsByEntity.set(key, []);
+      assignmentsByEntity.get(key)!.push(a);
+    }
+
+    const unassigned = entities.filter(
+      (e) => !(assignmentsByEntity.get(e.id)?.length),
+    );
+    const suggestions = unassigned.length
+      ? await this.suggestForEntities(unassigned)
+      : new Map<string, any>();
+
+    return entities.map((e) => {
+      const rows = assignmentsByEntity.get(e.id) ?? [];
+      const primary =
+        rows.find((r: any) => r.source === 'manual') ?? rows[0] ?? null;
+      const spend = spendById.get(e.id);
+      return {
+        ...e,
+        ...(fromDate || toDate
+          ? {
+              spend: spend?.spend ?? 0,
+              impressions: spend?.impressions ?? 0,
+              clicks: spend?.clicks ?? 0,
+              purchases: spend?.purchases ?? 0,
+            }
+          : {}),
+        assignedProduct: primary
+          ? {
+              id: primary.productId,
+              name: productById.get(primary.productId)?.name ?? null,
+            }
+          : null,
+        assignedProducts: rows.map((r: any) => ({
+          id: r.productId,
+          name: productById.get(r.productId)?.name ?? null,
+          source: r.source,
+        })),
+        assignmentSource: primary?.source ?? null,
+        suggestedProduct: primary ? null : (suggestions.get(e.id) ?? null),
+      };
+    });
+  }
+
+  private async spendAggregates(
+    level: 'campaign' | 'adset' | 'ad',
+    ids: string[],
+    fromDate?: string,
+    toDate?: string,
+  ): Promise<Map<string, any>> {
+    const fkKey =
+      level === 'campaign' ? 'campaignId' : level === 'adset' ? 'adSetId' : 'adId';
+    const where: any = { [fkKey]: { in: ids } };
+    where.date = {};
+    if (fromDate) where.date.gte = new Date(`${fromDate}T00:00:00Z`);
+    if (toDate) where.date.lte = new Date(`${toDate}T00:00:00Z`);
+    const model: any =
+      level === 'campaign'
+        ? this.prisma.marketingCampaignInsight
+        : level === 'adset'
+          ? this.prisma.marketingAdSetInsight
+          : this.prisma.marketingAdInsight;
+    const grouped = await model.groupBy({
+      by: [fkKey],
+      where,
+      _sum: { spend: true, impressions: true, clicks: true, purchases: true },
+    });
+    return new Map(
+      grouped.map((g: any) => [
+        g[fkKey],
+        {
+          spend: Number(g._sum.spend ?? 0),
+          impressions: g._sum.impressions ?? 0,
+          clicks: g._sum.clicks ?? 0,
+          purchases: g._sum.purchases ?? 0,
+        },
+      ]),
+    );
+  }
+
+  private async suggestForEntities(
+    entities: any[],
+  ): Promise<Map<string, any>> {
+    const products = await this.prisma.product.findMany({
+      select: { id: true, name: true, slug: true },
+      take: 5000,
+    });
+    const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const out = new Map<string, any>();
+    for (const e of entities) {
+      const landing = (e.landingUrl ?? '').toLowerCase();
+      const nameNorm = norm(e.name ?? '');
+      let best: any = null;
+      for (const product of products as any[]) {
+        if (!product.slug) continue;
+        let confidence = 0;
+        let reason = '';
+        if (landing && landing.includes(product.slug.toLowerCase())) {
+          confidence = 0.95;
+          reason = 'landing_url';
+        } else if (
+          nameNorm.includes(norm(product.slug)) ||
+          (product.name.length >= 4 && nameNorm.includes(norm(product.name)))
+        ) {
+          confidence = 0.8;
+          reason = 'entity_name';
+        }
+        if (confidence > (best?.confidence ?? 0)) {
+          best = { id: product.id, name: product.name, confidence, reason };
+        }
+      }
+      if (best) out.set(e.id, best);
+    }
+    return out;
   }
 
   async updateCampaign(id: string, dto: any) {
@@ -499,6 +881,21 @@ export class MarketingConnectionsService {
     };
   }
 
+  /**
+   * Refresh a connection's access token, dispatched per provider:
+   * - Meta: fb_exchange_token → new long-lived token (~60 d)
+   * - Google Ads: refresh_token grant → new access token (~1 h)
+   * - TikTok: refresh_token grant (short-term tokens only; long-term
+   *   tokens do not expire and refresh is a no-op returning current)
+   * App credentials come from the console/platform config
+   * (MarketingOAuthAppsClient). The legacy per-tenant SystemSetting
+   * pair (marketing_app_id/secret) is honoured ONLY as a Meta fallback
+   * while the console row is unconfigured, so existing manual Meta
+   * connections keep refreshing during migration.
+   * Returns the sanitized connection, or null when refresh is not
+   * possible/configured. invalid_grant-style failures mark the
+   * connection `expired` so the UI can prompt reconnect.
+   */
   async refreshLongLivedToken(connectionId: string) {
     const connection = await this.prisma.marketingConnection.findFirst({
       where: { id: connectionId },
@@ -508,26 +905,62 @@ export class MarketingConnectionsService {
       this.logger.warn(`Token refresh skipped: connection ${connectionId} not found`);
       return null;
     }
-
-    const [appIdSetting, appSecretSetting] = await Promise.all([
-      this.prisma.systemSetting.findFirst({ where: { key: APP_ID_SETTING } }),
-      this.prisma.systemSetting.findFirst({ where: { key: APP_SECRET_SETTING } }),
-    ]);
-    if (!appIdSetting?.value || !appSecretSetting?.value) {
-      this.logger.warn(
-        `Token refresh skipped: ${APP_ID_SETTING} or ${APP_SECRET_SETTING} not configured`,
-      );
+    if (!connection.accessTokenEnc) {
+      this.logger.warn(`Token refresh skipped: connection ${connectionId} has no stored token`);
       return null;
     }
+    const slug = connection.platform?.slug ?? '';
+    const { token, refreshToken } = this.getDecryptedToken(connection);
 
-    const { token } = this.getDecryptedToken(connection);
-    const adapter = this.providerFactory.getAdapter(connection.platform?.slug ?? 'facebook');
     try {
-      const result = await adapter.refreshToken(
-        token,
-        appIdSetting.value,
-        appSecretSetting.value,
-      );
+      let result: {
+        accessToken: string;
+        refreshToken: string | null;
+        expiresIn: number | null;
+      } | null = null;
+
+      const apps = this.oauthApps ? await this.oauthApps.getApps() : null;
+      if (apps && isMarketingOAuthProvider(slug) && marketingProviderConfigured(apps, slug)) {
+        result = await refreshProviderToken(slug, apps, {
+          accessToken: token,
+          refreshToken,
+        });
+        if (!result) {
+          // Non-expiring token (TikTok long-term): nothing to do.
+          // NOTE: refresh returns the INTERNAL row (encrypted token
+          // fields present) because withTokenRefresh decrypts from it;
+          // HTTP callers must sanitize before responding.
+          return connection as any;
+        }
+      } else if (slug === 'facebook') {
+        const [appIdSetting, appSecretSetting] = await Promise.all([
+          this.prisma.systemSetting.findFirst({ where: { key: APP_ID_SETTING } }),
+          this.prisma.systemSetting.findFirst({ where: { key: APP_SECRET_SETTING } }),
+        ]);
+        if (!appIdSetting?.value || !appSecretSetting?.value) {
+          this.logger.warn(
+            `Token refresh skipped: ${slug} app not configured in console and ${APP_ID_SETTING}/${APP_SECRET_SETTING} not set`,
+          );
+          return null;
+        }
+        const adapter = this.providerFactory.getAdapter(slug);
+        const exchanged = await adapter.refreshToken(
+          token,
+          appIdSetting.value,
+          appSecretSetting.value,
+        );
+        result = {
+          accessToken: exchanged.accessToken,
+          refreshToken,
+          expiresIn: exchanged.expiresIn ?? null,
+        };
+      } else {
+        this.logger.warn(
+          `Token refresh skipped: ${slug} app not configured in console (Settings \u2192 Marketing OAuth)`,
+        );
+        return null;
+      }
+
       if (!result?.accessToken) {
         this.logger.warn(
           `Token refresh failed for connection ${connectionId}: no access_token returned`,
@@ -539,10 +972,14 @@ export class MarketingConnectionsService {
         where: { id: connectionId },
         data: {
           accessTokenEnc: this.encryption.encrypt(result.accessToken),
+          refreshTokenEnc: result.refreshToken
+            ? this.encryption.encrypt(result.refreshToken)
+            : connection.refreshTokenEnc,
           tokenExpiry: result.expiresIn
             ? new Date(Date.now() + Number(result.expiresIn) * 1000)
             : null,
           status: 'connected',
+          lastError: null,
         },
         include: { platform: true },
       });
@@ -551,15 +988,28 @@ export class MarketingConnectionsService {
           action: 'connection.token_refresh',
           entityType: 'connection',
           entityId: connectionId,
-          metadata: { provider: connection.platform?.slug ?? null },
+          metadata: { provider: slug || null },
         },
       });
-      this.logger.log(`Long-lived token refreshed for connection ${connectionId}`);
-      return this.sanitize(updated as any);
+      this.logger.log(`Token refreshed for connection ${connectionId} (${slug})`);
+      return updated as any; // internal row — see note above
     } catch (err) {
+      const reconnect =
+        err instanceof MarketingOAuthProviderError && err.reconnectRequired;
       this.logger.warn(
         `Token refresh failed for connection ${connectionId}: ${err instanceof Error ? err.message : err}`,
       );
+      if (reconnect) {
+        await this.prisma.marketingConnection
+          .update({
+            where: { id: connectionId },
+            data: {
+              status: 'expired',
+              lastError: 'Authorization expired or revoked. Reconnect the account.',
+            },
+          })
+          .catch(() => undefined);
+      }
       return null;
     }
   }
@@ -588,7 +1038,15 @@ export class MarketingConnectionsService {
     const adapter = this.providerFactory.getAdapter(campaign.adAccount.connection.platform?.slug ?? 'facebook');
     const verb = status === 'PAUSED' ? 'pause' : 'resume';
     try {
-      if (status === 'PAUSED') {
+      if (adapter.setEntityStatus) {
+        await adapter.setEntityStatus(
+          token,
+          'campaign',
+          campaign.providerCampaignId,
+          status,
+          { providerAccountId: campaign.adAccount.providerAccountId },
+        );
+      } else if (status === 'PAUSED') {
         await adapter.pauseCampaign(token, campaign.providerCampaignId);
       } else {
         await adapter.resumeCampaign(token, campaign.providerCampaignId);

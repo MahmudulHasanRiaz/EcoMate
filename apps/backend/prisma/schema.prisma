@@ -4550,6 +4550,7 @@ model MarketingCampaign {
   orderAttributions OrderAttribution[]
   allocations MarketingCostAllocation[]
   sessions  MarketingSession[]
+  productAssignments MarketingProductAssignment[]
 
   @@index([tenantId, adAccountId])
   @@index([tenantId, status])
@@ -4580,6 +4581,7 @@ model MarketingAdSet {
   ads       MarketingAd[]
   insights  MarketingAdSetInsight[]
   orderAttributions OrderAttribution[]
+  productAssignments MarketingProductAssignment[]
 
   @@index([tenantId, campaignId])
   @@unique([tenantId, providerAdSetId])
@@ -4606,9 +4608,41 @@ model MarketingAd {
   insights  MarketingAdInsight[]
   orderAttributions OrderAttribution[]
   sessions  MarketingSession[]
+  productAssignments MarketingProductAssignment[]
 
   @@index([tenantId, adSetId])
   @@unique([tenantId, providerAdId])
+}
+
+// Tenant-selected product assignment at campaign / ad-set / ad level
+// (Boss 2026-12-09). Exactly one of campaignId/adSetId/adId is set,
+// matching `level` (enforced in service + DB check constraint).
+// source: manual (tenant picked) | auto (detected, confidence recorded).
+// Resolution for reporting: ad assignment wins over ad-set, which wins
+// over campaign (most specific first).
+model MarketingProductAssignment {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id        String   @id @default(uuid())
+  level     String   // campaign | adset | ad
+  campaignId String?
+  adSetId   String?
+  adId      String?
+  productId String
+  source    String   @default("manual") // manual | auto
+  confidence Decimal? @db.Decimal(4, 3) // auto-detect confidence 0..1
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  campaign MarketingCampaign? @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  adSet    MarketingAdSet?    @relation(fields: [adSetId], references: [id], onDelete: Cascade)
+  ad       MarketingAd?       @relation(fields: [adId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, campaignId, productId])
+  @@unique([tenantId, adSetId, productId])
+  @@unique([tenantId, adId, productId])
+  @@index([tenantId, productId])
+  @@index([tenantId, level])
 }
 
 // ---- Insight snapshots (immutable daily snapshots; unique per object+date) ----

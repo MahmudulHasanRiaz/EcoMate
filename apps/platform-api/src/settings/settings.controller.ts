@@ -30,6 +30,7 @@ import { UpdateRetentionSettingsDto } from './dto/update-retention-settings.dto'
 import { UpdateOAuthSettingsDto } from './dto/update-oauth-settings.dto';
 import { UpdateShopifyOAuthSettingsDto } from './dto/update-shopify-oauth-settings.dto';
 import { UpdateInboxChannelAppsSettingsDto } from './dto/update-inbox-channel-apps.dto';
+import { UpdateMarketingAttributionAppsSettingsDto } from './dto/update-marketing-attribution-apps.dto';
 import { UpdateSaasSmsSettingsDto } from './dto/update-saas-sms-settings.dto';
 import { UpdateSaasSmtpSettingsDto } from './dto/update-saas-smtp-settings.dto';
 import { UpdateSmsGatewaySettingsDto } from './dto/update-sms-gateway-settings.dto';
@@ -398,6 +399,38 @@ export class SettingsController {
       action: 'settings.inbox-channel-apps.update',
       entity: 'PlatformSetting',
       entityId: 'inbox_channel_apps',
+      before,
+      after: next,
+    });
+    return next;
+  }
+
+  @Get('marketing-attribution-apps')
+  @Roles(...READ_ROLES)
+  getMarketingAttributionApps() {
+    return this.settings.getMarketingAttributionAppsPublic();
+  }
+
+  /**
+   * Marketing Attribution platform-app credentials (Meta/Google/
+   * TikTok ad-account connect; each provider independently
+   * enable/disable-able). The audit record carries the public view
+   * only — the secrets never appear in before/after. The tenant
+   * backend reads the stored row through the internal endpoint.
+   */
+  @Patch('marketing-attribution-apps')
+  @Roles('SUPERADMIN')
+  async updateMarketingAttributionApps(
+    @Body() dto: UpdateMarketingAttributionAppsSettingsDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    const before = this.settings.getMarketingAttributionAppsPublic();
+    const next = await this.settings.updateMarketingAttributionApps(dto);
+    await this.audit.record({
+      actorId: user?.id,
+      action: 'settings.marketing-attribution-apps.update',
+      entity: 'PlatformSetting',
+      entityId: 'marketing_attribution_apps',
       before,
       after: next,
     });

@@ -970,6 +970,44 @@ export interface InboxChannelAppsSettingsPublic {
   };
 }
 
+/**
+ * Marketing Attribution platform apps, public view. Ids and secrets
+ * are NEVER in this shape — the has* flags say whether one is stored.
+ * Each provider is independent: `configured` is true only when that
+ * provider is enabled AND every field it needs is stored; a provider
+ * that is not configured is unavailable tenant-side.
+ */
+export interface MarketingAttributionAppsSettingsPublic {
+  meta: {
+    enabled: boolean;
+    hasAppId: boolean;
+    hasAppSecret: boolean;
+    configured: boolean;
+    missing: string[];
+  };
+  google: {
+    enabled: boolean;
+    hasClientId: boolean;
+    hasClientSecret: boolean;
+    hasDeveloperToken: boolean;
+    hasLoginCustomerId: boolean;
+    configured: boolean;
+    missing: string[];
+  };
+  tiktok: {
+    enabled: boolean;
+    hasAppId: boolean;
+    hasAppSecret: boolean;
+    configured: boolean;
+    missing: string[];
+  };
+  urls: {
+    publicApiBaseUrlConfigured: boolean;
+    /** Exact redirect URI to register in each provider console. */
+    oauthCallbacks: { meta: string; google: string; tiktok: string };
+  };
+}
+
 export interface SaasSmsSettings {
   unit: 'PER_SMS' | 'PER_1000';
   /** BDT per unit. null = SaaS SMS not priced yet → top-ups disabled. */
@@ -1012,6 +1050,8 @@ export interface PlatformSettings {
   shopifyOAuth?: ShopifyOAuthSettingsPublic;
   /** Unified Inbox channel apps (Meta/WhatsApp/TikTok). Optional like oauth. */
   inboxChannelApps?: InboxChannelAppsSettingsPublic;
+  /** Marketing Attribution apps (Meta/Google/TikTok). Optional like oauth. */
+  marketingAttributionApps?: MarketingAttributionAppsSettingsPublic;
   /** Per-platform ad tracking config (CMS batch 2, item 21). */
   adTracking: AdTrackingSettings;
   /**
