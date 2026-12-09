@@ -45,9 +45,9 @@ const absMedia = (path: string) => `https://${TENANT_SLUG}.staging.faah.net${pat
  */
 const SIGNED = (path: string) => `https://signed.example.test${path}?sig=fake`;
 const mockStorage = () => ({
-  signStoredUrl: jest.fn(
-    async (url: string) => `https://signed.example.test${url}?sig=fake`,
-  ),
+  signStoredUrls: jest.fn(async (urls: string[]) =>
+          urls.map((url) => ({ signed: `https://signed.example.test${url}?sig=fake` })),
+        ),
 });
 
 function mockPrisma() {

@@ -136,44 +136,63 @@ export class PushMediaService {
       drop: 'invalid' | 'no-origin' | 'unreachable' | null;
     }>
   > {
-    const classified = await Promise.all(
-      raw.map(async (entry) => {
-        const c = classifyImageEntry(entry);
-        if (c.kind === 'absolute')
-          return { raw: entry, candidate: c.url, drop: null };
-        if (c.kind === 'relative') {
-          if (!origin)
-            return { raw: entry, candidate: null, drop: 'no-origin' as const };
-          // Signed-only (Slice 2): mint a 1h signed URL for the stored
-          // key. Local signed URLs are relative (/api/files?…) and take
-          // the origin prefix; R2/MinIO presigned URLs are absolute.
-          if (!this.storage) {
-            this.logger.warn(
-              'push media: storage unavailable, dropping relative image instead of absolutizing a public URL',
-            );
-            return { raw: entry, candidate: null, drop: 'no-origin' as const };
-          }
-          try {
-            const signed = await this.storage.signStoredUrl(
-              c.path,
-              EXTERNAL_SIGNED_URL_TTL_SECONDS,
-            );
-            if (!signed)
-              return { raw: entry, candidate: null, drop: 'invalid' as const };
-            const candidate = signed.startsWith('/')
-              ? `${origin}${signed}`
-              : signed;
-            return { raw: entry, candidate, drop: null };
-          } catch (err) {
-            this.logger.warn(
-              `push media: could not sign ${c.path}: ${(err as Error)?.message ?? err}`,
-            );
-            return { raw: entry, candidate: null, drop: 'no-origin' as const };
-          }
+    // Classify first, then mint every relative entry's signed URL in
+    // ONE batch call (one storage-config read for the set; local HMAC
+    // batch in Rust behind MEDIA_COMPUTE_RUST=1). Per-entry results
+    // preserve the old per-entry signStoredUrl semantics: null =
+    // invalid/foreign, error = drop as no-origin with a warning.
+    const entries = raw.map((entry) => ({ entry, c: classifyImageEntry(entry) }));
+    const relativePaths = entries
+      .filter(({ c }) => c.kind === 'relative')
+      .map(({ c }) => (c as { path: string }).path);
+    let signedByPath = new Map<string, { signed: string | null; error?: string }>();
+    if (relativePaths.length > 0 && origin && this.storage) {
+      try {
+        const results = await this.storage.signStoredUrls(
+          relativePaths,
+          EXTERNAL_SIGNED_URL_TTL_SECONDS,
+        );
+        signedByPath = new Map(relativePaths.map((path, i) => [path, results[i]]));
+      } catch (err) {
+        // Whole-batch failure (e.g. config read): every relative entry
+        // drops exactly as it did when each signStoredUrl threw.
+        const error = err instanceof Error ? err.message : String(err);
+        signedByPath = new Map(
+          relativePaths.map((path) => [path, { signed: null, error }]),
+        );
+      }
+    }
+    const classified = entries.map(({ entry, c }) => {
+      if (c.kind === 'absolute')
+        return { raw: entry, candidate: c.url, drop: null };
+      if (c.kind === 'relative') {
+        if (!origin)
+          return { raw: entry, candidate: null, drop: 'no-origin' as const };
+        // Signed-only (Slice 2): mint a 1h signed URL for the stored
+        // key. Local signed URLs are relative (/api/files?…) and take
+        // the origin prefix; R2/MinIO presigned URLs are absolute.
+        if (!this.storage) {
+          this.logger.warn(
+            'push media: storage unavailable, dropping relative image instead of absolutizing a public URL',
+          );
+          return { raw: entry, candidate: null, drop: 'no-origin' as const };
         }
-        return { raw: entry, candidate: null, drop: 'invalid' as const };
-      }),
-    );
+        const result = signedByPath.get(c.path);
+        if (!result || result.error) {
+          this.logger.warn(
+            `push media: could not sign ${c.path}: ${result?.error ?? 'no result'}`,
+          );
+          return { raw: entry, candidate: null, drop: 'no-origin' as const };
+        }
+        if (!result.signed)
+          return { raw: entry, candidate: null, drop: 'invalid' as const };
+        const candidate = result.signed.startsWith('/')
+          ? `${origin}${result.signed}`
+          : result.signed;
+        return { raw: entry, candidate, drop: null };
+      }
+      return { raw: entry, candidate: null, drop: 'invalid' as const };
+    });
     // Reachability: HEAD every candidate in parallel. The indexed map
     // preserves order (primary image stays first) — a naive push in
     // completion order would scramble primary vs gallery.

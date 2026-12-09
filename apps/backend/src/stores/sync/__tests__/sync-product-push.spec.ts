@@ -553,8 +553,8 @@ describe('per-product job absolutizes images (P0 path through the processor)', (
       runs,
       { head } as any,
       {
-        signStoredUrl: jest.fn(
-          async (url: string) => `https://signed.example.test${url}?sig=fake`,
+        signStoredUrls: jest.fn(async (urls: string[]) =>
+          urls.map((url) => ({ signed: `https://signed.example.test${url}?sig=fake` })),
         ),
       } as any,
     );

@@ -27,15 +27,17 @@ const DOMAIN_CONFIG = {
   allowExternalFallback: false,
 };
 const ABS = (path: string) => `https://${SLUG}.staging.faah.net${path}`;
-/** Deterministic stand-in for StorageService.signStoredUrl (Slice 2):
+/** Deterministic stand-in for StorageService.signStoredUrls (Slice 2 + Round 6 batch):
  *  relative entries are minted into a signed URL, never absolutized
  *  as a public /uploads/ URL. */
 const SIGNED = (path: string) => `https://signed.example.test${path}?sig=fake`;
 
 function mockStorage() {
   return {
-    signStoredUrl: jest.fn(
-      async (url: string) => `https://signed.example.test${url}?sig=fake`,
+    signStoredUrls: jest.fn(async (urls: string[]) =>
+      urls.map((url) => ({
+        signed: `https://signed.example.test${url}?sig=fake`,
+      })),
     ),
   };
 }
@@ -159,8 +161,12 @@ describe('PushMediaService', () => {
       expect(out.originResolved).toBe(true);
       // Relative entries are SIGNED (1h TTL), never handed to Woo/Shopify
       // as a public /uploads/ URL.
-      expect(storage.signStoredUrl).toHaveBeenCalledWith('/uploads/a.jpg', 3600);
-      expect(storage.signStoredUrl).toHaveBeenCalledWith('/uploads/b.jpg', 3600);
+      // One batch call for the whole set (Round 6), 1h TTL.
+      expect(storage.signStoredUrls).toHaveBeenCalledTimes(1);
+      expect(storage.signStoredUrls).toHaveBeenCalledWith(
+        ['/uploads/a.jpg', '/uploads/b.jpg'],
+        3600,
+      );
       expect(out.origin).toBe(`https://${SLUG}.staging.faah.net`);
       expect(fetcher.head).toHaveBeenCalledWith(SIGNED('/uploads/a.jpg'), expect.anything());
       expect(fetcher.head).toHaveBeenCalledWith(SIGNED('/uploads/b.jpg'), expect.anything());

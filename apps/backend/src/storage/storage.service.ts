@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { signLocalMediaBatch } from '../media/media-compute-rs.adapter';
 import { getTenantContext } from '../tenancy/tenant-context';
 import {
   S3Client,
@@ -389,6 +390,69 @@ export class StorageService {
     });
     if (!found) return null;
     return this.createSignedUrl(found.key, expiresInSeconds);
+  }
+
+  /**
+   * Batch form of signStoredUrl for push-media: one config read for
+   * the whole set (instead of one per image — audit C3/D2), local
+   * HMAC minting as a single batch call (Rust behind
+   * MEDIA_COMPUTE_RUST=1, JS otherwise), S3 presigning in parallel.
+   * Per-entry results preserve signStoredUrl semantics exactly:
+   * `signed: null` with no error = foreign URL (never stored);
+   * `error` set = minting failed for that entry only (the caller
+   * drops it and keeps the rest, as the per-entry try/catch did).
+   */
+  async signStoredUrls(
+    urls: string[],
+    expiresInSeconds: number = SIGNED_URL_TTL_SECONDS,
+  ): Promise<Array<{ signed: string | null; error?: string }>> {
+    const config = await this.getConfig();
+    const keys = urls.map(
+      (url) =>
+        parseStorageKeyFromUrl(url, {
+          r2PublicUrl: config.r2PublicUrl,
+          r2Endpoint: config.r2Endpoint,
+          r2Bucket: config.r2Bucket,
+        })?.key ?? null,
+    );
+    if (isS3Provider(config)) {
+      const client = this.getS3Client(config);
+      return Promise.all(
+        keys.map(async (key) => {
+          if (!key) return { signed: null };
+          try {
+            return {
+              signed: await getSignedUrl(
+                client,
+                new GetObjectCommand({ Bucket: config.r2Bucket!, Key: key }),
+                { expiresIn: expiresInSeconds },
+              ),
+            };
+          } catch (err) {
+            return {
+              signed: null,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        }),
+      );
+    }
+    const secret = this.signingSecret();
+    if (!secret) {
+      const error =
+        'Storage signing secret is not configured (STORAGE_SIGNING_SECRET, BACKUP_DOWNLOAD_SECRET or JWT_SECRET)';
+      return keys.map((key) => (key ? { signed: null, error } : { signed: null }));
+    }
+    const present = keys.filter((key): key is string => key !== null);
+    const minted = await signLocalMediaBatch(present, expiresInSeconds, secret);
+    let cursor = 0;
+    return keys.map((key) => {
+      if (!key) return { signed: null };
+      const entry = minted[cursor++];
+      return entry.ok
+        ? { signed: entry.url ?? null }
+        : { signed: null, error: entry.error ?? 'signing failed' };
+    });
   }
 
   /**

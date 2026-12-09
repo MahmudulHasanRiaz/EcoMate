@@ -6,10 +6,7 @@ import { schedulersEnabled } from '../../common/worker-mode';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
 import { storageKeyFromUrl } from '../../storage/storage-keys';
-import {
-  manifestHasUsableDerivative,
-  manifestMissingAvif,
-} from './derivatives';
+import { classifyManifests } from '../media-compute-rs.adapter';
 import {
   runPerTenant,
   tenantJobPayload,
@@ -317,11 +314,13 @@ export class MediaQueueService implements OnModuleInit {
       scanned += batch.length;
       cursor = batch[batch.length - 1].id;
 
-      for (const media of batch) {
-        const manifest = media.derivativeManifest as
-          | Record<string, unknown>
-          | null;
-        if (!manifestMissingAvif(manifest)) continue;
+      // Whole-page manifest classification (Rust behind
+      // MEDIA_COMPUTE_RUST=1, JS predicates otherwise — same verdicts).
+      const classes = await classifyManifests(
+        batch.map((media) => media.derivativeManifest),
+      );
+      for (const [index, media] of batch.entries()) {
+        if (!classes[index].missingAvif) continue;
         missing++;
         if (!opts.dryRun && queued < maxEnqueue) {
           await this.schedule(media.id, { priority: 100 });
@@ -371,11 +370,11 @@ export class MediaQueueService implements OnModuleInit {
       scanned += batch.length;
       cursor = batch[batch.length - 1].id;
 
-      for (const media of batch) {
-        const manifest = media.derivativeManifest as
-          | Record<string, unknown>
-          | null;
-        if (manifestHasUsableDerivative(manifest)) continue;
+      const classes = await classifyManifests(
+        batch.map((media) => media.derivativeManifest),
+      );
+      for (const [index, media] of batch.entries()) {
+        if (classes[index].hasUsableDerivative) continue;
         missing++;
         if (!opts.dryRun && queued < maxEnqueue) {
           await this.schedule(media.id, { priority: 100 });

@@ -18,10 +18,9 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService, type UploadFile } from '../storage/storage.service';
-import { createHash } from 'crypto';
 import { extname } from 'path';
 import { readFile, unlink } from 'fs/promises';
-import { validateMagicBytes } from '../common/utils/file-validation';
+import { fingerprintIngest } from './media-compute-rs.adapter';
 import { MediaQueueService } from './media-queue/media-queue.service';
 import {
   SecureFetcher,
@@ -37,10 +36,6 @@ const REMOTE_INGEST_USER_AGENT =
 const REMOTE_INGEST_ACCEPT =
   'image/avif,image/webp,image/apng,image/svg+xml,image/*,video/*;q=0.8,*/*;q=0.5';
 
-
-function sha256(buffer: Buffer): string {
-  return createHash('sha256').update(buffer).digest('hex');
-}
 
 function isLocalUrl(url: string): boolean {
   return /^\/(uploads|api)\//.test(url) || url.startsWith('/uploads/');
@@ -657,8 +652,9 @@ export class MediaService {
     if (buffer.length > REMOTE_INGEST_MAX_BYTES) {
       throw new BadRequestException('Remote file too large (>25MB)');
     }
-    validateMagicBytes(buffer, contentType);
-    const hash = sha256(buffer);
+    // Magic-bytes gate + dedup hash (Rust behind MEDIA_COMPUTE_RUST=1,
+    // JS otherwise — identical verdict, hash and throw either way).
+    const { sha256: hash } = await fingerprintIngest(buffer, contentType);
 
     const existing = await this.prisma.media.findFirst({
       where: { hash, tenantId },
@@ -798,8 +794,10 @@ export class MediaService {
     ) {
       throw new BadRequestException('Only images, videos & voice messages allowed');
     }
-    validateMagicBytes(file.buffer, file.mimetype);
-    const hash = sha256(file.buffer);
+    const { sha256: hash } = await fingerprintIngest(
+      file.buffer,
+      file.mimetype,
+    );
     const existing = await this.prisma.media.findFirst({
       where: { hash, tenantId },
     });
