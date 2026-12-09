@@ -68,6 +68,7 @@ export function getRetryBackoffMs(attempt: number): number {
 export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(OutboxRelayService.name);
   private timer: NodeJS.Timeout | null = null;
+  private polling = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -89,8 +90,12 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   async poll(batchSize = 50, instanceId = 'relay-1'): Promise<number> {
     let enqueued = 0;
 
+    // Audit A: check the relay flag ONCE per sweep, not once per
+    // tenant (runPerTenant is sequential; at thousands of tenants a
+    // per-tenant settings read + claim query makes one sweep take
+    // minutes and starves tenants at the end of the list).
+    if (!(await this.isRelayEnabled())) return enqueued;
     await runPerTenant(this.tenantRegistry, async () => {
-      if (!(await this.isRelayEnabled())) return;
 
       let claimed: ClaimedOutboxRow[];
       try {
@@ -109,7 +114,10 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
         return;
       }
 
-      for (const row of claimed ?? []) {
+      // Audit A: enqueue claimed rows concurrently (bounded by the
+      // claim batch size) instead of one awaited Redis add per row.
+      await Promise.all(
+        (claimed ?? []).map(async (row) => {
         try {
           await this.trackingQueue.add(
             'send',
@@ -133,7 +141,8 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
           );
           await this.releaseLock(row.id);
         }
-      }
+        }),
+      );
     });
 
     return enqueued;
@@ -150,9 +159,19 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     }
     if (this.timer) return;
     this.timer = setInterval(() => {
-      void this.poll().catch((err) =>
-        this.logger.error(`Relay poll iteration failed: ${err}`),
-      );
+      // Audit A: never overlap sweeps — a sweep slower than the 1s
+      // interval (thousands of tenants) otherwise stacks concurrent
+      // full-tenant sweeps. SKIP LOCKED kept claims safe, but the
+      // stacked sweeps multiply DB/Redis load exactly when behind.
+      if (this.polling) return;
+      this.polling = true;
+      void this.poll()
+        .catch((err) =>
+          this.logger.error(`Relay poll iteration failed: ${err}`),
+        )
+        .finally(() => {
+          this.polling = false;
+        });
     }, POLL_INTERVAL_MS);
     this.logger.log(`Outbox relay started (poll every ${POLL_INTERVAL_MS}ms)`);
   }

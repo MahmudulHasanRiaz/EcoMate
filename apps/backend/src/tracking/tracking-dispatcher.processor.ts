@@ -13,7 +13,12 @@ import { TenantRegistryService } from '../tenancy/tenant-registry.service';
  * `{ snapshotId, outboxId, attemptCount }` — handed to the dispatcher, which
  * resolves the snapshot + context and drives every provider adapter independently.
  */
-@Processor('tracking')
+// Launch-volume (audit A): BullMQ default concurrency is 1 — one
+// dispatch job at a time per worker process, each doing ~10 DB ops
+// plus up to 4 provider sends (1.5s timeout). That caps a worker at
+// single-digit events/sec. 25 concurrent jobs is IO-bound headroom;
+// validate against the tenant DB pool size before raising further.
+@Processor('tracking', { concurrency: 25 })
 export class TrackingDispatcherProcessor extends TenantWorkerHost<DispatchJob> {
   constructor(
     private readonly dispatcher: TrackingDispatcherService,
