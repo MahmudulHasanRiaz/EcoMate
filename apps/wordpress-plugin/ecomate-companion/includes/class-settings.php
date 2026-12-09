@@ -34,6 +34,9 @@ final class EcoMate_Companion_Settings {
 			'tiktok_pixel_id'       => '',
 			'ga4_measurement_id'    => '',
 			'clarity_project_id'    => '',
+			'phone_validation_enabled' => 1, // Local default; EcoMate config wins when connected.
+			'incomplete_enabled'    => 1,
+			'server_tracking_enabled' => 1,
 			'last_test_status'      => '', // ''|ok|failed — set only by a real test call.
 			'last_test_at'          => 0,
 		);
@@ -83,7 +86,10 @@ final class EcoMate_Companion_Settings {
 				'block_message'         => array( __( 'Blocked-order message', 'ecomate-companion' ), 'text', __( 'Shown to a blocked customer. Blank uses the default.', 'ecomate-companion' ) ),
 				'cod_max_amount'        => array( __( 'COD maximum amount (0 = off)', 'ecomate-companion' ), 'number', __( 'Cash-on-delivery orders above this total are refused.', 'ecomate-companion' ) ),
 				'repeat_max_orders'     => array( __( 'Repeat-order limit per phone (0 = off)', 'ecomate-companion' ), 'number', '' ),
-				'repeat_window_minutes' => array( __( 'Repeat-order window (minutes)', 'ecomate-companion' ), 'number', '' ),
+				'repeat_window_minutes' => array( __( 'Repeat-order window (minutes)', 'ecomate-companion' ), 'number', __( 'Local fallback only. When connected, order restriction (Global vs Site-only) is set in EcoMate → Blocking Settings → WordPress Companion.', 'ecomate-companion' ) ),
+				'phone_validation_enabled' => array( __( 'BD phone validation at checkout', 'ecomate-companion' ), 'checkbox', '' ),
+				'incomplete_enabled'    => array( __( 'Capture incomplete checkouts to EcoMate', 'ecomate-companion' ), 'checkbox', '' ),
+				'server_tracking_enabled' => array( __( 'Server-side tracking events (Meta CAPI / TikTok / GA4 via EcoMate)', 'ecomate-companion' ), 'checkbox', __( 'Platforms follow your EcoMate tracking entitlement when connected.', 'ecomate-companion' ) ),
 			),
 			'tracking'   => array(
 				'meta_pixel_id'     => array( __( 'Meta Pixel ID', 'ecomate-companion' ), 'text', '' ),
@@ -180,6 +186,9 @@ final class EcoMate_Companion_Settings {
 		$out['bridge_secret'] = '' !== $secret ? $secret : $old['bridge_secret'];
 
 		$out['block_check_enabled']   = empty( $input['block_check_enabled'] ) ? 0 : 1;
+		$out['phone_validation_enabled'] = empty( $input['phone_validation_enabled'] ) ? 0 : 1;
+		$out['incomplete_enabled']    = empty( $input['incomplete_enabled'] ) ? 0 : 1;
+		$out['server_tracking_enabled'] = empty( $input['server_tracking_enabled'] ) ? 0 : 1;
 		$out['fail_mode']             = isset( $input['fail_mode'] ) && 'closed' === $input['fail_mode'] ? 'closed' : 'open';
 		$out['block_message']         = isset( $input['block_message'] ) ? sanitize_text_field( wp_unslash( $input['block_message'] ) ) : '';
 		$out['cod_max_amount']        = isset( $input['cod_max_amount'] ) ? max( 0.0, (float) $input['cod_max_amount'] ) : 0.0;
@@ -239,6 +248,24 @@ final class EcoMate_Companion_Settings {
 		} else {
 			echo '<p><strong>' . esc_html__( 'Status: configured, not yet verified. Run “Test connection”.', 'ecomate-companion' ) . '</strong></p>';
 		}
+		if ( self::is_connected_configured() && class_exists( 'EcoMate_Companion_Config' ) ) {
+			$restriction = EcoMate_Companion_Config::order_restriction();
+			if ( array() !== $restriction ) {
+				printf(
+					'<p>%s</p>',
+					esc_html(
+						sprintf(
+							/* translators: 1: on/off, 2: mode, 3: max orders, 4: window minutes */
+							__( 'Synced from EcoMate: order restriction %1$s, mode %2$s (max %3$d orders per %4$d minutes). Change it in EcoMate → Blocking Settings.', 'ecomate-companion' ),
+							! empty( $restriction['enabled'] ) ? __( 'on', 'ecomate-companion' ) : __( 'off', 'ecomate-companion' ),
+							( $restriction['mode'] ?? 'global' ) === 'site_only' ? __( 'Site-only (this site orders)', 'ecomate-companion' ) : __( 'Global (all EcoMate orders)', 'ecomate-companion' ),
+							(int) ( $restriction['maxOrders'] ?? 1 ),
+							(int) ( $restriction['timeWindowMinutes'] ?? 1440 )
+						)
+					)
+				);
+			}
+		}
 		echo '<form method="post" action="options.php">';
 		settings_fields( self::GROUP );
 		do_settings_sections( self::PAGE );
@@ -257,6 +284,9 @@ final class EcoMate_Companion_Settings {
 		}
 		check_admin_referer( 'ecomate_companion_test' );
 		$result = EcoMate_Companion_Api_Client::test_connection();
+		if ( $result && class_exists( 'EcoMate_Companion_Config' ) ) {
+			EcoMate_Companion_Config::refresh();
+		}
 		$s      = self::get();
 		$s['last_test_status'] = $result ? 'ok' : 'failed';
 		$s['last_test_at']     = time();

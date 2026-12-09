@@ -8,3 +8,5 @@
 defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 
 delete_option( 'ecomate_companion_settings' );
+delete_option( 'ecomate_companion_config_cache' );
+delete_transient( 'ecomate_companion_config' );

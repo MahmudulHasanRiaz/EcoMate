@@ -23,6 +23,8 @@ export const INBOX_WEBHOOK_PREFIX = '/api/webhooks/inbox/';
  * to the exact route — contact-check/config stay untouched GETs.
  */
 export const BRIDGE_TRACKING_PATH = '/api/store-bridge/v1/tracking/events';
+/** Bridge incomplete-order capture: same raw-byte HMAC need, exact route. */
+export const BRIDGE_INCOMPLETE_PATH = '/api/store-bridge/v1/incomplete-orders';
 
 /**
  * The 413 for an oversized webhook body. Thrown from a Fastify preParsing
@@ -43,7 +45,8 @@ export function isStoreWebhookPath(url: string): boolean {
   return (
     pathname.startsWith(STORE_WEBHOOK_PREFIX) ||
     pathname.startsWith(INBOX_WEBHOOK_PREFIX) ||
-    pathname === BRIDGE_TRACKING_PATH
+    pathname === BRIDGE_TRACKING_PATH ||
+    pathname === BRIDGE_INCOMPLETE_PATH
   );
 }
 

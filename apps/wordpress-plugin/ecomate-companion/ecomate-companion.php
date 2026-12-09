@@ -2,8 +2,8 @@
 /**
  * Plugin Name:       EcoMate Companion
  * Plugin URI:        https://ecomate.bd
- * Description:       Connects a WordPress/WooCommerce site to EcoMate: browser tracking pixels, signed phone/IP block checks at checkout, and local order restrictions (COD limit, repeat-order guard).
- * Version:           0.1.0
+ * Description:       Connects a WordPress/WooCommerce site to EcoMate: entitled browser + server tracking, checkout phone validation, Global/Site-only order restriction, incomplete-checkout capture, COD ceiling.
+ * Version:           0.2.0
  * Author:            EcoMate
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
@@ -21,7 +21,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'ECOMATE_COMPANION_VERSION', '0.1.0' );
+define( 'ECOMATE_COMPANION_VERSION', '0.2.0' );
 define( 'ECOMATE_COMPANION_FILE', __FILE__ );
 define( 'ECOMATE_COMPANION_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ECOMATE_COMPANION_URL', plugin_dir_url( __FILE__ ) );
@@ -44,9 +44,12 @@ add_action(
 );
 
 require_once ECOMATE_COMPANION_DIR . 'includes/class-settings.php';
+require_once ECOMATE_COMPANION_DIR . 'includes/class-phone.php';
 require_once ECOMATE_COMPANION_DIR . 'includes/class-api-client.php';
+require_once ECOMATE_COMPANION_DIR . 'includes/class-config.php';
 require_once ECOMATE_COMPANION_DIR . 'includes/class-tracking.php';
 require_once ECOMATE_COMPANION_DIR . 'includes/class-checkout-guard.php';
+require_once ECOMATE_COMPANION_DIR . 'includes/class-checkout-features.php';
 
 add_action(
 	'plugins_loaded',
@@ -55,6 +58,7 @@ add_action(
 		EcoMate_Companion_Settings::init();
 		EcoMate_Companion_Tracking::init();
 		EcoMate_Companion_Checkout_Guard::init();
+		EcoMate_Companion_Checkout_Features::init();
 	}
 );
 

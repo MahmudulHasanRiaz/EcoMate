@@ -4,7 +4,7 @@ Tags: woocommerce, fraud prevention, order blocking, meta pixel, tracking
 Requires at least: 6.5
 Tested up to: 6.8
 Requires PHP: 8.0
-Stable tag: 0.1.0
+Stable tag: 0.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -44,6 +44,15 @@ HPOS (High-Performance Order Storage) and Cart/Checkout Blocks compatible.
    test the connection, then enable the checkout guard.
 
 == Changelog ==
+
+= 0.2.0 =
+* EcoMate config sync: entitled platforms + feature settings from EcoMate.
+* Server-side tracking mirror (Meta CAPI/TikTok/GA4 via EcoMate) with
+  browser-shared deterministic event IDs and canonical Purchase adoption.
+* Order restriction Global (all EcoMate orders) vs Site-only (this site),
+  tenant-selected in EcoMate; BD phone validation + canonicalisation;
+  incomplete-checkout capture to EcoMate; phone-blur restriction pre-check.
+
 
 = 0.1.0 =
 * Initial release: settings + verified connection test, signed checkout

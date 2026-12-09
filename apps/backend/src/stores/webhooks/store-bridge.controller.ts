@@ -58,6 +58,10 @@ import {
   BridgeTrackingResult,
   StoreBridgeTrackingService,
 } from './store-bridge-tracking.service';
+import {
+  RestrictionVerdict,
+  StoreBridgeCompanionService,
+} from './store-bridge-companion.service';
 
 function safeEqual(a: string, b: string): boolean {
   const ba = Buffer.from(a, 'utf8');
@@ -83,6 +87,7 @@ export class StoreBridgeController {
     // controller manually keep working; production always wires it.
     @Optional() private readonly resolver?: ExternalStoreResolver,
     @Optional() private readonly bridgeTracking?: StoreBridgeTrackingService,
+    @Optional() private readonly companion?: StoreBridgeCompanionService,
   ) {}
 
   @Get('contact-check')
@@ -146,6 +151,66 @@ export class StoreBridgeController {
         throw new BadRequestException('Body must be valid JSON');
       }
       return this.bridgeTracking.ingest(storeId!, parsed);
+    });
+  }
+
+  /**
+   * Order-restriction verdict (global vs site_only mode is tenant
+   * setting; see StoreBridgeCompanionService). Domain-separated
+   * signature: HMAC over `restriction.{storeId}.{phone}.{ip}.{timestamp}`.
+   */
+  @Get('restriction-check')
+  async restrictionCheck(
+    @Query('storeId') storeId?: string,
+    @Query('phone') phone?: string,
+    @Query('ip') ip?: string,
+    @Query('timestamp') timestamp?: string,
+    @Query('signature') signature?: string,
+  ): Promise<RestrictionVerdict> {
+    return this.inTenant(storeId, timestamp, async () => {
+      await this.verifySignature(storeId!, signature, (secret) =>
+        createHmac('sha256', secret)
+          .update(
+            `restriction.${storeId}.${phone ?? ''}.${ip ?? ''}.${timestamp}`,
+          )
+          .digest('hex'),
+      );
+      if (!this.companion) throw new UnauthorizedException('Unauthorized');
+      return this.companion.restrictionCheck(phone ?? '', ip ?? '');
+    });
+  }
+
+  /**
+   * Incomplete-checkout capture/complete. Signature = HMAC over
+   * `incomplete.{storeId}.{timestamp}.` + rawBody (domain-separated
+   * from tracking/events, whose prefix has no route word).
+   */
+  @Post('incomplete-orders')
+  async incompleteOrder(
+    @Query('storeId') storeId?: string,
+    @Query('timestamp') timestamp?: string,
+    @Query('signature') signature?: string,
+    @Req() req?: { rawBody?: Buffer },
+  ): Promise<{ accepted: boolean; status: string }> {
+    return this.inTenant(storeId, timestamp, async () => {
+      const rawBody = req?.rawBody;
+      if (!rawBody || rawBody.length === 0) {
+        throw new UnauthorizedException('Unauthorized');
+      }
+      await this.verifySignature(storeId!, signature, (secret) =>
+        createHmac('sha256', secret)
+          .update(`incomplete.${storeId}.${timestamp}.`)
+          .update(rawBody)
+          .digest('hex'),
+      );
+      if (!this.companion) throw new UnauthorizedException('Unauthorized');
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBody.toString('utf8'));
+      } catch {
+        throw new BadRequestException('Body must be valid JSON');
+      }
+      return this.companion.incompleteOrder(storeId!, parsed);
     });
   }
 

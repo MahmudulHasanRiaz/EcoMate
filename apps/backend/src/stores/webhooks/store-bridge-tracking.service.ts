@@ -61,6 +61,7 @@ import {
   SOURCE_DEFAULTS,
 } from '../../tracking/order-source-policy';
 import type { TrackingSnapshotPayload } from '../../tracking/tracking-snapshot.types';
+import { normalizeWordpressCompanion } from './store-bridge-companion.service';
 
 /** Browser snake_case names the plugin may send → canonical event types. */
 const EVENT_NAME_MAP: Record<string, string> = {
@@ -467,6 +468,10 @@ export class StoreBridgeTrackingService {
         phoneOrderRestriction: block.phoneOrderRestriction ?? null,
         ipOrderRestriction: block.ipOrderRestriction ?? null,
       },
+      // WordPress companion feature settings (order-restriction mode
+      // global/site_only, incomplete capture, phone validation, COD
+      // ceiling) — tenant-configured once in EcoMate, plugin mirrors.
+      wordpressCompanion: normalizeWordpressCompanion(block),
     };
   }
 }

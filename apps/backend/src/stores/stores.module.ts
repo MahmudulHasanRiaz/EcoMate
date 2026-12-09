@@ -90,6 +90,7 @@ import { StoreWebhookHealthController } from './webhooks/store-webhook-health.co
 import { StoreInstallController } from './webhooks/store-install.controller';
 import { StoreBridgeController } from './webhooks/store-bridge.controller';
 import { StoreBridgeTrackingService } from './webhooks/store-bridge-tracking.service';
+import { StoreBridgeCompanionService } from './webhooks/store-bridge-companion.service';
 // TrackingModule imports only Prisma/Bull — no cycle with StoresModule.
 // Bridge Phase 2 forwards signed external events into its pipeline.
 import { TrackingModule } from '../tracking/tracking.module';
@@ -176,6 +177,7 @@ export const RECONCILE_QUEUE_DEFAULTS = {
   providers: [
     StoresService,
     StoreBridgeTrackingService,
+    StoreBridgeCompanionService,
     // PlatformServiceTokenGuard is registered like ProvisioningModule
     // does — the internal controller's guard resolves from here.
     PlatformServiceTokenGuard,
