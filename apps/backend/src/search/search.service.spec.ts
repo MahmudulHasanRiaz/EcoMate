@@ -139,6 +139,7 @@ describe('SearchService', () => {
       expect.any(String),
       '%ORD-260930-0001%',
       5,
+      'ORD-260930-0001%',
     );
     expect(result.orders).toHaveLength(1);
     expect(result.orders[0].displayId).toBe('ORD-260930-0001');

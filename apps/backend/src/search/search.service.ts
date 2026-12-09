@@ -37,15 +37,20 @@ export class SearchService {
     if (sanitized.length < 2) {
       return { orders: [], products: [], customers: [] };
     }
+    // Service-level cap (DTO allows 100): global search is a typeahead,
+    // 20 per entity is the product need; larger limits just widen the
+    // trigram scan + payload for every keystroke (gorust-audit-c).
+    const cappedLimit = Math.min(Math.max(1, limit), 20);
     const pattern = `%${sanitized}%`;
+    const prefix = `${sanitized}%`;
 
     // The three searches are independent; run them concurrently instead of
     // serially. safeFetch still isolates failures per entity type, so a
     // failing branch resolves to [] without rejecting the others.
     const [orders, products, customers] = await Promise.all([
-      this.safeFetch(() => this.searchOrders(pattern, limit), 'orders'),
-      this.safeFetch(() => this.searchProducts(pattern, limit), 'products'),
-      this.safeFetch(() => this.searchCustomers(pattern, limit), 'customers'),
+      this.safeFetch(() => this.searchOrders(pattern, prefix, cappedLimit), 'orders'),
+      this.safeFetch(() => this.searchProducts(pattern, prefix, cappedLimit), 'products'),
+      this.safeFetch(() => this.searchCustomers(pattern, prefix, cappedLimit), 'customers'),
     ]);
 
     return { orders, products, customers };
@@ -65,7 +70,7 @@ export class SearchService {
     }
   }
 
-  private async searchOrders(pattern: string, limit: number) {
+  private async searchOrders(pattern: string, prefix: string, limit: number) {
     type OrderRow = {
       id: string;
       displayId: string;
@@ -96,15 +101,18 @@ export class SearchService {
           OR o."guestPhone" ILIKE $1
           OR cp.phone ILIKE $1
           OR cp.name ILIKE $1
-       ORDER BY o."createdAt" DESC
+       ORDER BY (o."displayId" ILIKE $3 OR o."guestPhone" ILIKE $3
+                 OR cp.phone ILIKE $3) DESC,
+                o."createdAt" DESC
        LIMIT $2::int`,
       pattern,
       limit,
+      prefix,
     );
     return rows.map((r) => ({ ...r, total: Number(r.total) }));
   }
 
-  private async searchProducts(pattern: string, limit: number) {
+  private async searchProducts(pattern: string, prefix: string, limit: number) {
     type ProductRow = {
       id: string;
       name: string;
@@ -118,16 +126,19 @@ export class SearchService {
           ELSE COALESCE("salePrice", "basePrice")
         END::text AS price
        FROM "Product"
-       WHERE "isActive" = true AND (name ILIKE $1 OR sku ILIKE $1)
-       ORDER BY name ASC
+       WHERE "isActive" = true AND (name ILIKE $1 OR sku ILIKE $1
+          OR EXISTS (SELECT 1 FROM "ProductVariant" pv
+                     WHERE pv."productId" = "Product".id AND pv.sku ILIKE $1))
+       ORDER BY (sku ILIKE $3 OR name ILIKE $3) DESC, name ASC
        LIMIT $2::int`,
       pattern,
       limit,
+      prefix,
     );
     return rows.map((r) => ({ ...r, price: Number(r.price) }));
   }
 
-  private async searchCustomers(pattern: string, limit: number) {
+  private async searchCustomers(pattern: string, prefix: string, limit: number) {
     type CustomerRow = {
       id: string;
       name: string;
@@ -146,10 +157,11 @@ export class SearchService {
        WHERE (name ILIKE $1
           OR email ILIKE $1
           OR phone ILIKE $1)
-       ORDER BY name ASC
+       ORDER BY (phone ILIKE $3 OR name ILIKE $3) DESC, name ASC
        LIMIT $2::int`,
       pattern,
       limit,
+      prefix,
     );
     return rows;
   }

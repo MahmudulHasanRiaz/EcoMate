@@ -39,6 +39,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
+import { requireTenantId } from '../tenancy/tenant-context';
 import { RevenueWrite } from '../tenancy/revenue-write.decorator';
 
 @Controller('orders')
@@ -480,9 +481,10 @@ export class OrdersController {
     return this.svc.getStaff();
   }
 
-  // Staff-only: broadcasts every order event in the tenant (order.created /
-  // status_changed / trashed / restored with full payloads). A customer
-  // subscribing here would see other customers' orders.
+  // Staff-only, TENANT-SCOPED: streams only the caller's tenant order
+  // events (order.created / status_changed / trashed / restored).
+  // Previously this broadcast every tenant's events to every staff
+  // subscriber (gorust-audit-c P0).
   @Roles('superadmin', 'admin', 'employee')
   @RateLimitPolicy('api')
   @Get('stream/updates')
@@ -498,7 +500,7 @@ export class OrdersController {
         } as MessageEvent);
       }, 10000);
 
-      const sub = this.events.subscribe().subscribe((event) => {
+      const sub = this.events.subscribe(requireTenantId()).subscribe((event) => {
         observer.next({ data: JSON.stringify(event) } as MessageEvent);
       });
 

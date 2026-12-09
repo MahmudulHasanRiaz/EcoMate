@@ -31,7 +31,12 @@ import { EmailJob } from './email-queue.service';
  * and retries on BullMQ's backoff; the relay's consume is idempotent
  * on the job id, so a retried send never double-charges.
  */
-@Processor('email')
+// Concurrency: BullMQ default is 1 — one SMTP round-trip at a time for
+// ALL tenants combined. At thousands of tenants that serialises OTP /
+// order mail behind the slowest tenant SMTP server. 20 concurrent
+// sends per worker replica; per-tenant fairness limiter is the next
+// step if one tenant's bulk mail starves others (see REPORT.md).
+@Processor('email', { concurrency: 20 })
 export class EmailQueueProcessor extends TenantWorkerHost<EmailJob> {
   private readonly logger = new Logger(EmailQueueProcessor.name);
 

@@ -2,7 +2,10 @@ import { getQueueToken } from '@nestjs/bullmq';
 import type { ModuleRef } from '@nestjs/core';
 import type { Queue } from 'bullmq';
 
-/** Every BullMQ queue in the backend (Phase 8 audit 02 §1.4). */
+/** Every BullMQ queue in the backend. Keep in sync with every
+ * BullModule.registerQueue call — gorust-audit-c found 10 of 20 queues
+ * missing here, so queue-watcher/metrics/Bull Board were blind to the
+ * store-sync queues (the highest-volume ones), metering and inbox-send. */
 export const OBSERVED_QUEUES = [
   'backup',
   'courier-settlement-import',
@@ -14,6 +17,16 @@ export const OBSERVED_QUEUES = [
   'security-aggregate',
   'tracking',
   'tracking-dlq',
+  'metering',
+  'inbox-send',
+  'store-product-sync',
+  'store-stock-sync',
+  'store-order-ingest',
+  'store-order-push',
+  'store-reconcile',
+  'store-maintenance',
+  'store-product-import',
+  'store-product-import-images',
 ] as const;
 
 export type ObservedQueueName = (typeof OBSERVED_QUEUES)[number];
@@ -28,7 +41,7 @@ export interface QueueCounts {
 
 /**
  * Resolve the live Queue instances from the application context without
- * importing the ten queue-owning modules (which would invite import cycles).
+ * importing the queue-owning modules (which would invite import cycles).
  * Queues that cannot be resolved are skipped — the caller logs the gap.
  */
 export function resolveQueues(

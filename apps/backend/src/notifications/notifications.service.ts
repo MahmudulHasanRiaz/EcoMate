@@ -80,16 +80,10 @@ export class NotificationsService {
       });
     }
 
-    try {
-      if (dto.channel === 'email') {
-        await this.emailQueueService.send({
-          to: dto.recipient,
-          subject: dto.subject || '',
-          template: 'notification',
-          context: { content: dto.content },
-        });
-      }
-
+    // Only email has a dispatch path today (DTO restricts channel to
+    // 'email'). Anything else must fail loudly — the previous code
+    // logged status 'sent' without dispatching (gorust-audit-c).
+    if (dto.channel !== 'email') {
       return this.prisma.notificationLog.create({
         data: {
           channel: dto.channel,
@@ -97,7 +91,31 @@ export class NotificationsService {
           recipient: dto.recipient,
           subject: dto.subject,
           content: dto.content,
-          status: 'sent',
+          status: 'failed',
+          error: `channel_not_implemented: ${dto.channel}`,
+          metadata: performedBy ? { performedBy } : {},
+        },
+      });
+    }
+
+    try {
+      await this.emailQueueService.send({
+        to: dto.recipient,
+        subject: dto.subject || '',
+        template: 'notification',
+        context: { content: dto.content },
+      });
+
+      // Enqueued != sent: delivery happens in the email worker and can
+      // still fail (balance, SMTP). Log 'pending' (admin status vocabulary), never 'sent', here.
+      return this.prisma.notificationLog.create({
+        data: {
+          channel: dto.channel,
+          eventType: dto.eventType,
+          recipient: dto.recipient,
+          subject: dto.subject,
+          content: dto.content,
+          status: 'pending',
           metadata: performedBy ? { performedBy } : {},
         },
       });
