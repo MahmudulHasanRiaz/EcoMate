@@ -18,8 +18,15 @@ WORKDIR /src
 RUN apk add --no-cache musl-dev
 COPY apps/analytics-compute/Cargo.toml apps/analytics-compute/Cargo.lock apps/analytics-compute/build.rs ./
 COPY apps/analytics-compute/src ./src
+# -crt-static is REQUIRED on musl: x86_64-unknown-linux-musl defaults to
+# crt-static, and cargo silently DROPS the cdylib crate type under
+# crt-static ("dropping unsupported crate type cdylib"), so no .so is
+# produced (Build #223 failure). napi-rs musl builds use this flag; the
+# resulting .node dynamically links musl libc, which the alpine runner
+# provides. Any future Rust .node stage (courier/media) needs it too.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
+    RUSTFLAGS="-C target-feature=-crt-static" \
     cargo build --release --locked --features napi && \
     cp target/release/libanalytics_compute.so /analytics-compute.node && \
     ls -lh /analytics-compute.node
