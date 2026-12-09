@@ -8,9 +8,8 @@ Stable tag: 0.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Connects a WordPress/WooCommerce site to EcoMate: browser tracking pixels
-(Meta, TikTok, GA4, Microsoft Clarity), a signed phone/IP block check at
-checkout, and local order restrictions (COD ceiling, repeat-order guard).
+Connects WordPress/WooCommerce to EcoMate: tracking pixels, signed
+checkout phone/IP block check, and order restrictions.
 
 == Description ==
 
