@@ -43,7 +43,7 @@ export function Coupons() {
 
   const { data: coupons, isLoading, isError, error, refetch } = useQuery({ queryKey: ['coupons'], queryFn: () => couponsApi.list().then(r => r.data) })
 
-  const { data: usageData } = useQuery({
+  const { data: usageData, isError: usageIsError, error: usageError, refetch: refetchUsage } = useQuery({
     queryKey: ['coupon-usage', usageCoupon?.id, usagePage],
     queryFn: () => couponsApi.usage(usageCoupon?.id as string, usagePage).then(r => r.data),
     enabled: !!usageCoupon,
@@ -183,7 +183,7 @@ export function Coupons() {
               maxUses: form.maxUses ? parseInt(form.maxUses) : undefined,
               maxUsesPerCustomer: form.maxUsesPerCustomer ? parseInt(form.maxUsesPerCustomer) : undefined,
               percentageCap: form.percentageCap ? parseFloat(form.percentageCap) : undefined,
-            })} disabled={!form.code || !form.value}>Save</Button>
+            })} disabled={!form.code || !form.value || saveMut.isPending}>{saveMut.isPending ? 'Saving…' : 'Save'}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -214,6 +214,11 @@ export function Coupons() {
                   </div>
                 </div>
               )}
+            </div>
+          ) : usageIsError ? (
+            <div className='py-8 text-center'>
+              <p className='text-sm text-destructive mb-2'>{classifyApiError(usageError).message}</p>
+              <Button variant='outline' size='sm' onClick={() => refetchUsage()}>Retry</Button>
             </div>
           ) : <div className='py-8 text-center'><EcoMateLoader size='md' className='mx-auto' /></div>}
           <DialogFooter>

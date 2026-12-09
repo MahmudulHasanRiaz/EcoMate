@@ -70,7 +70,7 @@ export function Shipments() {
   const [editShipment, setEditShipment] = useState<ShipmentRow | null>(null)
   const [form, setForm] = useState({ trackingNo: '', courier: '', status: '' })
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['shipments', pagination],
     queryFn: () => shipmentsApi.list({ page: pagination.pageIndex + 1, perPage: pagination.pageSize }).then(r => r.data),
   })
@@ -103,6 +103,7 @@ export function Shipments() {
             <TableHeader><TableRow><TableHead>Order</TableHead><TableHead>Courier</TableHead><TableHead>Tracking #</TableHead><TableHead>Status</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader>
             <TableBody>
               {isLoading ? <TableRow><TableCell colSpan={5} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow> :
+               isError && !data ? <TableRow><TableCell colSpan={5} className='text-center py-8'><p className='text-sm text-destructive mb-2'>{classifyApiError(error).message}</p><Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button></TableCell></TableRow> :
                shipments.length ? shipments.map((s: ShipmentRow) => (
                 <TableRow key={s.id}>
                   <TableCell className='font-mono text-sm'>{s.order?.displayId || s.orderId?.slice(0,8) || '—'}</TableCell>

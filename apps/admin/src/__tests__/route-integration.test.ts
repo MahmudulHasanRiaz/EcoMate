@@ -38,6 +38,8 @@ import { SyncCenter } from '../features/channels/sync-center'
 import { ProductAvailability } from '../features/channels/product-availability'
 import { AvailabilityRules } from '../features/channels/availability-rules'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { Route as MonHelpCenterRoute } from '../routes/_authenticated/mon/help-center/index'
+import { HelpCenterPage } from '../features/help-center'
 
 function signInAs(user: { role: string; permissions: string[] } | null) {
   useAuthStore.setState((s) => ({
@@ -233,5 +235,11 @@ describe('Phase 9 central-commerce routes (channels UI)', () => {
   it('sync-center beforeLoad lets a tenant with admin_sync_center through', () => {
     setEntitlements(['admin_stores', 'admin_sync_center'])
     expect(OpChannelsSyncCenterRoute.options.beforeLoad!({} as any)).toBeUndefined()
+  })
+})
+
+describe('Monitoring help center route', () => {
+  it('renders HelpCenterPage, not the placeholder stub', () => {
+    expect(MonHelpCenterRoute.options.component).toBe(HelpCenterPage)
   })
 })

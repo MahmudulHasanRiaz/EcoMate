@@ -148,12 +148,12 @@ export function JournalEntries() {
         </div>
 
         <div className='flex items-center gap-2'>
-          <Select value={selectedPeriodId} onValueChange={v => { setSelectedPeriodId(v); setPage(1) }}>
+          <Select value={selectedPeriodId || 'all'} onValueChange={v => { setSelectedPeriodId(v === 'all' ? '' : v); setPage(1) }}>
             <SelectTrigger className='w-[250px]'>
               <SelectValue placeholder='All periods' />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value=''>All periods</SelectItem>
+              <SelectItem value='all'>All periods</SelectItem>
               {periods.map(p => (
                 <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
               ))}

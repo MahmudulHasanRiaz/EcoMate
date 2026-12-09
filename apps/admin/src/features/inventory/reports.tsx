@@ -362,7 +362,7 @@ export function Reports() {
           </div>
         </div>
         <Tabs defaultValue='negative' className='w-full space-y-4'>
-          <TabsList className='grid grid-cols-5 w-[700px]'>
+          <TabsList className='flex w-full max-w-[700px] justify-start overflow-x-auto sm:grid sm:grid-cols-5'>
             <TabsTrigger value='negative'><AlertCircle className='h-4 w-4 mr-2' /> Negative Stock</TabsTrigger>
             <TabsTrigger value='aging'><TrendingDown className='h-4 w-4 mr-2' /> Aging</TabsTrigger>
             <TabsTrigger value='fast'><TrendingUp className='h-4 w-4 mr-2' /> Fast Moving</TabsTrigger>

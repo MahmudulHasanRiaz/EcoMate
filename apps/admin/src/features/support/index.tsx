@@ -11,6 +11,7 @@ import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@
 import { MailOpen } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { supportEnquiriesApi, type SupportEnquiry } from './api'
+import { classifyApiError } from '@/lib/api-error'
 
 function statusBadge(status: SupportEnquiry['status']) {
   return status === 'NEW' ? (
@@ -27,7 +28,7 @@ function formatDate(value: string) {
 export function SupportEnquiries() {
   const [tab, setTab] = useState<'all' | 'NEW' | 'REPLIED'>('all')
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['support-enquiries', tab],
     queryFn: () =>
       supportEnquiriesApi
@@ -83,6 +84,8 @@ export function SupportEnquiries() {
             <TableBody>
               {isLoading ? (
                 <TableRow><TableCell colSpan={7} className='text-center py-12'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
+              ) : isError && !data ? (
+                <TableRow><TableCell colSpan={7} className='text-center py-12'><p className='text-sm text-destructive mb-2'>{classifyApiError(error).message}</p><Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button></TableCell></TableRow>
               ) : list.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={7} className='text-center py-12'>

@@ -231,22 +231,22 @@ export function EarningsTable({
             {showEmployeeFilter && (
               <EmployeeFilter value={empFilter} onChange={setEmpFilter} />
             )}
-            <Select value={reversed} onValueChange={setReversed}>
+            <Select value={reversed || 'all'} onValueChange={v => setReversed(v === 'all' ? '' : v)}>
               <SelectTrigger className='w-40' aria-label='Filter by reversal status'>
                 <SelectValue placeholder='All reversal statuses' />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value=''>All reversal statuses</SelectItem>
+                <SelectItem value='all'>All reversal statuses</SelectItem>
                 <SelectItem value='true'>Reversed</SelectItem>
                 <SelectItem value='false'>Not reversed</SelectItem>
               </SelectContent>
             </Select>
-            <Select value={inPayroll} onValueChange={setInPayroll}>
+            <Select value={inPayroll || 'all'} onValueChange={v => setInPayroll(v === 'all' ? '' : v)}>
               <SelectTrigger className='w-40' aria-label='Filter by payroll status'>
                 <SelectValue placeholder='All payroll statuses' />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value=''>All payroll statuses</SelectItem>
+                <SelectItem value='all'>All payroll statuses</SelectItem>
                 <SelectItem value='true'>In payroll</SelectItem>
                 <SelectItem value='false'>Not in payroll</SelectItem>
               </SelectContent>

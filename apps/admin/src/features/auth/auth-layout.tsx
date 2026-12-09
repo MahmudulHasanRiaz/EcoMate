@@ -90,11 +90,11 @@ export function AuthLayout({ children }: AuthLayoutProps) {
       </div>
       <footer className='pb-5 pt-2 text-center text-xs text-muted-foreground'>
         © {new Date().getFullYear()} {mark.name || 'EcoMate'} ·{' '}
-        <a href='/terms' className='underline underline-offset-4'>
+        <a href='/terms-conditions' className='underline underline-offset-4'>
           Terms of Service
         </a>{' '}
         ·{' '}
-        <a href='/privacy' className='underline underline-offset-4'>
+        <a href='/privacy-policy' className='underline underline-offset-4'>
           Privacy Policy
         </a>
       </footer>
