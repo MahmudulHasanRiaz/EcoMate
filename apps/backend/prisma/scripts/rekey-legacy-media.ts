@@ -56,25 +56,62 @@
  * flag-off proof must include the sweep in the runbook.
  *
  * Usage (inside the tenant-api container / backend checkout):
- *   npx tsx prisma/scripts/rekey-legacy-media.ts --tenant=<uuid>
- *   npx tsx prisma/scripts/rekey-legacy-media.ts --tenant=<uuid> --apply --limit=50
- *   npx tsx prisma/scripts/rekey-legacy-media.ts --tenant=<uuid> --apply
- *   npx tsx prisma/scripts/rekey-legacy-media.ts --tenant=<uuid> --rollback=<report.json> --apply
+ *   node node_modules/tsx/dist/cli.mjs prisma/scripts/rekey-legacy-media.ts --tenant=<uuid>
+ *   node node_modules/tsx/dist/cli.mjs prisma/scripts/rekey-legacy-media.ts --tenant=<uuid> --apply --limit=50
+ *   node node_modules/tsx/dist/cli.mjs prisma/scripts/rekey-legacy-media.ts --tenant=<uuid> --apply
+ *   node node_modules/tsx/dist/cli.mjs prisma/scripts/rekey-legacy-media.ts --tenant=<uuid> --rollback=<report.json> --apply
+ * (tsx CLI direct, not npx: no network fetch in the container. The
+ * runner image ships prisma/ + dist/ but NOT src/ — see loadBackend.)
  * Options: --limit=<n> --after=<mediaId> --out=<dir> --allow-empty
  */
 import 'reflect-metadata';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { NestFactory } from '@nestjs/core';
-import { AppModule } from '../../src/app.module';
-import { PrismaService } from '../../src/prisma/prisma.service';
-import { StorageService } from '../../src/storage/storage.service';
-import {
-  findDestinationCollisions,
-  planRekeyRow,
-  type RekeyRowPlan,
-} from '../../src/storage/rekey-plan';
-import { runWithTenant } from '../../src/tenancy/tenant-context';
+import type { PrismaService } from '../../src/prisma/prisma.service';
+import type { RekeyRowPlan } from '../../src/storage/rekey-plan';
+
+/**
+ * Backend module loader. A repo checkout has src/*.ts (tsx transpiles
+ * on demand); the tenant-api runner image ships prisma/ + dist/ and
+ * deliberately NOT src/ (only src/orders/order-transitions.ts), so a
+ * static `../../src/app.module` import dies with MODULE_NOT_FOUND in
+ * the Portainer console — exactly where this script must run. Pick
+ * ONE root for every module (class identity: the PrismaService /
+ * StorageService tokens must be the same classes AppModule
+ * registered) based on whether src/app.module.ts exists; otherwise
+ * load the compiled dist/src/*.js the image actually runs.
+ */
+async function loadBackend() {
+  const root = existsSync(
+    path.join(__dirname, '../../src/app.module.ts'),
+  )
+    ? '../../src'
+    : '../../dist/src';
+  const { AppModule } = (await import(
+    `${root}/app.module`
+  )) as typeof import('../../src/app.module');
+  const { PrismaService } = (await import(
+    `${root}/prisma/prisma.service`
+  )) as typeof import('../../src/prisma/prisma.service');
+  const { StorageService } = (await import(
+    `${root}/storage/storage.service`
+  )) as typeof import('../../src/storage/storage.service');
+  const { findDestinationCollisions, planRekeyRow } = (await import(
+    `${root}/storage/rekey-plan`
+  )) as typeof import('../../src/storage/rekey-plan');
+  const { runWithTenant } = (await import(
+    `${root}/tenancy/tenant-context`
+  )) as typeof import('../../src/tenancy/tenant-context');
+  return {
+    AppModule,
+    PrismaService,
+    StorageService,
+    findDestinationCollisions,
+    planRekeyRow,
+    runWithTenant,
+  };
+}
 
 const PAGE_SIZE = 500;
 const UUID_RE =
@@ -160,6 +197,14 @@ async function main(): Promise<void> {
   const outDir = argValue('out') ?? 'rekey-legacy-media-report';
   const rollbackPath = argValue('rollback');
 
+  const {
+    AppModule,
+    PrismaService,
+    StorageService,
+    findDestinationCollisions,
+    planRekeyRow,
+    runWithTenant,
+  } = await loadBackend();
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: ['error', 'warn'],
   });
