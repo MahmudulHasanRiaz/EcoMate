@@ -1,0 +1,294 @@
+/**
+ * Store bridge Phase 2 — signed tracking ingestion + config endpoint.
+ *
+ * Covers: HMAC auth (incl. cross-route transplant resistance), generic
+ * 401s, BR-24 external-store gating, entitlement provider filtering,
+ * canonical Purchase dedup identity, opt-out, event-time window, and
+ * config secret-exclusion.
+ */
+import { createHmac } from 'crypto';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { StoreBridgeController } from '../store-bridge.controller';
+import { StoreBridgeTrackingService } from '../store-bridge-tracking.service';
+import { isStoreWebhookPath } from '../../raw-body-capture';
+
+const SECRET = 'bridge-secret-for-tests';
+const STORE_ID = 'store-1';
+
+function sign(message: string): string {
+  return createHmac('sha256', SECRET).update(message).digest('hex');
+}
+function nowTs(): string {
+  return String(Math.floor(Date.now() / 1000));
+}
+
+function makeService(overrides: Record<string, any> = {}) {
+  const prisma: any = {
+    systemSetting: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        where.key === 'tracking_send_external_store_orders'
+          ? { value: 'true' }
+          : null,
+      ),
+    },
+    order: { findFirst: jest.fn(async () => null) },
+    blockSettings: { findFirst: jest.fn(async () => null) },
+    ...overrides.prisma,
+  };
+  const capture: any = {
+    capture: jest.fn(async () => ({ status: 'CAPTURED', snapshotId: 'snap-1' })),
+    ...overrides.capture,
+  };
+  const settings: any = {
+    buildConfigSnapshot: jest.fn(async () => ({
+      enabledProviders: ['meta', 'tiktok'],
+      destinations: [{ provider: 'meta', destinationId: 'default', pixelId: '111' }],
+      currency: 'BDT',
+    })),
+    getMetaDestinations: jest.fn(async () => [
+      {
+        id: 'default',
+        label: 'Main',
+        pixelId: '111',
+        accessToken: 'META-SECRET-TOKEN',
+        enabled: true,
+        browserPixelEnabled: true,
+        mode: 'instant',
+      },
+    ]),
+    isEnabled: jest.fn(async () => true),
+    get: jest.fn(async (key: string) =>
+      key === 'tracking_tiktok_pixel_code' ? 'TTPIXEL' : null,
+    ),
+    getPublicPlatforms: jest.fn(async () => ({
+      ga4: { measurementId: 'G-ABC123' },
+      clarity: null,
+    })),
+    getGa4ServerConfig: jest.fn(async () => ({
+      enabled: false,
+      apiSecret: 'GA4-SECRET',
+    })),
+    isEnabledOrDefault: jest.fn(async () => false),
+    ...overrides.settings,
+  };
+  const context: any = {
+    upsertContext: jest.fn(async () => undefined),
+    ...overrides.context,
+  };
+  const featureFlags: any = overrides.featureFlags ?? {
+    canUse: jest.fn(() => true),
+  };
+  const service = new StoreBridgeTrackingService(
+    prisma,
+    capture,
+    settings,
+    context,
+    featureFlags,
+  );
+  return { service, prisma, capture, settings, context, featureFlags };
+}
+
+function makeController(service: StoreBridgeTrackingService, overrides: Record<string, any> = {}) {
+  const prisma: any = {
+    store: {
+      findUnique: jest.fn(async () => ({
+        id: STORE_ID,
+        kind: 'WOOCOMMERCE',
+        status: 'CONNECTED',
+      })),
+    },
+    ...overrides.prisma,
+  };
+  const stores: any = {
+    loadSecrets: jest.fn(async () => ({ webhookSecret: SECRET })),
+  };
+  const controller = new StoreBridgeController(
+    prisma,
+    stores,
+    { findOrderBlockedIp: jest.fn(), findBlockedPhone: jest.fn() } as any,
+    { isPhoneBlocked: jest.fn() } as any,
+    undefined,
+    service,
+  );
+  return { controller, prisma, stores };
+}
+
+const purchaseBody = {
+  eventName: 'purchase',
+  eventId: 'purchase_woo_123',
+  externalOrderId: '123',
+  customData: { value: 1500, currency: 'bdt', content_ids: ['sku-1'] },
+  userData: { email: 'a@example.com', phone: '01700000000', fbp: 'fb.1.2.3' },
+};
+
+describe('bridge tracking ingestion auth', () => {
+  it('accepts a correctly signed raw body and captures via the pipeline', async () => {
+    const { service, capture } = makeService();
+    const { controller } = makeController(service);
+    const raw = Buffer.from(JSON.stringify(purchaseBody));
+    const ts = nowTs();
+    const sig = createHmac('sha256', SECRET)
+      .update(`${STORE_ID}.${ts}.`)
+      .update(raw)
+      .digest('hex');
+    const res = await controller.trackingEvent(STORE_ID, ts, sig, { rawBody: raw });
+    expect(res).toEqual({ accepted: true, status: 'CAPTURED', eventId: 'purchase_woo_123' });
+    const input = capture.capture.mock.calls[0][0];
+    expect(input.eventType).toBe('Purchase');
+    expect(input.orderId).toBe(`ext:${STORE_ID}:123`);
+    expect(input.configSnapshot.source).toBe('external_store');
+    expect(input.configSnapshot.enabledProviders).toEqual(['meta', 'tiktok']);
+    expect(input.payload.currency).toBe('BDT');
+    expect(input.payload.trackingIdentity.fbp).toBe('fb.1.2.3');
+  });
+
+  it('rejects a tampered body, a stale timestamp and a missing raw body with generic 401', async () => {
+    const { service } = makeService();
+    const { controller } = makeController(service);
+    const raw = Buffer.from(JSON.stringify(purchaseBody));
+    const ts = nowTs();
+    const sig = createHmac('sha256', SECRET).update(`${STORE_ID}.${ts}.`).update(raw).digest('hex');
+    const tampered = Buffer.from(JSON.stringify({ ...purchaseBody, customData: { value: 1 } }));
+    await expect(controller.trackingEvent(STORE_ID, ts, sig, { rawBody: tampered })).rejects.toBeInstanceOf(UnauthorizedException);
+    const stale = String(Math.floor(Date.now() / 1000) - 3600);
+    const staleSig = createHmac('sha256', SECRET).update(`${STORE_ID}.${stale}.`).update(raw).digest('hex');
+    await expect(controller.trackingEvent(STORE_ID, stale, staleSig, { rawBody: raw })).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(controller.trackingEvent(STORE_ID, ts, sig, {})).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('a contact-check signature cannot be transplanted onto config or tracking', async () => {
+    const { service } = makeService();
+    const { controller } = makeController(service);
+    const ts = nowTs();
+    const contactSig = sign(`01700000000.1.2.3.4.${ts}`);
+    await expect(controller.config(STORE_ID, ts, contactSig)).rejects.toBeInstanceOf(UnauthorizedException);
+    const raw = Buffer.from(JSON.stringify(purchaseBody));
+    await expect(controller.trackingEvent(STORE_ID, ts, contactSig, { rawBody: raw })).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('raw-body capture is scoped to the exact bridge tracking route', () => {
+    expect(isStoreWebhookPath('/api/store-bridge/v1/tracking/events?storeId=x')).toBe(true);
+    expect(isStoreWebhookPath('/api/store-bridge/v1/contact-check')).toBe(false);
+    expect(isStoreWebhookPath('/api/store-bridge/v1/config')).toBe(false);
+    expect(isStoreWebhookPath('/api/tracking/events')).toBe(false);
+  });
+});
+
+describe('bridge tracking gating + dedup identity', () => {
+  it('BR-24: purchase is skipped (not captured) while external-store tracking is off', async () => {
+    const { service, capture } = makeService({
+      prisma: {
+        systemSetting: { findFirst: jest.fn(async () => null) },
+        order: { findFirst: jest.fn(async () => null) },
+        blockSettings: { findFirst: jest.fn(async () => null) },
+      },
+    });
+    const res = await service.ingest(STORE_ID, purchaseBody);
+    expect(res).toEqual({
+      accepted: false,
+      status: 'external_store_tracking_disabled',
+      eventId: 'purchase_woo_123',
+    });
+    expect(capture.capture).not.toHaveBeenCalled();
+  });
+
+  it('pre-order events are not BR-24 gated', async () => {
+    const { service, capture } = makeService({
+      prisma: {
+        systemSetting: { findFirst: jest.fn(async () => null) },
+        order: { findFirst: jest.fn(async () => null) },
+        blockSettings: { findFirst: jest.fn(async () => null) },
+      },
+    });
+    const res = await service.ingest(STORE_ID, {
+      eventName: 'add_to_cart',
+      eventId: 'atc_1',
+      ctxId: 'ctx-1',
+      customData: { value: 100, currency: 'BDT' },
+      userData: { fbp: 'fb.1.2.3', url: 'https://shop.example/p/1' },
+    });
+    expect(res.accepted).toBe(true);
+    expect(capture.capture).toHaveBeenCalledTimes(1);
+  });
+
+  it('canonicalises purchase to the EcoMate order identity when already ingested', async () => {
+    const { service, capture, prisma } = makeService();
+    prisma.order.findFirst.mockResolvedValue({ id: 'order-uuid-1' });
+    const res = await service.ingest(STORE_ID, purchaseBody);
+    expect(res.eventId).toBe('purchase_order-uuid-1');
+    const input = capture.capture.mock.calls[0][0];
+    expect(input.orderId).toBe('order-uuid-1');
+    expect(prisma.order.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { idempotencyKey: `store:${STORE_ID}:order:123` },
+      }),
+    );
+  });
+
+  it('entitlement filter drops unentitled providers; none left → no snapshot', async () => {
+    const { service, capture } = makeService({
+      featureFlags: { canUse: jest.fn((k: string) => k === 'integration_tiktok') },
+    });
+    await service.ingest(STORE_ID, purchaseBody);
+    expect(capture.capture.mock.calls[0][0].configSnapshot.enabledProviders).toEqual(['tiktok']);
+
+    const none = makeService({ featureFlags: { canUse: jest.fn(() => false) } });
+    const res = await none.service.ingest(STORE_ID, purchaseBody);
+    expect(res.status).toBe('no_eligible_provider');
+    expect(none.capture.capture).not.toHaveBeenCalled();
+  });
+
+  it('opt-out and stale eventTime are acknowledged without capture', async () => {
+    const { service, capture } = makeService();
+    const opted = await service.ingest(STORE_ID, {
+      ...purchaseBody,
+      consent: { trackingOptOut: true },
+    });
+    expect(opted.status).toBe('opted_out');
+    const stale = await service.ingest(STORE_ID, {
+      ...purchaseBody,
+      eventTime: Math.floor(Date.now() / 1000) - 8 * 24 * 3600,
+    });
+    expect(stale.status).toBe('event_time_out_of_window');
+    expect(capture.capture).not.toHaveBeenCalled();
+  });
+
+  it('requires deterministic eventId and known eventName', async () => {
+    const { service } = makeService();
+    await expect(
+      service.ingest(STORE_ID, { eventName: 'purchase', externalOrderId: '1' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.ingest(STORE_ID, { eventName: 'bogus', eventId: 'x1' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.ingest(STORE_ID, { eventName: 'purchase', eventId: 'p1' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('bridge config endpoint', () => {
+  it('returns public ids + entitlement only — never secrets', async () => {
+    const { service } = makeService();
+    const { controller } = makeController(service);
+    const ts = nowTs();
+    const res: any = await controller.config(STORE_ID, ts, sign(`config.${STORE_ID}.${ts}`));
+    expect(res.platforms.meta.pixelIds).toEqual(['111']);
+    expect(res.platforms.tiktok.pixelCode).toBe('TTPIXEL');
+    expect(res.platforms.ga4.measurementId).toBe('G-ABC123');
+    expect(res.serverEvents.externalStoreOrders).toBe(true);
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('META-SECRET-TOKEN');
+    expect(serialized).not.toContain('GA4-SECRET');
+    expect(serialized).not.toContain(SECRET);
+  });
+
+  it('unentitled platforms expose no pixel ids', async () => {
+    const { service } = makeService({
+      featureFlags: { canUse: jest.fn(() => false) },
+    });
+    const res: any = await service.config(STORE_ID);
+    expect(res.platforms.meta).toEqual({ entitled: false, enabled: false, pixelIds: [] });
+    expect(res.platforms.tiktok.pixelCode).toBeNull();
+  });
+});

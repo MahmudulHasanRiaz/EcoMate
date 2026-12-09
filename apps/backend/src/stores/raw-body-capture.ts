@@ -17,6 +17,12 @@ import { STORE_WEBHOOK_MAX_BODY_BYTES_DEFAULT } from './store-flags';
 
 export const STORE_WEBHOOK_PREFIX = '/api/webhooks/stores/';
 export const INBOX_WEBHOOK_PREFIX = '/api/webhooks/inbox/';
+/**
+ * Bridge tracking ingestion (WP companion Phase 2): the HMAC covers the
+ * raw JSON bytes, so this one POST route needs the same capture. Scoped
+ * to the exact route — contact-check/config stay untouched GETs.
+ */
+export const BRIDGE_TRACKING_PATH = '/api/store-bridge/v1/tracking/events';
 
 /**
  * The 413 for an oversized webhook body. Thrown from a Fastify preParsing
@@ -36,7 +42,8 @@ export function isStoreWebhookPath(url: string): boolean {
   const pathname = url.split('?', 1)[0];
   return (
     pathname.startsWith(STORE_WEBHOOK_PREFIX) ||
-    pathname.startsWith(INBOX_WEBHOOK_PREFIX)
+    pathname.startsWith(INBOX_WEBHOOK_PREFIX) ||
+    pathname === BRIDGE_TRACKING_PATH
   );
 }
 
