@@ -45,6 +45,8 @@
 #     duplicate non-unique indexes dropped; all-or-none classification).
 # v10: Probe for 20261209120000_marketing_product_assignment (one new
 #     table + RLS; table presence classifies applied/not-applied).
+# v11: Probe for 20261209230000_order_status_transition_writer (writer
+#     function + 2 triggers + 2 partial uniques; all-or-none).
 
 set -e
 
@@ -1025,6 +1027,26 @@ probe_ddl() {
       if [ "$tbl" = "1" ]; then
         echo "APPLIED"
       elif [ "$tbl" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261209230000_order_status_transition_writer)
+      # DDL: writer function + 2 triggers on "Order" + 2 partial unique
+      # indexes on "OrderStatusTransition" (one transaction; dedupe
+      # UPDATEs are data-only and idempotent). All 5 objects -> applied;
+      # none -> not applied; anything partial -> UNKNOWN (fail safe).
+      obj_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT (SELECT count(*) FROM pg_proc WHERE proname = 'order_status_transition_writer')
+                + (SELECT count(*) FROM pg_trigger WHERE tgname IN ('order_status_transition_writer_insert','order_status_transition_writer_update') AND NOT tgisinternal)
+                + (SELECT count(*) FROM pg_indexes WHERE indexname IN ('OrderStatusTransition_first_for_status_key','OrderStatusTransition_idempotency_key'));"
+      )"
+      if [ "$obj_count" = "5" ]; then
+        echo "APPLIED"
+      elif [ "$obj_count" = "0" ]; then
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"

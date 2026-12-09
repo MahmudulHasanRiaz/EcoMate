@@ -21,6 +21,11 @@ import { CustomerAddressService } from '../customers/customer-address.service';
 import { SalesChannelService } from '../sales-channel/sales-channel.service';
 import { OrdersEventService } from './orders-event.service';
 import { withTimelineSources } from './timeline-source';
+import {
+  latestTransitionId,
+  setTransitionActorContext,
+  transitionActorTypeFor,
+} from './order-status-transition.writer';
 import { recognitionPatchFromTimeline } from './recognition-dates';
 import { resolveEffectivePaymentSettings } from '../payments/payment-settings';
 import {
@@ -2274,6 +2279,16 @@ export class OrdersService {
     if (canonical.warnings.length > 0) warnings.push(...canonical.warnings);
 
     const order = await this.prisma.$transaction(async (tx) => {
+      // Initial-status transition row is written by the DB trigger on
+      // order INSERT; stamp who created it (staff / customer / system).
+      await setTransitionActorContext(tx, {
+        actorUserId: userId ?? null,
+        actorType: isCustomer
+          ? 'customer'
+          : transitionActorTypeFor(userId),
+        note: isExternalIngest ? 'Order ingested from external store' : 'Order created',
+        source: 'orders.create',
+      });
       // Fetch and validate database prices and active statuses
       const productIds = Array.from(
         new Set(dto.items.filter((i) => i.productId).map((i) => i.productId!)),
@@ -5304,7 +5319,17 @@ export class OrdersService {
     ];
 
     // Runs inside either this method's own transaction or a caller-supplied one.
+    let capturedTransitionId: string | null = null;
     const statusChange = async (client: Prisma.TransactionClient) => {
+      // The DB trigger writes the OrderStatusTransition row in this same
+      // transaction; stamp the actor first so it is attributed, then read
+      // back its id for the commission engine (post-commit qualification).
+      await setTransitionActorContext(client, {
+        actorUserId: userId ?? null,
+        actorType: transitionActorTypeFor(userId, internalOpts?.courier),
+        note: dto.note || null,
+        source: 'orders.updateStatus',
+      });
       const u = await client.order.update({
         where: { id },
         data: {
@@ -5326,6 +5351,12 @@ export class OrdersService {
           payments: true,
         },
       });
+
+      capturedTransitionId = await latestTransitionId(
+        client,
+        id,
+        newStatus.name,
+      );
 
       if (this.staffPerformance && (performedBy || userId)) {
         const actor = performedBy || userId;
@@ -5484,6 +5515,9 @@ export class OrdersService {
           toStatus: newStatus.name,
           actorUserId: userId ?? null,
           note: dto.note || null,
+          // Row already written transactionally by the DB trigger; the
+          // engine only qualifies it (and inserts only as a fallback).
+          transitionId: capturedTransitionId,
         });
       } catch (err) {
         this.logger.error(
@@ -5917,17 +5951,24 @@ export class OrdersService {
       where: { name: 'Payment Verifying' },
     });
 
-    const updated = await this.prisma.order.update({
-      where: { id: orderId },
-      data: {
-        statusId: paymentVerifyingStatus!.id,
-        paymentStatus: 'PAYMENT_VERIFYING',
-        paymentProof: proofData,
-      },
-      include: {
-        status: true,
-        payments: true,
-      },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await setTransitionActorContext(tx, {
+        actorUserId: opts?.userId ?? null,
+        actorType: 'customer',
+        source: 'orders.submitPaymentProof',
+      });
+      return tx.order.update({
+        where: { id: orderId },
+        data: {
+          statusId: paymentVerifyingStatus!.id,
+          paymentStatus: 'PAYMENT_VERIFYING',
+          paymentProof: proofData,
+        },
+        include: {
+          status: true,
+          payments: true,
+        },
+      });
     });
     await this.invalidateAnalytics();
     return updated;
@@ -5991,6 +6032,12 @@ export class OrdersService {
         where: { name: targetStatusName },
       });
 
+      await setTransitionActorContext(tx, {
+        actorUserId: userId ?? null,
+        actorType: transitionActorTypeFor(userId),
+        note: note || null,
+        source: 'orders.verifyPayment',
+      });
       const updated = await tx.order.update({
         where: { id: orderId },
         data: {
@@ -6644,6 +6691,13 @@ export class OrdersService {
 
     if (validIds.length > 0) {
       await this.prisma.$transaction(async (tx) => {
+        // Trigger writes one transition row per order actually changed
+        // (same-status rows are skipped by its distinct-status guard).
+        await setTransitionActorContext(tx, {
+          actorUserId: userId ?? null,
+          actorType: transitionActorTypeFor(userId),
+          source: 'orders.bulkStatusChange',
+        });
         await tx.order.updateMany({
           where: { id: { in: validIds } },
           data: { statusId },
@@ -7199,6 +7253,12 @@ export class OrdersService {
       },
     ];
     const updated = await this.prisma.$transaction(async (tx) => {
+      await setTransitionActorContext(tx, {
+        actorUserId: null,
+        actorType: 'customer',
+        note: 'Cancelled by customer',
+        source: 'orders.cancelByCustomer',
+      });
       const u = await tx.order.update({
         where: { id: orderId },
         data: { statusId: cancelled.id, timeline: timeline as any },
@@ -7473,6 +7533,11 @@ export class OrdersService {
       if (!targetStatus)
         throw new NotFoundException(`Status "${newStatus}" not found`);
 
+      await setTransitionActorContext(tx, {
+        actorUserId: performedBy ?? null,
+        actorType: transitionActorTypeFor(performedBy),
+        source: 'orders.transitionOrderStatus',
+      });
       await tx.order.update({
         where: { id: orderId },
         data: { statusId: targetStatus.id },

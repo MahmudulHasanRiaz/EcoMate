@@ -22,6 +22,10 @@ import {
 import { Prisma } from '@prisma/client';
 import { appendOrderTimeline } from '../orders/order-timeline.util';
 import {
+  setTransitionActorContext,
+  transitionActorTypeFor,
+} from '../orders/order-status-transition.writer';
+import {
   recognitionPatchFromTimeline,
   refreshOrderRecognition,
 } from '../orders/recognition-dates';
@@ -766,6 +770,12 @@ export class DispatchService {
       // A dispatch-driven cancel is an order-cancel entry point: the status
       // write and the shared managed+physical release commit atomically.
       await this.prisma.$transaction(async (tx) => {
+        await setTransitionActorContext(tx, {
+          actorUserId: performedBy ?? null,
+          actorType: transitionActorTypeFor(performedBy),
+          note: `Sync from dispatch (${dispatchStatus})`,
+          source: 'dispatch.syncOrderStatus',
+        });
         await tx.order.update({
           where: { id: orderId },
           data: {
@@ -783,16 +793,26 @@ export class DispatchService {
         });
       });
     } else {
-      await this.prisma.order.update({
-        where: { id: orderId },
-        data: {
-          statusId: targetStatus.id,
-          timeline: timeline as any,
-          // Chunk 1, Piece A: same-statement recognition stamp — this is
-          // the direct order.write path (not updateStatus), so the stamp
-          // must ride here. {} for every target except Delivered.
-          ...recognitionPatchFromTimeline(timeline),
-        },
+      // Wrapped in a transaction so the actor-context GUCs and the status
+      // write (and its trigger-written transition row) share one tx.
+      await this.prisma.$transaction(async (tx) => {
+        await setTransitionActorContext(tx, {
+          actorUserId: performedBy ?? null,
+          actorType: transitionActorTypeFor(performedBy),
+          note: `Sync from dispatch (${dispatchStatus})`,
+          source: 'dispatch.syncOrderStatus',
+        });
+        await tx.order.update({
+          where: { id: orderId },
+          data: {
+            statusId: targetStatus.id,
+            timeline: timeline as any,
+            // Chunk 1, Piece A: same-statement recognition stamp — this is
+            // the direct order.write path (not updateStatus), so the stamp
+            // must ride here. {} for every target except Delivered.
+            ...recognitionPatchFromTimeline(timeline),
+          },
+        });
       });
     }
 

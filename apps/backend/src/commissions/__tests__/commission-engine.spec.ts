@@ -64,8 +64,13 @@ describe('CommissionEngineService', () => {
       order: { findFirst: jest.fn().mockResolvedValue(ORDER) },
       orderStatusTransition: {
         findFirstOrThrow: jest.fn(),
-        findFirst: jest.fn(),
-        create: jest.fn(),
+        // No trigger row / no existing first row by default; create()
+        // returns the inserted history row (first-for-status by default).
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest
+          .fn()
+          .mockResolvedValue({ id: 'tx-1', isFirstForStatus: true }),
+        update: jest.fn().mockResolvedValue({}),
       },
       commissionRuleV2: { findMany: jest.fn().mockResolvedValue([]) },
       commissionLedgerV2: {
@@ -108,10 +113,7 @@ describe('CommissionEngineService', () => {
     it('credits the employee who moved the order into the status', async () => {
       actorIs('emp-a');
       prisma.commissionRuleV2.findMany.mockResolvedValue([fixedRule()]);
-      prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
-        id: 'tx-1',
-        isFirstForStatus: true,
-      });
+      prisma.orderStatusTransition.create.mockResolvedValue({ id: 'tx-1', isFirstForStatus: true });
       prisma.commissionLedgerV2.create.mockResolvedValue({ id: 'led-1' });
 
       const out = await service.recordTransition({
@@ -142,10 +144,13 @@ describe('CommissionEngineService', () => {
     // the first transition into that status already claimed the credit.
     it('gives nothing to a second employee confirming the same order', async () => {
       actorIs('emp-b');
-      // The "first" transition row belongs to someone else.
-      prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
+      // A first-for-status row already exists (employee A confirmed first).
+      prisma.orderStatusTransition.findFirst.mockResolvedValue({
         id: 'tx-first-by-a',
-        isFirstForStatus: true,
+      });
+      prisma.orderStatusTransition.create.mockResolvedValue({
+        id: 'tx-second-by-b',
+        isFirstForStatus: false,
       });
 
       const out = await service.recordTransition({
@@ -155,7 +160,82 @@ describe('CommissionEngineService', () => {
         actorUserId: 'profile-b',
       });
 
-      // This call did not create the first-for-status row, so nothing is credited.
+      // The second entry is still recorded as history (non-first row),
+      // but nothing is credited.
+      expect(prisma.orderStatusTransition.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ isFirstForStatus: false }),
+        }),
+      );
+      expect(out.transitionId).toBe('tx-second-by-b');
+      expect(out.isFirstForStatus).toBe(false);
+      expect(out.earned).toHaveLength(0);
+      expect(prisma.commissionLedgerV2.create).not.toHaveBeenCalled();
+    });
+
+    it('qualifies the trigger-written row without inserting a second one', async () => {
+      actorIs('emp-a');
+      prisma.commissionRuleV2.findMany.mockResolvedValue([fixedRule()]);
+      prisma.orderStatusTransition.findFirst.mockResolvedValue({
+        id: 'tx-trigger',
+        isFirstForStatus: true,
+        actorUserId: 'profile-a',
+        actorEmployeeId: null,
+      });
+      prisma.commissionLedgerV2.create.mockResolvedValue({ id: 'led-1' });
+
+      const out = await service.recordTransition({
+        orderId: 'o1',
+        fromStatus: 'Pending',
+        toStatus: 'Confirmed',
+        actorUserId: 'profile-a',
+        transitionId: 'tx-trigger',
+      });
+
+      expect(prisma.orderStatusTransition.create).not.toHaveBeenCalled();
+      // Employee enrichment rides on the trigger row.
+      expect(prisma.orderStatusTransition.update).toHaveBeenCalledWith({
+        where: { id: 'tx-trigger' },
+        data: { actorEmployeeId: 'emp-a' },
+      });
+      expect(out.earned).toHaveLength(1);
+    });
+
+    it('inserts nothing when the trigger row is not yet visible (uncommitted caller tx)', async () => {
+      actorIs('emp-a');
+      prisma.orderStatusTransition.findFirst.mockResolvedValue(null);
+      const out = await service.recordTransition({
+        orderId: 'o1',
+        fromStatus: 'Pending',
+        toStatus: 'Confirmed',
+        actorUserId: 'profile-a',
+        transitionId: 'tx-uncommitted',
+      });
+      expect(out.earned).toHaveLength(0);
+      expect(prisma.orderStatusTransition.create).not.toHaveBeenCalled();
+      expect(prisma.commissionLedgerV2.create).not.toHaveBeenCalled();
+    });
+
+    it('credits nothing when the trigger first row belongs to another actor', async () => {
+      actorIs('emp-b');
+      prisma.commissionRuleV2.findMany.mockResolvedValue([
+        fixedRule({ employeeId: 'emp-b' }),
+      ]);
+      prisma.orderStatusTransition.findFirst.mockResolvedValue({
+        id: 'tx-trigger',
+        isFirstForStatus: true,
+        actorUserId: 'profile-a',
+        actorEmployeeId: 'emp-a',
+      });
+
+      const out = await service.recordTransition({
+        orderId: 'o1',
+        fromStatus: 'Pending',
+        toStatus: 'Confirmed',
+        actorUserId: 'profile-b',
+        transitionId: 'tx-trigger',
+      });
+
       expect(out.earned).toHaveLength(0);
       expect(prisma.commissionLedgerV2.create).not.toHaveBeenCalled();
     });
@@ -163,10 +243,7 @@ describe('CommissionEngineService', () => {
     // §11: repeated status transitions must not re-credit.
     it('does not re-credit when the same status is reached again', async () => {
       actorIs('emp-a');
-      prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
-        id: 'tx-1',
-        isFirstForStatus: true,
-      });
+      prisma.orderStatusTransition.create.mockResolvedValue({ id: 'tx-1', isFirstForStatus: true });
 
       // Re-entering Confirmed: the raw insert conflicts (no-op) and the existing
       // first row is returned, so no new credit is produced.
@@ -190,7 +267,7 @@ describe('CommissionEngineService', () => {
       prisma.commissionRuleV2.findMany.mockResolvedValue([
         fixedRule({ id: 'rule-confirmed', purpose: 'Confirmed' }),
       ]);
-      prisma.orderStatusTransition.findFirstOrThrow
+      prisma.orderStatusTransition.create
         .mockResolvedValueOnce({ id: 'tx-confirmed', isFirstForStatus: true })
         .mockResolvedValueOnce({ id: 'tx-packed', isFirstForStatus: true });
       prisma.commissionLedgerV2.create.mockResolvedValue({ id: 'led-1' });
@@ -217,10 +294,7 @@ describe('CommissionEngineService', () => {
       prisma.commissionRuleV2.findMany.mockResolvedValue([
         fixedRule({ id: 'rule-b-packed', employeeId: 'emp-b', purpose: 'Packed' }),
       ]);
-      prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
-        id: 'tx-packed-by-b',
-        isFirstForStatus: true,
-      });
+      prisma.orderStatusTransition.create.mockResolvedValue({ id: 'tx-packed-by-b', isFirstForStatus: true });
       prisma.commissionLedgerV2.create.mockResolvedValue({ id: 'led-packed' });
 
       const out = await service.recordTransition({
@@ -246,7 +320,7 @@ describe('CommissionEngineService', () => {
 
       expect(out.transitionId).toBe('tx-existing');
       // Nothing new was attempted.
-      expect(prisma.orderStatusTransition.findFirstOrThrow).not.toHaveBeenCalled();
+      expect(prisma.orderStatusTransition.create).not.toHaveBeenCalled();
       expect(prisma.commissionLedgerV2.create).not.toHaveBeenCalled();
     });
 
@@ -254,10 +328,7 @@ describe('CommissionEngineService', () => {
     it('swallows the duplicate-credit constraint violation', async () => {
       actorIs('emp-a');
       prisma.commissionRuleV2.findMany.mockResolvedValue([fixedRule()]);
-      prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
-        id: 'tx-1',
-        isFirstForStatus: true,
-      });
+      prisma.orderStatusTransition.create.mockResolvedValue({ id: 'tx-1', isFirstForStatus: true });
       prisma.commissionLedgerV2.create.mockRejectedValue(
         Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
       );
@@ -272,10 +343,7 @@ describe('CommissionEngineService', () => {
     it('propagates a genuine database failure', async () => {
       actorIs('emp-a');
       prisma.commissionRuleV2.findMany.mockResolvedValue([fixedRule()]);
-      prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
-        id: 'tx-1',
-        isFirstForStatus: true,
-      });
+      prisma.orderStatusTransition.create.mockResolvedValue({ id: 'tx-1', isFirstForStatus: true });
       prisma.commissionLedgerV2.create.mockRejectedValue(new Error('connection lost'));
 
       await expect(
@@ -290,10 +358,7 @@ describe('CommissionEngineService', () => {
     it('credits nothing when the actor has no employee record', async () => {
       actorIs('emp-a');
       prisma.employee.findFirst.mockResolvedValue(null);
-      prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
-        id: 'tx-1',
-        isFirstForStatus: true,
-      });
+      prisma.orderStatusTransition.create.mockResolvedValue({ id: 'tx-1', isFirstForStatus: true });
 
       const out = await service.recordTransition({
         orderId: 'o1', fromStatus: 'Pending', toStatus: 'Confirmed', actorUserId: 'profile-x',
@@ -306,10 +371,7 @@ describe('CommissionEngineService', () => {
     // Webhooks and dispatch have no human actor, so they cannot accrue
     // commission for anyone.
     it('credits nothing for a system transition', async () => {
-      prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
-        id: 'tx-sys',
-        isFirstForStatus: true,
-      });
+      prisma.orderStatusTransition.create.mockResolvedValue({ id: 'tx-sys', isFirstForStatus: true });
 
       const out = await service.recordTransition({
         orderId: 'o1', fromStatus: 'Shipping', toStatus: 'Delivered',
@@ -324,10 +386,7 @@ describe('CommissionEngineService', () => {
   describe('threshold gating', () => {
     beforeEach(() => {
       actorIs('emp-a');
-      prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
-        id: 'tx-1',
-        isFirstForStatus: true,
-      });
+      prisma.orderStatusTransition.create.mockResolvedValue({ id: 'tx-1', isFirstForStatus: true });
     });
 
     it('does not pay until the count exceeds the minimum', async () => {
@@ -405,9 +464,7 @@ describe('CommissionEngineService', () => {
       const inTheFuture = new Date('2027-01-01T00:00:00.000Z');
 
       prisma.commissionRuleV2.findMany.mockResolvedValue([fixedRule()]);
-      prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
-        id: 'tx-1', isFirstForStatus: true,
-      });
+      prisma.orderStatusTransition.create.mockResolvedValue({ id: 'tx-1', isFirstForStatus: true });
       prisma.commissionLedgerV2.create.mockResolvedValue({ id: 'led' });
 
       await service.recordTransition({
@@ -447,9 +504,7 @@ describe('CommissionEngineService', () => {
           const toOk = built.effectiveTo === null || built.effectiveTo >= occurredAt;
           return Promise.resolve(fromOk && toOk ? [built] : []);
         });
-        prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
-          id: 'tx-1', isFirstForStatus: true,
-        });
+        prisma.orderStatusTransition.create.mockResolvedValue({ id: 'tx-1', isFirstForStatus: true });
         prisma.commissionLedgerV2.create.mockResolvedValue({ id: 'led' });
 
         const out = await service.recordTransition({
@@ -513,9 +568,7 @@ describe('CommissionEngineService', () => {
       actorIs('emp-a');
       prisma.order.findFirst.mockResolvedValue({ ...ORDER, trashedAt: new Date() });
       prisma.commissionRuleV2.findMany.mockResolvedValue([fixedRule()]);
-      prisma.orderStatusTransition.findFirstOrThrow.mockResolvedValue({
-        id: 'tx-1', isFirstForStatus: true,
-      });
+      prisma.orderStatusTransition.create.mockResolvedValue({ id: 'tx-1', isFirstForStatus: true });
 
       const out = await service.recordTransition({
         orderId: 'o1', fromStatus: 'Pending', toStatus: 'Confirmed', actorUserId: 'profile-a',

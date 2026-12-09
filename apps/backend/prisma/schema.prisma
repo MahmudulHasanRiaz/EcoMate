@@ -5368,6 +5368,12 @@ model RawAttendanceEvent {
 // ---------- HR Production Hardening (Plan) ----------
 
 
+/// Written by the DB trigger `order_status_transition_writer` (migration
+/// 20261209230000) in the same transaction as every Order.statusId change
+/// — the single choke point for all status paths. Actor attribution rides
+/// tx-local GUCs (src/orders/order-status-transition.writer.ts). Partial
+/// unique indexes (first-for-status, idempotency) live only in that
+/// migration; Prisma cannot express them.
 model OrderStatusTransition {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
   id        String    @id @default(uuid())
