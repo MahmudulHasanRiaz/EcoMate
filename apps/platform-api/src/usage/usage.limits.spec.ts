@@ -95,6 +95,13 @@ describe('usage limit helpers', () => {
         override: null,
         limit: null,
       },
+      {
+        key: 'warehouses',
+        label: 'Warehouses',
+        planLimit: null,
+        override: null,
+        limit: null,
+      },
     ]);
   });
 

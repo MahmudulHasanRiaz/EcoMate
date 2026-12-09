@@ -15,6 +15,7 @@ export const LIMIT_KEYS = [
   'woocommerce_stores',
   'shopify_stores',
   'custom_stores',
+  'warehouses',
 ] as const;
 
 export type ConsoleLimitKey = (typeof LIMIT_KEYS)[number];
@@ -27,6 +28,7 @@ export const LIMIT_LABELS: Record<string, string> = {
   woocommerce_stores: 'WooCommerce stores',
   shopify_stores: 'Shopify stores',
   custom_stores: 'Custom stores',
+  warehouses: 'Warehouses',
 };
 
 /** The three per-provider store-limit keys. */

@@ -1,4 +1,4 @@
-import { REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
+import { FEATURE_KEY, REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
 import { InventoryController } from '../inventory.controller';
 
 describe('InventoryController', () => {
@@ -9,6 +9,20 @@ describe('InventoryController', () => {
     );
     expect(featureKey).toBe('admin_inventory');
   });
+
+  it.each(['valuation', 'managedStockValue'])(
+    '%s requires admin_inventory_valuation (with admin_inventory dependency)',
+    (method) => {
+      const handler = (InventoryController.prototype as any)[method];
+      expect(Reflect.getMetadata(REQUIRES_FEATURE_KEY, handler)).toBe(
+        'admin_inventory_valuation',
+      );
+      expect(Reflect.getMetadata(FEATURE_KEY, handler)).toEqual({
+        feature: 'admin_inventory_valuation',
+        dependencies: ['admin_inventory'],
+      });
+    },
+  );
 
   describe('list pagination guard (unbounded perPage)', () => {
     const service = {

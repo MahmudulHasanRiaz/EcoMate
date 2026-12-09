@@ -19,6 +19,14 @@ export const LIMIT_KEYS = [
   'woocommerce_stores',
   'shopify_stores',
   'custom_stores',
+  // Warehouse count cap (2026-12-09): every warehouse row counts,
+  // including the provisioned default and inactive rows (deleting a
+  // row frees the slot; deactivating does not, so deactivate/reactivate
+  // cannot bypass the cap). Absent = unlimited, so existing tenants are
+  // grandfathered until an operator sets a value in the console; a
+  // tenant already over a newly set cap keeps operating and only new
+  // warehouse creation is refused.
+  'warehouses',
 ] as const;
 
 export type LimitKey = (typeof LIMIT_KEYS)[number];
@@ -31,6 +39,7 @@ export const LIMIT_LABELS: Record<LimitKey, string> = {
   woocommerce_stores: 'WooCommerce stores',
   shopify_stores: 'Shopify stores',
   custom_stores: 'Custom stores',
+  warehouses: 'Warehouses',
 };
 
 /**

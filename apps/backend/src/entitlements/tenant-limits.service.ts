@@ -227,6 +227,16 @@ export class TenantLimitsService {
           where: { kind, status: { not: 'DISCONNECTED' } },
         });
       }
+      case 'warehouses': {
+        // Every warehouse row counts — the provisioned default, extra
+        // locations and showrooms, active or not. Inactive rows still
+        // count so deactivate/reactivate cannot bypass the cap;
+        // deleting a row frees the slot. Enforcement only refuses NEW
+        // creation (assertWithinLimit on POST /warehouses), so a tenant
+        // already over a newly configured cap is grandfathered: reads,
+        // updates and deletes keep working.
+        return this.prisma.warehouse.count();
+      }
       default:
         return 0;
     }

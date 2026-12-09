@@ -16,6 +16,7 @@ function mockService(
     order: { count: jest.fn().mockResolvedValue(0) },
     media: { aggregate: jest.fn().mockResolvedValue({ _sum: { size: 0 } }) },
     store: { count: jest.fn().mockResolvedValue(0) },
+    warehouse: { count: jest.fn().mockResolvedValue(0) },
     syncRunItem: { groupBy: jest.fn().mockResolvedValue([]) },
     trackingDispatch: { count: jest.fn().mockResolvedValue(0) },
   };
@@ -208,6 +209,31 @@ describe('TenantLimitsService', () => {
       expect(prisma.store.count).toHaveBeenCalledWith({
         where: { kind: 'CUSTOM', status: { not: 'DISCONNECTED' } },
       });
+    });
+
+    it('counts every warehouse row for the warehouses cap', async () => {
+      const { service, prisma } = mockService({ warehouses: 3 });
+      prisma.warehouse.count.mockResolvedValue(2);
+      expect(await service.getUsage('warehouses')).toBe(2);
+      expect(prisma.warehouse.count).toHaveBeenCalledWith();
+    });
+
+    it('grandfathers a tenant already over the warehouses cap: only new creation is refused', async () => {
+      const { service, prisma } = mockService({ warehouses: 1 });
+      prisma.warehouse.count.mockResolvedValue(4);
+      await expect(service.assertWithinLimit('warehouses')).rejects.toThrow(
+        /Plan limit reached for Warehouses \(4\/1\)/,
+      );
+      // Usage/snapshot reads keep working for the over-cap tenant.
+      expect(await service.getUsage('warehouses')).toBe(4);
+    });
+
+    it('treats an absent warehouses limit as unlimited (existing tenants)', async () => {
+      const { service, prisma } = mockService({});
+      await expect(
+        service.assertWithinLimit('warehouses'),
+      ).resolves.toBeUndefined();
+      expect(prisma.warehouse.count).not.toHaveBeenCalled();
     });
 
     it('enforces the per-provider caps independently (Woo full, Shopify open)', async () => {
@@ -479,6 +505,14 @@ describe('TenantLimitsService', () => {
         {
           key: 'custom_stores',
           label: 'Custom stores',
+          limit: null,
+          used: 0,
+          percent: null,
+          warning: false,
+        },
+        {
+          key: 'warehouses',
+          label: 'Warehouses',
           limit: null,
           used: 0,
           percent: null,

@@ -45,6 +45,17 @@ describe('limits form helpers', () => {
     });
   });
 
+  it('round-trips the warehouses limit through split -> body', () => {
+    const stored = { warehouses: 2 };
+    const { values, extra } = splitLimits(stored);
+    expect(values.warehouses).toBe('2');
+    expect(extra).toEqual({});
+    expect(limitsToBody(values, extra)).toEqual({ body: stored });
+    // Blank warehouses = unlimited (key omitted), grandfathering tenants
+    // whose plan never set it.
+    expect(limitsToBody(emptyLimitValues(), {})).toEqual({ body: {} });
+  });
+
   it('round-trips split -> body without losing keys', () => {
     const stored = { products: 50, woocommerce_stores: 1, custom_stores: 0 };
     const { values, extra } = splitLimits(stored);

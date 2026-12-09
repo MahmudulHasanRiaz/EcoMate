@@ -116,7 +116,7 @@ describe('validatePricingDocument', () => {
         pricedLimits: [{ limitKey: 'orders_per_day', included: 5, unitPrice: 1 }],
       }),
     ).toContain(
-      'pricing.pricedLimits[0].limitKey must be one of products, staff_users, orders_per_month, storage_mb, woocommerce_stores, shopify_stores, custom_stores',
+      'pricing.pricedLimits[0].limitKey must be one of products, staff_users, orders_per_month, storage_mb, woocommerce_stores, shopify_stores, custom_stores, warehouses',
     );
     expect(
       validatePricingDocument({

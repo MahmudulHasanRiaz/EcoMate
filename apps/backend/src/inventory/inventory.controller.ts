@@ -178,13 +178,19 @@ export class InventoryController {
     return this.inventoryService.bulkAdjust(body.items, user.email);
   }
 
+  // Valuation is its own plan feature (admin_inventory_valuation);
+  // previously only the sidebar hid it and any admin_inventory tenant
+  // could read stock value reports. The dependency re-states the
+  // class-level admin_inventory gate, which handler metadata overrides.
   @Roles('superadmin', 'admin', 'employee')
+  @RequiresFeature('admin_inventory_valuation', 'admin_inventory')
   @Get('valuation')
   async valuation(@Query() query: ValuationQueryDto) {
     return this.inventoryService.valuation(query);
   }
 
   @Roles('superadmin', 'admin', 'employee')
+  @RequiresFeature('admin_inventory_valuation', 'admin_inventory')
   @Get('valuation/managed')
   async managedStockValue(@Query() query: ValuationQueryDto) {
     return this.inventoryService.managedStockValue(query);

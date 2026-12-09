@@ -16,6 +16,7 @@ describe('limit catalogue', () => {
       'woocommerce_stores',
       'shopify_stores',
       'custom_stores',
+      'warehouses',
     ]);
   });
 
@@ -27,6 +28,7 @@ describe('limit catalogue', () => {
 
   it('narrows only catalogue keys', () => {
     expect(isLimitKey('products')).toBe(true);
+    expect(isLimitKey('warehouses')).toBe(true);
     expect(isLimitKey('seats')).toBe(false);
     expect(isLimitKey('')).toBe(false);
   });
