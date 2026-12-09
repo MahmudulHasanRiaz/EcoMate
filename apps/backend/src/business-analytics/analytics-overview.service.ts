@@ -53,6 +53,10 @@ import {
 import type { Granularity } from './analytics-range.util';
 import { autoGranularity } from './analytics-range.util';
 import { newSalesChannelModelEnabled } from '../orders/channels/channel-flags';
+import {
+  createPnlBucketsComputeEngine,
+  type PnlBucketsComputeEngine,
+} from './analytics-compute-rs.adapter';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -230,6 +234,14 @@ export function fittingGranularity(
 
 @Injectable()
 export class AnalyticsOverviewService {
+  // Batched trend/comparison P&L: one coarse Rust call behind
+  // ANALYTICS_RS_PNL_BUCKETS (dark default); the JS fallback is the
+  // exact per-range computePnl loop this replaces.
+  private readonly pnlBucketsEngine: PnlBucketsComputeEngine =
+    createPnlBucketsComputeEngine((input, ranges) =>
+      ranges.map((r) => computePnl({ ...input, range: r })),
+    );
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
@@ -473,13 +485,22 @@ export class AnalyticsOverviewService {
 
     // Trend: each bucket foots independently with the period's own events
     // (delivered-then-returned recognises in P1, reverses in P2 — §2.1).
+    // Trend buckets + previous window + current window are ONE batched
+    // compute over the same cohort (ranges differ, inputs identical) —
+    // previously up to 368 separate JS computePnl passes over every
+    // candidate on the event loop.
     const edges = bucketEdges(range.start, range.end, effectiveGranularity);
-    const points: TrendPoint[] = edges.map((edge) => {
-      const r = computePnl({
-        range: { start: edge.start, end: edge.end },
-        orders: candidates,
-        ...emptyRest,
-      });
+    const bucketResults = await this.pnlBucketsEngine.computePnlBuckets(
+      { range, orders: candidates, ...emptyRest },
+      [
+        ...edges.map((edge) => ({ start: edge.start, end: edge.end })),
+        // Comparison: previous window of identical length (prevEnd = start − 1ms).
+        { start: range.comparison.prevStart, end: range.comparison.prevEnd },
+        { start: range.start, end: range.end },
+      ],
+    );
+    const points: TrendPoint[] = edges.map((edge, i) => {
+      const r = bucketResults[i];
       return {
         bucketStart: edge.start.toISOString(),
         label: edge.label,
@@ -488,13 +509,7 @@ export class AnalyticsOverviewService {
         recognisedOrders: r.recognisedOrders,
       };
     });
-
-    // Comparison: previous window of identical length (prevEnd = start − 1ms).
-    const prev = computePnl({
-      range: { start: range.comparison.prevStart, end: range.comparison.prevEnd },
-      orders: candidates,
-      ...emptyRest,
-    });
+    const prev = bucketResults[edges.length];
     const prevBooked = bookedInputs
       .filter(
         (b) =>
@@ -514,7 +529,7 @@ export class AnalyticsOverviewService {
           p.createdAt <= range.comparison.prevEnd,
       )
       .reduce((s: number, p) => s + p.amount, 0);
-    const curNet = computePnl({ range, orders: candidates, ...emptyRest });
+    const curNet = bucketResults[edges.length + 1];
     const comparison: OverviewComparison = {
       prevNetSales: prev.netSales.amount,
       prevGrossProfit: prev.grossProfit.amount,

@@ -49,6 +49,24 @@ import type { AnalyticsFilterDto } from './analytics-filter.dto';
 import type { ResolvedAnalyticsContext } from './analytics-filter.service';
 import { newSalesChannelModelEnabled } from '../orders/channels/channel-flags';
 import {
+  createMarketingComputeEngine,
+  type MarketingComputeEngine,
+  type MarketingComputeInput,
+  type MarketingComputeResult,
+} from './analytics-compute-rs.adapter';
+
+/** JS composition of the three summary aggregations — the fallback the
+ * Rust marketing engine must match field-for-field (parity spec). */
+export function computeMarketingSummaryJs(
+  input: MarketingComputeInput,
+): MarketingComputeResult {
+  return {
+    grouped: aggregateSourceRevenue(input.attributed),
+    segments: computeSegmentRevenue(input.segmentEvents, input.range),
+    unrecognised: computeUnrecognisedSpend(input.allocations),
+  };
+}
+import {
   buildMeta,
   analyticsCacheKey,
   analyticsCacheTtlMs,
@@ -626,6 +644,10 @@ const DATE_BASIS_ALLOCATION = 'calculatedAt — attribution basis, not a P&L dat
 
 @Injectable()
 export class AnalyticsMarketingService {
+  // Rust marketing core behind ANALYTICS_RS_MARKETING (dark default).
+  private readonly marketingEngine: MarketingComputeEngine =
+    createMarketingComputeEngine(computeMarketingSummaryJs);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
@@ -879,50 +901,51 @@ export class AnalyticsMarketingService {
       })),
       range,
     );
-    const grouped = aggregateSourceRevenue(
-      revenue.inCohort.map((c: any) => ({
-        source: c.source,
-        channel: c.channel,
-        revenue: c.revenue,
-        // P8 pass-through (present on candidates only with the flag on).
-        ...(c.salesChannelType !== undefined ? { salesChannelType: c.salesChannelType } : {}),
-        ...(c.marketingChannel !== undefined ? { marketingChannel: c.marketingChannel } : {}),
-      })),
-    );
-    const segments = computeSegmentRevenue(
-      revenue.candidates
-        .filter((c) => c.revenueDate !== null)
-        .map((c) => ({
-          key: c.key,
-          at: c.revenueDate as Date,
+    // One coarse compute call (Rust behind ANALYTICS_RS_MARKETING, dark
+    // default; JS composition otherwise) instead of three JS passes.
+    const { grouped, segments, unrecognised } =
+      await this.marketingEngine.computeMarketing({
+        attributed: revenue.inCohort.map((c: any) => ({
+          source: c.source,
+          channel: c.channel,
           revenue: c.revenue,
+          // P8 pass-through (present on candidates only with the flag on).
+          ...(c.salesChannelType !== undefined ? { salesChannelType: c.salesChannelType } : {}),
+          ...(c.marketingChannel !== undefined ? { marketingChannel: c.marketingChannel } : {}),
         })),
-      range,
-    );
-    const unrecognised = computeUnrecognisedSpend(
-      allocations.map((a: any) => {
-        const deliveredAts = (a.order.dispatches ?? [])
-          .map((d: any) => d.deliveredAt)
-          .filter(Boolean)
-          .map((d: any) => new Date(d));
-        return {
-          orderId: a.order.id,
-          displayId: a.order.displayId,
-          status: a.order.status?.name ?? '',
-          timeline: Array.isArray(a.order.timeline) ? a.order.timeline : [],
-          dispatchDeliveredAt:
-            deliveredAts.length > 0
-              ? new Date(
-                  Math.max(...deliveredAts.map((d: Date) => d.getTime())),
-                )
-              : null,
-          allocatedCost: Number(a.allocatedCost),
-          calculatedAt: new Date(a.calculatedAt),
-          campaignId: a.campaignId,
-          campaignName: a.campaign?.name ?? a.campaignId,
-        };
-      }),
-    );
+        includeCanonical: newSalesChannelModelEnabled(),
+        segmentEvents: revenue.candidates
+          .filter((c) => c.revenueDate !== null)
+          .map((c) => ({
+            key: c.key,
+            at: c.revenueDate as Date,
+            revenue: c.revenue,
+          })),
+        range,
+        vipMinLifetimeRecognisedOrders: VIP_MIN_LIFETIME_RECOGNISED_ORDERS,
+        allocations: allocations.map((a: any) => {
+          const deliveredAts = (a.order.dispatches ?? [])
+            .map((d: any) => d.deliveredAt)
+            .filter(Boolean)
+            .map((d: any) => new Date(d));
+          return {
+            orderId: a.order.id,
+            displayId: a.order.displayId,
+            status: a.order.status?.name ?? '',
+            timeline: Array.isArray(a.order.timeline) ? a.order.timeline : [],
+            dispatchDeliveredAt:
+              deliveredAts.length > 0
+                ? new Date(
+                    Math.max(...deliveredAts.map((d: Date) => d.getTime())),
+                  )
+                : null,
+            allocatedCost: Number(a.allocatedCost),
+            calculatedAt: new Date(a.calculatedAt),
+            campaignId: a.campaignId,
+            campaignName: a.campaign?.name ?? a.campaignId,
+          };
+        }),
+      });
 
     const empty = consumptions.length === 0;
     const response = this.respond(

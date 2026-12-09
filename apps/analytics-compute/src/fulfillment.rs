@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FulfillmentPayment {
     pub amount: Decimal,
     pub status: String,
@@ -34,6 +35,7 @@ pub struct FulfillmentPayment {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FulfillmentRefund {
     pub amount: Decimal,
     pub status: String,
@@ -41,6 +43,7 @@ pub struct FulfillmentRefund {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FulfillmentOrderInput {
     pub id: String,
     pub payment_option_type: Option<String>,
@@ -52,6 +55,7 @@ pub struct FulfillmentOrderInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SettlementAmount {
     pub value: Option<Decimal>,
     pub state: CostState,
@@ -62,6 +66,7 @@ pub struct SettlementAmount {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeliveryChargeRetainedAmount {
     pub value: Option<Decimal>,
     pub state: CostState,
@@ -73,6 +78,7 @@ pub struct DeliveryChargeRetainedAmount {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SettlementRow {
     pub order_id: String,
     pub collection: CollectionKind,
@@ -85,6 +91,7 @@ pub struct SettlementRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FulfillmentTotals {
     pub collected: Decimal,
     pub refunded: Decimal,
@@ -95,6 +102,7 @@ pub struct FulfillmentTotals {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FulfillmentCoverage {
     pub online_orders: u64,
     pub cod_orders: u64,
@@ -109,6 +117,7 @@ pub struct FulfillmentCoverage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GapBanner {
     pub cod_orders: u64,
     pub courier_cost: Decimal,
@@ -116,6 +125,7 @@ pub struct GapBanner {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FulfillmentResult {
     pub rows: Vec<SettlementRow>,
     pub totals: FulfillmentTotals,
@@ -481,8 +491,11 @@ pub fn compute_fulfillment(
             cod_orders,
             courier_cost: unknown_amount,
             message: if unsettled_cod > 0 {
+                // normalize(): JS prints 55.5, Decimal Display would
+                // print 55.50 — the banner text must match JS exactly.
                 format!(
-                    "COD settlement data is not captured for {unsettled_cod} order(s). Collection, retained amount and fulfillment margin are unavailable for these (৳{unknown_amount} courier cost). A courier settlement import will supply this."
+                    "COD settlement data is not captured for {unsettled_cod} order(s). Collection, retained amount and fulfillment margin are unavailable for these (৳{} courier cost). A courier settlement import will supply this.",
+                    unknown_amount.normalize()
                 )
             } else if cod_orders > 0 {
                 format!("All {cod_settled} COD order(s) are settled from courier invoices.")

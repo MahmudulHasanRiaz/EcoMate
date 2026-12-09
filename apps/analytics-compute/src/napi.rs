@@ -90,3 +90,99 @@ pub fn compute_pnl_sync(input: String) -> Result<String> {
         )),
     }
 }
+
+/// Generic JSON-in/JSON-out task for the additional coarse entry points
+/// (fulfillment, marketing summary, P&L buckets). Same rules as
+/// `ComputePnlTask`: owned `String` in, AsyncTask on the libuv pool,
+/// panic → rejected Promise, never across the boundary.
+// NOTE: `std::result::Result` spelled out — bare `Result` in this module
+// is `napi::Result` (bindgen_prelude), whose error parameter must be
+// `AsRef<str>`; the boundary fns return the domain `ComputeError`.
+pub struct ComputeJsonTask {
+    input: String,
+    compute: fn(&str) -> std::result::Result<String, crate::error::ComputeError>,
+    label: &'static str,
+}
+
+impl Task for ComputeJsonTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let compute = self.compute;
+        match catch_unwind(AssertUnwindSafe(|| compute(&self.input))) {
+            Ok(Ok(json)) => Ok(json),
+            Ok(Err(e)) => Err(Error::from_reason(e.to_string())),
+            Err(_) => Err(Error::from_reason(format!(
+                "analytics-compute: internal error while computing {}",
+                self.label
+            ))),
+        }
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+fn json_task(
+    input: String,
+    compute: fn(&str) -> std::result::Result<String, crate::error::ComputeError>,
+    label: &'static str,
+) -> AsyncTask<ComputeJsonTask> {
+    AsyncTask::new(ComputeJsonTask {
+        input,
+        compute,
+        label,
+    })
+}
+
+/// Fulfillment cohort → `FulfillmentResult` JSON. JS: `computeFulfillmentAsync`.
+#[napi]
+pub fn compute_fulfillment_async(input: String) -> AsyncTask<ComputeJsonTask> {
+    json_task(input, crate::boundary::compute_fulfillment_json, "fulfillment")
+}
+
+/// Marketing summary cohort → grouped/segments/unrecognised JSON.
+/// JS: `computeMarketingAsync`.
+#[napi]
+pub fn compute_marketing_async(input: String) -> AsyncTask<ComputeJsonTask> {
+    json_task(input, crate::boundary::compute_marketing_json, "marketing")
+}
+
+/// One P&L cohort, many ranges → `PnlResult[]` JSON (overview trend).
+/// JS: `computePnlBucketsAsync`.
+#[napi]
+pub fn compute_pnl_buckets_async(input: String) -> AsyncTask<ComputeJsonTask> {
+    json_task(
+        input,
+        crate::boundary::compute_pnl_buckets_json,
+        "P&L buckets",
+    )
+}
+
+/// Product/variant P&L (slice D, dark behind ANALYTICS_PRODUCT_PNL_RUST).
+/// JS name: `computeProductPnlAsync`. Same contract as computePnlAsync.
+pub struct ComputeProductPnlTask { input: String }
+impl Task for ComputeProductPnlTask {
+    type Output = String;
+    type JsValue = String;
+    fn compute(&mut self) -> Result<Self::Output> {
+        match catch_unwind(AssertUnwindSafe(|| {
+            crate::product_pnl::compute_product_pnl_json(&self.input)
+        })) {
+            Ok(Ok(json)) => Ok(json),
+            Ok(Err(e)) => Err(Error::from_reason(e.to_string())),
+            Err(_) => Err(Error::from_reason(
+                "analytics-compute: internal error while computing product P&L",
+            )),
+        }
+    }
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+#[napi]
+pub fn compute_product_pnl_async(input: String) -> AsyncTask<ComputeProductPnlTask> {
+    AsyncTask::new(ComputeProductPnlTask { input })
+}

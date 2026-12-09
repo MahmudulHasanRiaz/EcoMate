@@ -60,6 +60,19 @@ import type {
   PnlInput,
   PnlResult,
 } from './analytics-pnl.service';
+import type {
+  FulfillmentOrderInput,
+  FulfillmentResult,
+  SettlementLoad,
+} from './analytics-fulfillment.service';
+import type {
+  AllocationInsightInput,
+  AttributedRevenueInput,
+  SegmentRevenueEvent,
+  SegmentRevenueResult,
+  SourceRevenueResult,
+  UnrecognisedSpendResult,
+} from './analytics-marketing.service';
 
 /** Structural shape of the napi-rs binding (`#[napi]` exports —
  * napi-derive exposes Rust snake_case as JS camelCase, verified against
@@ -69,6 +82,14 @@ export interface AnalyticsComputeNative {
   computePnlAsync(input: string): Promise<string>;
   /** Sync entry point — NOT used on the hot path (would block the loop). */
   computePnlSync(input: string): string;
+  /** Slice E entry points — OPTIONAL so an older .node (P&L only) still
+   * loads; each engine checks for its method and stays on JS without it. */
+  computeFulfillmentAsync?(input: string): Promise<string>;
+  computeMarketingAsync?(input: string): Promise<string>;
+  computePnlBucketsAsync?(input: string): Promise<string>;
+  /** Slice D entry point — OPTIONAL, same older-.node rule; consumed via
+   * analytics-product-pnl-rs.adapter.ts behind ANALYTICS_PRODUCT_PNL_RUST. */
+  computeProductPnlAsync?(input: string): Promise<string>;
 }
 
 export interface PnlComputeEngine {
@@ -256,23 +277,44 @@ export function pnlInputToNativeJson(input: PnlInput): string {
  * `operands` labels — the regex matches only plain decimal literals, so
  * enums and labels pass through untouched.
  */
-export function nativeJsonToPnlResult(json: string): PnlResult {
+export function nativeJsonToResult<T>(json: string): T {
   const parsed: unknown = JSON.parse(json);
-  const convert = (v: unknown): unknown => {
-    if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v)) {
+  // Identifier/label strings must never become numbers: a numeric
+  // displayId/orderId/campaignId ("1009") is an ID, not money. (Slice E
+  // parity caught exactly this — P&L results carry no ID strings, so
+  // the original key-blind conversion never showed it.)
+  const STRING_KEYS = new Set([
+    'id',
+    'orderId',
+    'displayId',
+    'campaignId',
+    'key',
+    'label',
+    'operands',
+  ]);
+  const convert = (v: unknown, key?: string): unknown => {
+    if (
+      typeof v === 'string' &&
+      !(key !== undefined && STRING_KEYS.has(key)) &&
+      /^-?\d+(\.\d+)?$/.test(v)
+    ) {
       return Number(v);
     }
-    if (Array.isArray(v)) return v.map(convert);
+    if (Array.isArray(v)) return v.map((item) => convert(item, key));
     if (v !== null && typeof v === 'object') {
       const out: Record<string, unknown> = {};
       for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
-        out[k] = convert(val);
+        out[k] = convert(val, k);
       }
       return out;
     }
     return v;
   };
-  return convert(parsed) as PnlResult;
+  return convert(parsed) as T;
+}
+
+export function nativeJsonToPnlResult(json: string): PnlResult {
+  return nativeJsonToResult<PnlResult>(json);
 }
 
 // ---------------------------------------------------------------------------
@@ -402,6 +444,267 @@ export function createPnlComputeEngine(jsFallback: JsComputePnl): PnlComputeEngi
     lastEngine(): 'rust-native' | 'js-fallback' {
       return last;
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Slice E engines: fulfillment / marketing summary / P&L buckets.
+//
+// The Rust core already contained exact ports of computeFulfillment and
+// the three marketing-summary aggregations, but napi exposed ONLY
+// computePnl — so those ports were dead code and every request ran the
+// JS loops on the event loop. These engines wire them (plus a batched
+// P&L-buckets call for the overview trend, which re-ran JS computePnl
+// per bucket over the whole cohort).
+//
+// DARK by default: each engine serves JS unless its env flag is exactly
+// '1' AND the loaded .node carries the method. Native failure falls
+// back to the injected JS implementation, same contract as P&L above.
+// Flip one flag at a time on staging, compare, then keep or revert —
+// no code change needed either way.
+// ---------------------------------------------------------------------------
+
+export const ANALYTICS_RS_FULFILLMENT_FLAG = 'ANALYTICS_RS_FULFILLMENT';
+export const ANALYTICS_RS_MARKETING_FLAG = 'ANALYTICS_RS_MARKETING';
+export const ANALYTICS_RS_PNL_BUCKETS_FLAG = 'ANALYTICS_RS_PNL_BUCKETS';
+
+function rsFlagEnabled(flag: string): boolean {
+  return process.env[flag] === '1';
+}
+
+type EngineKind = 'rust-native' | 'js-fallback';
+
+async function runNative<T>(
+  label: string,
+  flag: string,
+  method: 'computeFulfillmentAsync' | 'computeMarketingAsync' | 'computePnlBucketsAsync',
+  wireJson: () => string,
+  jsFallback: () => T,
+  setLast: (k: EngineKind) => void,
+): Promise<T> {
+  const native = rsFlagEnabled(flag) ? loadNative() : null;
+  const fn = native?.[method];
+  if (native && typeof fn === 'function') {
+    try {
+      const json = await fn.call(native, wireJson());
+      setLast('rust-native');
+      return nativeJsonToResult<T>(json);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[analytics-compute] native ${label} failed, falling back to JS:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+  setLast('js-fallback');
+  return jsFallback();
+}
+
+// --- Fulfillment -----------------------------------------------------------
+
+export function fulfillmentInputToNativeJson(
+  orders: FulfillmentOrderInput[],
+  load?: SettlementLoad,
+): string {
+  const settlements: Record<string, unknown> | null = load
+    ? Object.fromEntries(
+        [...load.byOrder.entries()].map(([orderId, s]) => [
+          orderId,
+          {
+            collected: moneyString(s.collected),
+            charges: moneyString(s.charges),
+            net: moneyString(s.net),
+            codPosition: moneyString(s.codPosition),
+            shippingCharge: moneyString(s.shippingCharge),
+            hasFinalizedRow: s.hasFinalizedRow,
+          },
+        ]),
+      )
+    : null;
+  return JSON.stringify({
+    orders: orders.map((o) => ({
+      id: o.id,
+      paymentOptionType: o.paymentOptionType ?? null,
+      shippingCharge: moneyString(o.shippingCharge),
+      shippingCost:
+        o.shippingCost === null || o.shippingCost === undefined
+          ? null
+          : moneyString(o.shippingCost),
+      shippingCostSource: o.shippingCostSource ?? null,
+      payments: (o.payments ?? []).map((p) => ({
+        amount: moneyString(p.amount),
+        status: p.status,
+        gatewayCode: p.gatewayCode,
+        createdAt: dateString(p.createdAt),
+      })),
+      refunds: (o.refunds ?? []).map((r) => ({
+        amount: moneyString(r.amount),
+        status: r.status,
+        createdAt: dateString(r.createdAt),
+      })),
+    })),
+    settlements,
+  });
+}
+
+export interface FulfillmentComputeEngine {
+  computeFulfillment(
+    orders: FulfillmentOrderInput[],
+    load?: SettlementLoad,
+  ): Promise<FulfillmentResult>;
+  lastEngine(): EngineKind;
+}
+
+export function createFulfillmentComputeEngine(
+  jsFallback: (
+    orders: FulfillmentOrderInput[],
+    load?: SettlementLoad,
+  ) => FulfillmentResult,
+): FulfillmentComputeEngine {
+  let last: EngineKind = 'js-fallback';
+  return {
+    computeFulfillment: (orders, load) =>
+      runNative(
+        'fulfillment',
+        ANALYTICS_RS_FULFILLMENT_FLAG,
+        'computeFulfillmentAsync',
+        () => fulfillmentInputToNativeJson(orders, load),
+        () => jsFallback(orders, load),
+        (k) => {
+          last = k;
+        },
+      ),
+    lastEngine: () => last,
+  };
+}
+
+// --- Marketing summary -----------------------------------------------------
+
+export interface MarketingComputeInput {
+  attributed: AttributedRevenueInput[];
+  /** P8 dual-read flag value (TS `newSalesChannelModelEnabled()`). The
+   * JS fallback's aggregateSourceRevenue reads the same flag itself, so
+   * both engines must be given the identical value. */
+  includeCanonical: boolean;
+  segmentEvents: SegmentRevenueEvent[];
+  range: { start: Date; end: Date };
+  vipMinLifetimeRecognisedOrders: number;
+  allocations: AllocationInsightInput[];
+}
+
+export interface MarketingComputeResult {
+  grouped: SourceRevenueResult;
+  segments: SegmentRevenueResult;
+  unrecognised: UnrecognisedSpendResult;
+}
+
+export function marketingInputToNativeJson(input: MarketingComputeInput): string {
+  return JSON.stringify({
+    attributed: input.attributed.map((o) => ({
+      source: o.source,
+      channel: o.channel,
+      revenue: moneyString(o.revenue),
+      ...(o.salesChannelType !== undefined
+        ? { salesChannelType: o.salesChannelType }
+        : {}),
+      ...(o.marketingChannel !== undefined
+        ? { marketingChannel: o.marketingChannel }
+        : {}),
+    })),
+    includeCanonical: input.includeCanonical,
+    segmentEvents: input.segmentEvents.map((e) => ({
+      key: e.key,
+      at: e.at.toISOString(),
+      revenue: moneyString(e.revenue),
+    })),
+    range: [input.range.start.toISOString(), input.range.end.toISOString()],
+    vipMinLifetimeRecognisedOrders: input.vipMinLifetimeRecognisedOrders,
+    allocations: input.allocations.map((a) => ({
+      orderId: a.orderId,
+      displayId: a.displayId,
+      status: a.status,
+      timeline: (a.timeline ?? []).map((e) => ({
+        status: e.status,
+        timestamp: dateString(e.timestamp as unknown as Date | string),
+      })),
+      dispatchDeliveredAt: a.dispatchDeliveredAt
+        ? a.dispatchDeliveredAt.toISOString()
+        : null,
+      allocatedCost: moneyString(a.allocatedCost),
+      calculatedAt: a.calculatedAt.toISOString(),
+      campaignId: a.campaignId,
+      campaignName: a.campaignName,
+    })),
+  });
+}
+
+export interface MarketingComputeEngine {
+  computeMarketing(input: MarketingComputeInput): Promise<MarketingComputeResult>;
+  lastEngine(): EngineKind;
+}
+
+export function createMarketingComputeEngine(
+  jsFallback: (input: MarketingComputeInput) => MarketingComputeResult,
+): MarketingComputeEngine {
+  let last: EngineKind = 'js-fallback';
+  return {
+    computeMarketing: (input) =>
+      runNative(
+        'marketing',
+        ANALYTICS_RS_MARKETING_FLAG,
+        'computeMarketingAsync',
+        () => marketingInputToNativeJson(input),
+        () => jsFallback(input),
+        (k) => {
+          last = k;
+        },
+      ),
+    lastEngine: () => last,
+  };
+}
+
+// --- P&L buckets (overview trend + comparison) -----------------------------
+
+export function pnlBucketsInputToNativeJson(
+  input: PnlInput,
+  ranges: { start: Date; end: Date }[],
+): string {
+  return JSON.stringify({
+    // Reuse the proven P&L wire conversion; only the range list is new.
+    input: JSON.parse(pnlInputToNativeJson(input)) as unknown,
+    ranges: ranges.map((r) => [r.start.toISOString(), r.end.toISOString()]),
+  });
+}
+
+export interface PnlBucketsComputeEngine {
+  computePnlBuckets(
+    input: PnlInput,
+    ranges: { start: Date; end: Date }[],
+  ): Promise<PnlResult[]>;
+  lastEngine(): EngineKind;
+}
+
+export function createPnlBucketsComputeEngine(
+  jsFallback: (
+    input: PnlInput,
+    ranges: { start: Date; end: Date }[],
+  ) => PnlResult[],
+): PnlBucketsComputeEngine {
+  let last: EngineKind = 'js-fallback';
+  return {
+    computePnlBuckets: (input, ranges) =>
+      runNative(
+        'P&L buckets',
+        ANALYTICS_RS_PNL_BUCKETS_FLAG,
+        'computePnlBucketsAsync',
+        () => pnlBucketsInputToNativeJson(input, ranges),
+        () => jsFallback(input, ranges),
+        (k) => {
+          last = k;
+        },
+      ),
+    lastEngine: () => last,
   };
 }
 

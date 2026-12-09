@@ -84,6 +84,7 @@ pub fn unavailable_cod_collection() -> CodCollection {
 /// DB layer's job) sums finalized non-superseded DATA rows into this shape;
 /// this struct is only the pure input to `actual_cod_settlement`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OrderSettlementInput {
     /// Σ effectiveCollected over finalized non-superseded DATA rows.
     pub collected: Decimal,

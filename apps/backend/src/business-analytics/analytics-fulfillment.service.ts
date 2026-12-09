@@ -45,6 +45,10 @@ import {
   type AnalyticsMeta,
 } from './analytics-envelope.util';
 import { FINALIZED_INVOICE_STATES } from '../courier-settlement/cost-projection';
+import {
+  createFulfillmentComputeEngine,
+  type FulfillmentComputeEngine,
+} from './analytics-compute-rs.adapter';
 
 export interface FulfillmentOrderInput {
   id: string;
@@ -389,6 +393,11 @@ export interface FulfillmentSharedInputs {
 
 @Injectable()
 export class AnalyticsFulfillmentService {
+  // Rust fulfillment core behind ANALYTICS_RS_FULFILLMENT (dark default);
+  // JS computeFulfillment is the injected fallback either way.
+  private readonly fulfillmentEngine: FulfillmentComputeEngine =
+    createFulfillmentComputeEngine(computeFulfillment);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
@@ -479,7 +488,7 @@ export class AnalyticsFulfillmentService {
     const settlementLoad = await this.loadSettlements(
       cohort.filter((o: any) => o.paymentOptionType === 'CASH_ON_DELIVERY').map((o: any) => o.id),
     );
-    const result = computeFulfillment(
+    const result = await this.fulfillmentEngine.computeFulfillment(
       cohort.map((o: any): FulfillmentOrderInput => ({
         id: o.id,
         paymentOptionType: o.paymentOptionType,

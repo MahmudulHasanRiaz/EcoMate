@@ -34,6 +34,7 @@ pub mod marketing;
 pub mod metric;
 pub mod money;
 pub mod pnl;
+pub mod product_pnl;
 pub mod return_impact;
 pub mod settlement;
 pub mod time;

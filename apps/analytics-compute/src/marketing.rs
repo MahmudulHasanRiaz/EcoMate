@@ -17,6 +17,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AttributedRevenueInput {
     pub source: String,
     pub channel: String,
@@ -30,6 +31,7 @@ pub struct AttributedRevenueInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceRevenueRow {
     pub key: String,
     pub label: String,
@@ -38,6 +40,7 @@ pub struct SourceRevenueRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceRevenueResult {
     pub sources: Vec<SourceRevenueRow>,
     pub channels: Vec<SourceRevenueRow>,
@@ -51,6 +54,7 @@ pub struct SourceRevenueResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceRevenueTotal {
     pub orders: u64,
     pub revenue: Decimal,
@@ -143,6 +147,7 @@ pub fn aggregate_source_revenue(
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SegmentRevenueEvent {
     pub key: String,
     pub at: DateTime<Utc>,
@@ -150,6 +155,7 @@ pub struct SegmentRevenueEvent {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SegmentRevenueResult {
     pub new_orders: u64,
     pub new_revenue: Decimal,
@@ -229,6 +235,7 @@ pub const VIP_MIN_LIFETIME_RECOGNISED_ORDERS: u64 = 5;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AllocationInsightInput {
     pub order_id: String,
     pub display_id: String,
@@ -242,6 +249,7 @@ pub struct AllocationInsightInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UnrecognisedSpendRow {
     pub order_id: String,
     pub display_id: String,
@@ -254,6 +262,7 @@ pub struct UnrecognisedSpendRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UnrecognisedSpendResult {
     pub amount: Decimal,
     pub allocations: u64,
