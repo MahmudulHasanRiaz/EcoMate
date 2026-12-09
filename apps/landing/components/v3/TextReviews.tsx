@@ -21,6 +21,7 @@
  * section carries the heading itself.
  */
 import React from 'react';
+import Link from 'next/link';
 import { useLanding } from '@/components/shell/useLanding';
 import type { PublicClientReview } from '@/lib/client-reviews';
 import { reviewQuote } from '@/lib/client-reviews';
@@ -117,7 +118,10 @@ function ReviewCard({
             className="mk-tr-photo"
             src={review.thumbnailUrl}
             alt=""
+            width={44}
+            height={44}
             loading="lazy"
+            decoding="async"
           />
         ) : (
           <span className="mk-tr-photo mk-tr-initials" aria-hidden="true">
@@ -136,7 +140,10 @@ function ReviewCard({
             className="mk-tr-logo"
             src={review.logoUrl}
             alt={`${review.companyName} logo`}
+            width={72}
+            height={28}
             loading="lazy"
+            decoding="async"
           />
         ) : null}
       </div>
@@ -159,9 +166,9 @@ function ReviewCard({
         </p>
       ) : null}
       {caseStudySlug ? (
-        <a href={`/case-studies/${caseStudySlug}`} className="mk-demo-link">
+        <Link href={`/case-studies/${caseStudySlug}`} className="mk-demo-link">
           {watchCaseStudy}
-        </a>
+        </Link>
       ) : null}
     </article>
   );
@@ -184,7 +191,10 @@ function FallbackCard({
             className="mk-tr-photo"
             src={story.imageUrl}
             alt=""
+            width={44}
+            height={44}
             loading="lazy"
+            decoding="async"
           />
         ) : (
           <span className="mk-tr-photo mk-tr-initials" aria-hidden="true">
@@ -201,7 +211,10 @@ function FallbackCard({
             className="mk-tr-logo"
             src={story.logoUrl}
             alt={`${story.businessName} logo`}
+            width={72}
+            height={28}
             loading="lazy"
+            decoding="async"
           />
         ) : null}
       </div>
@@ -215,9 +228,9 @@ function FallbackCard({
         </p>
       ) : null}
       {story.caseStudySlug ? (
-        <a href={`/case-studies/${story.caseStudySlug}`} className="mk-demo-link">
+        <Link href={`/case-studies/${story.caseStudySlug}`} className="mk-demo-link">
           {watchCaseStudy}
-        </a>
+        </Link>
       ) : null}
     </article>
   );

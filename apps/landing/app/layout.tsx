@@ -16,8 +16,43 @@ import {
 import {
   fetchManagedLandingContent,
 } from '@/lib/landing-content';
-import { fetchLandingSettings } from '@/lib/landing-settings';
+import {
+  fetchLandingSettings,
+  DEFAULT_LANDING_SETTINGS,
+} from '@/lib/landing-settings';
 import './globals.css';
+
+/**
+ * Race a metadata fetch against a short budget WITHOUT aborting it.
+ * A slow platform API must never hold the document <head> hostage:
+ * after the budget the metadata falls back to the built-in copy, while
+ * the underlying fetch keeps running and warms the Data Cache for the
+ * page render. The fetch functions never throw, so only the timeout
+ * path needs a fallback value.
+ */
+function withMetadataBudget<T>(
+  promise: Promise<T>,
+  ms: number,
+  fallback: T,
+): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
+// Metadata budget: the head must never wait on the platform API longer
+// than this — warm cache answers in milliseconds, cold API falls back.
+const METADATA_BUDGET_MS = 1_200;
 
 // next/font self-hosts the families and defines these variables on <html>;
 // app/globals.css maps them onto the --font-sans / --font-serif /
@@ -58,11 +93,20 @@ const mono = JetBrains_Mono({
 export async function generateMetadata(): Promise<Metadata> {
   // Trial length comes from the live plan list, never a hardcoded number.
   // The fetches never throw; a downed API yields the dateless copy, the
-  // built-in SEO strings, and indexing on.
+  // built-in SEO strings, and indexing on. Each fetch races a short
+  // budget (see withMetadataBudget) so a slow API never blocks <head>.
   const [plans, managed, settings] = await Promise.all([
-    fetchPublicPlans(),
-    fetchManagedLandingContent(),
-    fetchLandingSettings(),
+    withMetadataBudget(fetchPublicPlans(), METADATA_BUDGET_MS, []),
+    withMetadataBudget(
+      fetchManagedLandingContent(),
+      METADATA_BUDGET_MS,
+      null,
+    ),
+    withMetadataBudget(
+      fetchLandingSettings(),
+      METADATA_BUDGET_MS,
+      DEFAULT_LANDING_SETTINGS,
+    ),
   ]);
   const trialDays = trialDaysForPlans(
     plans,

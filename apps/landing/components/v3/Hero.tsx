@@ -2,6 +2,7 @@
 
 /** v3 hero: badge, bilingual headline, CTAs, console tab mock, trust strip. */
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { useLanding } from '@/components/shell/useLanding';
 
 export function MkHero() {
@@ -29,9 +30,9 @@ export function MkHero() {
         <p className="mk-hero-sub motion-hero-entrance motion-hero-entrance-3">{hero.subtitle}</p>
         <div className="mk-cta motion-hero-entrance motion-hero-entrance-4">
           {/* SaaS: the primary CTA starts a trial, it does not scroll to the lead form. */}
-          <a href="/signup" className="mk-btn mk-btn-primary motion-press">
+          <Link href="/signup" className="mk-btn mk-btn-primary motion-press">
             {hero.primaryCta}
-          </a>
+          </Link>
           <a href="#packing" onClick={scrollTo('#packing')} className="mk-btn motion-press">
             {hero.secondaryCta}
           </a>

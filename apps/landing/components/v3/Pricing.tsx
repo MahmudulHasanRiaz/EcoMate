@@ -11,6 +11,7 @@
  * to /signup.
  */
 import React from 'react';
+import Link from 'next/link';
 import { useLanding } from '@/components/shell/useLanding';
 import { formatPlanPrice, type PublicPlan } from '@/lib/plans';
 import { SectionHead, SectionShell } from './SectionHead';
@@ -88,13 +89,13 @@ export function MkPricing({ plans }: { plans: PublicPlan[] }) {
                   <li key={feature}>{feature}</li>
                 ))}
               </ul>
-              <a
+              <Link
                 href="/signup"
                 className={`mk-btn${isHighlighted ? ' mk-btn-primary' : ''} mk-btn-block`}
                 style={{ marginTop: 12 }}
               >
                 {pricing.labels.ctaLabel}
-              </a>
+              </Link>
             </div>
           );
         })}

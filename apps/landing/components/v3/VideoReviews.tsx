@@ -164,6 +164,8 @@ export function MkVideoReviews({ reviews }: { reviews: PublicClientReview[] }) {
                   className="mk-vr-frame"
                   src={current.thumbnailUrl}
                   alt=""
+                  loading="lazy"
+                  decoding="async"
                 />
               ) : (
                 <div className="mk-vr-frame mk-vr-frame--empty" aria-hidden="true" />

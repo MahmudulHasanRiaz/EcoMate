@@ -14,30 +14,31 @@ import { fetchPublicPlans } from '@/lib/plans';
  * platform API yields no pricing section, built-in fallback copy, env
  * branding, and the English default locale, never a failed page.
  *
- * The case-study list is fetched only to resolve review
- * caseStudyIds to slugs for the text-review links (cached, 5 min).
+ * Streaming (speed overhaul 2026-12-07): only the SHELL data is
+ * awaited — managed content, branding, settings (all Data-Cache
+ * cached, 5 min). Plans, reviews and case studies are started here
+ * but passed as PROMISES: LandingV3 resolves them inside <Suspense>
+ * boundaries (`use()`), so the header + hero + static sections paint
+ * immediately behind exact-match skeletons instead of the whole page
+ * waiting on the slowest platform-API call. The case-study list is
+ * fetched only to resolve review caseStudyIds to slugs for the
+ * text-review links (cached, 5 min).
  */
 export default async function HomePage() {
-  const [rawPlans, managed, branding, settings, reviews, studies] =
-    await Promise.all([
-      fetchPublicPlans(),
-      fetchManagedLandingContent(),
-      fetchBranding(),
-      fetchLandingSettings(),
-      fetchPublicClientReviews(),
-      fetchPublicCaseStudies(),
-    ]);
-  // The API serializes Prisma Decimal prices as strings ("1500"); the
-  // display helpers expect numbers (thousands separators). Normalize
-  // defensively — a numeric price passes through unchanged.
-  const plans = rawPlans.map((plan) => ({
-    ...plan,
-    price:
-      typeof plan.price === 'string' ? Number(plan.price) : plan.price,
-  }));
+  const [managed, branding, settings] = await Promise.all([
+    fetchManagedLandingContent(),
+    fetchBranding(),
+    fetchLandingSettings(),
+  ]);
   const { platformName, logoUrl } = branding;
-  const caseStudySlugs: Record<string, string> = {};
-  for (const study of studies) caseStudySlugs[study.id] = study.slug;
+  // Started, not awaited — streaming promises for the Suspense islands.
+  const plansPromise = fetchPublicPlans();
+  const reviewsPromise = fetchPublicClientReviews();
+  const caseStudySlugsPromise = fetchPublicCaseStudies().then((studies) => {
+    const slugs: Record<string, string> = {};
+    for (const study of studies) slugs[study.id] = study.slug;
+    return slugs;
+  });
 
   return (
     <LandingProvider
@@ -46,9 +47,9 @@ export default async function HomePage() {
       branding={{ siteName: platformName, logoUrl: logoUrl ?? '' }}
     >
       <LandingV3
-        plans={plans}
-        reviews={reviews}
-        caseStudySlugs={caseStudySlugs}
+        plans={plansPromise}
+        reviews={reviewsPromise}
+        caseStudySlugs={caseStudySlugsPromise}
       />
     </LandingProvider>
   );

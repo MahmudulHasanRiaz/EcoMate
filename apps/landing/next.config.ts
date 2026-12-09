@@ -63,6 +63,16 @@ export const LANDING_SECURITY_HEADERS = [
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  // lucide-react is imported as named icons in two files; without this
+  // the bundler still tree-shakes, but the explicit hint keeps the
+  // client bundle at exactly the icons used (speed overhaul 2026-12-07).
+  experimental: {
+    optimizePackageImports: ['lucide-react'],
+  },
+  images: {
+    // Future next/image use (remote review media) serves modern formats.
+    formats: ['image/avif', 'image/webp'],
+  },
   async headers() {
     return [
       {

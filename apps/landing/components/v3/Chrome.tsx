@@ -10,6 +10,7 @@
  * (Landing CMS `nav` + `footerLinks` sections).
  */
 import React, { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { Menu, Moon, Sun } from 'lucide-react';
 import { useLanding } from '@/components/shell/useLanding';
 import { BrandWordmark, EcoMateMark } from '@/components/brand-mark';
@@ -104,6 +105,7 @@ export function MkHeader({
                 alt=""
                 width={26}
                 height={26}
+                fetchPriority="high"
                 className="mk-logo-img motion-img is-loaded"
                 loading="eager"
                 decoding="async"
@@ -147,12 +149,15 @@ export function MkHeader({
             >
               {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
             </button>
-            <a href="/sign-in" className="mk-signin">
+            {/* Page links use next/link: prefetched + client-side, so the
+                click feels instant instead of a full document reload.
+                In-page anchors stay plain <a>. */}
+            <Link href="/sign-in" className="mk-signin">
               {header.signInLabel}
-            </a>
-            <a href="/signup" className="mk-btn mk-btn-primary mk-btn-sm mk-nav-cta">
+            </Link>
+            <Link href="/signup" className="mk-btn mk-btn-primary mk-btn-sm mk-nav-cta">
               {header.ctaStartTrial}
-            </a>
+            </Link>
             <button
               ref={triggerRef}
               type="button"
@@ -221,9 +226,9 @@ export function MkHeader({
             </a>
           ))}
           {/* SaaS: returning owners need a sign-in path on mobile too. */}
-          <a href="/sign-in" onClick={close} className="mk-drawer-link">
+          <Link href="/sign-in" onClick={close} className="mk-drawer-link">
             {header.signInLabel}
-          </a>
+          </Link>
         </nav>
         <div className="mk-drawer-row">
           <button
@@ -253,9 +258,9 @@ export function MkHeader({
             {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
           </button>
         </div>
-        <a href="/signup" onClick={close} className="mk-btn mk-btn-primary mk-btn-block">
+        <Link href="/signup" onClick={close} className="mk-btn mk-btn-primary mk-btn-block">
           {header.ctaStartTrial}
-        </a>
+        </Link>
         <div className="mk-drawer-contact">
           {callUrl && (
             <a href={callUrl} className="mk-drawer-contact-btn" aria-label={dock.callLabel}>
@@ -318,8 +323,8 @@ export function MkFooter({ hasPricing = true }: { hasPricing?: boolean } = {}) {
           </div>
         </div>
         <div className="mk-foot-base">
-          {footer.copyright} · <a href="/privacy">{footer.privacyLabel}</a> ·{' '}
-          <a href="/terms">{footer.termsLabel}</a> ·{' '}
+          {footer.copyright} · <Link href="/privacy">{footer.privacyLabel}</Link> ·{' '}
+          <Link href="/terms">{footer.termsLabel}</Link> ·{' '}
           <a href="/brand-guideline.html">{footer.brandLabel}</a>
         </div>
       </div>

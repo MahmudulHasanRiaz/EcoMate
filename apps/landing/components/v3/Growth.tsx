@@ -2,6 +2,7 @@
 
 /** v3 growth sections (mockup §§07–10 + getting started). All presentational. */
 import React from 'react';
+import Link from 'next/link';
 import { useLanding } from '@/components/shell/useLanding';
 import { SectionHead, SectionShell } from './SectionHead';
 
@@ -190,9 +191,9 @@ export function MkGettingStarted() {
       </ol>
       <div style={{ marginTop: 22 }}>
         {/* SaaS: the steps end at signup, not the lead form. */}
-        <a href="/signup" className="mk-btn mk-btn-primary">
+        <Link href="/signup" className="mk-btn mk-btn-primary">
           {getting.ctaLabel}
-        </a>
+        </Link>
       </div>
     </SectionShell>
   );

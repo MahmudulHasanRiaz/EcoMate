@@ -1823,6 +1823,22 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   animation: motion-shimmer-pulse 1.4s var(--motion-easing-standard) infinite;
 }
 
+/* Streaming skeletons (SectionSkeletons.tsx, app/loading.tsx): a bar
+ * that occupies exactly the space of the text/row it stands in for —
+ * same height/width as the real element, same card/grid around it —
+ * so resolving data swaps in with no layout shift. Background is the
+ * surface token (theme-aware); the pulse is the shared shimmer. */
+.mk-sk {
+  display: block;
+  background: var(--mk-s2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-shimmer {
+    animation: none;
+  }
+}
+
 /* D3 page/locale transition — the shell fades (opacity only, no layout shift). */
 @keyframes motion-page-fade {
   from {
