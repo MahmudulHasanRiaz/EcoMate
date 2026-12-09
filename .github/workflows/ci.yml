@@ -502,8 +502,9 @@ jobs:
           node-version: 24.22.1
 
       - name: Set up Rust (pinned, with clippy + rustfmt)
-        uses: dtolnay/rust-toolchain@1.100.1
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: clippy, rustfmt
 
       - name: Cache cargo registry + target
