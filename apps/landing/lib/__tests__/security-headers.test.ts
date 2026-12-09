@@ -19,16 +19,32 @@ describe('landing security headers', () => {
     ).toBe(false);
   });
 
-  it('allows Turnstile + the video embed origins and nothing else third-party', () => {
+  it('allowlists only Turnstile, video players and own-tracking origins', () => {
     expect(LANDING_CSP).toContain('https://challenges.cloudflare.com');
-    // No other https: origin is allowlisted anywhere in the policy
-    // besides Turnstile and the two video players.
-    const origins = LANDING_CSP.match(/https:\/\/[a-z0-9.-]+/g) ?? [];
+    // Exact intended third-party origin list. Tracking origins belong
+    // in script-src/connect-src only — never frame-src (least
+    // privilege: no analytics tag may frame content).
+    const origins = LANDING_CSP.match(/https:\/\/[a-z0-9.*-]+/g) ?? [];
     expect([...new Set(origins)]).toEqual([
       'https://challenges.cloudflare.com',
+      'https://www.googletagmanager.com',
+      'https://connect.facebook.net',
+      'https://analytics.tiktok.com',
+      'https://www.clarity.ms',
+      'https://scripts.clarity.ms',
+      'https://www.google-analytics.com',
+      'https://region1.google-analytics.com',
+      'https://www.facebook.com',
+      'https://*.clarity.ms',
       'https://www.youtube-nocookie.com',
       'https://player.vimeo.com',
     ]);
+    expect(LANDING_CSP).toContain(
+      "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://www.googletagmanager.com https://connect.facebook.net https://analytics.tiktok.com https://www.clarity.ms https://scripts.clarity.ms",
+    );
+    expect(LANDING_CSP).toContain(
+      "connect-src 'self' https://challenges.cloudflare.com https://www.google-analytics.com https://region1.google-analytics.com https://analytics.tiktok.com https://www.facebook.com https://*.clarity.ms",
+    );
   });
 
   it('allows the video players to frame (slider + detail embeds)', () => {
