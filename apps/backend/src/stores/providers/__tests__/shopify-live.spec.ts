@@ -528,9 +528,13 @@ describe('ShopifyProvider live HTTP (P9)', () => {
         { sku: 'S', name: 'T', seoTitle: 'SEO T', seoDescription: 'SEO D' } as any,
         ['name', 'seoTitle', 'seoDescription'],
       );
-      expect(seen.graphql).toHaveLength(1);
-      expect(JSON.stringify(seen.graphql[0])).toMatch(/seo/);
-      expect(JSON.stringify(seen.graphql[0])).toMatch(/SEO T/);
+      // Round 3: findBySku GraphQL probe precedes the SEO mutation.
+      const seoCalls = seen.graphql.filter((g) => JSON.stringify(g).includes('productUpdate'));
+      expect(seen.graphql).toHaveLength(2);
+      expect(JSON.stringify(seen.graphql[0])).toMatch(/productVariants/);
+      expect(seoCalls).toHaveLength(1);
+      expect(JSON.stringify(seoCalls[0])).toMatch(/seo/);
+      expect(JSON.stringify(seoCalls[0])).toMatch(/SEO T/);
     });
 
     it('updates idempotently on SKU match (PUT, no POST /products.json)', async () => {
@@ -538,6 +542,12 @@ describe('ShopifyProvider live HTTP (P9)', () => {
       mockShopifyTokenEndpoint(mock);
       mock.setFallback((url, init) => {
         const method = init?.method ?? 'GET';
+        if (url.includes('/graphql.json')) {
+          // Round 3 findBySku: exact GraphQL productVariants probe.
+          return jsonResponse(200, {
+            data: { productVariants: { nodes: [{ sku: 'SKU-SHOPIFY-001', product: { id: 'gid://shopify/Product/9001' } }] } },
+          });
+        }
         if (method === 'GET' && url.includes('/products.json')) {
           return jsonResponse(200, {
             products: [{ id: 9001, variants: [{ id: 7001, sku: 'SKU-SHOPIFY-001', inventory_item_id: 8001 }] }],
