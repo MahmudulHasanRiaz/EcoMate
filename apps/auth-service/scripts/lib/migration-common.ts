@@ -96,6 +96,8 @@ export function normalizeEmail(email: string): string {
  */
 export function normalizeBdPhoneNumber(raw: string): string | null {
   const digits = raw.replace(/\D/g, '');
+  // International access prefix form: 008801[3-9]… (common in imported data).
+  if (/^008801[3-9]\d{8}$/.test(digits)) return `+${digits.slice(2)}`;
   if (/^8801[3-9]\d{8}$/.test(digits)) return `+${digits}`;
   if (/^01[3-9]\d{8}$/.test(digits)) return `+880${digits.slice(1)}`;
   return null;

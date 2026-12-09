@@ -222,3 +222,99 @@ test('classifyPhoneDecisions (05b): every decision kind, read-only classificatio
     'conflict_in_run',
   );
 });
+
+// --- phone-dedupe-final audit additions (2026-12-09) ---
+import { mergePhoneConflictReports } from '../scripts/lib/phone-merge.js';
+
+test('normalizeBdPhoneNumber: 00880 international prefix', () => {
+  assert.equal(normalizeBdPhoneNumber('008801712345678'), '+8801712345678');
+  assert.equal(normalizeBdPhoneNumber('008801212345678'), null);
+});
+
+test('classifyPhoneDecisions audit: non-canonical central, same-user, missing, ambiguous, shadow', () => {
+  const at = (d: number) => new Date(`2026-02-${String(d).padStart(2, '0')}T00:00:00Z`);
+  const profiles = [
+    // central holds same number as 017… -> already_same, not mismatch
+    { id: 'q-noncanon', createdAt: at(1), email: 'a@x.com', phoneNumber: '+8801712345678', betterAuthUserId: 'v-a' },
+    // second user wants that semantic number -> conflict_central (holder map normalized)
+    { id: 'q-steal', createdAt: at(2), email: 'b@x.com', phoneNumber: '01712345678', betterAuthUserId: 'v-b' },
+    // same central user, same number twice -> would_backfill + duplicate_same_user
+    { id: 'q-dup1', createdAt: at(3), email: 'c@x.com', phoneNumber: '01812345678', betterAuthUserId: 'v-c' },
+    { id: 'q-dup2', createdAt: at(4), email: 'c@x.com', phoneNumber: '+8801812345678', betterAuthUserId: 'v-c' },
+    // same central user, different second number -> conflict_same_user
+    { id: 'q-second', createdAt: at(5), email: 'c@x.com', phoneNumber: '01912345678', betterAuthUserId: 'v-c' },
+    // empty -> phone_missing
+    { id: 'q-empty', createdAt: at(6), email: 'd@x.com', phoneNumber: '  ', betterAuthUserId: 'v-d' },
+    // duplicate central email, no link -> ambiguous_email (+ shadow claim)
+    { id: 'q-amb', createdAt: at(7), email: 'dup@x.com', phoneNumber: '01612345678', betterAuthUserId: null },
+    // later would_backfill of the shadow-claimed number carries shadowClaimedBy
+    { id: 'q-shadowed', createdAt: at(8), email: 'e@x.com', phoneNumber: '01612345678', betterAuthUserId: 'v-e' },
+  ];
+  const central = [
+    { id: 'v-a', email: 'a@x.com', phoneNumber: '01712345678' },
+    { id: 'v-b', email: 'b@x.com', phoneNumber: null },
+    { id: 'v-c', email: 'c@x.com', phoneNumber: null },
+    { id: 'v-d', email: 'd@x.com', phoneNumber: null },
+    { id: 'v-e', email: 'e@x.com', phoneNumber: null },
+    { id: 'v-dup1', email: 'dup@x.com', phoneNumber: null },
+    { id: 'v-dup2', email: 'DUP@x.com', phoneNumber: null },
+  ];
+  const decisions = classifyPhoneDecisions('t', profiles, central);
+  const byId = Object.fromEntries(decisions.map((d) => [d.profileId, d.decision]));
+  assert.deepEqual(byId, {
+    'q-noncanon': 'already_same',
+    'q-steal': 'conflict_central',
+    'q-dup1': 'would_backfill',
+    'q-dup2': 'duplicate_same_user',
+    'q-second': 'conflict_same_user',
+    'q-empty': 'phone_missing',
+    'q-amb': 'ambiguous_email',
+    'q-shadowed': 'would_backfill',
+  });
+  assert.equal(decisions.find((d) => d.profileId === 'q-shadowed')?.shadowClaimedBy, 'q-amb');
+});
+
+test('mergePhoneConflictReports (05c): cross-tenant classes + duplicate-report guard', () => {
+  const row = (tenantLabel: string, profileId: string, day: number, phone: string, centralUserId: string | null, decision: string) => ({
+    tenantLabel, tenantId: null, status: null, profileId,
+    profileCreatedAt: `2026-03-${String(day).padStart(2, '0')}T00:00:00.000Z`,
+    email: `${profileId}@x.com`, rawPhone: phone, normalizedPhone: phone,
+    centralUserId, decision: decision as never, detail: '',
+  });
+  const a = { tenantLabel: 'tenant-a', runAt: '2026-03-10T00:00:00Z', counts: { would_backfill: 3 }, decisions: [
+    row('tenant-a', 'a1', 1, '+8801711111111', 'u-1', 'would_backfill'),
+    row('tenant-a', 'a2', 2, '+8801822222222', 'u-2', 'would_backfill'),
+    row('tenant-a', 'a3', 3, '+8801933333333', 'u-3', 'would_backfill'),
+  ]};
+  const b = { tenantLabel: 'tenant-b', runAt: '2026-03-10T01:00:00Z', counts: { would_backfill: 2, mismatch_central: 1 }, decisions: [
+    // cross_tenant_conflict on …1111111 (u-9 vs u-1), earliest a1 wins
+    row('tenant-b', 'b1', 5, '+8801711111111', 'u-9', 'would_backfill'),
+    // cross_tenant_multi_number: u-2 also would_backfill a different number
+    row('tenant-b', 'b2', 6, '+8801544444444', 'u-2', 'would_backfill'),
+    // contested: …3333333 claimed as mismatch elsewhere
+    row('tenant-b', 'b3', 7, '+8801933333333', 'u-8', 'mismatch_central'),
+  ]};
+  const merged = mergePhoneConflictReports([a, b]);
+  const kinds = merged.groups.map((g) => g.kind).sort();
+  assert.deepEqual(kinds, ['contested_would_backfill', 'cross_tenant_conflict', 'cross_tenant_multi_number']);
+  assert.equal(merged.bossDecisionCount, 3);
+  assert.equal(merged.groups.find((g) => g.kind === 'cross_tenant_conflict')?.proposedWinnerProfileId, 'a1');
+
+  // Benign: same user + same number in both tenants.
+  const benign = mergePhoneConflictReports([
+    { tenantLabel: 't1', decisions: [row('t1', 'x1', 1, '+8801711111111', 'u-1', 'would_backfill')] },
+    { tenantLabel: 't2', decisions: [row('t2', 'x2', 2, '+8801711111111', 'u-1', 'would_backfill')] },
+  ]);
+  assert.deepEqual(benign.groups.map((g) => g.kind), ['benign_same_user_same_number']);
+  assert.equal(benign.bossDecisionCount, 0);
+
+  // Same profile in two labelled reports = same DB read twice.
+  const dup = mergePhoneConflictReports([
+    { tenantLabel: 't1', decisions: [row('t1', 'x1', 1, '+8801711111111', 'u-1', 'would_backfill')] },
+    { tenantLabel: 't2', decisions: [row('t2', 'x1', 1, '+8801711111111', 'u-1', 'would_backfill')] },
+  ]);
+  assert.ok(dup.groups.some((g) => g.kind === 'duplicate_report_rows'));
+  // Zero-row report warns (RLS silent-zero), counts mismatch warns.
+  const bad = mergePhoneConflictReports([{ tenantLabel: 'tz', counts: { would_backfill: 5 }, decisions: [] }]);
+  assert.equal(bad.warnings.length, 2);
+});

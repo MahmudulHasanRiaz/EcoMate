@@ -38,7 +38,9 @@ async function main(): Promise<void> {
     throw new Error(`${SCRIPT} is read-only by design; --apply does not exist.`);
   }
   const outDir = flagValue(argv, '--out') ?? 'phone-conflict-report';
-  const tenantLabel = flagValue(argv, '--tenant-label') ?? 'unlabeled-tenant';
+  // Label is operator-supplied and lands in a filename: keep it a slug.
+  const tenantLabel = (flagValue(argv, '--tenant-label') ?? 'unlabeled-tenant')
+    .replace(/[^A-Za-z0-9._-]/g, '-');
   const env = loadMigrationEnv();
   const clients = makeClients(env);
 
@@ -49,6 +51,8 @@ async function main(): Promise<void> {
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: {
         id: true,
+        tenantId: true,
+        status: true,
         createdAt: true,
         email: true,
         phoneNumber: true,
@@ -68,6 +72,17 @@ async function main(): Promise<void> {
   }
 
   const counts = countPhoneDecisions(decisions);
+  // The tenant DB is ONE shared DB (tenant_id column, FORCE RLS), not one
+  // DB per tenant. With a superuser DSN this run read EVERY tenant; with
+  // the app role and no app.tenant_id it read ZERO rows. Both must be
+  // loud, never a silently clean/mislabelled report.
+  const tenantIds = [...new Set(decisions.map((d) => d.tenantId))];
+  const warnings: string[] = [];
+  if (decisions.length === 0)
+    warnings.push('ZERO profiles read — possible RLS silent-zero (app role + FORCE RLS + no app.tenant_id), not a clean tenant');
+  if (tenantIds.length > 1)
+    warnings.push(`rows span ${tenantIds.length} real tenantIds under label "${tenantLabel}" — this is a global run, not one tenant; do not merge it with other labels of the same DB (05c duplicate_report_rows will flag it)`);
+  for (const w of warnings) console.log(`  WARNING: ${w}`);
   await fs.mkdir(outDir, { recursive: true });
   const jsonPath = path.join(outDir, `phone-conflicts.${tenantLabel}.json`);
   await fs.writeFile(
@@ -79,6 +94,8 @@ async function main(): Promise<void> {
         tenantLabel,
         runAt: new Date().toISOString(),
         counts,
+        tenantIds,
+        warnings,
         decisions,
       },
       null,

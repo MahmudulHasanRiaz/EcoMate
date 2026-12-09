@@ -74,7 +74,7 @@ async function main(): Promise<void> {
     report.source['userProfiles'] = profiles.length;
 
     // Numbers already claimed in this run (earliest createdAt wins).
-    const claimed = new Map<string, string>(); // phone -> profile id
+    const claimed = new Map<string, { profileId: string; centralId: string }>();
 
     for (const profile of profiles) {
       const normalized = normalizeBdPhoneNumber(profile.phoneNumber);
@@ -121,31 +121,58 @@ async function main(): Promise<void> {
         continue;
       }
       if (existing.phoneNumber) {
-        bump(report.alreadyPresent, 'phoneNumbers');
+        // Same number = idempotent alreadyPresent. A DIFFERENT number is a
+        // tenant-vs-central mismatch: surface it, never count as success.
+        if (normalizeBdPhoneNumber(existing.phoneNumber) === normalized) {
+          bump(report.alreadyPresent, 'phoneNumbers');
+        } else {
+          addException(
+            report,
+            'mismatch_central',
+            profile.id,
+            `central user holds ${existing.phoneNumber}, tenant profile says ${normalized}; never auto-overwritten`,
+          );
+        }
         continue;
       }
 
       const firstClaimant = claimed.get(normalized);
-      if (firstClaimant && firstClaimant !== profile.id) {
-        addException(
-          report,
-          'phone_conflict',
-          profile.id,
-          `number ${normalized} already claimed by profile ${firstClaimant} in this run`,
-        );
+      if (firstClaimant && firstClaimant.profileId !== profile.id) {
+        if (firstClaimant.centralId === centralId) {
+          bump(report.alreadyPresent, 'phoneNumbers'); // benign duplicate
+        } else {
+          addException(
+            report,
+            'phone_conflict',
+            profile.id,
+            `number ${normalized} already claimed by profile ${firstClaimant.profileId} in this run`,
+          );
+        }
         continue;
       }
-      claimed.set(normalized, profile.id);
+      claimed.set(normalized, { profileId: profile.id, centralId });
 
       if (!APPLY) {
         bump(report.migrated, 'phoneNumbers');
         continue;
       }
       try {
-        await auth.user.update({
-          where: { id: centralId },
+        // Guard phoneNumber: null in the WHERE so a number the user
+        // verified between our read and this write is never overwritten
+        // (and never flipped back to unverified).
+        const res = await auth.user.updateMany({
+          where: { id: centralId, phoneNumber: null },
           data: { phoneNumber: normalized, phoneNumberVerified: false },
         });
+        if (res.count === 0) {
+          addException(
+            report,
+            'mismatch_central',
+            profile.id,
+            `central user ${centralId} gained a phoneNumber concurrently; left untouched`,
+          );
+          continue;
+        }
         bump(report.migrated, 'phoneNumbers');
       } catch (error) {
         // P2002: the number was claimed by another central user outside
