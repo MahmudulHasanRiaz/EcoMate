@@ -12,6 +12,7 @@ describe('TenantPrismaManager', () => {
   beforeEach(() => {
     process.env.TENANT_PRISMA_MAX_CLIENTS = '2';
     process.env.TENANT_PRISMA_IDLE_MS = '1000';
+    process.env.TENANT_PRISMA_EVICT_GRACE_MS = '0';
   });
 
   afterAll(() => {
@@ -59,6 +60,65 @@ describe('TenantPrismaManager', () => {
     expect(removed).toBe(1);
     expect(client.$disconnect).toHaveBeenCalled();
     expect(manager.getStats().tenants).toBe(0);
+  });
+
+  it('defaults to 30 max clients and ignores a non-numeric cap', () => {
+    delete process.env.TENANT_PRISMA_MAX_CLIENTS;
+    expect(new TenantPrismaManager(() => fakeClient()).getStats().maxClients).toBe(30);
+    process.env.TENANT_PRISMA_MAX_CLIENTS = 'not-a-number';
+    expect(new TenantPrismaManager(() => fakeClient()).getStats().maxClients).toBe(30);
+  });
+
+  it('defers eviction disconnect for the grace period and resurrects on reuse', () => {
+    jest.useFakeTimers();
+    try {
+      process.env.TENANT_PRISMA_EVICT_GRACE_MS = '35000';
+      const clients: Record<string, any> = {};
+      const factory = jest.fn((tenantId: string) => {
+        const client = fakeClient();
+        clients[tenantId] = client;
+        return client;
+      });
+      const manager = new TenantPrismaManager(factory);
+      const a = '11111111-1111-4111-8111-111111111111';
+      manager.getClient(a);
+      manager.getClient('22222222-2222-4222-8222-222222222222');
+      manager.getClient('33333333-3333-4333-8333-333333333333'); // evicts a
+      expect(clients[a].$disconnect).not.toHaveBeenCalled();
+      expect(manager.getStats().pendingDisconnect).toBe(1);
+      expect(manager.getStats().evictions).toBe(1);
+      // Reuse inside grace: same client, no new pool, timer cancelled.
+      expect(manager.getClient(a)).toBe(clients[a]);
+      jest.advanceTimersByTime(60_000);
+      expect(clients[a].$disconnect).not.toHaveBeenCalled();
+      manager.onModuleDestroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('disconnects an evicted client after the grace period', () => {
+    jest.useFakeTimers();
+    try {
+      process.env.TENANT_PRISMA_EVICT_GRACE_MS = '35000';
+      const clients: Record<string, any> = {};
+      const factory = jest.fn((tenantId: string) => {
+        const client = fakeClient();
+        clients[tenantId] = client;
+        return client;
+      });
+      const manager = new TenantPrismaManager(factory);
+      const a = '11111111-1111-4111-8111-111111111111';
+      manager.getClient(a);
+      manager.getClient('22222222-2222-4222-8222-222222222222');
+      manager.getClient('33333333-3333-4333-8333-333333333333');
+      jest.advanceTimersByTime(35_000);
+      expect(clients[a].$disconnect).toHaveBeenCalledTimes(1);
+      expect(manager.getStats().pendingDisconnect).toBe(0);
+      manager.onModuleDestroy();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('rejects an empty tenant id', () => {

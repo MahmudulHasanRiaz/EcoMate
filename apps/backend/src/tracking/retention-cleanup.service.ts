@@ -37,6 +37,7 @@ export interface RetentionCleanupSummary {
   dispatchEventsPurged: number;
   snapshotsArchived: number;
   snapshotsPurged: number;
+  pageViewsPurged: number;
 }
 
 /** Aggregated outcome of `archiveAndPurgeSnapshots` for a sweep. */
@@ -53,6 +54,7 @@ const EMPTY_SUMMARY: RetentionCleanupSummary = {
   dispatchEventsPurged: 0,
   snapshotsArchived: 0,
   snapshotsPurged: 0,
+  pageViewsPurged: 0,
 };
 
 /**
@@ -83,6 +85,7 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RetentionCleanupService.name);
   private readonly normalizer = new TrackingNormalizer();
   private readonly enabled: boolean;
+  private readonly pageViewRetentionDays: number;
   private timer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -95,6 +98,15 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
     this.enabled =
       String(config.get<string>('RETENTION_ENABLED') ?? 'true').toLowerCase() !==
       'false';
+    // PageView rows feed arbitrary-range analytics, so there is NO
+    // default deletion window: unset/0/non-numeric = keep forever.
+    // An operator opts in with PAGEVIEW_RETENTION_DAYS (>= 30 enforced
+    // so a typo like "7" cannot wipe analytics history).
+    const parsedDays = Number(
+      config.get<string>('PAGEVIEW_RETENTION_DAYS') ?? 0,
+    );
+    this.pageViewRetentionDays =
+      Number.isFinite(parsedDays) && parsedDays >= 30 ? parsedDays : 0;
   }
 
   /** Run every job once per active tenant. `now` is injectable for tests. */
@@ -130,6 +142,7 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
       terminalOutboxesPurged: await this.purgeTerminalOutboxes(now),
       ...(await this.purgeOldDispatches(now)),
       ...(await this.archiveAndPurgeSnapshots(now)),
+      pageViewsPurged: await this.purgeOldPageViews(now),
     };
   }
 
@@ -423,6 +436,35 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
       cursor = idsRows[idsRows.length - 1].id;
     }
     return { snapshotsArchived, snapshotsPurged };
+  }
+
+  /**
+   * Opt-in PageView purge (PAGEVIEW_RETENTION_DAYS, default off — see
+   * constructor). Bounded id-cursor batches of 1000, predicate re-applied
+   * on the delete, same shape as the dispatch purge. Uses the
+   * (tenantId, timestamp, sessionId) index for the cutoff scan.
+   */
+  async purgeOldPageViews(now = new Date()): Promise<number> {
+    if (this.pageViewRetentionDays <= 0) return 0;
+    const cutoff = new Date(
+      now.getTime() - this.pageViewRetentionDays * 86_400_000,
+    );
+    return this.purgeModelById(
+      (cursor) =>
+        this.prisma.pageView.findMany({
+          where: {
+            timestamp: { lt: cutoff },
+            ...(cursor ? { id: { gt: cursor } } : {}),
+          },
+          select: { id: true },
+          orderBy: { id: 'asc' },
+          take: BATCH_SIZE,
+        }),
+      (ids) =>
+        this.prisma.pageView.deleteMany({
+          where: { id: { in: ids }, timestamp: { lt: cutoff } },
+        }),
+    );
   }
 
   /** Start the 6h sweep loop (no-op when disabled or already running). */

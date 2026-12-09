@@ -41,6 +41,8 @@
 #     two prefix-superseded drops, one transaction).
 # v8: Probe for 20261209100000_order_stock_write_indexes (5 write-path
 #     indexes; all-or-none classification).
+# v9: Probe for 20261209110000_drop_exact_duplicate_indexes (11 exact-
+#     duplicate non-unique indexes dropped; all-or-none classification).
 
 set -e
 
@@ -985,6 +987,24 @@ probe_ddl() {
       if [ "$idx" = "5" ]; then
         echo "APPLIED"
       elif [ "$idx" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261209110000_drop_exact_duplicate_indexes)
+      # DDL: DROP INDEX x11 only (each an exact duplicate of a unique
+      # index on the same columns, same order). Transactional, so a
+      # partial drop set cannot come from this migration -> UNKNOWN.
+      # All 11 absent -> APPLIED; all 11 present -> NOT_APPLIED.
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('BlockedPhone_tenant_id_phone_idx','Referral_tenant_id_code_idx','MarketingPlatform_slug_idx','MarketingCampaign_tenant_id_providerCampaignId_idx','MarketingAdSet_tenant_id_providerAdSetId_idx','MarketingAd_tenant_id_providerAdId_idx','MarketingPayment_tenant_id_providerPaymentId_idx','CourierSettlementInvoice_tenant_id_displayId_idx','UsageCounter_tenant_id_metric_periodStart_idx','StorageDailyGauge_tenant_id_date_idx','SwuDailyCounter_tenant_id_date_idx');"
+      )"
+      if [ "$idx" = "0" ]; then
+        echo "APPLIED"
+      elif [ "$idx" = "11" ]; then
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"

@@ -27,12 +27,29 @@ interface TenantClientEntry {
   lastUsed: number;
 }
 
+interface PendingDisconnect {
+  entry: TenantClientEntry;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** Finite env number or fallback — NaN must never disable the client cap
+ *  (`size >= NaN` is always false, i.e. unbounded clients/connections). */
+function envNumber(name: string, fallback: number, min: number): number {
+  const raw = process.env[name];
+  const value = raw === undefined ? fallback : Number(raw);
+  return Number.isFinite(value) ? Math.max(min, value) : fallback;
+}
+
 @Injectable()
 export class TenantPrismaManager implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TenantPrismaManager.name);
   private readonly clients = new Map<string, TenantClientEntry>();
+  private readonly pendingDisconnect = new Map<string, PendingDisconnect>();
   private readonly maxClients: number;
   private readonly idleMs: number;
+  private readonly evictGraceMs: number;
+  private evictions = 0;
+  private pruned = 0;
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -40,14 +57,16 @@ export class TenantPrismaManager implements OnModuleInit, OnModuleDestroy {
     @Inject(TENANT_PRISMA_CLIENT_FACTORY)
     private readonly factory?: TenantPrismaClientFactory,
   ) {
-    this.maxClients = Math.max(
-      1,
-      Number(process.env.TENANT_PRISMA_MAX_CLIENTS ?? 100),
-    );
-    this.idleMs = Math.max(
-      10_000,
-      Number(process.env.TENANT_PRISMA_IDLE_MS ?? 10 * 60_000),
-    );
+    // Default 30 matches docker-compose (30 clients x pool max 2 = 60
+    // connections per process; measured ceiling). The old code default of
+    // 100 (200 conns) silently applied whenever the env var was missing.
+    this.maxClients = envNumber('TENANT_PRISMA_MAX_CLIENTS', 30, 1);
+    this.idleMs = envNumber('TENANT_PRISMA_IDLE_MS', 10 * 60_000, 10_000);
+    // Evicted/pruned clients are disconnected only after this grace so a
+    // query already in flight on the client is not cut mid-request.
+    // 35s > the 30s Postgres statement_timeout, so any in-flight statement
+    // has finished (or timed out) before disconnect. 0 = immediate.
+    this.evictGraceMs = envNumber('TENANT_PRISMA_EVICT_GRACE_MS', 35_000, 0);
   }
 
   onModuleInit(): void {
@@ -64,6 +83,11 @@ export class TenantPrismaManager implements OnModuleInit, OnModuleDestroy {
       void entry.client.$disconnect().catch(() => undefined);
     }
     this.clients.clear();
+    for (const pending of this.pendingDisconnect.values()) {
+      clearTimeout(pending.timer);
+      void pending.entry.client.$disconnect().catch(() => undefined);
+    }
+    this.pendingDisconnect.clear();
   }
 
   getClient(tenantId: string): PrismaClient {
@@ -82,6 +106,20 @@ export class TenantPrismaManager implements OnModuleInit, OnModuleDestroy {
       return existing.client;
     }
 
+    // Resurrect a client still inside its eviction grace instead of
+    // building a second pool for the same tenant.
+    const pending = this.pendingDisconnect.get(tenantId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.pendingDisconnect.delete(tenantId);
+      pending.entry.lastUsed = Date.now();
+      this.clients.set(tenantId, pending.entry);
+      if (this.clients.size > this.maxClients) {
+        this.evictLeastRecentlyUsed(tenantId);
+      }
+      return pending.entry.client;
+    }
+
     if (this.clients.size >= this.maxClients) {
       this.evictLeastRecentlyUsed();
     }
@@ -98,29 +136,57 @@ export class TenantPrismaManager implements OnModuleInit, OnModuleDestroy {
     for (const [tenantId, entry] of this.clients.entries()) {
       if (now - entry.lastUsed >= this.idleMs) {
         this.clients.delete(tenantId);
-        void entry.client.$disconnect().catch(() => undefined);
+        this.scheduleDisconnect(tenantId, entry);
         removed += 1;
       }
     }
+    this.pruned += removed;
     if (removed > 0) {
       this.logger.log(`Pruned ${removed} idle tenant database client(s)`);
     }
     return removed;
   }
 
-  getStats(): { tenants: number; maxClients: number; idleMs: number } {
+  getStats(): {
+    tenants: number;
+    maxClients: number;
+    idleMs: number;
+    evictions: number;
+    pruned: number;
+    pendingDisconnect: number;
+  } {
     return {
       tenants: this.clients.size,
       maxClients: this.maxClients,
       idleMs: this.idleMs,
+      evictions: this.evictions,
+      pruned: this.pruned,
+      pendingDisconnect: this.pendingDisconnect.size,
     };
   }
 
-  private evictLeastRecentlyUsed(): void {
+  private scheduleDisconnect(
+    tenantId: string,
+    entry: TenantClientEntry,
+  ): void {
+    if (this.evictGraceMs <= 0) {
+      void entry.client.$disconnect().catch(() => undefined);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.pendingDisconnect.delete(tenantId);
+      void entry.client.$disconnect().catch(() => undefined);
+    }, this.evictGraceMs);
+    timer.unref?.();
+    this.pendingDisconnect.set(tenantId, { entry, timer });
+  }
+
+  private evictLeastRecentlyUsed(exceptTenantId?: string): void {
     let oldestTenant: string | undefined;
     let oldestUsed = Number.POSITIVE_INFINITY;
 
     for (const [tenantId, entry] of this.clients.entries()) {
+      if (tenantId === exceptTenantId) continue;
       if (entry.lastUsed < oldestUsed) {
         oldestUsed = entry.lastUsed;
         oldestTenant = tenantId;
@@ -130,7 +196,8 @@ export class TenantPrismaManager implements OnModuleInit, OnModuleDestroy {
 
     const entry = this.clients.get(oldestTenant);
     this.clients.delete(oldestTenant);
-    void entry?.client.$disconnect().catch(() => undefined);
+    if (entry) this.scheduleDisconnect(oldestTenant, entry);
+    this.evictions += 1;
     this.logger.log(`Evicted LRU tenant database client: ${oldestTenant}`);
   }
 

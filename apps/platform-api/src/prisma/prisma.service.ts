@@ -21,7 +21,17 @@ export class PlatformPrismaService
       throw new Error('PLATFORM_DATABASE_URL environment variable is not set');
     }
 
-    const pool = new Pool({ connectionString, max: 10 });
+    // Bounded pool: pg defaults connectionTimeoutMillis to 0 (wait
+    // forever), so a saturated pool would hang requests instead of
+    // failing fast. Max is env-tunable; a non-numeric value falls back
+    // to 10 rather than NaN (which pg treats as unbounded-ish defaults).
+    const parsedMax = Number(process.env.PLATFORM_DB_POOL_MAX ?? 10);
+    const pool = new Pool({
+      connectionString,
+      max: Number.isFinite(parsedMax) ? Math.max(1, parsedMax) : 10,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+    });
     super({ adapter: new PrismaPg(pool) });
   }
 

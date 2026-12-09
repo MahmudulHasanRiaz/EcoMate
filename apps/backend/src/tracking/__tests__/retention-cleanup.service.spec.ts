@@ -26,6 +26,8 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
   const eventDeleteMany = jest.fn();
   const archiveFindMany = jest.fn();
   const archiveCreateMany = jest.fn();
+  const pageViewFindMany = jest.fn();
+  const pageViewDeleteMany = jest.fn();
   const transaction = jest.fn();
 
   const prisma = {
@@ -42,6 +44,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       findMany: archiveFindMany,
       createMany: archiveCreateMany,
     },
+    pageView: { findMany: pageViewFindMany, deleteMany: pageViewDeleteMany },
     $transaction: transaction,
   } as any;
 
@@ -57,6 +60,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
     dispatchFindMany.mockResolvedValue([]);
     eventFindMany.mockResolvedValue([]);
     archiveFindMany.mockResolvedValue([]);
+    pageViewFindMany.mockResolvedValue([]);
   };
 
   beforeEach(() => {
@@ -70,6 +74,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
     eventDeleteMany.mockResolvedValue({ count: 0 });
     snapshotDeleteMany.mockResolvedValue({ count: 0 });
     archiveCreateMany.mockResolvedValue({ count: 0 });
+    pageViewDeleteMany.mockResolvedValue({ count: 0 });
     transaction.mockImplementation(async (ops: unknown[]) => Promise.all(ops));
   });
 
@@ -479,6 +484,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
         dispatchEventsPurged: 0,
         snapshotsArchived: 0,
         snapshotsPurged: 0,
+        pageViewsPurged: 0,
       });
       expect(contextFindMany).toHaveBeenCalled();
       expect(snapshotFindMany).toHaveBeenCalled();
@@ -499,6 +505,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
         dispatchEventsPurged: 0,
         snapshotsArchived: 0,
         snapshotsPurged: 0,
+        pageViewsPurged: 0,
       });
 
       expect(contextFindMany).not.toHaveBeenCalled();
@@ -507,6 +514,38 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       expect(dispatchFindMany).not.toHaveBeenCalled();
       expect(eventFindMany).not.toHaveBeenCalled();
       expect(archiveFindMany).not.toHaveBeenCalled();
+    });
+
+    it('PageView purge is off by default and with a sub-30-day value', async () => {
+      await expect(service.purgeOldPageViews(NOW)).resolves.toBe(0);
+      (config.get as jest.Mock).mockImplementation((key: string) =>
+        key === 'PAGEVIEW_RETENTION_DAYS' ? '7' : undefined,
+      );
+      const guarded = new RetentionCleanupService(prisma, config);
+      await expect(guarded.purgeOldPageViews(NOW)).resolves.toBe(0);
+      expect(pageViewFindMany).not.toHaveBeenCalled();
+    });
+
+    it('PageView purge deletes in bounded batches when opted in', async () => {
+      (config.get as jest.Mock).mockImplementation((key: string) =>
+        key === 'PAGEVIEW_RETENTION_DAYS' ? '400' : undefined,
+      );
+      const optedIn = new RetentionCleanupService(prisma, config);
+      pageViewFindMany
+        .mockResolvedValueOnce([{ id: 'p1' }, { id: 'p2' }])
+        .mockResolvedValue([]);
+      pageViewDeleteMany.mockResolvedValue({ count: 2 });
+      await expect(optedIn.purgeOldPageViews(NOW)).resolves.toBe(2);
+      const cutoff = new Date(NOW.getTime() - 400 * DAY);
+      expect(pageViewFindMany).toHaveBeenCalledWith({
+        where: { timestamp: { lt: cutoff } },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: 1000,
+      });
+      expect(pageViewDeleteMany).toHaveBeenCalledWith({
+        where: { id: { in: ['p1', 'p2'] }, timestamp: { lt: cutoff } },
+      });
     });
 
     it('onModuleInit boot-runs cleanup once, then the 6h interval, and stop clears the timer', async () => {

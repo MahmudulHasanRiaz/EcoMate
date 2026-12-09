@@ -8,7 +8,10 @@
 // against Better Auth 1.7.28. Regenerating overwrites this file — the
 // hand-added `LoginLockout` and `ImpersonationHandoff` models below must
 // be re-applied after any regeneration (they are the service's own tables,
-// not Better Auth models).
+// not Better Auth models). Round 7 hand-added indexes must also be
+// re-applied: Session [userId, expiresAt] + [expiresAt], Account
+// [providerId, accountId], Verification [identifier, expiresAt]
+// (migration 20261209090000_auth_index_hygiene).
 //
 // Conventions: default BA model/table names (no modelName remapping —
 // unlike the tenant backend, there is no legacy table to map onto);
@@ -69,7 +72,8 @@ model Session {
   impersonatedBy       String?
 
   @@unique([token])
-  @@index([userId])
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
   @@map("session")
 }
 
@@ -90,6 +94,10 @@ model Account {
   updatedAt             DateTime  @updatedAt
 
   @@index([userId])
+  // OAuth lookup key. Deliberately NOT @@unique: uniqueness needs a
+  // duplicate-row check on live data first (Round 7 report); the plain
+  // index serves the lookup either way.
+  @@index([providerId, accountId])
   @@map("account")
 }
 
@@ -101,7 +109,7 @@ model Verification {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
-  @@index([identifier])
+  @@index([identifier, expiresAt])
   @@map("verification")
 }
 

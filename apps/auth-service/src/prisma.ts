@@ -12,7 +12,15 @@ let pool: Pool | null = null;
 
 export function getPrisma(config: AuthServiceConfig): PrismaClient {
   if (!client) {
-    pool = new Pool({ connectionString: config.authDbUrl, max: 10 });
+    // Bounded pool (see platform-api prisma.service): pg's default
+    // connectionTimeoutMillis=0 waits forever on a saturated pool.
+    const parsedMax = Number(process.env.AUTH_DB_POOL_MAX ?? 10);
+    pool = new Pool({
+      connectionString: config.authDbUrl,
+      max: Number.isFinite(parsedMax) ? Math.max(1, parsedMax) : 10,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+    });
     client = new PrismaClient({ adapter: new PrismaPg(pool) });
   }
   return client;

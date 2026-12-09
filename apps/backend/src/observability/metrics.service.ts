@@ -73,6 +73,12 @@ export class MetricsService {
         const stats = this.tenantManager.getStats();
         this.tenantClients.set({ state: 'cached' }, stats.tenants);
         this.tenantClients.set({ state: 'max' }, stats.maxClients);
+        this.tenantClients.set(
+          { state: 'pending_disconnect' },
+          stats.pendingDisconnect ?? 0,
+        );
+        this.tenantClients.set({ state: 'evictions_total' }, stats.evictions ?? 0);
+        this.tenantClients.set({ state: 'pruned_total' }, stats.pruned ?? 0);
       },
     });
     this.alertsSent = new Counter({

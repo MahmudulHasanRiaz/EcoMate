@@ -2662,7 +2662,6 @@ model BlockedPhone {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
-  @@index([tenantId, phone])
   @@index([tenantId, phone, isActive, whitelisted])
   @@index([tenantId, isActive])
   @@index([tenantId, isActive, autoBlocked])
@@ -3102,7 +3101,6 @@ model Referral {
   rewards   ReferralReward[]
 
   @@index([tenantId, referrerId])
-  @@index([tenantId, code])
   @@unique([tenantId, code])
 }
 
@@ -4423,7 +4421,6 @@ model MarketingPlatform {
 
   connections MarketingConnection[]
 
-  @@index([slug])
 }
 
 // ── Extensible source-platform registry ────────────────────────────────
@@ -4557,7 +4554,6 @@ model MarketingCampaign {
   @@index([tenantId, adAccountId])
   @@index([tenantId, status])
   @@index([tenantId, name])
-  @@index([tenantId, providerCampaignId])
   @@unique([tenantId, providerCampaignId])
 }
 
@@ -4586,7 +4582,6 @@ model MarketingAdSet {
   orderAttributions OrderAttribution[]
 
   @@index([tenantId, campaignId])
-  @@index([tenantId, providerAdSetId])
   @@unique([tenantId, providerAdSetId])
 }
 
@@ -4613,7 +4608,6 @@ model MarketingAd {
   sessions  MarketingSession[]
 
   @@index([tenantId, adSetId])
-  @@index([tenantId, providerAdId])
   @@unique([tenantId, providerAdId])
 }
 
@@ -4759,7 +4753,6 @@ model MarketingPayment {
   @@index([tenantId, adAccountId])
   @@index([tenantId, paymentDate])
   @@index([tenantId, status])
-  @@index([tenantId, providerPaymentId])
   @@unique([tenantId, providerPaymentId])
 }
 
@@ -5677,7 +5670,6 @@ model CourierSettlementInvoice {
   @@index([tenantId, state])
   @@index([tenantId, courier])
   @@index([tenantId, finalizedAt])
-  @@index([tenantId, displayId])
   // Upload duplicate check (sha256 probed on every analyze) + list ordering
   // (state filter + createdAt sort, and unfiltered createdAt sort).
   @@index([tenantId, fileSha256])
@@ -5950,7 +5942,6 @@ model UsageCounter {
   updatedAt   DateTime @updatedAt
 
   @@unique([tenantId, metric, periodStart])
-  @@index([tenantId, metric, periodStart])
 }
 
 model StorageDailyGauge {
@@ -5962,7 +5953,6 @@ model StorageDailyGauge {
   updatedAt DateTime @updatedAt
 
   @@unique([tenantId, date])
-  @@index([tenantId, date])
 }
 
 model SwuDailyCounter {
@@ -5979,7 +5969,6 @@ model SwuDailyCounter {
   updatedAt  DateTime @updatedAt
 
   @@unique([tenantId, date])
-  @@index([tenantId, date])
 }
 
 model TenantEntitlementCache {

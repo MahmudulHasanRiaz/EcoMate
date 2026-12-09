@@ -208,8 +208,8 @@ services:
       # 60 clients (1.5-2.4 GB) cannot fit the heap budget below. 30 cached
       # clients x pool max 2 = 60 max tenant connections, inside the 300
       # Postgres max_connections above, and 30 is also the measured hard
-      # ceiling (first pg-pool connection timeout). Code default is 100
-      # (200 conns). Re-tune after the staging k6 run on real hardware.
+      # ceiling (first pg-pool connection timeout). Code default is also
+      # 30 (Round 7). Re-tune after the staging k6 run on real hardware.
       TENANT_PRISMA_MAX_CLIENTS: ${TENANT_PRISMA_MAX_CLIENTS:-30}
       # Default tenant for context-less paths (boot-time providers, health,
       # queued jobs until the tenant fan-out lands). REQUIRED: without it
