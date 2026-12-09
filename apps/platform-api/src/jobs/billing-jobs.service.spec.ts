@@ -261,6 +261,48 @@ describe('BillingJobsService', () => {
       );
     });
 
+    it('activates (not PAST_DUE) when prepaid credit settles the trial invoice PAID', async () => {
+      const { service, prisma, invoices } = makeService();
+      prisma.subscription.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          {
+            id: 'sub-prepaid',
+            tenantId: 'tenant-9',
+            status: 'TRIAL',
+            trialEndsAt: new Date(Date.now() - DAY_MS),
+            tenant: {
+              id: 'tenant-9',
+              name: 'Prepaid',
+              ownerEmail: 'owner@prepaid.test',
+              status: 'TRIAL',
+            },
+            planVersion: planVersion(),
+          },
+        ]);
+      invoices.createInvoice.mockResolvedValue({
+        id: 'inv-paid',
+        number: 'INV-2612-0009',
+        total: 1150,
+        currency: 'BDT',
+        status: 'PAID',
+      });
+
+      const result = await service.runJob('trial-expiry');
+
+      expect(result.counts.invoicesCreated).toBe(1);
+      expect(prisma.subscription.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'ACTIVE', trialEndsAt: null }),
+        }),
+      );
+      expect(prisma.tenant.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'PAST_DUE' }),
+        }),
+      );
+    });
+
     it('does not remind twice for the same trial', async () => {
       const { service, prisma, mail } = makeService();
       prisma.subscription.findMany
@@ -694,6 +736,69 @@ describe('BillingJobsService', () => {
 
       expect(result.counts.invoicesCreated).toBe(0);
       expect(invoices.createInvoice).not.toHaveBeenCalled();
+    });
+
+    it('rolls the period and never PAST_DUEs when prepaid credit paid the renewal', async () => {
+      const { service, prisma, invoices } = makeService();
+      const periodEnd = new Date(Date.now() - DAY_MS);
+      prisma.subscription.findMany.mockResolvedValue([
+        activeSub({ currentPeriodEnd: periodEnd }),
+      ]);
+      invoices.createInvoice.mockResolvedValue({
+        id: 'inv-paid',
+        number: 'INV-2612-0010',
+        total: 1150,
+        currency: 'BDT',
+        status: 'PAID',
+      });
+
+      const result = await service.runJob('renewal-invoices');
+
+      expect(result.counts.invoicesCreated).toBe(1);
+      expect(result.counts.expiredToPastDue).toBe(0);
+      expect(prisma.subscription.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'ACTIVE',
+            currentPeriodStart: periodEnd,
+          }),
+        }),
+      );
+      expect(prisma.tenant.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'PAST_DUE' }),
+        }),
+      );
+    });
+
+    it('does not re-bill when a PAID renewal invoice already covers the next period', async () => {
+      const { service, prisma, invoices } = makeService();
+      const periodEnd = new Date(Date.now() - DAY_MS);
+      const nextEnd = new Date(periodEnd.getTime() + 30 * DAY_MS);
+      prisma.subscription.findMany.mockResolvedValue([
+        activeSub({ currentPeriodEnd: periodEnd }),
+      ]);
+      prisma.invoice.findFirst.mockResolvedValue({
+        id: 'inv-paid',
+        status: 'PAID',
+        periodStart: periodEnd,
+        periodEnd: nextEnd,
+      });
+
+      const result = await service.runJob('renewal-invoices');
+
+      expect(result.counts.invoicesCreated).toBe(0);
+      expect(result.counts.expiredToPastDue).toBe(0);
+      expect(invoices.createInvoice).not.toHaveBeenCalled();
+      expect(prisma.subscription.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'ACTIVE',
+            currentPeriodStart: periodEnd,
+            currentPeriodEnd: nextEnd,
+          }),
+        }),
+      );
     });
 
     it('applies a pending plan change before invoicing the new price', async () => {

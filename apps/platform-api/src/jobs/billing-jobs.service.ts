@@ -568,17 +568,77 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           counts.freePeriodsStarted += 1;
           continue;
         }
-        await this.createRenewalInvoice({
-          tenant: subscription.tenant,
-          subscriptionId: subscription.id,
-          lines: computed.lines,
-          kind: 'SUBSCRIPTION',
-          metadata: computed.trace as unknown as Record<string, unknown>,
-          periodStart,
-          periodEnd,
-          dueAt: graceEndsAt,
+        // Idempotency + prepaid: a prior tick may have created the
+        // invoice and then failed before the status flip — reuse it
+        // instead of billing the tenant twice. And when open prepaid
+        // credit settles the invoice PAID at creation, no proof will
+        // ever arrive to activate the subscription (approveProof is
+        // the only other activator), so a PAID invoice activates here
+        // instead of stranding a paid tenant in PAST_DUE/grace.
+        const existingTrialInvoice = await this.prisma.invoice.findFirst({
+          where: {
+            subscriptionId: subscription.id,
+            kind: 'SUBSCRIPTION',
+            status: { in: ['OPEN', 'PAID'] },
+            createdAt: { gte: subscription.trialEndsAt ?? now },
+          },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, status: true, periodStart: true, periodEnd: true },
         });
-        counts.invoicesCreated += 1;
+        let trialInvoice: {
+          id: string;
+          status: string;
+          periodStart: Date | null;
+          periodEnd: Date | null;
+        } | null = existingTrialInvoice;
+        if (!trialInvoice) {
+          const created = await this.createRenewalInvoice({
+            tenant: subscription.tenant,
+            subscriptionId: subscription.id,
+            lines: computed.lines,
+            kind: 'SUBSCRIPTION',
+            metadata: computed.trace as unknown as Record<string, unknown>,
+            periodStart,
+            periodEnd,
+            dueAt: graceEndsAt,
+          });
+          counts.invoicesCreated += 1;
+          trialInvoice = {
+            id: created.id,
+            status: (created as { status?: string }).status ?? 'OPEN',
+            periodStart,
+            periodEnd,
+          };
+        }
+        if (!trialInvoice) {
+          throw new Error('Trial invoice was not created');
+        }
+        if (trialInvoice.status === 'PAID') {
+          await this.prisma.$transaction([
+            this.prisma.subscription.update({
+              where: { id: subscription.id },
+              data: {
+                status: 'ACTIVE',
+                trialEndsAt: null,
+                currentPeriodStart: trialInvoice.periodStart ?? periodStart,
+                currentPeriodEnd: trialInvoice.periodEnd ?? periodEnd,
+              },
+            }),
+            this.prisma.tenant.update({
+              where: { id: subscription.tenantId },
+              data: { status: 'ACTIVE', trialEndsAt: null, graceEndsAt: null },
+            }),
+          ]);
+          counts.trialsExpired += 1;
+          await this.audit.record({
+            tenantId: subscription.tenantId,
+            action: 'billing.job.trial-expired',
+            entity: 'Subscription',
+            entityId: subscription.id,
+            after: { paidByCredit: true, invoiceId: trialInvoice.id },
+          });
+          continue;
+        }
         await this.prisma.$transaction([
           this.prisma.subscription.update({
             where: { id: subscription.id },
@@ -878,6 +938,14 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           subscription.id,
           planVersion,
         );
+        // Set when the renewal invoice is already PAID (open prepaid
+        // credit settled it at creation, or a prior tick created it
+        // PAID and failed before rolling the period): the period
+        // rolls here and the PAST_DUE transition below is skipped.
+        // Without this, prepaid tenants were billed a fresh invoice
+        // every tick (the guard only saw OPEN invoices) and then
+        // suspended despite having paid.
+        let paidRenewal = false;
         const label = this.intervalLabel(
           planVersion.interval,
           planVersion.intervalDays,
@@ -987,15 +1055,17 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           const existingMetered = await this.prisma.invoice.findFirst({
             where: {
               subscriptionId: subscription.id,
-              status: 'OPEN',
+              status: { in: ['OPEN', 'PAID'] },
               kind: 'METERED',
               periodStart: subscription.currentPeriodStart,
               NOT: { metadata: { path: ['midCycle'], equals: true } },
             },
-            select: { id: true },
+            select: { id: true, status: true },
           });
-          if (!existingMetered) {
-            await this.createRenewalInvoice({
+          if (existingMetered?.status === 'PAID') {
+            paidRenewal = true;
+          } else if (!existingMetered) {
+            const createdMetered = await this.createRenewalInvoice({
               tenant: subscription.tenant,
               subscriptionId: subscription.id,
               lines: computed.lines,
@@ -1012,6 +1082,31 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
               dueAt: new Date(now.getTime() + graceDays * DAY_MS),
             });
             counts.invoicesCreated += 1;
+            if ((createdMetered as { status?: string }).status === 'PAID') {
+              paidRenewal = true;
+            }
+          }
+          if (paidRenewal) {
+            // Post-paid period is settled: roll into the next period
+            // (the same roll approveProof performs for proof payments).
+            await this.prisma.$transaction([
+              this.prisma.subscription.update({
+                where: { id: subscription.id },
+                data: {
+                  status: 'ACTIVE',
+                  currentPeriodStart: subscription.currentPeriodEnd,
+                  currentPeriodEnd: addInterval(
+                    subscription.currentPeriodEnd,
+                    planVersion.interval,
+                    planVersion.intervalDays,
+                  ),
+                },
+              }),
+              this.prisma.tenant.update({
+                where: { id: subscription.tenantId },
+                data: { status: 'ACTIVE', graceEndsAt: null },
+              }),
+            ]);
           }
         } else {
           const periodStart = subscription.currentPeriodEnd;
@@ -1070,13 +1165,22 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           const existing = await this.prisma.invoice.findFirst({
             where: {
               subscriptionId: subscription.id,
-              status: 'OPEN',
+              status: { in: ['OPEN', 'PAID'] },
+              kind: 'SUBSCRIPTION',
               periodStart: { gte: periodStart },
             },
-            select: { id: true },
+            orderBy: { periodStart: 'asc' },
+            select: { id: true, status: true, periodStart: true, periodEnd: true },
           });
+          let paidPeriod: { start: Date; end: Date } | null =
+            existing?.status === 'PAID'
+              ? {
+                  start: existing.periodStart ?? periodStart,
+                  end: existing.periodEnd ?? periodEnd,
+                }
+              : null;
           if (!existing) {
-            await this.createRenewalInvoice({
+            const createdFixed = await this.createRenewalInvoice({
               tenant: subscription.tenant,
               subscriptionId: subscription.id,
               lines: computed.lines,
@@ -1089,9 +1193,29 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
                 : periodStart,
             });
             counts.invoicesCreated += 1;
+            if ((createdFixed as { status?: string }).status === 'PAID') {
+              paidPeriod = { start: periodStart, end: periodEnd };
+            }
+          }
+          if (paidPeriod) {
+            paidRenewal = true;
+            await this.prisma.$transaction([
+              this.prisma.subscription.update({
+                where: { id: subscription.id },
+                data: {
+                  status: 'ACTIVE',
+                  currentPeriodStart: paidPeriod.start,
+                  currentPeriodEnd: paidPeriod.end,
+                },
+              }),
+              this.prisma.tenant.update({
+                where: { id: subscription.tenantId },
+                data: { status: 'ACTIVE', graceEndsAt: null },
+              }),
+            ]);
           }
         }
-        if (periodEnded) {
+        if (periodEnded && !paidRenewal) {
           const graceEndsAt = new Date(now.getTime() + graceDays * DAY_MS);
           await this.prisma.$transaction([
             this.prisma.subscription.update({

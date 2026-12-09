@@ -36,6 +36,14 @@ function makeServices(
         Object.assign(row, data);
         return row;
       }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const row = requests.find(
+          (r) => r.id === where.id && r.status === where.status,
+        );
+        if (!row) return { count: 0 };
+        Object.assign(row, data);
+        return { count: 1 };
+      }),
     },
     prepaidDeposit: {
       create: jest.fn(async ({ data }: any) => {
@@ -51,6 +59,14 @@ function makeServices(
         const row = deposits.find((d) => d.id === where.id);
         Object.assign(row, data);
         return row;
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const row = deposits.find(
+          (d) => d.id === where.id && d.status === where.status,
+        );
+        if (!row) return { count: 0 };
+        Object.assign(row, data);
+        return { count: 1 };
       }),
     },
     invoice: {
@@ -72,6 +88,9 @@ function makeServices(
       })),
     },
   };
+  prisma.$transaction = jest.fn(async (arg: any) =>
+    Array.isArray(arg) ? Promise.all(arg) : arg(prisma),
+  );
   const audit: any = { record: jest.fn().mockResolvedValue(undefined) };
   const settings: any = {
     getBillingSettings: jest.fn().mockReturnValue({

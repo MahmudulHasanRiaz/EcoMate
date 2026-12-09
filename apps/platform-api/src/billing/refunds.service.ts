@@ -142,43 +142,53 @@ export class RefundService {
     if (decision === 'REJECTED' && !rejectionReason?.trim()) {
       throw new BadRequestException('A rejection reason is required');
     }
-    if (decision === 'APPROVED') {
-      const note = await this.prisma.creditNote.create({
+    // Claim + credit in ONE transaction (same pattern as deposits):
+    // the status-guarded updateMany is the authority, so two
+    // concurrent approvals can never mint two credit notes for one
+    // refund request.
+    const { decided, note } = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.refundRequest.updateMany({
+        where: { id, status: 'PENDING' },
         data: {
-          tenantId: request.tenantId,
-          amount: request.amount,
-          currency: request.currency,
-          reason: `Refund approved (request ${request.id})`,
-          appliedInvoiceId: null,
-        },
-      });
-      const decided = await this.prisma.refundRequest.update({
-        where: { id },
-        data: {
-          status: 'APPROVED',
+          status: decision,
           reviewedById: reviewerId ?? null,
           decidedAt: new Date(),
+          ...(decision === 'REJECTED'
+            ? { rejectionReason: rejectionReason!.trim() }
+            : {}),
         },
       });
+      if (claimed.count === 0) {
+        throw new ConflictException(
+          'This refund request has already been decided',
+        );
+      }
+      const note =
+        decision === 'APPROVED'
+          ? await tx.creditNote.create({
+              data: {
+                tenantId: request.tenantId,
+                amount: request.amount,
+                currency: request.currency,
+                reason: `Refund approved (request ${request.id})`,
+                appliedInvoiceId: null,
+              },
+            })
+          : null;
+      const decided = await tx.refundRequest.findUnique({ where: { id } });
+      return { decided, note };
+    });
+    if (decision === 'APPROVED') {
       await this.audit.record({
         actorId: reviewerId,
         tenantId: request.tenantId,
         action: 'billing.refund.approved',
         entity: 'RefundRequest',
         entityId: id,
-        after: { amount: Number(request.amount), creditNoteId: note.id },
+        after: { amount: Number(request.amount), creditNoteId: note!.id },
       });
       return { request: decided, creditNote: note };
     }
-    const decided = await this.prisma.refundRequest.update({
-      where: { id },
-      data: {
-        status: 'REJECTED',
-        reviewedById: reviewerId ?? null,
-        rejectionReason: rejectionReason!.trim(),
-        decidedAt: new Date(),
-      },
-    });
     await this.audit.record({
       actorId: reviewerId,
       tenantId: request.tenantId,

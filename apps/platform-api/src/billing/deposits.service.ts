@@ -112,44 +112,58 @@ export class DepositService {
     if (decision === 'REJECTED' && !rejectionReason?.trim()) {
       throw new BadRequestException('A rejection reason is required');
     }
-    if (decision === 'APPROVED') {
-      const note = await this.prisma.creditNote.create({
+    // Claim + credit in ONE transaction: the status-guarded updateMany
+    // is the authority, so two concurrent approvals (or a crash/retry
+    // between credit creation and the status flip) can never mint two
+    // credit notes for one deposit. The pre-read above only supplies
+    // the 404 and the amount; it decides nothing.
+    const { decided, note } = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.prepaidDeposit.updateMany({
+        where: { id, status: 'PENDING' },
         data: {
-          tenantId: deposit.tenantId,
-          amount: deposit.amount,
-          currency: deposit.currency,
-          reason: `Flexible deposit approved (${deposit.id})`,
-          appliedInvoiceId: null,
-        },
-      });
-      const decided = await this.prisma.prepaidDeposit.update({
-        where: { id },
-        data: {
-          status: 'APPROVED',
+          status: decision,
           reviewedById: reviewerId ?? null,
           decidedAt: new Date(),
-          creditNoteId: note.id,
+          ...(decision === 'REJECTED'
+            ? { rejectionReason: rejectionReason!.trim() }
+            : {}),
         },
       });
+      if (claimed.count === 0) {
+        throw new ConflictException('This deposit has already been decided');
+      }
+      const note =
+        decision === 'APPROVED'
+          ? await tx.creditNote.create({
+              data: {
+                tenantId: deposit.tenantId,
+                amount: deposit.amount,
+                currency: deposit.currency,
+                reason: `Flexible deposit approved (${deposit.id})`,
+                appliedInvoiceId: null,
+              },
+            })
+          : null;
+      if (note) {
+        await tx.prepaidDeposit.update({
+          where: { id },
+          data: { creditNoteId: note.id },
+        });
+      }
+      const decided = await tx.prepaidDeposit.findUnique({ where: { id } });
+      return { decided, note };
+    });
+    if (decision === 'APPROVED') {
       await this.audit.record({
         actorId: reviewerId,
         tenantId: deposit.tenantId,
         action: 'billing.deposit.approved',
         entity: 'PrepaidDeposit',
         entityId: id,
-        after: { amount: Number(deposit.amount), creditNoteId: note.id },
+        after: { amount: Number(deposit.amount), creditNoteId: note!.id },
       });
       return { deposit: decided, creditNote: note };
     }
-    const decided = await this.prisma.prepaidDeposit.update({
-      where: { id },
-      data: {
-        status: 'REJECTED',
-        reviewedById: reviewerId ?? null,
-        rejectionReason: rejectionReason!.trim(),
-        decidedAt: new Date(),
-      },
-    });
     await this.audit.record({
       actorId: reviewerId,
       tenantId: deposit.tenantId,

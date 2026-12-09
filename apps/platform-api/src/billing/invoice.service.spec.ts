@@ -19,6 +19,7 @@ function makeService() {
     creditNote: {
       findMany: jest.fn().mockResolvedValue([]),
       update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       create: jest.fn().mockResolvedValue({ id: 'note-new' }),
     },
   };
@@ -145,7 +146,11 @@ describe('InvoiceService', () => {
       const result = await service.applyOpenCredit(prisma, TENANT_ID, 'inv-1');
 
       expect(result.applied).toBe(1000);
-      expect(prisma.creditNote.update).toHaveBeenCalledTimes(2);
+      expect(prisma.creditNote.updateMany).toHaveBeenCalledTimes(2);
+      expect(prisma.creditNote.updateMany).toHaveBeenCalledWith({
+        where: { id: 'note-1', appliedInvoiceId: null },
+        data: { appliedInvoiceId: 'inv-1' },
+      });
       // The 900 note covered the remaining 700; the 200 excess survives.
       expect(prisma.creditNote.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
@@ -155,6 +160,31 @@ describe('InvoiceService', () => {
           appliedInvoiceId: null,
         }),
       });
+    });
+
+    it('skips a note another invoice claimed first (no double-spend)', async () => {
+      const { service, prisma } = makeService();
+      prisma.invoice.findUnique.mockResolvedValue({
+        id: 'inv-1',
+        number: 'INV-2611-0001',
+        status: 'OPEN',
+        total: 1000,
+        payments: [],
+        creditNotes: [],
+      });
+      prisma.creditNote.findMany.mockResolvedValue([
+        { id: 'note-1', amount: 900, currency: 'BDT' },
+        { id: 'note-2', amount: 300, currency: 'BDT' },
+      ]);
+      // note-1 was claimed by a concurrent invoice creation.
+      prisma.creditNote.updateMany
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 });
+
+      const result = await service.applyOpenCredit(prisma, TENANT_ID, 'inv-1');
+
+      expect(result.applied).toBe(300);
+      expect(prisma.creditNote.create).not.toHaveBeenCalled();
     });
 
     it('applies nothing when the invoice is already covered', async () => {

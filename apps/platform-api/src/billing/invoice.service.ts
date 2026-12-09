@@ -161,20 +161,23 @@ export class InvoiceService {
     for (const note of openNotes) {
       if (remaining <= 0) break;
       const amount = Number(note.amount);
+      // Claim the note conditionally: two invoices created at the same
+      // moment both read the same open notes, and an unconditional
+      // update would let both spend the same prepaid credit (the
+      // second overwriting the first's appliedInvoiceId, plus a
+      // duplicate split-excess note). Only the claim winner counts
+      // the note; the loser skips it and moves to the next.
+      const claimed = await tx.creditNote.updateMany({
+        where: { id: note.id, appliedInvoiceId: null },
+        data: { appliedInvoiceId: invoiceId },
+      });
+      if (claimed.count === 0) continue;
       if (amount <= remaining) {
-        await tx.creditNote.update({
-          where: { id: note.id },
-          data: { appliedInvoiceId: invoiceId },
-        });
         remaining = round2(remaining - amount);
         applied = round2(applied + amount);
       } else {
         // Split: the note covers the rest of the invoice, the excess
         // survives as a fresh open credit note.
-        await tx.creditNote.update({
-          where: { id: note.id },
-          data: { appliedInvoiceId: invoiceId },
-        });
         const excess = round2(amount - remaining);
         await tx.creditNote.create({
           data: {
