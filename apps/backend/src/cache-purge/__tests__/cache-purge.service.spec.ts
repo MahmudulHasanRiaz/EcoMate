@@ -346,3 +346,41 @@ describe('CachePurgeService', () => {
     await expect(service.getCacheVersion()).resolves.toEqual({ version: null });
   });
 });
+
+describe('CachePurgeService storefront-url read failure (live-surface audit 2026-12-09)', () => {
+  it('a failed storefront_url settings read does not abort the purge', async () => {
+    process.env['DEFAULT_TENANT_ID'] = TENANT_ID;
+    process.env['STOREFRONT_URL'] = 'https://shop.example.com';
+    delete process.env['CLOUDFLARE_API_TOKEN'];
+    delete process.env['CLOUDFLARE_ZONE_ID'];
+    delete process.env['REVALIDATION_SECRET'];
+    const prisma: any = {
+      systemSetting: {
+        findFirst: jest.fn(async ({ where }: any) => {
+          if (where.key === 'storefront_url') throw new Error('db down');
+          return { key: 'cache_version', value: '1000' };
+        }),
+        upsert: jest.fn(async ({ create }: any) => ({
+          key: 'cache_version',
+          value: create.value,
+        })),
+      },
+    };
+    const cache: any = {
+      clearAll: jest.fn(async () => ({
+        memoryCleared: 1,
+        redisDeleted: 0,
+        redisSkipped: 0,
+        redisAvailable: true,
+      })),
+    };
+    const service = new CachePurgeService(prisma, cache);
+
+    const result = await service.purgeAll();
+
+    expect(result.storefrontUrl).toBe('https://shop.example.com');
+    expect(result.layers.backendCache.status).toBe('purged');
+    expect(result.layers.versionBump.status).toBe('purged');
+    expect(Number(result.version)).toBeGreaterThan(1000);
+  });
+});

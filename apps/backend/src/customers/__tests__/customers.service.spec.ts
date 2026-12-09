@@ -353,3 +353,86 @@ describe('CustomersService — linked phone numbers (CustomerPhone)', () => {
     });
   });
 });
+
+describe('CustomersService search — phone forms (live-surface audit 2026-12-09)', () => {
+  function makeService() {
+    const prisma: any = {
+      userProfile: {
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+        findFirst: jest.fn(),
+      },
+      customerPhone: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      order: {
+        aggregate: jest.fn().mockResolvedValue({ _count: 2, _sum: { total: 500 } }),
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+      },
+      orderStatus: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const config: any = { get: jest.fn().mockReturnValue('https://myeco.store') };
+    return { prisma, service: new CustomersService(prisma, config) };
+  }
+
+  it('findAll exact phone search matches every stored form and linked numbers', async () => {
+    const { prisma, service } = makeService();
+    prisma.customerPhone.findMany.mockResolvedValueOnce([
+      { customerProfileId: 'cust-9' },
+    ]);
+
+    await service.findAll({ search: '01812345678' });
+
+    const where = prisma.userProfile.findMany.mock.calls[0][0].where;
+    const searchOr = where.AND[1].OR;
+    expect(searchOr).toContainEqual({
+      phoneNumber: { in: ['+8801812345678', '8801812345678', '01812345678'] },
+    });
+    expect(searchOr).toContainEqual({ id: { in: ['cust-9'] } });
+    expect(prisma.customerPhone.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { phone: { in: ['+8801812345678', '8801812345678', '01812345678'] } },
+      }),
+    );
+  });
+
+  it('findAll partial phone fragment searches by substring', async () => {
+    const { prisma, service } = makeService();
+
+    await service.findAll({ search: '01712' });
+
+    const where = prisma.userProfile.findMany.mock.calls[0][0].where;
+    expect(where.AND[1].OR).toContainEqual({
+      phoneNumber: { contains: '01712' },
+    });
+    expect(prisma.customerPhone.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { phone: { contains: '01712' } } }),
+    );
+  });
+
+  it('getOrderSummary resolves a linked secondary number', async () => {
+    const { prisma, service } = makeService();
+    prisma.userProfile.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        id: 'cust-1',
+        firstName: 'Jane',
+        lastName: 'Doe',
+        phoneNumber: '+8801812345678',
+        betterAuthUserId: null,
+      });
+    prisma.customerPhone.findFirst.mockResolvedValue({
+      customerProfileId: 'cust-1',
+    });
+
+    const result = await service.getOrderSummary('01912345678');
+
+    expect(result?.customer.id).toBe('cust-1');
+    expect(result?.summary.totalOrders).toBe(2);
+    expect(prisma.userProfile.findFirst.mock.calls[0][0].where).toEqual({
+      phoneNumber: { in: ['+8801912345678', '8801912345678', '01912345678'] },
+    });
+  });
+});

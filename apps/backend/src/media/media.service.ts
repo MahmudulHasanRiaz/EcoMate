@@ -84,8 +84,14 @@ export class MediaService {
     category?: string;
   }) {
     const tenantId = requireTenantId();
-    const page = query.page || 1;
-    const perPage = query.perPage || 24;
+    // Clamp like listForOperator: a negative page made Prisma throw
+    // (500) and an unbounded perPage could pull the whole library in
+    // one response.
+    const page = Math.max(1, Math.floor(query.page ?? 1) || 1);
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(query.perPage ?? 24) || 24),
+    );
     const where: any = { tenantId };
     if (query.search)
       where.filename = { contains: query.search, mode: 'insensitive' };
@@ -348,8 +354,18 @@ export class MediaService {
   }
 
   async bulkRemove(ids: string[], force = false) {
+    // The controller body is unvalidated plain JSON: a missing/non-array
+    // `ids` previously threw a TypeError (500), and an unbounded array
+    // ran unbounded sequential deletes. The admin UI selects at most
+    // one page (48); 500 leaves generous API headroom.
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) {
+      throw new BadRequestException('ids must be an array of media ids');
+    }
+    if (ids.length > 500) {
+      throw new BadRequestException('ids must contain at most 500 media ids');
+    }
     const results: { id: string; success: boolean; error?: string }[] = [];
-    for (const id of ids) {
+    for (const id of [...new Set(ids)]) {
       try {
         await this.remove(id, force);
         results.push({ id, success: true });
@@ -532,6 +548,10 @@ export class MediaService {
   }
 
   async attach(mediaId: string, entityType: string, entityId: string) {
+    // Unvalidated body: missing entity fields reached Prisma and 500'd.
+    if (!entityType?.trim() || !entityId?.trim()) {
+      throw new BadRequestException('entityType and entityId are required');
+    }
     const tenantId = requireTenantId();
     const media = await this.prisma.media.findFirst({
       where: { id: mediaId, tenantId },
@@ -546,6 +566,9 @@ export class MediaService {
   }
 
   async detach(mediaId: string, entityType: string, entityId: string) {
+    if (!entityType?.trim() || !entityId?.trim()) {
+      throw new BadRequestException('entityType and entityId are required');
+    }
     const tenantId = requireTenantId();
     const media = await this.prisma.media.findFirst({
       where: { id: mediaId, tenantId },

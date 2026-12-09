@@ -1078,11 +1078,16 @@ export class InboxService {
     });
     if (!products.length) throw new BadRequestException('No active products found');
     const byId = new Map(products.map((p) => [p.id, p]));
+    // One batched attribute query for every product's variants instead
+    // of one query per product (up to 20 sequential round-trips).
+    const variantNames = await this.variantNames(
+      tenantId,
+      products.flatMap((p) => p.variants.map((v) => v.id)),
+    );
     const items: CatalogProductItem[] = [];
     for (const id of ids) {
       const p = byId.get(id);
       if (!p) continue;
-      const variantNames = await this.variantNames(tenantId, p.variants.map((v) => v.id));
       const variants = p.variants.map((v) => ({
         variantId: v.id,
         variantName: variantNames.get(v.id) ?? '',

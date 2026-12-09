@@ -1,8 +1,16 @@
-import { IsString, IsNotEmpty, IsOptional, IsBoolean } from 'class-validator';
+import {
+  IsString,
+  IsNotEmpty,
+  IsOptional,
+  IsBoolean,
+  IsIn,
+  IsObject,
+} from 'class-validator';
 
 export class CreateNotificationSettingDto {
   @IsString()
   @IsNotEmpty()
+  @IsIn(['email', 'sms'])
   channel: string;
 
   @IsString()
@@ -14,5 +22,6 @@ export class CreateNotificationSettingDto {
   enabled?: boolean;
 
   @IsOptional()
+  @IsObject()
   config?: Record<string, any>;
 }

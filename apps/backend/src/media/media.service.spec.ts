@@ -234,3 +234,64 @@ describe('MediaService.ingestFromUrl (DNS-pinned fetch)', () => {
     ).rejects.toThrow('Invalid file signature for image/png');
   });
 });
+
+describe('MediaService list/bulk guards (live-surface audit 2026-12-09)', () => {
+  function makeService() {
+    const prisma: any = {
+      media: {
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      mediaAttachment: { upsert: jest.fn(), deleteMany: jest.fn() },
+    };
+    const service = new MediaService(prisma, {} as any, {} as any);
+    return { prisma, service };
+  }
+
+  it('findAll clamps page/perPage instead of 500ing or dumping the library', async () => {
+    const { prisma, service } = makeService();
+    const result = await runWithTenant(TENANT_CTX, () =>
+      service.findAll({ page: -5, perPage: 100000 }),
+    );
+    expect(prisma.media.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 0, take: 100 }),
+    );
+    expect(result.meta).toEqual(
+      expect.objectContaining({ page: 1, perPage: 100 }),
+    );
+  });
+
+  it('bulkRemove rejects a missing/non-array ids body with 400, not a TypeError', async () => {
+    const { service } = makeService();
+    await expect(
+      runWithTenant(TENANT_CTX, () => service.bulkRemove(undefined as any)),
+    ).rejects.toThrow('ids must be an array of media ids');
+    await expect(
+      runWithTenant(TENANT_CTX, () =>
+        service.bulkRemove(Array(501).fill('x')),
+      ),
+    ).rejects.toThrow('at most 500');
+  });
+
+  it('bulkRemove dedupes ids', async () => {
+    const { service } = makeService();
+    const result = await runWithTenant(TENANT_CTX, () =>
+      service.bulkRemove(['missing-1', 'missing-1']),
+    );
+    expect(result.results).toHaveLength(1);
+    expect(result.failed).toBe(1);
+  });
+
+  it('attach/detach reject missing entity fields with 400', async () => {
+    const { service } = makeService();
+    await expect(
+      runWithTenant(TENANT_CTX, () => service.attach('m1', '', '')),
+    ).rejects.toThrow('entityType and entityId are required');
+    await expect(
+      runWithTenant(TENANT_CTX, () =>
+        service.detach('m1', undefined as any, 'e1'),
+      ),
+    ).rejects.toThrow('entityType and entityId are required');
+  });
+});

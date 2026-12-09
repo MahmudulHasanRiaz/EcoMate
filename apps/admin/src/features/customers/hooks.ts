@@ -39,6 +39,9 @@ export function useBlockPhone() {
       qc.invalidateQueries({ queryKey: ['customer-detail'] })
       toast.success('Account blocked')
     },
+    onError: (e: any) => {
+      toast.error(e?.response?.data?.message || 'Failed to block account')
+    },
   })
 }
 
@@ -49,6 +52,9 @@ export function useUnblockPhone() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['customer-detail'] })
       toast.success('Account unblocked')
+    },
+    onError: (e: any) => {
+      toast.error(e?.response?.data?.message || 'Failed to unblock account')
     },
   })
 }
@@ -98,6 +104,9 @@ export function useBlockIp() {
       qc.invalidateQueries({ queryKey: ['blocked-ips'] })
       qc.invalidateQueries({ queryKey: ['customer-detail'] })
       toast.success('IP blocked')
+    },
+    onError: (e: any) => {
+      toast.error(e?.response?.data?.message || 'Failed to block IP')
     },
   })
 }

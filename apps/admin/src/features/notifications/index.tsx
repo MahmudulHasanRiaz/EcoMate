@@ -32,6 +32,11 @@ const channelOptions = [
   { value: 'sms', label: 'SMS' },
 ]
 
+// The send endpoint only accepts email (SendNotificationDto
+// @IsIn(['email'])); offering SMS in the send form was a dead action
+// that always 400'd. Settings/log filters keep both channels.
+const sendChannelOptions = [{ value: 'email', label: 'Email' }]
+
 const typeOptions = [
   { value: 'order_confirmation', label: 'Order Confirmation' },
   { value: 'payment_received', label: 'Payment Received' },
@@ -66,8 +71,10 @@ export function Notifications() {
   const [sendForm, setSendForm] = useState({ channel: 'email', eventType: '', recipient: '', subject: '', content: '' })
 
   const [logPagination, setLogPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 10 })
-  const [logChannel, setLogChannel] = useState('')
-  const [logStatus, setLogStatus] = useState('')
+  // 'all' sentinel, not '': Radix Select throws on an empty-string
+  // SelectItem value when the dropdown opens.
+  const [logChannel, setLogChannel] = useState('all')
+  const [logStatus, setLogStatus] = useState('all')
 
   const logQueryKey = ['notif-logs', logPagination.pageIndex + 1, logPagination.pageSize, logChannel, logStatus]
 
@@ -76,8 +83,8 @@ export function Notifications() {
     queryFn: () => notifApi.logs({
       page: logPagination.pageIndex + 1,
       perPage: logPagination.pageSize,
-      channel: logChannel || undefined,
-      status: logStatus || undefined,
+      channel: logChannel === 'all' ? undefined : logChannel,
+      status: logStatus === 'all' ? undefined : logStatus,
     }).then((r: any) => r.data),
   })
 
@@ -113,7 +120,16 @@ export function Notifications() {
 
   const sendMut = useMutation({
     mutationFn: notifApi.send,
-    onSuccess: () => {
+    onSuccess: (res: any) => {
+      // The endpoint returns the log row: a missing/disabled setting is
+      // HTTP 200 with status 'failed', not an error — never toast
+      // success for a notification that did not go out.
+      const log = res?.data
+      queryClient.invalidateQueries({ queryKey: ['notif-logs'] })
+      if (log?.status === 'failed') {
+        toast.error(log.error || 'Notification was not sent')
+        return
+      }
       toast.success('Notification sent')
       setSendForm({ channel: 'email', eventType: '', recipient: '', subject: '', content: '' })
     },
@@ -238,7 +254,7 @@ export function Notifications() {
                       <Select value={sendForm.channel} onValueChange={v => setSendForm(f => ({ ...f, channel: v }))}>
                         <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {channelOptions.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                          {sendChannelOptions.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                         </SelectContent>
                       </Select>
                     </div>
@@ -281,7 +297,7 @@ export function Notifications() {
                     <Select value={logChannel} onValueChange={v => { setLogChannel(v); setLogPagination(p => ({ ...p, pageIndex: 0 })) }}>
                       <SelectTrigger className='h-8 w-32'><SelectValue placeholder='All' /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value=''>All</SelectItem>
+                        <SelectItem value='all'>All</SelectItem>
                         {channelOptions.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                       </SelectContent>
                     </Select>
@@ -291,7 +307,7 @@ export function Notifications() {
                     <Select value={logStatus} onValueChange={v => { setLogStatus(v); setLogPagination(p => ({ ...p, pageIndex: 0 })) }}>
                       <SelectTrigger className='h-8 w-32'><SelectValue placeholder='All' /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value=''>All</SelectItem>
+                        <SelectItem value='all'>All</SelectItem>
                         <SelectItem value='sent'>Sent</SelectItem>
                         <SelectItem value='failed'>Failed</SelectItem>
                         <SelectItem value='pending'>Pending</SelectItem>

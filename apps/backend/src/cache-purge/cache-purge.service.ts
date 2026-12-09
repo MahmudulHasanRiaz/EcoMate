@@ -364,9 +364,22 @@ export class CachePurgeService {
    * https://CLIENT_DOMAIN. Never hardcoded.
    */
   private async resolveStorefrontUrl(): Promise<string> {
-    const stored = await this.prisma.systemSetting.findFirst({
-      where: { key: 'storefront_url' },
-    });
+    // A failed settings read must not abort the whole purge: this runs
+    // before every layer, so a DB hiccup here previously 500'd the
+    // endpoint and NO layer (including the version bump) ever ran —
+    // contradicting the per-layer isolation contract above. Fall back
+    // to the env chain; the storefront layer then reports its own
+    // outcome honestly.
+    let stored: { value: string } | null = null;
+    try {
+      stored = await this.prisma.systemSetting.findFirst({
+        where: { key: 'storefront_url' },
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Could not read storefront_url setting, falling back to env: ${safeMessage(error)}`,
+      );
+    }
     return (
       stored?.value ||
       process.env['STOREFRONT_URL'] ||

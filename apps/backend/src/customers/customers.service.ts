@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
-import { normalizePhone } from '../common/utils/phone-utils';
+import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
 import { CentralAuthClient } from '../auth/central-auth.client';
 
 @Injectable()
@@ -117,16 +117,41 @@ export class CustomersService {
         { email: { contains: query.search, mode: 'insensitive' } },
       ];
       if (normalizedPhone) {
-        searchOr.push({ phoneNumber: normalizedPhone });
+        // Legacy rows store the number as +880…, 880… or 01… — an exact
+        // match on the normalised form alone silently misses them
+        // (phoneVariants exists for exactly this). Same for link rows.
+        const variants = phoneVariants(normalizedPhone);
+        searchOr.push({ phoneNumber: { in: variants } });
         // Typing ANY linked number (primary or secondary) must surface the
         // same customer: link-table ids join the OR. userProfile.id and
         // customerProfile.id share the same value by construction.
         const linked = await this.prisma.customerPhone.findMany({
-          where: { phone: normalizedPhone },
+          where: { phone: { in: variants } },
           select: { customerProfileId: true },
         });
         if (linked.length > 0) {
           searchOr.push({ id: { in: linked.map((l) => l.customerProfileId) } });
+        }
+      } else {
+        // Partial phone search: a phone-shaped fragment (digits with
+        // optional +/spaces/dashes, 4+ digits) must match the stored
+        // number and linked numbers by substring. The digit fragment is
+        // a substring of every stored form for the common cases
+        // ('01712' ⊂ '+8801712…', '171234' ⊂ all three forms), so one
+        // contains covers primary + legacy forms. Without this, typing
+        // a partial number in the customers search returned nothing.
+        const digits = query.search.replace(/[^\d]/g, '');
+        if (digits.length >= 4 && /^[\d+\-\s()]+$/.test(query.search.trim())) {
+          searchOr.push({ phoneNumber: { contains: digits } });
+          const linked = await this.prisma.customerPhone.findMany({
+            where: { phone: { contains: digits } },
+            select: { customerProfileId: true },
+          });
+          if (linked.length > 0) {
+            searchOr.push({
+              id: { in: linked.map((l) => l.customerProfileId) },
+            });
+          }
         }
       }
       where.AND.push({ OR: searchOr });
@@ -654,16 +679,34 @@ export class CustomersService {
     const normalized = normalizePhone(phoneNumber);
     if (!normalized) return null;
 
-    const user = await this.prisma.userProfile.findFirst({
-      where: { phoneNumber: normalized },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        phoneNumber: true,
-        betterAuthUserId: true,
-      },
+    const select = {
+      id: true,
+      firstName: true,
+      lastName: true,
+      phoneNumber: true,
+      betterAuthUserId: true,
+    } as const;
+    // Match every stored form (+880…/880…/01…), not just the normalised
+    // one, and fall back to the link table so a SECONDARY number typed
+    // at order time resolves the same customer the list search finds.
+    // Previously both cases returned null ("new customer") for a known
+    // customer.
+    let user = await this.prisma.userProfile.findFirst({
+      where: { phoneNumber: { in: phoneVariants(normalized) } },
+      select,
     });
+    if (!user) {
+      const linked = await this.prisma.customerPhone.findFirst({
+        where: { phone: { in: phoneVariants(normalized) } },
+        select: { customerProfileId: true },
+      });
+      if (linked) {
+        user = await this.prisma.userProfile.findFirst({
+          where: { id: linked.customerProfileId },
+          select,
+        });
+      }
+    }
 
     if (!user) return null;
     if (await this.isOrgMember(user.betterAuthUserId)) return null;

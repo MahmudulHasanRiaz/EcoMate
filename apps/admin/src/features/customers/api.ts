@@ -6,10 +6,15 @@ export interface CustomerResponse {
   lastName: string
   email: string
   phoneNumber: string
-  status: string
-  role: string
+  // The /customers list row carries address + linkedPhones instead of
+  // the staff-list status/role fields; keep them optional for callers
+  // that still read them defensively.
+  status?: string
+  role?: string
+  address?: string
+  linkedPhones?: string[]
   createdAt: string
-  updatedAt: string
+  updatedAt?: string
 }
 
 export interface PaginatedResponse<T> {
@@ -142,9 +147,14 @@ export interface BlockedIp {
 }
 
 export const customersApi = {
+  // GET /customers, NOT /users?role=customer: the sidebar gates this
+  // page on the admin_customers feature, but /users is gated on
+  // admin_staff_users + view_users — a tenant/employee with customers
+  // but without staff-users got a broken list. /customers also searches
+  // linked secondary numbers and excludes staff by membership.
   list: (query?: CustomersQuery) =>
-    apiClient.get<PaginatedResponse<CustomerResponse>>('/users', {
-      params: { ...query, role: 'customer' },
+    apiClient.get<PaginatedResponse<CustomerResponse>>('/customers', {
+      params: query,
     }),
 
   getOrderSummary: (phone: string) =>
