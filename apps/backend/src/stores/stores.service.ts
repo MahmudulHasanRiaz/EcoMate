@@ -788,6 +788,12 @@ export class StoresService implements OnModuleInit {
 
   async rotateCredentials(id: string, dto: RotateStoreCredentialsDto, actorId?: string) {
     const store = await this.requireStore(id);
+    // Rotation is the other half of the manual reconnect dialog: fresh
+    // credentials on a retained row. Same entitlement + read-only gate
+    // as reconnect, or a downgraded/read-only workspace could re-auth
+    // via /credentials while /reconnect refuses. NATIVE/unknown kinds
+    // have no provider entitlement; the read-only gate still applies.
+    this.assertManualReauthEntitled(store.kind as string, { allowNoEntitlement: true });
     // A rotation that omits `webhookSecret` (the Woo reconnect dialog has
     // no such field) must NOT drop the stored secret — losing it orphans
     // every registered webhook. Carry it forward (or generate one for a
@@ -1144,30 +1150,45 @@ export class StoresService implements OnModuleInit {
 
   // ── Reconnect / disconnect (§8.10: identity + history retained) ─────
 
-  async reconnect(id: string, dto: RotateStoreCredentialsDto, actorId?: string) {
-    const store = await this.requireStore(id);
-    if (store.kind === NATIVE_STORE_KIND) {
-      throw new BadRequestException('NATIVE store cannot be reconnected (BR-20)');
+  /**
+   * Manual re-auth parity with connect(): the per-provider entitlement
+   * and the read-only workspace gate apply to reconnect AND credential
+   * rotation — a plan downgrade or an expired subscription must not be
+   * bypassed by re-authing an existing row (the OAuth callback path
+   * already re-checks both). No limit check here: re-auth reuses the
+   * retained row, so it never consumes a new per-provider slot.
+   */
+  private assertManualReauthEntitled(
+    kind: string,
+    opts: { allowNoEntitlement?: boolean } = {},
+  ): void {
+    const entitlement = entitlementForStoreKind(kind);
+    if (!entitlement && !opts.allowNoEntitlement) {
+      throw new BadRequestException(`Unknown store kind: ${kind}`);
     }
-    // Reconnect parity with connect(): the per-provider entitlement and
-    // the read-only workspace gate apply here too — a plan downgrade or
-    // an expired subscription must not be bypassed by re-authing an
-    // existing row (the OAuth callback path already re-checks both, but
-    // this direct route/service entry did not). NO limit check:
-    // reconnect reuses the retained row, so it never consumes a new
-    // per-provider slot.
-    const entitlement = entitlementForStoreKind(store.kind as string);
-    if (!entitlement) {
-      throw new BadRequestException(`Unknown store kind: ${store.kind}`);
-    }
-    if (this.entitlements && !this.entitlements.canUse(entitlement.featureKey)) {
+    if (
+      entitlement &&
+      this.entitlements &&
+      !this.entitlements.canUse(entitlement.featureKey)
+    ) {
       throw new ForbiddenException(
-        `Your plan does not include ${store.kind} stores. Upgrade your plan to connect one.`,
+        `Your plan does not include ${kind} stores. Upgrade your plan to connect one.`,
       );
     }
     if (this.entitlements?.isReadOnly()) {
       throw new ForbiddenException('This workspace is read-only');
     }
+  }
+
+  async reconnect(id: string, dto: RotateStoreCredentialsDto, actorId?: string) {
+    const store = await this.requireStore(id);
+    if (store.kind === NATIVE_STORE_KIND) {
+      throw new BadRequestException('NATIVE store cannot be reconnected (BR-20)');
+    }
+    // Reconnect parity with connect() (see assertManualReauthEntitled).
+    // NO limit check: reconnect reuses the retained row, so it never
+    // consumes a new per-provider slot.
+    this.assertManualReauthEntitled(store.kind as string);
     const { credentials, secretChanged } = await this.preservedCredentials(
       id,
       store.kind as string,

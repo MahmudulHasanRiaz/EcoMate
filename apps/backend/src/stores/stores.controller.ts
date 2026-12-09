@@ -154,6 +154,9 @@ export class StoresController {
   /** Write-only credential rotation — never echoes the payload. */
   @Post(':id/credentials')
   @Roles('superadmin', 'admin')
+  // BillingArea parity with connect/reconnect: rotation is a workspace
+  // change (manual re-auth), so strict blocking applies to it too.
+  @BillingArea('admin_writes')
   rotateCredentials(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RotateStoreCredentialsDto,

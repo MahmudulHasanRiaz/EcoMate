@@ -172,3 +172,34 @@ describe('POS openNow consistency (overview vs listShowrooms)', () => {
     expect(overview.attention[0].title).toContain('Pending connection');
   });
 });
+
+describe('showroomReport by-day timezone (Asia/Dhaka regression)', () => {
+  it('buckets by Dhaka business day, not UTC day', async () => {
+    // 2026-12-01T19:30Z is 2026-12-02 01:30 in Dhaka: UTC bucketing
+    // filed it under Dec 1, Dhaka bucketing under Dec 2. The raw SQL
+    // must pin the naive-UTC createdAt to UTC, then read the Dhaka date
+    // (analytics revenue-trend pattern) in SELECT and GROUP BY alike.
+    const queryRaw = jest.fn(async () => [
+      { date: '2026-12-02', orders: '1', sales: '100' },
+    ]);
+    const prisma: any = {
+      warehouse: { findFirst: jest.fn(async () => ({ id: 'w1' })) },
+      order: {
+        findMany: jest.fn(async () => []),
+        aggregate: jest.fn(async () => ({ _count: 1, _sum: { total: 100 } })),
+        groupBy: jest.fn(async () => []),
+      },
+      posSession: { findMany: jest.fn(async () => []) },
+      $queryRaw: queryRaw,
+      refund: { aggregate: jest.fn(async () => ({ _count: 0, _sum: { amount: null } })) },
+    };
+    const svc = new ChannelEntitiesService(prisma);
+    const r: any = await svc.showroomReport('w1');
+    expect(r.byDay).toEqual([{ date: '2026-12-02', orders: 1, sales: 100 }]);
+    const sqlArg: any = queryRaw.mock.calls[0][0];
+    const sqlText: string = (sqlArg.strings ?? []).join('?');
+    const dhaka = "((o.\"createdAt\" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date";
+    expect(sqlText.split(dhaka).length - 1).toBe(2); // SELECT + GROUP BY
+    expect(sqlText).not.toContain("DATE(o.\"createdAt\" AT TIME ZONE 'UTC')");
+  });
+});

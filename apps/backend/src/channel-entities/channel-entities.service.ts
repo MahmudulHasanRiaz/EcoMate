@@ -282,8 +282,12 @@ export class ChannelEntitiesService {
     const [totals, bySession, byDayRows, refundAgg, orders] = await Promise.all([
       this.prisma.order.aggregate({ where, _count: true, _sum: { total: true } }),
       this.prisma.order.groupBy({ by: ['posSessionId'], where, _count: true, _sum: { total: true } }),
+      // Order.createdAt is `timestamp without time zone` storing UTC wall
+      // time; pin to UTC, then bucket by the Asia/Dhaka business day
+      // (same pattern as analytics revenue-trend). Bare UTC bucketing put
+      // 00:00-05:59 Dhaka sales on the previous day.
       this.prisma.$queryRaw<{ date: string; orders: string; sales: string }[]>(Prisma.sql`
-        SELECT DATE(o."createdAt" AT TIME ZONE 'UTC')::text AS date,
+        SELECT ((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date::text AS date,
                COUNT(*)::text AS orders, SUM(o.total)::text AS sales
         FROM "Order" o
         WHERE o."showroomId" = ${showroomId}
@@ -291,7 +295,7 @@ export class ChannelEntitiesService {
           ${to ? Prisma.sql`AND o."createdAt" <= ${new Date(to)}` : Prisma.empty}
           ${staffId ? Prisma.sql`AND EXISTS (SELECT 1 FROM "PosSession" ps WHERE ps.id = o."posSessionId" AND ps."cashierId" = ${staffId})` : Prisma.empty}
           ${payment ? Prisma.sql`AND EXISTS (SELECT 1 FROM "Payment" p WHERE p."orderId" = o.id AND p."gatewayCode" = ${payment} AND p.status = 'PAID')` : Prisma.empty}
-        GROUP BY DATE(o."createdAt" AT TIME ZONE 'UTC')
+        GROUP BY ((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date
         ORDER BY date ASC`),
       this.prisma.refund.aggregate({
         where: { status: 'completed', order: { showroomId, ...(staffId ? { posSession: { cashierId: staffId } } : {}) },

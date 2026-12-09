@@ -104,3 +104,46 @@ describe('StoresController.reconnect BillingArea parity', () => {
     expect(createAreas).toEqual(['admin_writes']);
   });
 });
+
+describe('StoresService.rotateCredentials gating (manual re-auth parity)', () => {
+  it('refuses when the plan lacks the provider feature (no credential write)', async () => {
+    const { svc, prisma } = build({
+      canUse: jest.fn(() => false),
+      isReadOnly: jest.fn(() => false),
+    });
+    await expect(svc.rotateCredentials('store-1', DTO)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(prisma.storeCredential.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses in a read-only workspace (no credential write)', async () => {
+    const { svc, prisma } = build({
+      canUse: jest.fn(() => true),
+      isReadOnly: jest.fn(() => true),
+    });
+    await expect(svc.rotateCredentials('store-1', DTO)).rejects.toThrow(
+      'This workspace is read-only',
+    );
+    expect(prisma.storeCredential.create).not.toHaveBeenCalled();
+  });
+
+  it('entitled + writable rotation still succeeds without echoing secrets', async () => {
+    const { svc, prisma } = build({
+      canUse: jest.fn(() => true),
+      isReadOnly: jest.fn(() => false),
+    });
+    const out: any = await svc.rotateCredentials('store-1', DTO);
+    expect(out.storeId).toBe('store-1');
+    expect(JSON.stringify(out)).not.toContain('s2');
+    expect(prisma.storeCredential.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("rotate route carries @BillingArea('admin_writes') like reconnect", () => {
+    const areas = Reflect.getMetadata(
+      BILLING_AREA_KEY,
+      StoresController.prototype.rotateCredentials,
+    );
+    expect(areas).toEqual(['admin_writes']);
+  });
+});
