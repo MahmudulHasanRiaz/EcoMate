@@ -39,6 +39,8 @@
 #     boot re-assert (pg_dump/restore drops proleakproof on built-ins).
 # v7: Probe for 20261209090000_sync_round3_indexes (six new indexes +
 #     two prefix-superseded drops, one transaction).
+# v8: Probe for 20261209100000_order_stock_write_indexes (5 write-path
+#     indexes; all-or-none classification).
 
 set -e
 
@@ -965,6 +967,24 @@ probe_ddl() {
       if [ "$new_idx" = "6" ] && [ "$old_idx" = "0" ]; then
         echo "APPLIED"
       elif [ "$new_idx" = "0" ] && [ "$old_idx" = "2" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261209100000_order_stock_write_indexes)
+      # DDL: 5 indexes only (FIFO partial, physical-availability,
+      # payment/refund outstanding-balance, order-stock-cycle). The
+      # migration is transactional, so partial index sets cannot come
+      # from it -> UNKNOWN (manual) rather than guessing.
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('CostingLot_fifo_idx','PhysicalInventory_availability_idx','Payment_tenant_order_status_amount_idx','Refund_tenant_order_status_amount_idx','OrderStockCycle_tenant_order_status_idx');"
+      )"
+      if [ "$idx" = "5" ]; then
+        echo "APPLIED"
+      elif [ "$idx" = "0" ]; then
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"

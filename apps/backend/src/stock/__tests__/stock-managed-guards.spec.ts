@@ -46,7 +46,7 @@ describe('StockService — managed guards', () => {
     };
     const prisma: any = {
       $transaction: jest.fn(async (cb: any) => cb(tx)),
-      physicalInventory: { findMany: jest.fn().mockResolvedValue([]) },
+      physicalInventory: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn() },
     };
     const cache = { invalidateByPrefix: jest.fn().mockResolvedValue(undefined) };
     const costingLotService: any = {
@@ -264,9 +264,10 @@ describe('StockService — managed guards', () => {
   describe('checkPhysicalAvailability (item 7)', () => {
     it('reports unavailable when everything on hand is reserved', async () => {
       const { service, prisma } = makeService();
-      prisma.physicalInventory.findMany.mockResolvedValue([
-        { quantity: 5, reservedQuantity: 5 },
-      ]);
+      prisma.physicalInventory.aggregate.mockResolvedValue({
+        _sum: { quantity: 5, reservedQuantity: 5 },
+        _count: { _all: 1 },
+      });
       const res = await service.checkPhysicalAvailability('p1', 'w1');
       expect(res.availableStock).toBe(0);
       expect(res.available).toBe(false);
@@ -274,9 +275,10 @@ describe('StockService — managed guards', () => {
 
     it('reports available when unreserved stock remains', async () => {
       const { service, prisma } = makeService();
-      prisma.physicalInventory.findMany.mockResolvedValue([
-        { quantity: 5, reservedQuantity: 3 },
-      ]);
+      prisma.physicalInventory.aggregate.mockResolvedValue({
+        _sum: { quantity: 5, reservedQuantity: 3 },
+        _count: { _all: 1 },
+      });
       const res = await service.checkPhysicalAvailability('p1', 'w1');
       expect(res.available).toBe(true);
     });

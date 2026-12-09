@@ -2269,6 +2269,10 @@ model PhysicalInventory {
   @@index([tenantId, variantId])
   @@index([tenantId, warehouseId])
   @@index([tenantId, binLocationId])
+  // Round 4 availability/reservation index (INCLUDE, migration-only):
+  // "PhysicalInventory_availability_idx" ON (tenant_id, productId,
+  // variantId, warehouseId) INCLUDE (quantity, reservedQuantity,
+  // binLocationId, updatedAt) (migration 20261209100000).
 }
 
 model PhysicalInventoryLedger {
@@ -3854,6 +3858,11 @@ model CostingLot {
   transferSourceConsumptions CostingLotConsumption[] @relation("TransferSourceLot")
 
   @@index([tenantId, productId, variantId, warehouseId, remainingQty])
+  // Round 4 FIFO claim index (partial + INCLUDE, migration-only):
+  // "CostingLot_fifo_idx" ON (tenant_id, productId, variantId,
+  // warehouseId, receivedAt, createdAt, id) INCLUDE (remainingQty,
+  // unitCost) WHERE remainingQty > 0
+  // (migration 20261209100000_order_stock_write_indexes).
   @@index([tenantId, purchaseId])
   @@index([tenantId, warehouseId])
   @@index([tenantId, transferId])

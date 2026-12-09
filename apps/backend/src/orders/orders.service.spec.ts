@@ -224,12 +224,14 @@ describe('OrdersService', () => {
               count: jest.fn().mockResolvedValue(0),
               // Task 9 (D5) cancel gate: netPaid side of outstanding.
               aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
+              groupBy: jest.fn().mockResolvedValue([]),
             },
             // Task 9 (D5) cancel gate: legacy-refund side of outstanding
             // (approved/completed rows with method NULL). Default 0 so every
             // pre-existing cancel test sees a settled order and passes through.
             refund: {
               aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
+              groupBy: jest.fn().mockResolvedValue([]),
             },
             customerProfile: {
               findFirst: jest.fn().mockResolvedValue(null),
@@ -3654,8 +3656,9 @@ describe('OrdersService', () => {
         };
         (prisma.physicalInventory as any) = {
           findFirst: jest.fn().mockResolvedValue(null),
-          // WS3: verifyStockForOrder reads SUMMED availability via findMany.
-          findMany: jest.fn().mockResolvedValue([]),
+          // Round 4: verifyStockForOrder reads SUMMED availability via
+          // one grouped aggregate per product+variant.
+          groupBy: jest.fn().mockResolvedValue([]),
         };
       };
 
@@ -3747,8 +3750,12 @@ describe('OrdersService', () => {
             quantity: 2,
             reservedQuantity: 2,
           }),
-          findMany: jest.fn().mockResolvedValue([
-            { warehouseId: 'wh-1', quantity: 2, reservedQuantity: 2 },
+          groupBy: jest.fn().mockResolvedValue([
+            {
+              warehouseId: 'wh-1',
+              _sum: { quantity: 2, reservedQuantity: 2 },
+              _count: { _all: 1 },
+            },
           ]),
         };
 
@@ -3781,8 +3788,12 @@ describe('OrdersService', () => {
             quantity: 2,
             reservedQuantity: 5,
           }),
-          findMany: jest.fn().mockResolvedValue([
-            { warehouseId: 'wh-1', quantity: 2, reservedQuantity: 5 },
+          groupBy: jest.fn().mockResolvedValue([
+            {
+              warehouseId: 'wh-1',
+              _sum: { quantity: 2, reservedQuantity: 5 },
+              _count: { _all: 1 },
+            },
           ]),
         };
 
@@ -6668,14 +6679,10 @@ await service.bulkAssign(['order-1', 'trashed-1'], 'staff-1');
         name: 'Cancelled',
       });
       (prisma.order.findMany as jest.Mock).mockResolvedValue([settled, owing]);
-      (prisma.payment.aggregate as jest.Mock).mockImplementation(
-        async (args: any) => ({
-          _sum: { amount: args?.where?.orderId === 'order-owing' ? 1200 : 0 },
-        }),
-      );
-      (prisma.refund.aggregate as jest.Mock).mockResolvedValue({
-        _sum: { amount: 0 },
-      });
+      (prisma.payment.groupBy as jest.Mock).mockResolvedValue([
+        { orderId: 'order-owing', _sum: { amount: 1200 } },
+      ]);
+      (prisma.refund.groupBy as jest.Mock).mockResolvedValue([]);
 
       const result = await service.bulkStatusChange(
         ['order-settled', 'order-owing'],

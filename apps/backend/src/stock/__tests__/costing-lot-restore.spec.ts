@@ -164,13 +164,13 @@ describe('CostingLotService — restoreForReturn', () => {
 });
 
 describe('CostingLotService — FIFO order tiebreak (item 11)', () => {
-  it('consumeFIFO orders by receivedAt asc, then createdAt asc', async () => {
+  it('consumeFIFO orders by receivedAt asc, then createdAt asc (id breaks exact ties)', async () => {
     const prisma: any = {
-      costingLot: {
-        findFirst: jest.fn().mockResolvedValue(null),
-        updateMany: jest.fn(),
-      },
-      costingLotConsumption: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
+      $queryRawUnsafe: jest
+        .fn()
+        .mockResolvedValue([
+          { lotId: null, quantity: null, unitCost: null, needed_count: 0 },
+        ]),
     };
     const service = new CostingLotService(prisma);
     jest.spyOn((service as any).logger, 'error').mockImplementation(() => {});
@@ -186,10 +186,7 @@ describe('CostingLotService — FIFO order tiebreak (item 11)', () => {
       allowShortfall: true,
     });
 
-    expect(prisma.costingLot.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orderBy: [{ receivedAt: 'asc' }, { createdAt: 'asc' }],
-      }),
-    );
+    const sql = prisma.$queryRawUnsafe.mock.calls[0][0] as string;
+    expect(sql).toContain('ORDER BY "receivedAt", "createdAt", id');
   });
 });

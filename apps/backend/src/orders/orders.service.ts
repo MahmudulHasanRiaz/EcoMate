@@ -569,21 +569,31 @@ export class OrdersService {
     totalAvailable: number;
     byWarehouse: Map<string, number>;
   }> {
-    const rows = await tx.physicalInventory.findMany({
+    // One grouped aggregate instead of loading every bin row of the
+    // product across all warehouses to sum in JS (Round 4). Same sums,
+    // same rowCount (via _count), same first-seen warehouse order is
+    // not guaranteed by GROUP BY — choosePhysicalWarehouse only relies
+    // on preferred-first, then any warehouse that covers the quantity;
+    // ties between covering warehouses were previously bin-row order,
+    // which was never a documented preference.
+    const groups = await tx.physicalInventory.groupBy({
+      by: ['warehouseId'],
       where: { productId, variantId: variantId || null },
-      select: { warehouseId: true, quantity: true, reservedQuantity: true },
+      _sum: { quantity: true, reservedQuantity: true },
+      _count: { _all: true },
     });
     const byWarehouse = new Map<string, number>();
-    for (const r of rows) {
+    let rowCount = 0;
+    for (const g of groups) {
       byWarehouse.set(
-        r.warehouseId,
-        (byWarehouse.get(r.warehouseId) ?? 0) +
-          (r.quantity - r.reservedQuantity),
+        g.warehouseId,
+        (g._sum.quantity ?? 0) - (g._sum.reservedQuantity ?? 0),
       );
+      rowCount += g._count._all;
     }
     return {
-      rowCount: rows.length,
-      totalAvailable: [...byWarehouse.values()].reduce((s, n) => s + n, 0),
+      rowCount,
+      totalAvailable: [...byWarehouse.values()].reduce((sum, n) => sum + n, 0),
       byWarehouse,
     };
   }
@@ -633,7 +643,7 @@ export class OrdersService {
         syncManagedStock: true,
       },
     });
-    const imEnabled = await this.stockRouter.isInventoryManagementEnabled();
+    const imEnabled = await this.stockRouter.isInventoryManagementEnabled(tx);
     const decision = this.stockRouter.resolve(
       product?.availabilityMode,
       opType,
@@ -729,6 +739,7 @@ export class OrdersService {
           options.orderItemId,
           undefined,
           cycle.id,
+          tx,
         );
       if (!alreadyReserved) {
         // Candidate warehouses, most-preferred first: the caller's/product's
@@ -6500,9 +6511,35 @@ export class OrdersService {
     // throwing the whole batch — an order with money still out lands in the
     // failed list with the gate message; the rest still cancel.
     if (targetStatus.name === 'Cancelled') {
+      // Same gate math as outstandingRefundableBalance, batched: two
+      // grouped aggregates for the whole batch instead of two aggregate
+      // queries per order (500-order bulk = 1,000 queries -> 2).
+      const [paidGroups, legacyGroups] = await Promise.all([
+        this.prisma.payment.groupBy({
+          by: ['orderId'],
+          where: { orderId: { in: validIds }, status: 'PAID' },
+          _sum: { amount: true },
+        }),
+        this.prisma.refund.groupBy({
+          by: ['orderId'],
+          where: {
+            orderId: { in: validIds },
+            status: { in: ['approved', 'completed'] },
+            method: null,
+          },
+          _sum: { amount: true },
+        }),
+      ]);
+      const paidByOrder = new Map(
+        paidGroups.map((g) => [g.orderId, Number(g._sum.amount || 0)]),
+      );
+      const legacyByOrder = new Map(
+        legacyGroups.map((g) => [g.orderId, Number(g._sum.amount || 0)]),
+      );
       const stillValid: string[] = [];
       for (const orderId of validIds) {
-        const outstanding = await this.outstandingRefundableBalance(orderId);
+        const outstanding =
+          (paidByOrder.get(orderId) ?? 0) - (legacyByOrder.get(orderId) ?? 0);
         if (outstanding > 0) {
           failedDetails.push({
             id: orderId,
@@ -6598,6 +6635,7 @@ export class OrdersService {
           }
         }
 
+        const staffEventGroups = new Map<string, string[]>();
         for (const order of orders) {
           if (!validIds.includes(order.id)) continue;
           const tl = [
@@ -6620,22 +6658,34 @@ export class OrdersService {
           });
 
           if (this.staffPerformance && userId) {
-            const action =
-              targetStatus.name === 'Confirmed'
-                ? 'confirmed'
-                : targetStatus.name === 'Delivered'
-                  ? 'delivered'
-                  : targetStatus.name === 'Returned'
-                    ? 'returned'
-                    : targetStatus.name === 'Cancelled'
-                      ? 'cancelled'
-                      : 'status_change';
-            await this.staffPerformance.recordStaffEvent(
+            // Collected and written below with the batched writer:
+            // per-order recordStaffEvent resolves the actor's employee
+            // (up to 4 lookups) for every order in the batch.
+            const fromStatus = order.status?.name ?? '';
+            const group = staffEventGroups.get(fromStatus) ?? [];
+            group.push(order.id);
+            staffEventGroups.set(fromStatus, group);
+          }
+        }
+
+        if (this.staffPerformance && userId) {
+          const action =
+            targetStatus.name === 'Confirmed'
+              ? 'confirmed'
+              : targetStatus.name === 'Delivered'
+                ? 'delivered'
+                : targetStatus.name === 'Returned'
+                  ? 'returned'
+                  : targetStatus.name === 'Cancelled'
+                    ? 'cancelled'
+                    : 'status_change';
+          for (const [fromStatus, orderIds] of staffEventGroups) {
+            await this.staffPerformance.recordStaffEventsBulk(
               {
-                orderId: order.id,
                 userId,
+                orderIds,
                 action,
-                fromStatus: order.status?.name,
+                fromStatus: fromStatus || null,
                 toStatus: targetStatus.name,
                 note: `Bulk status changed to ${targetStatus.name}`,
               },
@@ -7820,7 +7870,7 @@ export class OrdersService {
     }
     const cycleId = cycle.id;
 
-    const imEnabled = await this.stockRouter.isInventoryManagementEnabled();
+    const imEnabled = await this.stockRouter.isInventoryManagementEnabled(tx);
 
     for (const item of order.items) {
       // ── 1. Combo Items ───────────────────────────────────────────────────────
@@ -7847,6 +7897,7 @@ export class OrdersService {
               const avail = await this.stockService.getAvailableStock(
                 comp.productId,
                 comp.variantId ?? undefined,
+                tx,
               );
               if (avail.available < comp.totalQuantity) {
                 throw new BadRequestException(
@@ -7900,6 +7951,7 @@ export class OrdersService {
                 undefined,
                 comp.id,
                 cycleId,
+                tx,
               );
 
             if (!alreadyReserved) {
@@ -7948,6 +8000,7 @@ export class OrdersService {
             const avail = await this.stockService.getAvailableStock(
               item.productId!,
               item.variantId ?? undefined,
+              tx,
             );
             if (avail.available < item.quantity) {
               throw new BadRequestException(
@@ -8001,6 +8054,7 @@ export class OrdersService {
                 item.id,
                 undefined,
                 cycleId,
+                tx,
               );
             if (!alreadyReserved) {
               const chosenWh = this.choosePhysicalWarehouse(
@@ -8038,6 +8092,7 @@ export class OrdersService {
               item.id,
               undefined,
               cycleId,
+              tx,
             );
           if (!alreadyReserved) {
             // Availability SUMMED across bin rows per warehouse, candidates
