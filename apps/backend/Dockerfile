@@ -24,7 +24,10 @@ COPY apps/analytics-compute/src ./src
 # produced (Build #223 failure). napi-rs musl builds use this flag; the
 # resulting .node dynamically links musl libc, which the alpine runner
 # provides. Any future Rust .node stage (courier/media) needs it too.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+# Distinct cargo-registry cache id per Rust stage: BuildKit runs the
+# three stages in parallel and a shared registry cache (default id =
+# target) races on crate unpack ("File exists", Build #231).
+RUN --mount=type=cache,id=cargo-registry-analytics,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     RUSTFLAGS="-C target-feature=-crt-static" \
     cargo build --release --locked --features napi && \
@@ -43,7 +46,7 @@ WORKDIR /src-courier
 RUN apk add --no-cache musl-dev
 COPY apps/courier-settlement-parse/Cargo.toml apps/courier-settlement-parse/Cargo.lock apps/courier-settlement-parse/build.rs ./
 COPY apps/courier-settlement-parse/src ./src
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=cargo-registry-courier,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src-courier/target \
     RUSTFLAGS="-C target-feature=-crt-static" \
     cargo build --release --locked --features napi && \
@@ -60,7 +63,7 @@ WORKDIR /src-media
 RUN apk add --no-cache musl-dev
 COPY apps/media-compute/Cargo.toml apps/media-compute/Cargo.lock apps/media-compute/build.rs ./
 COPY apps/media-compute/src ./src
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=cargo-registry-media,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src-media/target \
     RUSTFLAGS="-C target-feature=-crt-static" \
     cargo build --release --locked --features napi && \
