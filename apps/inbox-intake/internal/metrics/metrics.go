@@ -88,13 +88,16 @@ func (r *Registry) Gauge(name string) float64 {
 }
 
 var helpText = map[string][2]string{
-	"inbox_ws_connections":         {"gauge", "WebSocket connections currently open on this replica."},
-	"inbox_ws_connects_total":      {"counter", "WebSocket connections accepted."},
-	"inbox_ws_disconnects_total":   {"counter", "WebSocket connections closed."},
-	"inbox_events_published_total": {"counter", "Realtime events published by this replica, by type."},
-	"inbox_events_received_total":  {"counter", "Realtime events received via the Redis emitter subscriber, by type."},
-	"inbox_viewer_lock_total":      {"counter", "Viewer-lock outcomes: acquired, refused, forced, heartbeat_lost."},
-	"inbox_presence_joins_total":   {"counter", "Presence joins by actor."},
+	"inbox_ws_connections":                 {"gauge", "WebSocket connections currently open on this replica."},
+	"inbox_ws_connects_total":              {"counter", "WebSocket connections accepted."},
+	"inbox_ws_disconnects_total":           {"counter", "WebSocket connections closed."},
+	"inbox_events_published_total":         {"counter", "Realtime events published by this replica, by type."},
+	"inbox_events_received_total":          {"counter", "Realtime events received via the Redis emitter subscriber, by type."},
+	"inbox_viewer_lock_total":              {"counter", "Viewer-lock outcomes: acquired, refused, forced, heartbeat_lost."},
+	"inbox_presence_joins_total":           {"counter", "Presence joins by actor."},
+	"courier_webhook_total":                {"counter", "Courier webhook deliveries by courier and outcome: accepted, duplicate, auth_failed, rate_limited, unconfigured, unknown_host, forwarded, error."},
+	"courier_webhook_insert_seconds_sum":   {"counter", "Courier webhook ledger insert duration sum in seconds, by courier."},
+	"courier_webhook_insert_seconds_count": {"counter", "Courier webhook ledger inserts timed, by courier."},
 }
 
 // Handler renders Prometheus text exposition.

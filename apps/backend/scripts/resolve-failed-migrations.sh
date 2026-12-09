@@ -53,6 +53,9 @@
 # v13: Probe for 20261210020000_multiple_courier_accounts (new
 #     CourierChannelAssignment table + account columns; table presence
 #     classifies applied/not-applied, one transaction).
+# v14: Probe for 20261210040000_courier_webhook_event (new
+#     CourierWebhookEvent ledger table + RLS + 4 indexes; table +
+#     index presence classifies applied/not-applied, one transaction).
 
 set -e
 
@@ -1100,6 +1103,27 @@ probe_ddl() {
       if [ "$tbl" = "1" ] && [ "$cols" = "3" ]; then
         echo "APPLIED"
       elif [ "$tbl" = "0" ] && [ "$cols" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261210040000_courier_webhook_event)
+      # DDL (one transaction): CourierWebhookEvent ledger table + RLS +
+      # dedupe/claim/ordering/retention indexes. Table + all 4 indexes
+      # -> applied; neither -> not applied; anything partial -> UNKNOWN.
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.tables WHERE table_name = 'CourierWebhookEvent';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('CourierWebhookEvent_tenant_id_courier_dedupeKey_key','CourierWebhookEvent_tenant_id_status_nextAttemptAt_idx','CourierWebhookEvent_tenant_id_courier_consignmentId_receivedAt_idx','CourierWebhookEvent_tenant_id_receivedAt_idx');"
+      )"
+      if [ "$tbl" = "1" ] && [ "$idx" = "4" ]; then
+        echo "APPLIED"
+      elif [ "$tbl" = "0" ] && [ "$idx" = "0" ]; then
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"

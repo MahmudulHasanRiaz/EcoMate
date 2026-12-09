@@ -345,6 +345,57 @@ export class CourierAccountsService {
     return bag;
   }
 
+  /**
+   * Webhook-auth candidates for a courier (F-2 fix, 2026-12-10): every
+   * account that carries a webhookSecret in its encrypted credential bag,
+   * default account first, then oldest first. The webhook controller tries
+   * each candidate (booking account re-ordered first when known) and falls
+   * back to the legacy CourierCredentials row — the Steadfast multi-set
+   * pattern generalised to Pathao/RedX/Carrybee, whose auth previously read
+   * ONLY the legacy row (a secret living only on an account meant
+   * UNCONFIGURED accept-without-verification, and a second account's secret
+   * never validated). Accounts whose bag fails to decrypt contribute no
+   * candidate (decryptCredentials already logs + skips). Server-side only:
+   * secrets in the return value must never be logged or serialised.
+   */
+  async webhookSecretCandidates(courierInput: string): Promise<
+    Array<{
+      accountId: string;
+      isDefault: boolean;
+      webhookSecret?: string;
+      pathaoIntegrationSecret?: string;
+    }>
+  > {
+    const courier = this.assertCourier(courierInput);
+    if (typeof this.accounts?.findMany !== 'function') return [];
+    const rows =
+      (await this.accounts.findMany({
+        where: { courier },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+      })) ?? [];
+    const out: Array<{
+      accountId: string;
+      isDefault: boolean;
+      webhookSecret?: string;
+      pathaoIntegrationSecret?: string;
+    }> = [];
+    for (const row of rows) {
+      const bag = this.decryptCredentials(row);
+      const webhookSecret = bag['webhookSecret']?.trim();
+      const integration = bag['pathaoIntegrationSecret']?.trim();
+      // Integration-only accounts still matter: Pathao's echo secret may
+      // live on the account while the webhook secret is legacy (or unset).
+      if (!webhookSecret && !integration) continue;
+      out.push({
+        accountId: row.id,
+        isDefault: !!row.isDefault,
+        ...(webhookSecret ? { webhookSecret } : {}),
+        ...(integration ? { pathaoIntegrationSecret: integration } : {}),
+      });
+    }
+    return out;
+  }
+
   private encryptBag(courier: string, bag: Record<string, string>) {
     const data: Record<string, unknown> = {
       credentialsEnc: this.encryption.encrypt(JSON.stringify(bag)),

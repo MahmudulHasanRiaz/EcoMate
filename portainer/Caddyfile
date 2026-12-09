@@ -306,6 +306,33 @@
 			}
 		}
 
+		# Courier webhooks: one handle PER COURIER on purpose, so the
+		# Go-intake canary flips each courier's upstream independently
+		# (apps/inbox-intake/COURIER.md). DARK: all four still point at
+		# tenant-api (synchronous Node path, behaviour unchanged).
+		# Flip ONE handle to go-api:4300 per canary stage only after
+		# COURIER_WEBHOOK_GO_ENABLED + allowlist + the Node consumer
+		# are on; rollback = flip back here. Exact paths only; tenant
+		# resolution is Host-based, so these must stay in this tenant
+		# block above the /api/* catch-all (first-match-wins), and
+		# /api/* is never redirect-aliased, so alias/custom hosts work.
+		@courier_webhook_steadfast path /api/webhooks/courier/steadfast
+		handle @courier_webhook_steadfast {
+			reverse_proxy tenant-api:4000
+		}
+		@courier_webhook_pathao path /api/webhooks/courier/pathao
+		handle @courier_webhook_pathao {
+			reverse_proxy tenant-api:4000
+		}
+		@courier_webhook_redx path /api/webhooks/courier/redx
+		handle @courier_webhook_redx {
+			reverse_proxy tenant-api:4000
+		}
+		@courier_webhook_carrybee path /api/webhooks/courier/carrybee
+		handle @courier_webhook_carrybee {
+			reverse_proxy tenant-api:4000
+		}
+
 		# /api answers on main AND alias hosts (never redirected).
 		@api path /api/*
 		handle @api {

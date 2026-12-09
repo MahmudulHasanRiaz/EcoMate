@@ -10,6 +10,9 @@
 //	POST /api/webhooks/inbox/meta      — Messenger + Instagram events
 //	POST /api/webhooks/inbox/whatsapp  — WhatsApp events
 //	POST /api/webhooks/inbox/tiktok    — TikTok events
+//	POST /api/webhooks/courier/{steadfast,pathao,redx,carrybee}
+//	     — courier intake, ONLY when COURIER_WEBHOOK_GO_ENABLED
+//	       (dark by default; see courier.go / COURIER.md)
 //	POST /internal/inbox/socket-ticket/verify
 //	     — service-token-guarded ticket verification for the Node
 //	       gateway during migration (returns ticket claims)
@@ -50,6 +53,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/courier"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/domain"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/ingest"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/platform"
@@ -79,6 +83,9 @@ type Server struct {
 	trustedProxies int
 	// readiness checks beyond the store ping (main wires Redis).
 	readiness []ReadinessCheck
+	// courier is the Go courier webhook intake; nil = dark (no
+	// courier routes registered, Caddy keeps tenant-api).
+	courier *CourierIntake
 }
 
 // ReadinessCheck is one named dependency probe for /readyz.
@@ -156,36 +163,60 @@ func (s *Server) appsOr5xx(w http.ResponseWriter, r *http.Request, provider stri
 	return apps, true
 }
 
+// consumeUnverified takes one token from limiter for this client
+// IP and stamps the Node-parity rate-limit headers. It returns the
+// decision; allowed=false means the caller answers 429 (see
+// writeRateLimited). A limiter error fails closed (503) for this
+// unverified traffic only — never unlimited, never a verified loss.
+func (s *Server) consumeUnverified(w http.ResponseWriter, r *http.Request, limiter ratelimit.Limiter) (ratelimit.Decision, bool) {
+	decision, err := limiter.Consume(r.Context(), s.clientIP(r))
+	if err != nil {
+		s.log.Error("rate limiter failed for unverified webhook; failing closed", "error", err)
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		return ratelimit.Decision{}, false
+	}
+	policy := limiter.Policy()
+	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(policy.RefillPerMinute))
+	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(decision.Remaining))
+	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().UnixMilli()+decision.ResetMs, 10))
+	w.Header().Set("X-RateLimit-Policy", policy.PolicyName())
+	w.Header().Set("X-RateLimit-Tier", policy.PolicyTier())
+	return decision, true
+}
+
+// writeRateLimited answers Node's 429 shape for a drained bucket.
+func (s *Server) writeRateLimited(w http.ResponseWriter, limiter ratelimit.Limiter, decision ratelimit.Decision) {
+	w.Header().Set("Retry-After", strconv.FormatInt(int64(math.Ceil(float64(decision.ResetMs)/1000)), 10))
+	writeJSON(w, http.StatusTooManyRequests, map[string]any{
+		"statusCode":   http.StatusTooManyRequests,
+		"message":      "Too many requests. Please try again later.",
+		"retryAfterMs": decision.ResetMs,
+		"policy":       limiter.Policy().PolicyName(),
+	})
+}
+
 // rejectUnverified answers a signature-verification failure: the
 // request first consumes one token from the store_webhook bucket
 // (per client IP); an empty bucket gets Node's 429 shape, otherwise
 // the generic 401. Verified traffic never reaches here, so it is
-// never volume-limited. A limiter error fails closed (503) for this
-// unverified traffic only — never unlimited, never a verified loss.
+// never volume-limited.
 func (s *Server) rejectUnverified(w http.ResponseWriter, r *http.Request, message string) {
-	decision, err := s.limiter.Consume(r.Context(), s.clientIP(r))
-	if err != nil {
-		s.log.Error("rate limiter failed for unverified webhook; failing closed", "error", err)
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+	decision, ok := s.consumeUnverified(w, r, s.limiter)
+	if !ok {
 		return
 	}
-	policy := s.limiter.Policy()
-	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(policy.RefillPerMinute))
-	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(decision.Remaining))
-	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().UnixMilli()+decision.ResetMs, 10))
-	w.Header().Set("X-RateLimit-Policy", ratelimit.Name)
-	w.Header().Set("X-RateLimit-Tier", ratelimit.Tier)
 	if !decision.Allowed {
-		w.Header().Set("Retry-After", strconv.FormatInt(int64(math.Ceil(float64(decision.ResetMs)/1000)), 10))
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{
-			"statusCode":   http.StatusTooManyRequests,
-			"message":      "Too many requests. Please try again later.",
-			"retryAfterMs": decision.ResetMs,
-			"policy":       ratelimit.Name,
-		})
+		s.writeRateLimited(w, s.limiter, decision)
 		return
 	}
 	http.Error(w, message, http.StatusUnauthorized)
+}
+
+// SetCourierIntake installs the Go courier webhook intake (main
+// wires it only when COURIER_WEBHOOK_GO_ENABLED=true; nil keeps the
+// courier routes absent — dark by default).
+func (s *Server) SetCourierIntake(c *CourierIntake) {
+	s.courier = c
 }
 
 // Handler returns the mux with all routes.
@@ -201,6 +232,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/webhooks/inbox/whatsapp", s.whatsappEvents)
 	mux.HandleFunc("POST /api/webhooks/inbox/tiktok", s.tiktokEvents)
 	mux.HandleFunc("POST /internal/inbox/socket-ticket/verify", s.verifyTicket)
+	if s.courier != nil {
+		for _, name := range courier.All {
+			mux.HandleFunc("POST /api/webhooks/courier/"+string(name), s.courierWebhook(name))
+		}
+	}
 	if s.realtime != nil {
 		mux.Handle("/api/socket.io/", s.realtime)
 	}
@@ -642,11 +678,15 @@ func (s *Server) verifyTicket(w http.ResponseWriter, r *http.Request) {
 // readBody reads the raw request body (needed for HMAC verification),
 // enforcing the size cap.
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.maxBody))
+	return s.readBodyCap(w, r, s.maxBody)
+}
+
+func (s *Server) readBodyCap(w http.ResponseWriter, r *http.Request, capBytes int64) ([]byte, bool) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, capBytes))
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			s.log.Warn("webhook body exceeds cap", "capBytes", s.maxBody)
+			s.log.Warn("webhook body exceeds cap", "capBytes", capBytes)
 			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
 		} else {
 			s.log.Warn("webhook body read failed", "error", err)

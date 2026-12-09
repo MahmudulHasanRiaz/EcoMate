@@ -7,6 +7,9 @@
 //     No env fallback: an unconfigured channel fails closed.
 //   - Tenant binding for an external account from
 //     GET /internal/inbox-bindings/resolve?channel=&externalAccountId=.
+//   - Tenant for a request Host (courier webhooks carry no account
+//     id, only a Host) from GET /internal/tenants/resolve-host?host=,
+//     60s positive / 2s negative cache.
 //
 // Both calls carry the x-platform-service-token service token and a
 // 5s timeout, exactly like Node. Failure semantics (Step 2):
@@ -33,6 +36,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +73,17 @@ type Binding struct {
 	ConnectionID string
 }
 
+// HostTenant is a tenant resolved from a request Host (courier
+// webhook intake: the Host is the only tenant identifier a courier
+// delivery carries). Status is informational (logging/metrics);
+// Node runs webhooks regardless of subscription state and Go
+// preserves that.
+type HostTenant struct {
+	TenantID string
+	Slug     string
+	Status   string
+}
+
 // Client fetches channel config and bindings from platform-api.
 type Client struct {
 	baseURL    string
@@ -82,6 +97,17 @@ type Client struct {
 	failedAt time.Time
 	failErr  error
 	now      func() time.Time
+
+	// Host resolution cache (courier intake), separate mutex so a
+	// slow resolve-host call never blocks channel-app fetches.
+	hostMu    sync.Mutex
+	hostCache map[string]hostCacheEntry
+}
+
+type hostCacheEntry struct {
+	tenant *HostTenant // nil = unknown host (404)
+	err    error       // fetch failure (never an unknown host)
+	at     time.Time
 }
 
 const cacheTTL = 60 * time.Second
@@ -252,9 +278,118 @@ func (c *Client) ResolveBinding(ctx context.Context, channel, externalAccountID 
 	return &Binding{TenantID: tenantID, ConnectionID: connectionID}, nil
 }
 
+// NormaliseHost mirrors Node's normaliseHost
+// (apps/backend/src/tenancy/tenant-host.ts): trim, lowercase, strip
+// scheme, path and port.
+func NormaliseHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimPrefix(host, "https://")
+	host = strings.TrimPrefix(host, "http://")
+	if i := strings.IndexByte(host, '/'); i >= 0 {
+		host = host[:i]
+	}
+	if i := strings.LastIndexByte(host, ':'); i >= 0 {
+		if _, err := strconv.Atoi(host[i+1:]); err == nil {
+			host = host[:i]
+		}
+	}
+	return host
+}
+
+// ResolveHost resolves a request Host to its tenant via
+// GET /internal/tenants/resolve-host?host= (platform-api owns the
+// domain truth: slug subdomains, verified custom domains and
+// redirect aliases resolve exactly as Node's tenant middleware).
+// Three outcomes, deliberately distinct like ResolveBinding:
+//   - (tenant, nil): known tenant host.
+//   - (nil, nil): platform-api says unknown/platform/reserved host
+//     (404) — the handler answers a generic 404, no oracle.
+//   - (nil, err): config missing, transport failure, or a non-404
+//     platform-api error — the handler answers 503 so the courier
+//     retries instead of the delivery being dropped.
+//
+// Positive results cache 60s, unknown/failure 2s; stale entries are
+// never served past their TTL (a domain reassignment or platform
+// recovery takes effect within one TTL).
+func (c *Client) ResolveHost(ctx context.Context, host string) (*HostTenant, error) {
+	host = NormaliseHost(host)
+	if host == "" {
+		return nil, nil
+	}
+	c.hostMu.Lock()
+	defer c.hostMu.Unlock()
+	now := c.now()
+	if entry, ok := c.hostCache[host]; ok {
+		ttl := failureBackoff
+		if entry.tenant != nil {
+			ttl = cacheTTL
+		}
+		if now.Sub(entry.at) < ttl {
+			return entry.tenant, entry.err
+		}
+	}
+	tenant, err := c.fetchHost(ctx, host)
+	if c.hostCache == nil {
+		c.hostCache = map[string]hostCacheEntry{}
+	}
+	// Bound the cache under host churn (probe traffic): expired
+	// entries are dropped opportunistically past a size threshold.
+	if len(c.hostCache) > 4096 {
+		for h, entry := range c.hostCache {
+			if now.Sub(entry.at) >= cacheTTL {
+				delete(c.hostCache, h)
+			}
+		}
+	}
+	c.hostCache[host] = hostCacheEntry{tenant: tenant, err: err, at: now}
+	return tenant, err
+}
+
+func (c *Client) fetchHost(ctx context.Context, host string) (*HostTenant, error) {
+	if c.baseURL == "" || c.secret == "" {
+		return nil, errors.New("platform-api host resolution is not configured")
+	}
+	qs := url.Values{"host": {host}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		c.baseURL+"/internal/tenants/resolve-host?"+qs.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("x-platform-service-token", c.secret)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		c.log.Warn("tenant host resolve failed", "host", host, "error", err)
+		return nil, fmt.Errorf("resolve tenant host: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		c.log.Warn("tenant host resolve failed", "host", host, "status", resp.StatusCode)
+		return nil, fmt.Errorf("resolve tenant host: platform-api status %d", resp.StatusCode)
+	}
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, fmt.Errorf("resolve tenant host: decode response: %w", err)
+	}
+	tenantID, _ := body["tenantId"].(string)
+	if tenantID == "" {
+		return nil, errors.New("resolve tenant host: platform-api returned an incomplete tenant")
+	}
+	slug, _ := body["slug"].(string)
+	status, _ := body["status"].(string)
+	return &HostTenant{TenantID: tenantID, Slug: slug, Status: status}, nil
+}
+
 // BindingResolver is the interface ingest depends on (fakeable in tests).
 type BindingResolver interface {
 	ResolveBinding(ctx context.Context, channel, externalAccountID string) (*Binding, error)
+}
+
+// HostResolver is the interface courier intake depends on.
+type HostResolver interface {
+	ResolveHost(ctx context.Context, host string) (*HostTenant, error)
 }
 
 // AppsProvider is the interface ingest depends on for channel secrets.
@@ -263,4 +398,5 @@ type AppsProvider interface {
 }
 
 var _ BindingResolver = (*Client)(nil)
+var _ HostResolver = (*Client)(nil)
 var _ AppsProvider = (*Client)(nil)

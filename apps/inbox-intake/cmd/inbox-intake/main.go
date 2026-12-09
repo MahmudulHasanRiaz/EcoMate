@@ -49,6 +49,7 @@ import (
 	"time"
 
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/config"
+	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/courier"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/httpapi"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/ingest"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/metrics"
@@ -84,8 +85,10 @@ func run(log *slog.Logger) error {
 	}
 
 	var st store.Store
+	var pgStore *store.PostgresStore
 	if cfg.TenantDatabaseURL != "" {
-		pgStore, err := store.OpenPostgres(context.Background(), cfg.TenantDatabaseURL, cfg.DBMaxConns, log)
+		var err error
+		pgStore, err = store.OpenPostgres(context.Background(), cfg.TenantDatabaseURL, cfg.DBMaxConns, log)
 		if err != nil {
 			return err
 		}
@@ -251,6 +254,55 @@ func run(log *slog.Logger) error {
 		api.SetLimiter(ratelimit.NewMemoryLimiter(policy))
 		log.Warn("go-api rate limiter: MEMORY bucket (no Redis configured) — per-replica only, not for multi-replica traffic",
 			"capacity", policy.Capacity, "refillPerMinute", policy.RefillPerMinute)
+	}
+
+	// Courier webhook intake (dark by default): Go is the intake
+	// front door only — resolve tenant from Host, verify, durable
+	// CourierWebhookEvent ledger insert, ack; the Node consumer
+	// processes asynchronously. Non-allowlisted tenants forward
+	// verbatim to tenant-api. Config already failed closed on a
+	// missing key/Redis/secret/DSN when enabled. See COURIER.md.
+	if cfg.CourierWebhookGoEnabled {
+		if pgStore == nil {
+			return errors.New("COURIER_WEBHOOK_GO_ENABLED=true but the Postgres store is not open")
+		}
+		cipher, err := provider.NewTokenCipher(cfg.EncryptionKey)
+		if err != nil {
+			return fmt.Errorf("courier encryption key: %w", err)
+		}
+		courierPolicy := ratelimit.CourierPolicy()
+		courierPolicy.Capacity = cfg.CourierRateLimitCapacity
+		courierPolicy.RefillPerMinute = cfg.CourierRateLimitRefillPerMinute
+		courierPolicy.Tenant = cfg.RateLimitTenant
+		var courierLimiter ratelimit.Limiter
+		if redisConn != nil {
+			courierLimiter = ratelimit.NewRedisLimiter(redisConn, courierPolicy, log)
+		} else {
+			// Config requires Redis when enabled; this is belt-and-
+			// braces so unverified traffic is never unlimited.
+			courierLimiter = ratelimit.NewMemoryLimiter(courierPolicy)
+			log.Warn("go-api courier rate limiter: MEMORY bucket (no Redis) — per-replica only")
+		}
+		allowlist := courier.Allowlist{All: cfg.CourierWebhookGoAllTenants, IDs: map[string]bool{}}
+		for _, id := range cfg.CourierWebhookGoTenantIDs {
+			allowlist.IDs[id] = true
+		}
+		api.SetCourierIntake(&httpapi.CourierIntake{
+			Resolver:      platformClient,
+			Store:         pgStore,
+			Cipher:        cipher,
+			Limiter:       courierLimiter,
+			Allowlist:     allowlist,
+			FallbackURL:   cfg.CourierWebhookFallbackURL,
+			MaxBodyBytes:  cfg.CourierWebhookMaxBodyBytes,
+			RedxEnvSecret: cfg.RedxWebhookSecret,
+			Metrics:       metrics.Default,
+		})
+		log.Info("go-api courier webhook intake: ENABLED (ledger + async Node consumer; non-allowlisted tenants forward to tenant-api)",
+			"allowlistAll", allowlist.All, "allowlistTenants", len(allowlist.IDs),
+			"fallbackUrl", cfg.CourierWebhookFallbackURL)
+	} else {
+		log.Info("go-api courier webhook intake: disabled (tenant-api owns courier webhooks; COURIER_WEBHOOK_GO_ENABLED=false)")
 	}
 
 	addr := fmt.Sprintf(":%d", cfg.Port)

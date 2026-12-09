@@ -96,6 +96,35 @@ type Config struct {
 	// PublicBaseURL absolutizes same-origin attachment/product URLs
 	// for provider fetches (PUBLIC_API_BASE_URL, Node's env name).
 	PublicBaseURL string
+	// CourierWebhookGoEnabled registers the Go courier webhook
+	// intake routes (COURIER_WEBHOOK_GO_ENABLED). Default OFF
+	// (dark): Caddy keeps courier paths on tenant-api and Go
+	// registers no courier route. See COURIER.md.
+	CourierWebhookGoEnabled bool
+	// CourierWebhookGoTenantIDs is the canary allowlist
+	// (COURIER_WEBHOOK_GO_TENANT_IDS, comma-separated tenant UUIDs
+	// or "*"). Empty = nobody: every resolved tenant's delivery is
+	// forwarded verbatim to tenant-api. CourierWebhookGoAllTenants
+	// is the "*" form.
+	CourierWebhookGoTenantIDs  []string
+	CourierWebhookGoAllTenants bool
+	// CourierWebhookFallbackURL is where non-allowlisted courier
+	// deliveries are forwarded verbatim during the canary
+	// (COURIER_WEBHOOK_FALLBACK_URL, default http://tenant-api:4000).
+	CourierWebhookFallbackURL string
+	// CourierWebhookMaxBodyBytes caps courier webhook bodies
+	// (COURIER_WEBHOOK_MAX_BODY_BYTES, default 1MiB — Fastify's
+	// default, i.e. today's effective Node cap).
+	CourierWebhookMaxBodyBytes int64
+	// CourierRateLimitCapacity / CourierRateLimitRefillPerMinute
+	// are the courier_webhook unverified-traffic bucket
+	// (COURIER_WEBHOOK_RATE_BURST / COURIER_WEBHOOK_RATE_LIMIT_PER_MIN,
+	// defaults 20 / 60, Node policy numbers).
+	CourierRateLimitCapacity        int
+	CourierRateLimitRefillPerMinute int
+	// RedxWebhookSecret is the REDX_WEBHOOK_SECRET env fallback
+	// (Node's env name; a stored per-tenant secret wins).
+	RedxWebhookSecret string
 }
 
 // DefaultPlatformAPIURL is the in-stack platform-api base (with /api).
@@ -128,7 +157,23 @@ func Load() (Config, error) {
 		SenderPerTenantCap:       envInt("INBOX_SEND_PER_TENANT_CONCURRENCY", 2),
 		EncryptionKey:            firstNonEmpty(os.Getenv("APP_ENCRYPTION_KEY"), os.Getenv("LICENSE_ENCRYPTION_KEY")),
 		PublicBaseURL:            strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_API_BASE_URL")), "/"),
+		CourierWebhookGoEnabled:  envBool("COURIER_WEBHOOK_GO_ENABLED"),
+		CourierWebhookFallbackURL: firstNonEmpty(
+			strings.TrimRight(strings.TrimSpace(os.Getenv("COURIER_WEBHOOK_FALLBACK_URL")), "/"),
+			"http://tenant-api:4000"),
+		CourierWebhookMaxBodyBytes:      envInt64("COURIER_WEBHOOK_MAX_BODY_BYTES", 1<<20),
+		CourierRateLimitCapacity:        envPositiveInt("COURIER_WEBHOOK_RATE_BURST", 20),
+		CourierRateLimitRefillPerMinute: envPositiveInt("COURIER_WEBHOOK_RATE_LIMIT_PER_MIN", 60),
+		RedxWebhookSecret:               strings.TrimSpace(os.Getenv("REDX_WEBHOOK_SECRET")),
 	}
+	tenantIDs, allTenants, tenantIDsErr := parseCourierTenantIDs(os.Getenv("COURIER_WEBHOOK_GO_TENANT_IDS"))
+	if tenantIDsErr == nil {
+		cfg.CourierWebhookGoTenantIDs = tenantIDs
+		cfg.CourierWebhookGoAllTenants = allTenants
+	}
+	// An invalid allowlist is fatal only when courier intake is
+	// enabled (checked below): while dark, a typo in courier env
+	// must not take the inbox service down with it.
 	if cfg.Publisher == "" {
 		cfg.Publisher = "auto"
 	}
@@ -163,7 +208,78 @@ func Load() (Config, error) {
 			return cfg, errors.New("INBOX_SEND_CONCURRENCY must be positive")
 		}
 	}
+	if cfg.CourierWebhookGoEnabled {
+		if tenantIDsErr != nil {
+			return cfg, tenantIDsErr
+		}
+		if cfg.CourierWebhookMaxBodyBytes <= 0 {
+			return cfg, errors.New("COURIER_WEBHOOK_MAX_BODY_BYTES must be positive")
+		}
+		// Fail closed at boot (design §5): courier intake needs the
+		// Steadfast set-decrypt key, the shared Redis bucket, host
+		// resolution credentials, and the durable Postgres ledger.
+		// Starting half-configured would ack-drop or misroute
+		// courier deliveries.
+		if strings.TrimSpace(cfg.EncryptionKey) == "" {
+			return cfg, errors.New("COURIER_WEBHOOK_GO_ENABLED=true but APP_ENCRYPTION_KEY is not configured; Steadfast credential-set secrets cannot be decrypted")
+		}
+		if !cfg.RedisConfigured() {
+			return cfg, errors.New("COURIER_WEBHOOK_GO_ENABLED=true but Redis is not configured; the courier_webhook rate bucket must be shared")
+		}
+		if strings.TrimSpace(cfg.InternalServiceSecret) == "" {
+			return cfg, errors.New("COURIER_WEBHOOK_GO_ENABLED=true but INTERNAL_SERVICE_SECRET is not configured; tenant host resolution would fail")
+		}
+		if cfg.TenantDatabaseURL == "" {
+			return cfg, errors.New("COURIER_WEBHOOK_GO_ENABLED=true but TENANT_DATABASE_URL is not configured; courier intake has no memory-store mode (the ledger must be durable)")
+		}
+		u, err := url.Parse(cfg.CourierWebhookFallbackURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return cfg, fmt.Errorf("COURIER_WEBHOOK_FALLBACK_URL %q is not a valid http(s) URL", cfg.CourierWebhookFallbackURL)
+		}
+	}
 	return cfg, nil
+}
+
+// parseCourierTenantIDs parses COURIER_WEBHOOK_GO_TENANT_IDS:
+// comma-separated tenant UUIDs, or "*" for every tenant. An
+// invalid entry is a boot error — a typo'd allowlist must never
+// silently forward (or worse, silently intake) the wrong tenants.
+func parseCourierTenantIDs(raw string) (ids []string, all bool, err error) {
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if part == "*" {
+			all = true
+			continue
+		}
+		if !isUUID(part) {
+			return nil, false, fmt.Errorf("COURIER_WEBHOOK_GO_TENANT_IDS entry %q is not a tenant UUID or *", part)
+		}
+		ids = append(ids, strings.ToLower(part))
+	}
+	return ids, all, nil
+}
+
+func isUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+			if !isHex {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // normalizePlatformAPIURL applies the in-stack default and appends

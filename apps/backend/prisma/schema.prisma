@@ -2124,6 +2124,48 @@ model WebhookAttempt {
   @@unique([tenantId, courier, idempotencyKey])
 }
 
+// Go courier webhook intake (2026-12-10, GO-DESIGN §3.4): durable ledger /
+// work queue written by go-api at intake (verify -> insert -> ack), drained
+// asynchronously by the Node CourierWebhookConsumerService through the
+// existing CourierWebhookService handlers. Distinct from WebhookAttempt
+// (diagnostics, 30-day retention): this row IS the event, so rawBody +
+// payload are retained for replay. Query string and auth headers are NEVER
+// stored (RedX ?token=, Pathao/Carrybee verbatim secret headers). The
+// sender Idempotency-Key lives here as dedupeKey (NULL = keyless, never
+// deduped — parity with the synchronous Node path); the WebhookAttempt row
+// opened at intake (attemptId) is inserted WITHOUT the key so the event
+// insert stays the single atomic claim. PROCESSED rows are swept after
+// 30 days by the consumer; DEAD rows stay until manually replayed/discarded.
+model CourierWebhookEvent {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id        String    @id @default(uuid())
+  courier   String // steadfast | pathao | redx | carrybee
+  status    String    @default("PENDING") // PENDING | PROCESSING | PROCESSED | DEAD
+  dedupeKey String?
+  rawBody   String    @db.Text
+  payload   Json
+  authResult String // MATCHED | UNCONFIGURED detail text
+  credentialSetId String? // matched courier account, when known
+  correlationId String
+  sourceIp  String?
+  consignmentId String?
+  invoice   String?
+  notificationType String?
+  attemptId String?
+  attempts  Int       @default(0)
+  nextAttemptAt DateTime @default(now())
+  lockedAt  DateTime?
+  lockedBy  String?
+  lastError String?
+  receivedAt DateTime @default(now())
+  processedAt DateTime?
+
+  @@unique([tenantId, courier, dedupeKey])
+  @@index([tenantId, status, nextAttemptAt])
+  @@index([tenantId, courier, consignmentId, receivedAt])
+  @@index([tenantId, receivedAt])
+}
+
 model Coupon {
   tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
   id        String    @id @default(uuid())

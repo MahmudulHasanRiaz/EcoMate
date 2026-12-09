@@ -132,3 +132,83 @@ func TestGetAppsUnconfiguredVsEmpty(t *testing.T) {
 		t.Errorf("apps = %+v, want unconfigured", apps)
 	}
 }
+
+// Courier host resolution: 200 tenant, 404 unknown (nil, nil),
+// 5xx/transport failure (nil, err) — the 404-vs-failure distinction
+// decides drop vs courier-retry. Positive cache 60s, negative 2s.
+func TestResolveHostOutcomesAndCache(t *testing.T) {
+	ctx := context.Background()
+	var calls atomic.Int32
+	mode := atomic.Int32{} // 0 ok, 1 unknown, 2 down
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/api/internal/tenants/resolve-host" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		if r.Header.Get("x-platform-service-token") != "secret" {
+			t.Errorf("missing service token")
+		}
+		if got := r.URL.Query().Get("host"); got != "shop.example.com" {
+			t.Errorf("host query = %q, want normalised", got)
+		}
+		switch mode.Load() {
+		case 1:
+			w.WriteHeader(http.StatusNotFound)
+		case 2:
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			_, _ = w.Write([]byte(`{"tenantId":"11111111-1111-1111-1111-111111111111","slug":"shop","status":"ACTIVE"}`))
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL+"/api", "secret")
+	now := time.Now()
+	client.now = func() time.Time { return now }
+
+	tenant, err := client.ResolveHost(ctx, "Shop.Example.COM:443")
+	if err != nil || tenant == nil || tenant.Slug != "shop" {
+		t.Fatalf("resolve = %+v, %v", tenant, err)
+	}
+	// Positive cache: no second fetch within 60s.
+	if _, err := client.ResolveHost(ctx, "shop.example.com"); err != nil || calls.Load() != 1 {
+		t.Fatalf("cached resolve calls = %d, err %v", calls.Load(), err)
+	}
+	// Past TTL: refetch; now unknown host.
+	now = now.Add(61 * time.Second)
+	mode.Store(1)
+	tenant, err = client.ResolveHost(ctx, "shop.example.com")
+	if err != nil || tenant != nil {
+		t.Fatalf("unknown = %+v, %v; want nil, nil", tenant, err)
+	}
+	// Negative cache 2s, then platform failure is an error.
+	mode.Store(2)
+	if _, err := client.ResolveHost(ctx, "shop.example.com"); err != nil {
+		t.Fatalf("negative-cached unknown = err %v, want nil", err)
+	}
+	now = now.Add(3 * time.Second)
+	if _, err := client.ResolveHost(ctx, "shop.example.com"); err == nil {
+		t.Fatal("platform 502 = nil error, want failure for 503")
+	}
+	// Empty host and unconfigured client.
+	if tenant, err := client.ResolveHost(ctx, ""); tenant != nil || err != nil {
+		t.Errorf("empty host = %+v, %v", tenant, err)
+	}
+	if _, err := NewClient("", "").ResolveHost(ctx, "shop.example.com"); err == nil {
+		t.Error("unconfigured client = nil error")
+	}
+}
+
+func TestNormaliseHost(t *testing.T) {
+	for in, want := range map[string]string{
+		"Shop.Example.com":          "shop.example.com",
+		"shop.example.com:443":      "shop.example.com",
+		"https://shop.example.com/": "shop.example.com",
+		"  shop.example.com  ":      "shop.example.com",
+		"":                          "",
+	} {
+		if got := NormaliseHost(in); got != want {
+			t.Errorf("NormaliseHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -21,6 +21,9 @@ function makeController() {
     platformSetting: {
       findUnique: jest.fn().mockResolvedValue(null),
     },
+    tenantDomain: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     inboxAccountBinding: (() => {
       const rows = new Map<string, any>();
       const keyOf = (channel: string, externalAccountId: string) =>
@@ -1047,5 +1050,120 @@ describe('InternalController — inbox channel apps + bindings', () => {
     await expect(
       controller.claimInboxBinding({ ...claim, tenantId: 'other-tenant' }),
     ).resolves.toMatchObject({ tenantId: 'other-tenant' });
+  });
+});
+
+describe('InternalController — tenants/resolve-host (Go courier intake)', () => {
+  function withTenant(prisma: any, tenant: any) {
+    prisma.tenant.findUnique.mockImplementation(async ({ where }: any) =>
+      tenant && where.slug === tenant.slug ? tenant : null,
+    );
+  }
+
+  it('resolves a slug subdomain (case/port normalised)', async () => {
+    const { controller, prisma } = makeController();
+    withTenant(prisma, { id: TENANT_ID, slug: 'acme', status: 'ACTIVE' });
+    await expect(controller.resolveTenantHost('ACME.ecomate.bd:443')).resolves.toEqual({
+      tenantId: TENANT_ID,
+      slug: 'acme',
+      status: 'ACTIVE',
+    });
+  });
+
+  it('resolves a slug on an alias base domain', async () => {
+    const { controller, prisma, domainConfig } = makeController();
+    domainConfig.getConfig.mockReturnValue({
+      ...domainConfig.getConfig(),
+      baseDomains: ['ecomate.bd', 'staging.ecomate.bd'],
+    });
+    withTenant(prisma, { id: TENANT_ID, slug: 'acme', status: 'ACTIVE' });
+    await expect(
+      controller.resolveTenantHost('acme.staging.ecomate.bd'),
+    ).resolves.toMatchObject({ tenantId: TENANT_ID, slug: 'acme' });
+  });
+
+  it('suspended tenant still resolves with its status (processing decides)', async () => {
+    const { controller, prisma } = makeController();
+    withTenant(prisma, { id: TENANT_ID, slug: 'acme', status: 'SUSPENDED' });
+    await expect(controller.resolveTenantHost('acme.ecomate.bd')).resolves.toEqual({
+      tenantId: TENANT_ID,
+      slug: 'acme',
+      status: 'SUSPENDED',
+    });
+  });
+
+  it('resolves verified custom domains and redirect aliases', async () => {
+    const { controller, prisma } = makeController();
+    prisma.tenantDomain.findUnique.mockResolvedValue({
+      type: 'CUSTOM',
+      status: 'VERIFIED',
+      tenant: { id: TENANT_ID, slug: 'acme', status: 'ACTIVE' },
+    });
+    await expect(controller.resolveTenantHost('shop.example.com')).resolves.toEqual({
+      tenantId: TENANT_ID,
+      slug: 'acme',
+      status: 'ACTIVE',
+    });
+    expect(prisma.tenantDomain.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { host: 'shop.example.com' } }),
+    );
+  });
+
+  it('404s pending custom domains (registry hosts rule)', async () => {
+    const { controller, prisma } = makeController();
+    prisma.tenantDomain.findUnique.mockResolvedValue({
+      type: 'CUSTOM',
+      status: 'PENDING',
+      tenant: { id: TENANT_ID, slug: 'acme', status: 'ACTIVE' },
+    });
+    await expect(controller.resolveTenantHost('shop.example.com')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('404s platform, reserved, unknown-slug, dotted and cname hosts', async () => {
+    const { controller, prisma } = makeController();
+    withTenant(prisma, { id: TENANT_ID, slug: 'acme', status: 'ACTIVE' });
+    for (const host of [
+      'www.ecomate.bd',
+      'ecomate.bd',
+      'console.em.commercians.com',
+      'api.ecomate.bd',
+      'cname.ecomate.bd',
+      'admin.ecomate.bd',
+      'unknown-shop.ecomate.bd',
+      'foo.bar.ecomate.bd',
+      'no-such.example.org',
+    ]) {
+      await expect(controller.resolveTenantHost(host)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    }
+  });
+
+  it('404s DELETED tenants on slug and custom hosts', async () => {
+    const { controller, prisma } = makeController();
+    withTenant(prisma, { id: TENANT_ID, slug: 'acme', status: 'DELETED' });
+    await expect(controller.resolveTenantHost('acme.ecomate.bd')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    prisma.tenantDomain.findUnique.mockResolvedValue({
+      type: 'CUSTOM',
+      status: 'ACTIVE',
+      tenant: { id: TENANT_ID, slug: 'acme', status: 'DELETED' },
+    });
+    await expect(controller.resolveTenantHost('shop.example.com')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('400s a missing host', async () => {
+    const { controller } = makeController();
+    await expect(controller.resolveTenantHost()).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(controller.resolveTenantHost('  ')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
   });
 });

@@ -173,3 +173,22 @@ func TestRedisDownDegradesToMemoryBucket(t *testing.T) {
 		t.Fatalf("3rd consume with redis down = %+v, %v; want denied (not unlimited)", d, err)
 	}
 }
+
+// Courier policy: Node courier_webhook numbers and key shape;
+// inbox store_webhook keys stay byte-identical with Name/Tier unset.
+func TestCourierPolicyKeyShape(t *testing.T) {
+	p := CourierPolicy()
+	if p.Capacity != 20 || p.RefillPerMinute != 60 {
+		t.Fatalf("courier policy = %+v, want burst 20 refill 60/min", p)
+	}
+	if got, want := p.Key("203.0.113.9"), "rl:default:courier_webhook:unknown:bucket:ip:203.0.113.9"; got != want {
+		t.Errorf("courier key = %q, want %q", got, want)
+	}
+	if got, want := DefaultPolicy().Key("203.0.113.9"), "rl:default:store_webhook:unknown:bucket:ip:203.0.113.9"; got != want {
+		t.Errorf("inbox key = %q, want %q (unchanged)", got, want)
+	}
+	custom := Policy{Capacity: 5, RefillPerMinute: 30, Tenant: "staging", Name: CourierName}
+	if got, want := custom.Key("10.0.0.1"), "rl:staging:courier_webhook:unknown:bucket:ip:10.0.0.1"; got != want {
+		t.Errorf("custom key = %q, want %q", got, want)
+	}
+}

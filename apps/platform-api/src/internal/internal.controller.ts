@@ -30,6 +30,7 @@ import {
 import { RedisRateLimitService } from '../common/rate-limit/redis-rate-limit.service';
 import {
   DomainConfigService,
+  RESERVED_SLUGS,
   type DomainConfig,
 } from '../config/domain-config.service';
 import { CreateTopUpDto } from '../email-balance/dto/create-top-up.dto';
@@ -83,6 +84,56 @@ import { InternalServiceGuard } from './internal-service.guard';
 const AUTH_MAIL_PER_RECIPIENT_LIMIT = 20;
 const AUTH_MAIL_GLOBAL_LIMIT = 200;
 const AUTH_MAIL_WINDOW_MS = 60_000;
+
+function normaliseResolveHost(host: string): string {
+  return host
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '');
+}
+
+/**
+ * Host classification for resolve-host, mirroring the tenant backend's
+ * resolveTenantHost (apps/backend/src/tenancy/tenant-host.ts) exactly —
+ * including trying the next, more-specific base domain when a suffix match
+ * leaves a dotted slug, and treating a base-suffix host with no valid slug
+ * as unknown rather than custom. Keep the two in sync.
+ */
+export function classifyResolveHost(
+  rawHost: string,
+  config: DomainConfig,
+):
+  | { kind: 'platform' | 'unknown'; host: string }
+  | { kind: 'tenant'; host: string; slug: string }
+  | { kind: 'custom'; host: string } {
+  const host = normaliseResolveHost(rawHost);
+  if (!host) return { kind: 'unknown', host };
+  for (const platformHost of Object.values(config.platformHosts)) {
+    if (host === platformHost) return { kind: 'platform', host };
+  }
+  if (
+    host === 'saas.em.commercians.com' &&
+    config.platformHosts.platformAdmin === 'console.em.commercians.com'
+  ) {
+    return { kind: 'platform', host };
+  }
+  let matchedBase = false;
+  for (const baseDomain of config.baseDomains) {
+    if (host === baseDomain) return { kind: 'platform', host };
+    const suffix = `.${baseDomain}`;
+    if (!host.endsWith(suffix)) continue;
+    matchedBase = true;
+    const slug = host.slice(0, -suffix.length);
+    if (!slug || slug.includes('.')) continue;
+    if (RESERVED_SLUGS.has(slug)) return { kind: 'unknown', host };
+    return { kind: 'tenant', host, slug };
+  }
+  if (matchedBase) return { kind: 'unknown', host };
+  if (host === config.customDomainCname) return { kind: 'platform', host };
+  return { kind: 'custom', host };
+}
 
 @Controller('internal')
 @UseGuards(InternalServiceGuard)
@@ -344,6 +395,65 @@ export class InternalController {
         };
         }),
       ),
+    };
+  }
+
+  /**
+   * Resolve a request Host to its tenant (Go courier webhook intake,
+   * 2026-12-10): go-api cannot query tenant tables before it knows the
+   * tenant, and courier webhooks carry no account id — only the Host.
+   * Mirrors inbox binding resolution: 404 = unknown/platform/reserved
+   * host (caller drops/404s, no oracle), transport/5xx = retry. Behind
+   * InternalServiceGuard like every internal route.
+   *
+   * Semantics match the tenant backend exactly (TenantMiddleware +
+   * registry): slug subdomains on any configured base domain (aliases
+   * included), custom domains only when the TenantDomain row is a
+   * SUBDOMAIN row or VERIFIED/ACTIVE (the registry hosts rule — redirect
+   * aliases included, since /api/* answers on aliases), DELETED tenants
+   * never resolve. Suspended tenants DO resolve with their status —
+   * processing decides, exactly as the Node webhook path runs under
+   * tenant context regardless of subscription state.
+   */
+  @Get('tenants/resolve-host')
+  async resolveTenantHost(@Query('host') host?: string) {
+    if (!host?.trim()) {
+      throw new BadRequestException('host is required');
+    }
+    const classified = classifyResolveHost(host, this.domainConfig.getConfig());
+    if (classified.kind === 'platform' || classified.kind === 'unknown') {
+      throw new NotFoundException('Tenant host not found');
+    }
+    if (classified.kind === 'tenant') {
+      const tenant = await this.prisma.tenant.findUnique({
+        where: { slug: classified.slug },
+        select: { id: true, slug: true, status: true },
+      });
+      if (!tenant || tenant.status === 'DELETED') {
+        throw new NotFoundException('Tenant host not found');
+      }
+      return { tenantId: tenant.id, slug: tenant.slug, status: tenant.status };
+    }
+    const domain = await this.prisma.tenantDomain.findUnique({
+      where: { host: classified.host },
+      select: {
+        type: true,
+        status: true,
+        tenant: { select: { id: true, slug: true, status: true } },
+      },
+    });
+    const usable =
+      domain &&
+      (domain.type === 'SUBDOMAIN' ||
+        domain.status === 'VERIFIED' ||
+        domain.status === 'ACTIVE');
+    if (!usable || !domain.tenant || domain.tenant.status === 'DELETED') {
+      throw new NotFoundException('Tenant host not found');
+    }
+    return {
+      tenantId: domain.tenant.id,
+      slug: domain.tenant.slug,
+      status: domain.tenant.status,
     };
   }
 

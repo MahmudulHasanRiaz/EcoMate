@@ -298,12 +298,109 @@ CREATE TABLE "Media" (
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Courier webhook intake tables (subset/full per Go usage; column
+-- names/types mirror prisma/schema.prisma, CourierWebhookEvent per
+-- the courier-go-webhook design §3.4).
+CREATE TABLE "CourierCredentials" (
+  tenant_id UUID NOT NULL DEFAULT (NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid,
+  id TEXT NOT NULL PRIMARY KEY,
+  courier TEXT NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT false,
+  mode TEXT NOT NULL DEFAULT 'sandbox',
+  "webhookSecret" TEXT,
+  "pathaoIntegrationSecret" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (tenant_id, courier)
+);
+CREATE TABLE "CourierCredentialSet" (
+  tenant_id UUID NOT NULL DEFAULT (NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid,
+  id TEXT NOT NULL PRIMARY KEY,
+  courier TEXT NOT NULL DEFAULT 'steadfast',
+  label TEXT NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT true,
+  mode TEXT NOT NULL DEFAULT 'production',
+  "credentialsEnc" TEXT,
+  "apiKeyEnc" TEXT,
+  "secretKeyEnc" TEXT,
+  "webhookSecretEnc" TEXT,
+  "isDefault" BOOLEAN NOT NULL DEFAULT false,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (tenant_id, courier, label)
+);
+CREATE TABLE "Dispatch" (
+  tenant_id UUID NOT NULL DEFAULT (NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid,
+  id TEXT NOT NULL PRIMARY KEY,
+  "orderId" TEXT,
+  courier TEXT NOT NULL,
+  "consignmentId" TEXT,
+  "credentialSetId" TEXT,
+  status TEXT NOT NULL DEFAULT 'DISPATCHED',
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TYPE "WebhookAttemptOutcome" AS ENUM ('SUCCESS','AUTH_FAILED','AUTH_HEADER_MISSING','AUTH_FORMAT_INVALID','RATE_LIMITED','PAYLOAD_INVALID','ORDER_NOT_FOUND','PROCESSING_ERROR','SKIPPED','UNKNOWN_ERROR');
+CREATE TYPE "WebhookAttemptStage" AS ENUM ('RATE_LIMIT','AUTH','PAYLOAD','ORDER_RESOLUTION','PROCESSING','RESPONSE');
+CREATE TABLE "WebhookAttempt" (
+  tenant_id UUID NOT NULL DEFAULT (NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid,
+  id TEXT NOT NULL PRIMARY KEY,
+  courier TEXT NOT NULL,
+  "receivedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "completedAt" TIMESTAMP(3),
+  "durationMs" INTEGER,
+  method TEXT NOT NULL DEFAULT 'POST',
+  path TEXT NOT NULL,
+  "responseStatus" INTEGER,
+  outcome "WebhookAttemptOutcome" NOT NULL DEFAULT 'UNKNOWN_ERROR',
+  "failureStage" "WebhookAttemptStage",
+  "correlationId" TEXT,
+  "sourceIp" TEXT,
+  "authResult" TEXT,
+  "notificationType" TEXT,
+  "consignmentId" TEXT,
+  invoice TEXT,
+  "courierEvent" TEXT,
+  message TEXT,
+  "isDuplicate" BOOLEAN NOT NULL DEFAULT false,
+  "idempotencyKey" TEXT,
+  UNIQUE (tenant_id, courier, "idempotencyKey")
+);
+CREATE TABLE "CourierWebhookEvent" (
+  tenant_id UUID NOT NULL DEFAULT (NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid,
+  id TEXT NOT NULL PRIMARY KEY,
+  courier TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  "dedupeKey" TEXT,
+  "rawBody" TEXT NOT NULL,
+  payload JSONB NOT NULL,
+  "authResult" TEXT NOT NULL,
+  "credentialSetId" TEXT,
+  "correlationId" TEXT NOT NULL,
+  "sourceIp" TEXT,
+  "consignmentId" TEXT,
+  invoice TEXT,
+  "notificationType" TEXT,
+  "attemptId" TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  "nextAttemptAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "lockedAt" TIMESTAMP(3),
+  "lockedBy" TEXT,
+  "lastError" TEXT,
+  "receivedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "processedAt" TIMESTAMP(3),
+  UNIQUE (tenant_id, courier, "dedupeKey")
+);
+CREATE INDEX "CourierWebhookEvent_claim_idx" ON "CourierWebhookEvent" (tenant_id, status, "nextAttemptAt");
+CREATE INDEX "CourierWebhookEvent_consignment_idx" ON "CourierWebhookEvent" (tenant_id, courier, "consignmentId", "receivedAt");
+CREATE INDEX "CourierWebhookEvent_received_idx" ON "CourierWebhookEvent" (tenant_id, "receivedAt");
+
 GRANT USAGE ON SCHEMA public TO ecomate_app;
 
 DO $$
 DECLARE t TEXT;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['User','InboxChannelConnection','InboxConversation','InboxMessage','InboxWebhookEvent','Product','ProductVariant','AttributeValue','ProductVariantAttributeValue','Media'] LOOP
+  FOREACH t IN ARRAY ARRAY['User','InboxChannelConnection','InboxConversation','InboxMessage','InboxWebhookEvent','Product','ProductVariant','AttributeValue','ProductVariantAttributeValue','Media','CourierCredentials','CourierCredentialSet','Dispatch','WebhookAttempt','CourierWebhookEvent'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format('CREATE POLICY tenant_isolation ON %I USING (tenant_id = (NULLIF(current_setting(''app.tenant_id'', true), ''''))::uuid) WITH CHECK (tenant_id = (NULLIF(current_setting(''app.tenant_id'', true), ''''))::uuid)', t);

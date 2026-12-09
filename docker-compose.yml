@@ -194,6 +194,15 @@ services:
       # no behaviour change. Flip per runbook Stage 4; exactly one
       # enqueue target per tenant, never both.
       INBOX_GO_SEND_TENANT_IDS: ${INBOX_GO_SEND_TENANT_IDS:-}
+      # Courier webhook Go intake (dark): Node consumer draining the
+      # CourierWebhookEvent ledger written by go-api. Default OFF —
+      # courier webhooks stay synchronous in this service until the
+      # canary (apps/inbox-intake/COURIER.md). Enable the consumer
+      # BEFORE flipping any Caddy courier handle to go-api, and keep
+      # it on during rollback until PENDING/PROCESSING = 0.
+      COURIER_WEBHOOK_CONSUMER_ENABLED: ${COURIER_WEBHOOK_CONSUMER_ENABLED:-false}
+      COURIER_WEBHOOK_POLL_MS: ${COURIER_WEBHOOK_POLL_MS:-1000}
+      COURIER_WEBHOOK_MAX_ATTEMPTS: ${COURIER_WEBHOOK_MAX_ATTEMPTS:-8}
       # Platform control-plane link (registry sync, billing proxy,
       # impersonation bootstrap, plan-change refresh). Without BOTH vars
       # the backend runs with the control-plane link disabled by
@@ -535,6 +544,21 @@ services:
       # rate-limit buckets; verify against the live edge before the
       # webhook canary (runbook trusted-proxy check).
       INBOX_TRUSTED_PROXY_COUNT: ${INBOX_TRUSTED_PROXY_COUNT:-1}
+      # Courier webhook intake stays DARK until the canary
+      # (apps/inbox-intake/COURIER.md): false = no courier routes in
+      # Go, Caddy courier handles keep tenant-api. Enabling requires
+      # APP_ENCRYPTION_KEY + Redis + INTERNAL_SERVICE_SECRET +
+      # TENANT_DATABASE_URL (fail-closed boot). Allowlist empty =
+      # every tenant forwarded verbatim to tenant-api; '*' = all.
+      COURIER_WEBHOOK_GO_ENABLED: ${COURIER_WEBHOOK_GO_ENABLED:-false}
+      COURIER_WEBHOOK_GO_TENANT_IDS: ${COURIER_WEBHOOK_GO_TENANT_IDS:-}
+      COURIER_WEBHOOK_FALLBACK_URL: ${COURIER_WEBHOOK_FALLBACK_URL:-http://tenant-api:4000}
+      COURIER_WEBHOOK_MAX_BODY_BYTES: ${COURIER_WEBHOOK_MAX_BODY_BYTES:-1048576}
+      COURIER_WEBHOOK_RATE_BURST: ${COURIER_WEBHOOK_RATE_BURST:-20}
+      COURIER_WEBHOOK_RATE_LIMIT_PER_MIN: ${COURIER_WEBHOOK_RATE_LIMIT_PER_MIN:-60}
+      # RedX env-secret fallback (same stack value tenant-api reads;
+      # a stored per-tenant secret wins).
+      REDX_WEBHOOK_SECRET: ${REDX_WEBHOOK_SECRET:-}
     depends_on:
       # List form only (Swarm schema, see header). Ordering is advisory —
       # the service retries/fails closed on briefly-unavailable deps:

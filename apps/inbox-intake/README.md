@@ -11,9 +11,12 @@ behaviour change for clients.
 transactional ingest) + Step 2 (Redis rate limiting) + Step 3
 (realtime completion) + Step 4 (outbound sends, dark by default)
 implemented and tested, including real-Postgres integration tests.
-Staging only. NOT pushed, NOT deployed, NOT fronting traffic.**
-The Node backend (`apps/backend/src/inbox/`) remains the live path
-until the staged canary (plan §3 Step 6).
+The service is deployed on staging as `go-api` (dark: no Caddy
+handle fronts traffic to it yet); the Node backend
+(`apps/backend/src/inbox/`) remains the live path until the staged
+canary (plan §3 Step 6). Courier webhook intake (verify → durable
+ledger → ack, Node consumer processes) is implemented dark behind
+`COURIER_WEBHOOK_GO_ENABLED=false` — see COURIER.md.**
 
 ## What it mirrors (Node sources of truth)
 

@@ -185,3 +185,89 @@ func TestSenderConfigFailClosed(t *testing.T) {
 		t.Error("sender config not loaded")
 	}
 }
+
+func TestCourierConfigDarkDefaultsAndFailClosed(t *testing.T) {
+	t.Setenv("OAUTH_STATE_SECRET", "secret")
+	t.Setenv("TENANT_DATABASE_URL", "postgres://example")
+	t.Setenv("INBOX_ALLOW_MEMORY_STORE", "")
+	t.Setenv("COURIER_WEBHOOK_GO_ENABLED", "")
+	t.Setenv("COURIER_WEBHOOK_GO_TENANT_IDS", "")
+	t.Setenv("COURIER_WEBHOOK_FALLBACK_URL", "")
+	t.Setenv("COURIER_WEBHOOK_MAX_BODY_BYTES", "")
+	t.Setenv("COURIER_WEBHOOK_RATE_BURST", "")
+	t.Setenv("COURIER_WEBHOOK_RATE_LIMIT_PER_MIN", "")
+	t.Setenv("REDX_WEBHOOK_SECRET", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CourierWebhookGoEnabled || cfg.CourierWebhookGoAllTenants || len(cfg.CourierWebhookGoTenantIDs) != 0 {
+		t.Errorf("courier not dark by default: %+v", cfg)
+	}
+	if cfg.CourierWebhookFallbackURL != "http://tenant-api:4000" ||
+		cfg.CourierWebhookMaxBodyBytes != 1<<20 ||
+		cfg.CourierRateLimitCapacity != 20 || cfg.CourierRateLimitRefillPerMinute != 60 {
+		t.Errorf("courier defaults = %q %d %d/%d", cfg.CourierWebhookFallbackURL,
+			cfg.CourierWebhookMaxBodyBytes, cfg.CourierRateLimitCapacity, cfg.CourierRateLimitRefillPerMinute)
+	}
+
+	// Allowlist parsing: UUIDs normalised, "*" = all, junk = error.
+	t.Setenv("COURIER_WEBHOOK_GO_TENANT_IDS", "11111111-1111-1111-1111-111111111111, 22222222-2222-2222-2222-222222222222")
+	cfg, err = Load()
+	if err != nil || len(cfg.CourierWebhookGoTenantIDs) != 2 {
+		t.Fatalf("allowlist = %v, %v", cfg.CourierWebhookGoTenantIDs, err)
+	}
+	t.Setenv("COURIER_WEBHOOK_GO_TENANT_IDS", "*")
+	cfg, _ = Load()
+	if !cfg.CourierWebhookGoAllTenants {
+		t.Error("* allowlist not parsed")
+	}
+	// Invalid allowlist while dark: loads (inbox must not break),
+	// but enabling with it fails closed below.
+	t.Setenv("COURIER_WEBHOOK_GO_TENANT_IDS", "not-a-uuid")
+	if _, err := Load(); err != nil {
+		t.Errorf("invalid allowlist while dark broke Load: %v", err)
+	}
+	t.Setenv("COURIER_WEBHOOK_GO_ENABLED", "true")
+	if _, err := Load(); err == nil {
+		t.Error("enabled with invalid allowlist accepted")
+	}
+	t.Setenv("COURIER_WEBHOOK_GO_ENABLED", "")
+	t.Setenv("COURIER_WEBHOOK_GO_TENANT_IDS", "")
+
+	// Enabled fail-closed matrix.
+	t.Setenv("COURIER_WEBHOOK_GO_ENABLED", "true")
+	t.Setenv("APP_ENCRYPTION_KEY", "")
+	t.Setenv("LICENSE_ENCRYPTION_KEY", "")
+	t.Setenv("REDIS_URL", "")
+	t.Setenv("REDIS_HOST", "")
+	t.Setenv("INTERNAL_SERVICE_SECRET", "")
+	if _, err := Load(); err == nil {
+		t.Error("enabled without encryption key loaded ok")
+	}
+	t.Setenv("APP_ENCRYPTION_KEY", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+	if _, err := Load(); err == nil {
+		t.Error("enabled without Redis loaded ok")
+	}
+	t.Setenv("REDIS_HOST", "redis")
+	if _, err := Load(); err == nil {
+		t.Error("enabled without internal secret loaded ok")
+	}
+	t.Setenv("INTERNAL_SERVICE_SECRET", "internal")
+	cfg, err = Load()
+	if err != nil || !cfg.CourierWebhookGoEnabled {
+		t.Fatalf("enabled fully configured = %+v, %v", cfg.CourierWebhookGoEnabled, err)
+	}
+	// Memory-store mode (no DSN) is refused even with dev opt-in.
+	t.Setenv("TENANT_DATABASE_URL", "")
+	t.Setenv("INBOX_ALLOW_MEMORY_STORE", "true")
+	if _, err := Load(); err == nil {
+		t.Error("enabled on memory store loaded ok")
+	}
+	t.Setenv("TENANT_DATABASE_URL", "postgres://example")
+	t.Setenv("COURIER_WEBHOOK_FALLBACK_URL", "://bad")
+	if _, err := Load(); err == nil {
+		t.Error("enabled with invalid fallback URL loaded ok")
+	}
+}

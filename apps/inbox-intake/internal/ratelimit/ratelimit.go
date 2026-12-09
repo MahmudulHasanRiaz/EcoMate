@@ -52,7 +52,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Policy is the store_webhook token-bucket policy.
+// Policy is one token-bucket policy (store_webhook for inbox,
+// courier_webhook for courier intake).
 type Policy struct {
 	// Capacity is the burst allowance (tokens when full).
 	Capacity int
@@ -60,6 +61,11 @@ type Policy struct {
 	RefillPerMinute int
 	// Tenant is the key namespace (Node RATE_LIMIT_TENANT).
 	Tenant string
+	// Name is the Node policy name segment (default store_webhook).
+	Name string
+	// Tier is the trust-tier key segment (default unknown:
+	// webhook callers present no session identity).
+	Tier string
 }
 
 // DefaultPolicy mirrors Node's store_webhook defaults.
@@ -67,20 +73,48 @@ func DefaultPolicy() Policy {
 	return Policy{Capacity: 200, RefillPerMinute: 600, Tenant: "default"}
 }
 
-// Name is the Node policy name, used in keys and response headers.
+// CourierPolicy mirrors Node's courier_webhook numbers (burst 20,
+// refill 60/min per IP). Go consults it only for unverified
+// courier traffic (auth failure / unknown host), never for
+// verified deliveries — see COURIER.md.
+func CourierPolicy() Policy {
+	return Policy{Capacity: 20, RefillPerMinute: 60, Tenant: "default", Name: CourierName, Tier: Tier}
+}
+
+// Name is the default Node policy name, used in keys and headers.
 const Name = "store_webhook"
+
+// CourierName is the Node courier_webhook policy name.
+const CourierName = "courier_webhook"
 
 // Tier is the trust-tier key segment for webhook traffic.
 const Tier = "unknown"
 
+// PolicyName returns the policy name segment (store_webhook when
+// unset, so inbox keys stay byte-identical).
+func (p Policy) PolicyName() string {
+	if p.Name == "" {
+		return Name
+	}
+	return p.Name
+}
+
+// PolicyTier returns the tier segment (unknown when unset).
+func (p Policy) PolicyTier() string {
+	if p.Tier == "" {
+		return Tier
+	}
+	return p.Tier
+}
+
 // Key builds the bucket key exactly like Node:
-// rl:{tenant}:store_webhook:unknown:bucket:ip:{ip}
+// rl:{tenant}:{policy}:{tier}:bucket:ip:{ip}
 func (p Policy) Key(ip string) string {
 	tenant := p.Tenant
 	if tenant == "" {
 		tenant = "default"
 	}
-	return fmt.Sprintf("rl:%s:%s:%s:bucket:ip:%s", tenant, Name, Tier, ip)
+	return fmt.Sprintf("rl:%s:%s:%s:bucket:ip:%s", tenant, p.PolicyName(), p.PolicyTier(), ip)
 }
 
 func (p Policy) refillPerMs() float64 {
