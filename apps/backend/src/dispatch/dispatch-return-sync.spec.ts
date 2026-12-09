@@ -62,7 +62,7 @@ describe('DispatchService.syncStatusFromCourier — return-status trigger (Task 
         DispatchService,
         { provide: PrismaService, useValue: prisma },
         { provide: CourierTrackingService, useValue: tracking },
-        { provide: OrdersService, useValue: { updateStatus: jest.fn() } },
+        { provide: OrdersService, useValue: { updateStatus: jest.fn(), fireOrderStatusLifecycleEvent: jest.fn().mockResolvedValue(undefined), maybeConvertReferralForOrder: jest.fn().mockResolvedValue(undefined) } },
         { provide: OrderStockDeductService, useValue: {} },
         { provide: CancelReturnStockService, useValue: {} },
         { provide: CourierManagerService, useValue: {} },

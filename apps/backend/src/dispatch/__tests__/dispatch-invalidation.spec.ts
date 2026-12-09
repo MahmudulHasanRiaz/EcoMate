@@ -40,6 +40,7 @@ describe('DispatchService analytics invalidation (P2 §6)', () => {
   const mockOrders: any = {
     updateStatus: jest.fn().mockResolvedValue({}),
     fireOrderStatusLifecycleEvent: jest.fn().mockResolvedValue(undefined),
+    maybeConvertReferralForOrder: jest.fn().mockResolvedValue(undefined),
   };
   const mockTracking: any = { getDispatchTracking: jest.fn() };
   const mockCache: any = {

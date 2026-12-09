@@ -339,6 +339,7 @@ describe('Courier Task 3 — manual-board transitions + sync order mapping', () 
     ordersService = {
       updateStatus: jest.fn().mockResolvedValue({}),
       fireOrderStatusLifecycleEvent: jest.fn().mockResolvedValue(undefined),
+      maybeConvertReferralForOrder: jest.fn().mockResolvedValue(undefined),
     };
 
     const module: TestingModule = await Test.createTestingModule({

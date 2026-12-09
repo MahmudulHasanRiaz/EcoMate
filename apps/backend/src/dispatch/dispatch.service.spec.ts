@@ -59,6 +59,7 @@ describe('DispatchService', () => {
     ordersService = {
       updateStatus: jest.fn().mockResolvedValue({}),
       fireOrderStatusLifecycleEvent: jest.fn().mockResolvedValue(undefined),
+      maybeConvertReferralForOrder: jest.fn().mockResolvedValue(undefined),
     };
 
     courierManager = {

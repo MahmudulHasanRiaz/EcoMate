@@ -36,7 +36,7 @@ describe('DispatchService dispatch shippingCost capture', () => {
         { provide: OrderStockDeductService, useValue: {} },
         { provide: CancelReturnStockService, useValue: {} },
         { provide: CourierTrackingService, useValue: {} },
-        { provide: OrdersService, useValue: {} },
+        { provide: OrdersService, useValue: { updateStatus: jest.fn().mockResolvedValue({}), fireOrderStatusLifecycleEvent: jest.fn().mockResolvedValue(undefined), maybeConvertReferralForOrder: jest.fn().mockResolvedValue(undefined) } },
         { provide: CacheService, useValue: mockCache },
       ],
     }).compile();
