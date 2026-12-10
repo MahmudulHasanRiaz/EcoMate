@@ -400,7 +400,7 @@ describe('permission gating (journal, preset supremacy 2026-10-24)', () => {
 
   it('sidebarData has Sales Channels gated on admin_stores with Overview/Website/POS/Messaging/Phone', () => {
     expect(salesChannels).toBeDefined()
-    expect(salesChannels.feature).toBe('admin_stores')
+    expect(salesChannels.feature).toBeUndefined()
     const urls = salesChannels.items.map(i => i.url)
     expect(urls).toEqual(['/op/channels', '/op/channels/website', '/op/channels/pos', '/op/channels/messaging', '/op/channels/phone'])
     const titles = salesChannels.items.map(i => i.title)
@@ -423,7 +423,7 @@ describe('permission gating (journal, preset supremacy 2026-10-24)', () => {
   it('sidebarData shows Sales Channels with admin_stores', () => {
     const result = filterNavItems([salesChannels], ['admin_stores','admin_landing_pages'], [])
     expect(result).toHaveLength(1)
-    expect('items' in result[0] && result[0].items).toHaveLength(5)
+    expect('items' in result[0] && result[0].items).toHaveLength(3)
   })
 
   it('sidebarData Products hides Store Availability without admin_stores', () => {

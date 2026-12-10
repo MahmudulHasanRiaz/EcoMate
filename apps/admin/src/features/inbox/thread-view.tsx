@@ -71,7 +71,7 @@ const selectClass =
   'h-8 min-w-0 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
 
 /** Saved-reply search: shortcut matches first, then title/body. */
-function filterSavedReplies(replies: SavedReply[], query: string): SavedReply[] {
+function filterSavedReplies(replies: SavedReply[], query: string, includeBody = true): SavedReply[] {
   const q = query.trim().toLowerCase().replace(/^\//, '')
   if (!q) return replies
   const score = (reply: SavedReply) =>
@@ -79,7 +79,7 @@ function filterSavedReplies(replies: SavedReply[], query: string): SavedReply[] 
       ? 0
       : reply.title.toLowerCase().includes(q)
         ? 1
-        : reply.body.toLowerCase().includes(q) ||
+        : (includeBody && reply.body.toLowerCase().includes(q)) ||
             reply.shortcut?.toLowerCase().includes(q)
           ? 2
           : 3
@@ -862,7 +862,7 @@ export function ThreadView({
       : null
   const quickReplies =
     quickReplyQuery !== null
-      ? filterSavedReplies(savedReplies, quickReplyQuery).slice(0, 6)
+      ? filterSavedReplies(savedReplies, quickReplyQuery, false).slice(0, 6)
       : []
   const searchedSavedReplies = filterSavedReplies(
     savedReplies,

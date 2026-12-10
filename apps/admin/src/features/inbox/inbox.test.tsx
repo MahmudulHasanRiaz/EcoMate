@@ -196,7 +196,7 @@ describe('InboxWorkspace', () => {
   })
 
   it('groups multiple accounts per channel, disconnects, and gates website on Storefront', async () => {
-    useEntitlementsStore.getState().setFeatures(['admin_unified_inbox'])
+    useEntitlementsStore.getState().setFeatures(['admin_unified_inbox', 'inbox_facebook', 'inbox_website_chat'])
     mockGet.mockImplementation((url: string) =>
       Promise.resolve({
         data:
@@ -460,7 +460,7 @@ describe('InboxWorkspace', () => {
     await screen.getByRole('button', { name: 'Message actions' }).first().click()
     await screen.getByRole('menuitem', { name: 'Edit' }).click()
     await userEvent.fill(screen.getByLabelText('Edit message'), 'Fixed text')
-    await screen.getByRole('button', { name: 'Save' }).click()
+    await screen.getByRole('button', { name: 'Save', exact: true }).click()
     await vi.waitFor(() =>
       expect(mockPatch).toHaveBeenCalledWith(
         '/inbox/conversations/c1/messages/m1',
@@ -501,16 +501,16 @@ describe('InboxWorkspace', () => {
       ],
       { readThrough: 'm1' },
     )
-    await expect.element(screen.getByText(/Seen/)).toBeInTheDocument()
-    await expect.element(screen.getByText(/Delivered/)).toBeInTheDocument()
-    await expect.element(screen.getByText(/Sent/)).toBeInTheDocument()
+    await expect.element(screen.getByText('Seen', { exact: true })).toBeInTheDocument()
+    await expect.element(screen.getByText('Delivered', { exact: true })).toBeInTheDocument()
+    await expect.element(screen.getByText('Sent', { exact: true })).toBeInTheDocument()
     // A live inbox.read advances the watermark over every message.
     mockSocket.listeners.get('inbox.read')?.({
       id: 'evt-read-thread', type: 'inbox.read', conversationId: 'c1',
       actor: 'visitor', readThrough: 'm3',
     })
     await vi.waitFor(async () =>
-      expect(await screen.getByText(/Seen/).all()).toHaveLength(3),
+      expect(await screen.getByText('Seen', { exact: true }).all()).toHaveLength(3),
     )
     expect(window.localStorage.getItem('inbox-read-through:c1')).toBe('m3')
   })
@@ -528,7 +528,7 @@ describe('InboxWorkspace', () => {
     await expect.element(file).toHaveAttribute('href', 'https://api.example.test/uploads/invoice.pdf')
     await expect.element(screen.getByText(/PDF · 2 KB/)).toBeInTheDocument()
     const location = screen.getByRole('link', { name: /Open location/ })
-    await expect.element(location).toHaveAttribute('href', /23\.8103,90\.4125/)
+    await expect.element(location).toHaveAttribute('href', 'https://www.google.com/maps/search/?api=1&query=23.8103,90.4125')
     await expect.element(screen.getByText('Rahim')).toBeInTheDocument()
     await expect.element(screen.getByRole('link', { name: '+8801000000000' })).toHaveAttribute('href', 'tel:+8801000000000')
     await expect.element(screen.getByAltText('Sticker')).toBeInTheDocument()

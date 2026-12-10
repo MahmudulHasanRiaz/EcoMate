@@ -29,9 +29,7 @@ export function TeamSwitcher() {
   const canViewInbox = usePermission('view_inbox')
   // Select the feature LIST (not the stable hasFeature fn) so the
   // switcher re-renders when entitlements land / change tenant.
-  const features = useEntitlementsStore(s => s.features)
-  const hasFeature = (key: string) =>
-    features.includes('*') || features.includes(key)
+  const hasFeature = useEntitlementsStore(s => s.hasFeature)
   const navigate = useNavigate()
 
   // Both halves are required for EVERYONE (admins included): the
