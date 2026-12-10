@@ -21,6 +21,9 @@ import { Plus, Pencil, Trash2, Percent, DollarSign, Eye } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { classifyApiError } from '@/lib/api-error'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
+
+export const DISCOUNT_CAMPAIGNS_FEATURE = 'admin_discount_campaigns'
 
 const couponsApi = {
   list: () => apiClient.get('/coupons'),
@@ -39,6 +42,9 @@ export function Coupons() {
   const [usagePage, setUsagePage] = useState(1)
   const [form, setForm] = useState({ code: '', type: 'flat', value: '', minOrderValue: '', maxUses: '', maxUsesPerCustomer: '', percentageCap: '', startsAt: '', expiresAt: '' })
   const [tab, setTab] = useState('coupons')
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature)
+  // Discount Campaigns is a paid micro add-on; Coupons are base unlock.
+  const canUseDiscountCampaigns = hasFeature(DISCOUNT_CAMPAIGNS_FEATURE)
   const [deleteTarget, setDeleteTarget] = useState<Record<string, unknown> | null>(null)
 
   const { data: coupons, isLoading, isError, error, refetch } = useQuery({ queryKey: ['coupons'], queryFn: () => couponsApi.list().then(r => r.data) })
@@ -97,7 +103,7 @@ export function Coupons() {
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList>
             <TabsTrigger value='coupons'>Coupons</TabsTrigger>
-            <TabsTrigger value='discounts'>Automatic Discounts</TabsTrigger>
+            {canUseDiscountCampaigns && <TabsTrigger value='discounts'>Automatic Discounts</TabsTrigger>}
           </TabsList>
           <TabsContent value='coupons'>
         {isError && !!coupons && (
@@ -135,9 +141,11 @@ export function Coupons() {
           </Table>
         </CardContent></Card>
           </TabsContent>
-          <TabsContent value='discounts'>
-            <Discounts />
-          </TabsContent>
+          {canUseDiscountCampaigns && (
+            <TabsContent value='discounts'>
+              <Discounts />
+            </TabsContent>
+          )}
         </Tabs>
       </Main>
 

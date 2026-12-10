@@ -27,7 +27,7 @@ export const FEATURES: Record<string, FeatureFlag> = {
   integration_google_ads: { key: 'integration_google_ads', enabled: true, dependencies: ['storefront'] },
   integration_clarity: { key: 'integration_clarity', enabled: true, dependencies: ['storefront'] },
 
-  // ── E: Core Admin — Operation (12) ──
+  // ── E: Core Admin — Operation (13) ──
   admin_products: { key: 'admin_products', enabled: true },
   admin_orders: { key: 'admin_orders', enabled: true },
   admin_customers: { key: 'admin_customers', enabled: true },
@@ -38,7 +38,12 @@ export const FEATURES: Record<string, FeatureFlag> = {
   admin_staff_users: { key: 'admin_staff_users', enabled: true },
   admin_access_presets: { key: 'admin_access_presets', enabled: true },
   admin_print: { key: 'admin_print', enabled: true, dependencies: ['admin_orders'] },
+  // Coupons are base unlock (included for everyone, flag-scoped).
   admin_coupons: { key: 'admin_coupons', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
+  // Discount Campaigns (automatic discounts): separate paid micro
+  // add-on on top of Coupons. Coupons always work without it; the
+  // Automatic Discounts tab + discounts API need this flag.
+  admin_discount_campaigns: { key: 'admin_discount_campaigns', enabled: true, dependencies: ['admin_coupons'] },
   // Checkout leads (checkout-leads.controller: list/summary/convert to
   // order/assign/status). Depends on admin_orders: convert-to-order
   // creates an order. Added 2026-11-22 — the key was backend-gated

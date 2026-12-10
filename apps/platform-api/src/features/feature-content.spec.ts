@@ -6,11 +6,11 @@ import {
 } from './feature-content';
 
 describe('feature-content', () => {
-  it('covers every catalogue key exactly once (98 features)', () => {
+  it('covers every catalogue key exactly once (99 features)', () => {
     const catalogueKeys = Object.keys(FEATURES).sort();
     const contentKeys = Object.keys(FEATURE_CONTENT).sort();
     expect(contentKeys).toEqual(catalogueKeys);
-    expect(contentKeys).toHaveLength(98);
+    expect(contentKeys).toHaveLength(99);
   });
 
   // 68/28 (2026-12-09): integration_clarity added as a Tracking add-on
@@ -19,10 +19,11 @@ describe('feature-content', () => {
   // 68/29: multiple_courier_accounts added as a Courier add-on (+1).
   // 67/30: admin_activity_logs reclassified initial -> micro add-on.
   // 67/31: admin_landing_custom_code added as a micro add-on.
-  it('classifies 67 initial / 31 add-on', () => {
+  // 67/32: admin_discount_campaigns split from base Coupons as a micro add-on.
+  it('classifies 67 initial / 32 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
     expect(kinds.filter((k) => k === 'initial')).toHaveLength(67);
-    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(31);
+    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(32);
   });
 
   it('classifies the six backend-gated admin keys as initial (fix #3)', () => {
@@ -113,6 +114,7 @@ describe('feature-content', () => {
         'multiple_courier_accounts',
         'admin_activity_logs',
         'admin_landing_custom_code',
+        'admin_discount_campaigns',
       ].sort(),
     );
   });

@@ -180,9 +180,9 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
   // ── Marketing & content ────────────────────────────────────────────────
   { key: 'campaigns', label: 'Campaigns', group: 'MARKETING', crud: true },
   { key: 'coupons', label: 'Coupons', group: 'MARKETING', crud: true },
-  // Same plan feature surface as coupons: the admin menu is one "Coupons &
-  // Discounts" entry (discounts.controller.ts @RequiresFeature admin_coupons).
-  { key: 'discounts', label: 'Discounts', group: 'MARKETING', feature: 'admin_coupons', crud: true },
+  // Discount Campaigns micro add-on (discounts.controller.ts
+  // @RequiresFeature admin_discount_campaigns); coupons stay base.
+  { key: 'discounts', label: 'Discounts', group: 'MARKETING', feature: 'admin_discount_campaigns', crud: true },
   { key: 'landing_pages', label: 'Landing Pages', group: 'MARKETING', crud: true },
   { key: 'cms_pages', label: 'CMS Pages', group: 'MARKETING', crud: true },
   { key: 'referrals', label: 'Referrals', group: 'MARKETING', feature: 'storefront_referral', crud: true },

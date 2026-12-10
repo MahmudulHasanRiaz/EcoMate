@@ -243,9 +243,20 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
     kind: INITIAL,
     category: 'E: Core Admin — Operation',
     scope:
-      'Coupons and discounts: create promo codes and automatic discounts for the storefront and POS.',
+      'Coupons (base unlock): create promo codes customers enter at checkout on the storefront and POS.',
     withoutAccess:
-      'No coupon screens; discounts cannot be created or applied.',
+      'No coupon screens; promo codes cannot be created or applied.',
+  },
+  // Discount Campaigns: separate paid micro add-on on top of Coupons.
+  // Coupons stay base unlock; only automatic campaign discounts are
+  // locked behind this flag (tab hidden + discounts API blocked).
+  admin_discount_campaigns: {
+    kind: ADD_ON,
+    category: 'E: Core Admin — Operation',
+    scope:
+      'Discount Campaigns: automatic discounts that apply without a code (product/category/order rules, thresholds, caps) on the storefront and POS, on top of Coupons.',
+    withoutAccess:
+      'Coupons only; automatic discount campaigns cannot be created, edited, or applied at checkout.',
   },
   admin_checkout_leads: {
     kind: INITIAL,
@@ -1203,6 +1214,21 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     price: 149,
     features: ['admin_landing_custom_code'],
     sortOrder: 97,
+    isPublic: false,
+  },
+  // Discount Campaigns: paid micro add-on, console-configurable.
+  // Price is a PLACEHOLDER (149 BDT/month, price HOLD until Boss sets
+  // real prices). Private until the gate is live-verified on staging.
+  // Requires base Coupons (catalogue dependency admin_coupons); this
+  // row grants only the discount-campaigns flag.
+  {
+    slug: 'admin-discount-campaigns',
+    name: 'Discount Campaigns',
+    description:
+      'Automatic discount campaigns that apply without a coupon code, on top of Coupons.',
+    price: 149,
+    features: ['admin_discount_campaigns'],
+    sortOrder: 98,
     isPublic: false,
   },
 ];

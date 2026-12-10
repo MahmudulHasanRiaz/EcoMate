@@ -2,8 +2,12 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
+
+export const DISCOUNT_CAMPAIGNS_FEATURE = 'admin_discount_campaigns';
 import {
   evaluateDiscounts,
   isOnSalePrice,
@@ -36,7 +40,19 @@ import {
  */
 @Injectable()
 export class DiscountsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional()
+    private readonly entitlements?: TenantEntitlementsService,
+  ) {}
+
+  // Discount Campaigns micro add-on: without the flag campaigns never
+  // apply (downgrade stops serving, like custom landing pages) — the
+  // controller gate covers the API, this covers order creation, which
+  // calls evaluateForCart() directly. Coupons are unaffected.
+  private canUseCampaigns(): boolean {
+    return this.entitlements?.canUse(DISCOUNT_CAMPAIGNS_FEATURE) ?? false;
+  }
 
   async findAll() {
     const discounts = await this.prisma.discount.findMany({
@@ -116,6 +132,7 @@ export class DiscountsService {
 
   /** Active rules as a public summary (no internals, safe for storefront). */
   async findActiveSummaries(now = new Date()) {
+    if (!this.canUseCampaigns()) return [];
     const rows = await this.findActiveRules(now);
     return rows.map((r) => ({
       id: r.id,
@@ -359,6 +376,13 @@ export class DiscountsService {
       customerKey?: { userId?: string; phone?: string };
     } = {},
   ) {
+    if (!this.canUseCampaigns()) {
+      const subtotal = dto.items.reduce(
+        (sum, i) => sum + i.unitPrice * i.quantity + (i.addonAmount ?? 0),
+        0,
+      );
+      return { subtotal, autoDiscount: 0, lines: [], byDiscount: [], skipped: [] };
+    }
     let rules = await this.findActiveRules(now);
     if (rules.length === 0 || dto.items.length === 0) {
       const subtotal = dto.items.reduce(

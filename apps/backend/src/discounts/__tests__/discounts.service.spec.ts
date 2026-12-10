@@ -51,7 +51,7 @@ describe('DiscountsService.evaluateForCart (V2 gates)', () => {
       order: { count: jest.fn().mockResolvedValue(0) },
       $queryRawUnsafe: jest.fn().mockResolvedValue([]),
     };
-    service = new DiscountsService(prisma as any);
+    service = new DiscountsService(prisma as any, { canUse: () => true } as any);
   }
 
   const cart = [{ productId: 'p1', quantity: 2, unitPrice: 100 }];
@@ -162,7 +162,7 @@ describe('DiscountsService (D19)', () => {
         delete: jest.fn().mockResolvedValue({}),
       },
     };
-    service = new DiscountsService(prisma as any);
+    service = new DiscountsService(prisma as any, { canUse: () => true } as any);
   });
 
   const base = {
@@ -302,5 +302,23 @@ describe('DiscountsService (D19)', () => {
       where: { id: 'd1' },
       data: expect.objectContaining({ endsAt: null }),
     });
+  });
+});
+
+describe('DiscountsService campaign feature gate', () => {
+  it('without admin_discount_campaigns campaigns never apply or list active', async () => {
+    const prisma: any = {
+      discount: { findMany: jest.fn().mockResolvedValue([{ id: 'd1' }]) },
+    };
+    const service = new DiscountsService(prisma, {
+      canUse: (key: string) => key !== 'admin_discount_campaigns',
+    } as any);
+    const res = await service.evaluateForCart({
+      items: [{ productId: 'p1', quantity: 2, unitPrice: 100 }],
+    } as any);
+    expect(res.autoDiscount).toBe(0);
+    expect(res.byDiscount).toEqual([]);
+    expect(await service.findActiveSummaries()).toEqual([]);
+    expect(prisma.discount.findMany).not.toHaveBeenCalled();
   });
 });

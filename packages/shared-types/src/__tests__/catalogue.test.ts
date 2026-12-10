@@ -4,11 +4,15 @@ import { ClientConfig } from '../client-config';
 
 describe('shared-types', () => {
   describe('FEATURES', () => {
-    it('has 98 features', () => {
+    it('has 99 features', () => {
       // Was 93 in the mirror / 94 on staging (both stale — the catalogue
       // already held 95 before this addition) + two_factor_auth (Account
       // & Security 2FA, Boss 2026-12-07).
-      expect(Object.keys(FEATURES).length).toBe(98);
+      expect(Object.keys(FEATURES).length).toBe(99);
+      // Discount Campaigns micro add-on depends on base Coupons.
+      expect(FEATURES['admin_discount_campaigns'].dependencies).toEqual([
+        'admin_coupons',
+      ]);
       // Custom Landing Page micro add-on depends on the main builder.
       expect(FEATURES['admin_landing_custom_code'].dependencies).toEqual([
         'admin_landing_pages',
