@@ -76,11 +76,20 @@ func metaSig(raw []byte) string {
 
 func doReq(t *testing.T, srv *Server, method, target string, body []byte, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
+	// Default peer is a private overlay address (direct internal
+	// caller); httptest's default 192.0.2.1 is public and the
+	// internal-peer guard rightly rejects it.
+	return doReqFrom(t, srv, method, target, body, headers, "10.0.0.5:1234")
+}
+
+func doReqFrom(t *testing.T, srv *Server, method, target string, body []byte, headers map[string]string, remoteAddr string) *httptest.ResponseRecorder {
+	t.Helper()
 	var rdr io.Reader
 	if body != nil {
 		rdr = bytes.NewReader(body)
 	}
 	req := httptest.NewRequest(method, target, rdr)
+	req.RemoteAddr = remoteAddr
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
@@ -283,6 +292,40 @@ func TestVerifyTicketEndpoint(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	if out["valid"] != false {
 		t.Errorf("garbage ticket body = %v, want valid:false", out)
+	}
+
+	// F3 parity: valid token from a PUBLIC peer → 401 (token-only
+	// was the finding; the Node guards also require a direct
+	// private peer).
+	goodBody, _ := json.Marshal(map[string]string{"ticket": ticket})
+	rec = doReqFrom(t, srv, "POST", "/internal/inbox/socket-ticket/verify", goodBody,
+		map[string]string{"x-platform-service-token": "internal-secret"}, "203.0.113.9:1234")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("public peer + valid token = %d, want 401", rec.Code)
+	}
+	// Valid token via a proxy relay (private peer, forwarded
+	// headers — the Caddy-relayed public request shape) → 401.
+	for _, hdr := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
+		rec = doReq(t, srv, "POST", "/internal/inbox/socket-ticket/verify", goodBody,
+			map[string]string{"x-platform-service-token": "internal-secret", hdr: "203.0.113.9"})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("forwarded header %s + valid token = %d, want 401", hdr, rec.Code)
+		}
+	}
+	// Loopback and IPv6 ULA/link-local direct peers pass the peer
+	// check (valid token → 200).
+	for _, peer := range []string{"127.0.0.1:1234", "[::1]:1234", "[fd00::5]:1234", "[fe80::5]:1234", "172.18.0.5:1234", "192.168.1.5:1234"} {
+		rec = doReqFrom(t, srv, "POST", "/internal/inbox/socket-ticket/verify", goodBody,
+			map[string]string{"x-platform-service-token": "internal-secret"}, peer)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("private peer %s = %d, want 200", peer, rec.Code)
+		}
+	}
+	// CGNAT is not private in the Node guard — parity rejects it.
+	rec = doReqFrom(t, srv, "POST", "/internal/inbox/socket-ticket/verify", goodBody,
+		map[string]string{"x-platform-service-token": "internal-secret"}, "100.64.0.5:1234")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("CGNAT peer = %d, want 401", rec.Code)
 	}
 }
 

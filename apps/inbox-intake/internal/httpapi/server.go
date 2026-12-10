@@ -14,8 +14,10 @@
 //	     — courier intake, ONLY when COURIER_WEBHOOK_GO_ENABLED
 //	       (dark by default; see courier.go / COURIER.md)
 //	POST /internal/inbox/socket-ticket/verify
-//	     — service-token-guarded ticket verification for the Node
-//	       gateway during migration (returns ticket claims)
+//	     — ticket verification for the Node gateway during
+//	       migration (returns ticket claims); service token AND
+//	       direct private peer with no forwarded headers (Node
+//	       internal-guard parity)
 //	GET/POST /api/socket.io/           — realtime gateway (see realtime
 //	     package); polling transport is NOT served here in scope 1.
 //
@@ -696,9 +698,17 @@ func (s *Server) tiktokEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 // verifyTicket verifies a socket ticket for the Node gateway during
-// migration. Guarded by the internal service token; empty secret
-// disables the route entirely.
+// migration. Guarded by the internal service token AND the direct
+// internal-peer check (parity with the Node guards: tenant-api
+// isDirectPlatformServiceRequest, platform-api / auth
+// isDirectInternalPeer); empty secret disables the route entirely.
+// Token-only was F3: a leaked token was usable from anywhere the
+// port was reachable, including via a proxy relay.
 func (s *Server) verifyTicket(w http.ResponseWriter, r *http.Request) {
+	if !isDirectInternalPeer(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	provided := r.Header.Get("x-platform-service-token")
 	if s.serviceSecret == "" || len(provided) != len(s.serviceSecret) ||
 		subtle.ConstantTimeCompare([]byte(provided), []byte(s.serviceSecret)) != 1 {
@@ -792,6 +802,61 @@ func peerIP(remoteAddr string) string {
 		return host
 	}
 	return strings.Trim(remoteAddr, "[]")
+}
+
+// forwardedHeaders mark a request as proxy-relayed. Mirrors the
+// Node guards' list exactly (auth internal-peer.ts FORWARDED_HEADERS).
+var forwardedHeaders = []string{
+	"X-Forwarded-For",
+	"X-Forwarded-Host",
+	"X-Forwarded-Proto",
+	"Forwarded",
+}
+
+// isDirectInternalPeer is true only for a direct private-network
+// caller: the TCP peer (RemoteAddr — never X-Forwarded-For) is a
+// private/loopback/link-local address AND no proxy-forwarded header
+// is present. A public request relayed by Caddy also arrives from a
+// private peer (Caddy itself) but stamped with x-forwarded-*, so it
+// fails even with a valid service token. Legitimate callers (the
+// Node gateway) address go-api directly on the overlay.
+func isDirectInternalPeer(r *http.Request) bool {
+	for _, name := range forwardedHeaders {
+		if r.Header.Get(name) != "" {
+			return false
+		}
+	}
+	return isPrivateIP(peerIP(r.RemoteAddr))
+}
+
+// isPrivateIP mirrors Node isPrivateIp: loopback, RFC1918,
+// 169.254/16, ::1, fe80::/10 link-local, fc00::/7 unique-local.
+// Deliberately NOT net.IP.IsPrivate (which also admits CGNAT
+// 100.64/10 — Node rejects it, and parity is the point).
+func isPrivateIP(ip string) bool {
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	if parsed == nil {
+		return false
+	}
+	if v4 := parsed.To4(); v4 != nil {
+		switch {
+		case v4[0] == 10, v4[0] == 127:
+			return true
+		case v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31:
+			return true
+		case v4[0] == 192 && v4[1] == 168:
+			return true
+		case v4[0] == 169 && v4[1] == 254:
+			return true
+		}
+		return false
+	}
+	if parsed.IsLoopback() { // ::1
+		return true
+	}
+	// fe80::/10 link-local, fc00::/7 unique-local.
+	return (parsed[0] == 0xfe && parsed[1]&0xc0 == 0x80) ||
+		parsed[0]&0xfe == 0xfc
 }
 
 // isTrustedPeer reports whether the direct peer can be our own

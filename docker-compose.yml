@@ -156,7 +156,10 @@ services:
     networks:
       - ecomate-network
     ports:
-      - "${BACKEND_PORT:-4000}:4000"
+      # Loopback only (F1): public traffic enters via Caddy (service DNS
+      # tenant-api:4000); a 0.0.0.0 publish bypassed Caddy and exposed
+      # unauthenticated metrics / internal-adjacent routes directly.
+      - "127.0.0.1:${BACKEND_PORT:-4000}:4000"
     volumes:
       - uploads-data:/app/uploads
       - backup-data:/app/backup-storage
@@ -655,7 +658,10 @@ services:
     networks:
       - ecomate-network
     ports:
-      - "${STOREFRONT_PORT:-3000}:3000"
+      # Loopback only (F1): Caddy proxies tenant-storefront:3000 via
+      # service DNS; direct 0.0.0.0 access let callers forge swu-ingest
+      # through the storefront proxy, bypassing Caddy.
+      - "127.0.0.1:${STOREFRONT_PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       SAAS_PRIMARY_DOMAIN: ${SAAS_PRIMARY_DOMAIN:-}
@@ -707,7 +713,8 @@ services:
     networks:
       - ecomate-network
     ports:
-      - "${ADMIN_PORT:-8080}:80"
+      # Loopback only (F1): Caddy proxies tenant-admin:80 via service DNS.
+      - "127.0.0.1:${ADMIN_PORT:-8080}:80"
     environment:
       VITE_API_URL: ${ADMIN_VITE_API_URL:-/api}
       VITE_BASE: ${ADMIN_VITE_BASE:-/admin/}
@@ -739,7 +746,8 @@ services:
     networks:
       - ecomate-network
     ports:
-      - "${POS_PORT:-8081}:80"
+      # Loopback only (F1): Caddy proxies tenant-pos:80 via service DNS.
+      - "127.0.0.1:${POS_PORT:-8081}:80"
     depends_on:
       - tenant-api
         # NOTE: no health gating — Swarm ignores depends_on entirely.
