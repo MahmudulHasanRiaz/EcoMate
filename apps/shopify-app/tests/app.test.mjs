@@ -66,9 +66,11 @@ test('events: checkout_completed never maps; SKU content_id with fallback', () =
 
 test('server mode: direct needs tokens, bridge only when explicit', () => {
   assert.equal(serverMode({}, undefined), 'direct-unconfigured');
-  assert.equal(serverMode({ serverTokens: {} }, undefined), 'direct');
+  assert.equal(serverMode({ serverTokens: {} }, undefined), 'direct-unconfigured');
+  assert.equal(serverMode({ serverTokens: { metaDestinations: [{ pixelId: '1', accessToken: 't' }] } }, undefined), 'direct');
+  assert.equal(serverMode({ serverTokens: { tiktokAccessToken: 't' } }, undefined), 'direct');
   assert.equal(serverMode({}, 'bridge'), 'bridge');
-  assert.equal(serverMode({ serverTokens: {} }, 'off'), 'off');
+  assert.equal(serverMode({ serverTokens: { ga4ApiSecret: 's' } }, 'off'), 'off');
 });
 
 test('attribution: fbc synthesis, first-touch merge, note_attributes round-trip', () => {
@@ -117,7 +119,14 @@ test('config normalisation from staging bridge shape', () => {
       tiktok: { entitled: true, enabled: false, pixelCode: null },
       ga4: { entitled: true, enabled: true, measurementId: 'G-1', serverEvents: true },
       clarity: { entitled: true, enabled: true, projectId: 'abc' },
-      googleAds: { entitled: false, enabled: false },
+      googleAds: { entitled: true, enabled: true, conversionId: 'AW-123', conversionLabel: 'PURCHASE-LABEL', labels: {} },
+    },
+    externalTracking: { model: 'direct_pre_purchase_ecomate_purchase', suppressPurchaseOnSite: true, contentId: 'sku' },
+    serverCredentials: {
+      meta: [{ pixelId: '111', accessToken: 'META-T' }, { pixelId: '222', accessToken: 'META-T2' }],
+      tiktok: null,
+      ga4: { measurementId: 'G-1', apiSecret: 'GA4-S' },
+      googleAds: { conversionId: 'AW-123', conversionLabel: 'PURCHASE-LABEL', labels: {} },
     },
     consent: { required: false },
     wordpressCompanion: {
@@ -133,7 +142,18 @@ test('config normalisation from staging bridge shape', () => {
   assert.deepEqual(pixel.metaPixelIds, ['111']);
   assert.equal(pixel.tiktokPixelCode, null);
   assert.equal(functionConfig(cfg).codCeiling.maxAmount, 5000);
-  assert.equal(cfg.serverTokens, null);
+  assert.deepEqual(cfg.serverTokens.metaDestinations, [
+    { pixelId: '111', accessToken: 'META-T' },
+    { pixelId: '222', accessToken: 'META-T2' },
+  ]);
+  assert.equal(cfg.serverTokens.ga4ApiSecret, 'GA4-S');
+  assert.equal(cfg.serverTokens.tiktokAccessToken, null);
+  assert.equal(cfg.platforms.googleAds.conversionId, 'AW-123');
+  assert.deepEqual(cfg.platforms.googleAds.labels, {});
+  assert.equal(cfg.externalTracking.suppressPurchaseOnSite, true);
+  assert.equal(serverMode(cfg, undefined), 'direct');
+  // No credentials in config -> direct-unconfigured, never silent bridge.
+  assert.equal(normalizeBridgeConfig({ platforms: {} }).serverTokens, null);
 });
 
 test('shopify HMAC verification', () => {

@@ -43,10 +43,14 @@
  * event is acknowledged and dropped, never captured (mirrors the
  * storefront `ecomate_tracking_optout` guard in TrackingController).
  *
- * Secrets: this service never logs payloads, signatures or secrets, and
- * the config projection is built field-by-field from public ids only
- * (publicMetaDestinations / getPublicPlatforms) — access tokens and the
- * GA4 API secret are structurally absent.
+ * Secrets: this service never logs payloads, signatures or secrets. The
+ * config endpoint is HMAC-authenticated per store inside the tenant
+ * context, so it DOES carry the tenant's own server tokens for direct
+ * pre-purchase sends (external-site model) — entitled + enabled platforms
+ * only, in `serverCredentials` (canonical) and mirrored into
+ * `platforms.*` for the shipped Woo companion shape. Those fields must
+ * never reach a public/browser projection; site components keep tokens
+ * server-side and enqueue public ids only.
  */
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
@@ -131,7 +135,6 @@ function asStringArray(v: unknown): string[] | undefined {
 
 @Injectable()
 export class StoreBridgeTrackingService {
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly capture: TrackingCaptureService,
@@ -154,9 +157,7 @@ export class StoreBridgeTrackingService {
       where: { key },
       select: { value: true },
     });
-    return setting
-      ? setting.value === 'true'
-      : SOURCE_DEFAULTS.EXTERNAL_STORE;
+    return setting ? setting.value === 'true' : SOURCE_DEFAULTS.EXTERNAL_STORE;
   }
 
   /**
@@ -172,7 +173,9 @@ export class StoreBridgeTrackingService {
     const eventName = asString(body.eventName, 64) ?? '';
     const eventType = EVENT_NAME_MAP[eventName];
     if (!eventType) {
-      throw new BadRequestException(`Unknown eventName: ${eventName || '(empty)'}`);
+      throw new BadRequestException(
+        `Unknown eventName: ${eventName || '(empty)'}`,
+      );
     }
     const suppliedEventId = asString(body.eventId, 128);
     if (!suppliedEventId || !EVENT_ID_RE.test(suppliedEventId)) {
@@ -192,7 +195,11 @@ export class StoreBridgeTrackingService {
       eventTime < nowSeconds - MAX_EVENT_AGE_SECONDS ||
       eventTime > nowSeconds + MAX_EVENT_FUTURE_SECONDS
     ) {
-      return { accepted: false, status: 'event_time_out_of_window', eventId: suppliedEventId };
+      return {
+        accepted: false,
+        status: 'event_time_out_of_window',
+        eventId: suppliedEventId,
+      };
     }
 
     // Tracking model §2: the site NEVER fires Purchase — EcoMate sends it
@@ -239,7 +246,11 @@ export class StoreBridgeTrackingService {
       return !feature || this.entitled(feature);
     });
     if (providers.length === 0) {
-      return { accepted: false, status: 'no_eligible_provider', eventId: suppliedEventId };
+      return {
+        accepted: false,
+        status: 'no_eligible_provider',
+        eventId: suppliedEventId,
+      };
     }
     configSnapshot.enabledProviders = providers;
 
@@ -385,10 +396,16 @@ export class StoreBridgeTrackingService {
   }
 
   /**
-   * Non-secret bridge config: public pixel/measurement ids, per-platform
-   * entitlement + enabled state, BR-24 server-event policy, consent flag
-   * and block messages/rules — so the merchant configures once in EcoMate
-   * and the plugin mirrors only what the tenant is entitled to.
+   * Authenticated bridge config: public pixel/measurement ids, per-platform
+   * entitlement + enabled state, BR-24 server-event policy, consent flag,
+   * block messages/rules, and the tenant's own server credentials for
+   * direct pre-purchase sends — so the merchant configures once in EcoMate
+   * and the plugin/app mirrors only what the tenant is entitled to.
+   * Canonical credential shape is `serverCredentials`; the same tokens are
+   * mirrored into `platforms.*` (meta.destinations[].accessToken,
+   * tiktok.accessToken, ga4.apiSecret, googleAds.conversionId/labels)
+   * because Woo companion v0.3.0 shipped reading that shape — both shapes
+   * are emitted until consumers move to the canonical one.
    * Read-only: no singleton creation, no writes of any kind.
    */
   async config(storeId: string): Promise<Record<string, unknown>> {
@@ -429,12 +446,42 @@ export class StoreBridgeTrackingService {
       this.settings.get('tracking_tiktok_access_token', 'TIKTOK_ACCESS_TOKEN'),
       this.settings.get('tracking_meta_purchase_mode', null),
       this.settings.get('tracking_tiktok_purchase_mode', null),
-      this.settings.get('tracking_google_ads_conversion_id', 'GA_ADS_CONVERSION_ID'),
-      this.settings.get('tracking_google_ads_conversion_label', 'GA_ADS_CONVERSION_LABEL'),
+      this.settings.get(
+        'tracking_google_ads_conversion_id',
+        'GA_ADS_CONVERSION_ID',
+      ),
+      this.settings.get(
+        'tracking_google_ads_conversion_label',
+        'GA_ADS_CONVERSION_LABEL',
+      ),
     ]);
 
     const metaEntitled = this.entitled('integration_meta');
     const tiktokEntitled = this.entitled('integration_tiktok');
+    const ga4Entitled = this.entitled('integration_ga4');
+    const googleAdsEntitled = this.entitled('integration_google_ads');
+    const metaOn = metaEntitled && metaEnabled;
+    const tiktokOn = tiktokEntitled && tiktokEnabled;
+    // Google Ads has no tenant on/off flag yet: entitled + a configured
+    // conversion id IS the enabled state (same rule as serverCredentials).
+    const googleAdsOn = googleAdsEntitled && !!googleAdsConversionId;
+    // Browser destinations (public projection) joined back to their full
+    // destination for the server token / test code. Server-only
+    // destinations (browserPixelEnabled=false) stay out of this list so
+    // older plugins never browser-init them; they are in
+    // serverCredentials.meta for consumers that read the canonical shape.
+    const metaDestinationsOut = metaOn
+      ? publicMetaDestinations(metaDestinations).map((pub) => {
+          const full = metaDestinations.find((d) => d.id === pub.id);
+          return {
+            pixelId: pub.pixelId,
+            ...(full?.accessToken ? { accessToken: full.accessToken } : {}),
+            ...(full?.testMode && full.testEventCode
+              ? { testEventCode: full.testEventCode }
+              : {}),
+          };
+        })
+      : [];
     const block = asRecord(blockSettings?.data);
     const messages = asRecord(block.blockMessages);
 
@@ -445,25 +492,27 @@ export class StoreBridgeTrackingService {
       platforms: {
         meta: {
           entitled: metaEntitled,
-          enabled: metaEntitled && metaEnabled,
-          // Public projection only (id/label/pixelId) — tokens excluded
-          // by construction in publicMetaDestinations().
-          pixelIds:
-            metaEntitled && metaEnabled
-              ? publicMetaDestinations(metaDestinations).map((d) => d.pixelId)
-              : [],
+          enabled: metaOn,
+          pixelIds: metaDestinationsOut.map((d) => d.pixelId),
+          // Woo companion shape: browser destinations + their server
+          // tokens (authenticated response only — never enqueue tokens).
+          destinations: metaDestinationsOut,
         },
         tiktok: {
           entitled: tiktokEntitled,
-          enabled: tiktokEntitled && tiktokEnabled,
-          pixelCode:
-            tiktokEntitled && tiktokEnabled ? tiktokPixelCode || null : null,
+          enabled: tiktokOn,
+          pixelCode: tiktokOn ? tiktokPixelCode || null : null,
+          accessToken: tiktokOn ? tiktokAccessToken || null : null,
         },
         ga4: {
-          entitled: this.entitled('integration_ga4'),
+          entitled: ga4Entitled,
           enabled: !!platforms.ga4,
           measurementId: platforms.ga4?.measurementId ?? null,
           serverEvents: ga4Server.enabled,
+          apiSecret:
+            ga4Entitled && ga4Server.enabled
+              ? (ga4Server.apiSecret ?? null)
+              : null,
         },
         clarity: {
           entitled: this.entitled('integration_clarity'),
@@ -471,10 +520,17 @@ export class StoreBridgeTrackingService {
           projectId: platforms.clarity?.projectId ?? null,
         },
         googleAds: {
-          entitled: this.entitled('integration_google_ads'),
-          // No tenant-level Google Ads browser config exists yet (env-only
-          // server conversion); the plugin must not invent one.
-          enabled: false,
+          entitled: googleAdsEntitled,
+          enabled: googleAdsOn,
+          conversionId: googleAdsOn ? googleAdsConversionId : null,
+          // The single stored label is the PURCHASE conversion label
+          // (EcoMate-sent); it must never fire pre-purchase on the site.
+          // Per-event pre-purchase labels do not exist in settings yet,
+          // so `labels` stays empty until they do — nothing invented.
+          conversionLabel: googleAdsOn
+            ? googleAdsConversionLabel || null
+            : null,
+          labels: {},
         },
       },
       serverEvents: {
@@ -504,30 +560,32 @@ export class StoreBridgeTrackingService {
       // for entitled + enabled platforms and rotate by re-pull. NEVER
       // add these to any public/browser config projection.
       serverCredentials: {
-        meta:
-          metaEntitled && metaEnabled
-            ? metaDestinations
-                .filter((d) => d.enabled && !d.removedAt && d.accessToken)
-                .map((d) => ({ pixelId: d.pixelId, accessToken: d.accessToken }))
-            : [],
+        meta: metaOn
+          ? metaDestinations
+              .filter((d) => d.enabled && !d.removedAt && d.accessToken)
+              .map((d) => ({ pixelId: d.pixelId, accessToken: d.accessToken }))
+          : [],
         tiktok:
-          tiktokEntitled && tiktokEnabled && tiktokAccessToken
-            ? { pixelCode: tiktokPixelCode || null, accessToken: tiktokAccessToken }
+          tiktokOn && tiktokAccessToken
+            ? {
+                pixelCode: tiktokPixelCode || null,
+                accessToken: tiktokAccessToken,
+              }
             : null,
         ga4:
-          this.entitled('integration_ga4') && ga4Server.enabled
+          ga4Entitled && ga4Server.enabled
             ? {
                 measurementId: ga4Server.measurementId ?? null,
                 apiSecret: ga4Server.apiSecret ?? null,
               }
             : null,
-        googleAds:
-          this.entitled('integration_google_ads') && googleAdsConversionId
-            ? {
-                conversionId: googleAdsConversionId,
-                conversionLabel: googleAdsConversionLabel || null,
-              }
-            : null,
+        googleAds: googleAdsOn
+          ? {
+              conversionId: googleAdsConversionId,
+              conversionLabel: googleAdsConversionLabel || null,
+              labels: {},
+            }
+          : null,
       },
       consent: { required: consentRequired },
       blocking: {

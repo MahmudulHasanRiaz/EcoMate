@@ -77,9 +77,10 @@ async function sendDirectServerEvent(entry, config, ev, reqMeta) {
     emailHash: user.email ? sha256(user.email) : undefined,
     phoneHash: user.phone ? sha256(normalizeBdPhone(user.phone) ?? user.phone) : undefined,
   };
-  if (config.platforms.meta.enabled && tokens.metaAccessToken) {
-    for (const pixelId of config.platforms.meta.pixelIds) {
-      sends.push(fetch(`https://graph.facebook.com/v21.0/${pixelId}/events?access_token=${encodeURIComponent(tokens.metaAccessToken)}`, {
+  if (config.platforms.meta.enabled && tokens.metaDestinations?.length) {
+    // Per-destination token: each pixel/dataset has its own credential.
+    for (const { pixelId, accessToken } of tokens.metaDestinations) {
+      sends.push(fetch(`https://graph.facebook.com/v21.0/${pixelId}/events?access_token=${encodeURIComponent(accessToken)}`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify(metaCapiPayload(ev, { fbp: user.fbp, fbc: user.fbc, ...reqMeta, ...hashes })),
       }));

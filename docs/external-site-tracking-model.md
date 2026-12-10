@@ -93,23 +93,23 @@ in-house tracking; this model is for external sites only.
 ## Implementation tasks
 
 ### EcoMate app (backend + admin)
-- [ ] Order intake stores attribution payload (fbp/fbc/ttclid/gclid/UTM/
+- [x] Order intake stores attribution payload (fbp/fbc/ttclid/gclid/UTM/
       session) from Woo plugin, Shopify app and custom bridge; snapshot SKU
       per order item at order time.
-- [ ] Purchase sender: settings instant/confirmed/delivered per tenant
+- [ ] Purchase sender: settings instant/confirmed/delivered per tenant (partial: EcoMate-only Purchase + timing config landed 9292a90; live parity per platform not yet proven)
       (per platform), EcoMate order ID as order/event identifier, hashed
       phone (+880-normalised)/email, stored attribution, `content_ids` = SKU
       (fallback mapping), idempotent — exactly one Purchase per order per
       platform across webhook retries/status replays.
-- [ ] Metering/billing: EcoMate-sent Purchase per platform, plus
+- [x] Metering/billing: EcoMate-sent Purchase per platform, plus
       attribution intake counted smartly per point 3 (once per
       order/session, deduped, own usage label; final option A/B/C set
       with pricing). Direct pre-purchase sends from the site are never
       counted. Failed send retry / intake replay never double-bills.
-- [ ] Config API for plugin/app/starter: authenticated pull of pixel IDs,
+- [x] Config API for plugin/app/starter: authenticated pull of pixel IDs,
       tokens, enabled platforms, consent settings; token rotation without
       touching the site.
-- [ ] Admin UI: purchase timing setting, per-platform on/off, last Purchase
+- [ ] Admin UI: purchase timing setting, (partial: tracking settings UI touched 9292a90; diagnostics/warning not verified complete) per-platform on/off, last Purchase
       sends + diagnostics (sent/failed/skipped-no-feature), warning when
       delayed mode risks attribution-window loss.
 - [ ] Storefront/landing/feeds: switch `content_id`/feed id to SKU for
@@ -121,24 +121,24 @@ in-house tracking; this model is for external sites only.
       per settings using phone/email matching only — confirm in UI copy.
 
 ### WooCommerce companion plugin
-- [ ] Browser + server pre-purchase events (Meta/TikTok/Google Ads/GA4)
+- [x] Browser + server pre-purchase events (Meta/TikTok/Google Ads/GA4)
       direct to platform, shared `event_id`, SKU content_ids, consent-aware.
-- [ ] Suppress any Purchase firing (incl. thank-you page); capture
+- [x] Suppress any Purchase firing (incl. thank-you page); capture
       attribution at checkout and attach to the order sent to EcoMate.
-- [ ] Pull tracking config from EcoMate after authentication; no manual
+- [x] Pull tracking config from EcoMate after authentication; no manual
       pixel/token fields in WP admin (except standalone/no-EcoMate mode if
       ever offered).
-- [ ] Detect other pixel plugins / duplicate pixels and warn in WP admin.
+- [x] Detect other pixel plugins / duplicate pixels and warn in WP admin.
 
 ### Shopify app
-- [ ] EcoMate Shopify app with web pixel extension: pre-purchase browser
+- [x] EcoMate Shopify app with web pixel extension: pre-purchase browser
       events from standard customer events; server events direct from the
       app/site side per model; SKU content_ids; consent-aware.
-- [ ] Capture attribution (incl. fbp/fbc within web-pixel sandbox limits)
+- [x] Capture attribution (incl. fbp/fbc within web-pixel sandbox limits)
       and attach to order → EcoMate; never fire Purchase.
-- [ ] Onboarding check + warning: Shopify built-in channel data sharing
+- [x] Onboarding check + warning: Shopify built-in channel data sharing
       must be turned off; detect duplicate pixel where possible.
-- [ ] Decide distribution: custom app first (fast), public App Store later.
+- [x] Decide distribution: custom app first (fast), public App Store later.
 
 ### Custom site / Custom Store starter + bridge
 - [ ] Same model built in: pre-purchase browser+server direct, attribution
@@ -193,3 +193,37 @@ in-house tracking; this model is for external sites only.
 - **Multi-site same pixel:** tenant running Woo + Shopify + storefront on
   one pixel gets merged reporting by design (SKU keeps products unified);
   document this so it is a feature, not a surprise.
+
+## Config alignment (verified 2026-12-10, staging)
+
+One authenticated endpoint: `GET /store-bridge/v1/config` (HMAC per store).
+Canonical credential shape — consumers must read this; the backend also
+mirrors tokens into `platforms.*` because Woo companion v0.3.0 shipped
+reading that shape (both emitted until consumers move):
+
+- `platforms.meta {entitled, enabled, pixelIds[], destinations[] {pixelId, accessToken?, testEventCode?}}` — browser destinations only in `destinations[]`.
+- `platforms.tiktok {entitled, enabled, pixelCode, accessToken}` · `platforms.ga4 {entitled, enabled, measurementId, serverEvents, apiSecret}` · `platforms.clarity {entitled, enabled, projectId}`.
+- `platforms.googleAds {entitled, enabled, conversionId, conversionLabel, labels}` — `enabled` = entitled + conversion id configured. `conversionLabel` is the EcoMate-sent **Purchase** label and must never fire on the site; `labels` holds pre-purchase per-event labels and is `{}` until EcoMate settings carry them.
+- `serverCredentials {meta[] {pixelId, accessToken}, tiktok {pixelCode, accessToken}|null, ga4 {measurementId, apiSecret}|null, googleAds {conversionId, conversionLabel, labels}|null}` — entitled + enabled only; Meta includes server-only destinations (`browserPixelEnabled=false`) that must not init a browser pixel. Each Meta destination has its OWN token.
+- `externalTracking {model, purchaseSender:'ecomate', suppressPurchaseOnSite:true, contentId:'sku', configTtlSeconds, purchaseTiming}`.
+
+Consumers aligned: Woo companion (reads `platforms.*`, merges
+`serverCredentials` incl. server-only Meta destinations), Shopify app
+(reads `serverCredentials`, per-destination Meta sends; legacy flat
+`serverTokens` still accepted). Tokens are tenant-own, server-side only,
+never enqueued to a browser/pixel.
+
+### Remaining gaps
+
+- Google Ads pre-purchase: no per-event labels in EcoMate settings yet
+  (`labels:{}`), so Woo fires no pre-purchase Google Ads conversions and
+  the Shopify web pixel has no Google Ads beacon at all (gtag cannot run
+  in the pixel sandbox; needs a designed beacon/app-server path).
+- Shopify app is code-complete scaffold, not deployed/live-proven on a
+  real shop; Woo v0.3.0 + backend config not live-proven end-to-end on a
+  tenant store yet.
+- Custom Store starter/bridge: model not yet built in.
+- Purchase sender live parity, refund/cancel correction, storefront/feed
+  SKU switch, public docs + tenant setup guides: open (see checklist).
+- Attribution metering landed as Option C (one intake unit per order,
+  Purchase per platform, no double charge) — pricing values still to set.

@@ -182,9 +182,10 @@ export function ga4Payload(ev, { clientId } = {}) {
 /**
  * Server-send mode decision (honest about today's backend):
  *  - 'direct' (model default): app server sends straight to Meta/TikTok/GA4
- *    with the tenant's tokens. Requires tokens in the EcoMate config pull —
- *    the bridge /config route currently returns PUBLIC ids only (no tokens),
- *    so direct mode stays inert until that backend field lands.
+ *    with the tenant's tokens from bridge /config `serverCredentials`
+ *    (normalised to config.serverTokens by config.mjs). No tokens for any
+ *    platform = 'direct-unconfigured', reported honestly, never a silent
+ *    bridge fallback.
  *  - 'bridge' (opt-in interim): forward to EcoMate bridge tracking/events.
  *    Works today, but EcoMate meters it — contradicts the no-billing model,
  *    so it must be an explicit tenant choice, never a silent fallback.
@@ -192,5 +193,7 @@ export function ga4Payload(ev, { clientId } = {}) {
 export function serverMode(config, envMode) {
   if (envMode === 'bridge') return 'bridge';
   if (envMode === 'off') return 'off';
-  return config?.serverTokens ? 'direct' : 'direct-unconfigured';
+  const t = config?.serverTokens;
+  const has = !!(t && (t.metaDestinations?.length || t.tiktokAccessToken || t.ga4ApiSecret));
+  return has ? 'direct' : 'direct-unconfigured';
 }

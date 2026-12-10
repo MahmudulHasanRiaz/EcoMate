@@ -1,6 +1,14 @@
 // Normalise the EcoMate bridge /config projection (staging shape:
-// store-bridge-tracking.service.ts config()) into app config + the settings
-// blobs pushed to the web pixel / checkout extension / functions.
+// store-bridge-tracking.service.ts config(), alignment verified
+// 2026-12-10) into app config + the settings blobs pushed to the web
+// pixel / checkout extension / functions. Canonical credentials are
+// `serverCredentials` {meta[] {pixelId,accessToken}, tiktok
+// {pixelCode,accessToken}|null, ga4 {measurementId,apiSecret}|null,
+// googleAds {conversionId,conversionLabel,labels}|null} — entitled +
+// enabled platforms only, HMAC-authenticated response, app-server only.
+// The backend also mirrors tokens into platforms.* for the Woo plugin;
+// this app reads the canonical shape (legacy flat `serverTokens` still
+// accepted so an older backend does not silently disable direct mode).
 // The companion guard settings currently arrive under `wordpressCompanion`
 // (shared tenant settings, platform-neutral shape) — read that key today,
 // prefer a future `shopifyCompanion`/`companion` key when backend adds it.
@@ -34,7 +42,17 @@ export function normalizeBridgeConfig(raw = {}) {
         enabled: !!p.clarity?.enabled,
         projectId: p.clarity?.projectId ?? null,
       },
-      googleAds: { entitled: !!p.googleAds?.entitled, enabled: !!p.googleAds?.enabled },
+      googleAds: {
+        entitled: !!p.googleAds?.entitled,
+        enabled: !!p.googleAds?.enabled,
+        conversionId: p.googleAds?.conversionId ?? raw.serverCredentials?.googleAds?.conversionId ?? null,
+        // conversionLabel is the EcoMate-sent Purchase label — never
+        // fired from the site. labels = pre-purchase per-event labels
+        // (empty until EcoMate settings carry them).
+        labels: (p.googleAds?.labels && typeof p.googleAds.labels === 'object')
+          ? p.googleAds.labels
+          : (raw.serverCredentials?.googleAds?.labels ?? {}),
+      },
     },
     consentRequired: !!raw.consent?.required,
     blockingMessages: {
@@ -57,10 +75,11 @@ export function normalizeBridgeConfig(raw = {}) {
         maxAmount: Number(companion.codCeiling?.maxAmount) || 0,
       },
     },
-    // Direct server-send tokens: NOT returned by bridge /config today
-    // (public ids only, by design). When backend adds a scoped token field
-    // it lands here; until then direct server mode reports unconfigured.
-    serverTokens: raw.serverTokens ?? null,
+    externalTracking: raw.externalTracking ?? null,
+    // Direct server-send tokens from canonical serverCredentials,
+    // normalised to one internal shape. Meta is per-destination (each
+    // pixel has its OWN token — never one token for all pixels).
+    serverTokens: normalizeServerTokens(raw),
     fetchedAt: new Date().toISOString(),
   };
 }
@@ -99,4 +118,32 @@ export function publicConfig(config) {
     clarityProjectId: config.platforms.clarity.enabled ? config.platforms.clarity.projectId : null,
     fetchedAt: config.fetchedAt,
   };
+}
+
+/** serverCredentials (canonical) or legacy flat serverTokens -> internal. */
+export function normalizeServerTokens(raw = {}) {
+  const sc = raw.serverCredentials;
+  if (sc && typeof sc === 'object') {
+    const metaDestinations = (Array.isArray(sc.meta) ? sc.meta : [])
+      .filter((d) => d?.pixelId && d?.accessToken)
+      .map((d) => ({ pixelId: String(d.pixelId), accessToken: String(d.accessToken) }));
+    const tokens = {
+      metaDestinations,
+      tiktokAccessToken: sc.tiktok?.accessToken ?? null,
+      ga4ApiSecret: sc.ga4?.apiSecret ?? null,
+    };
+    return (metaDestinations.length || tokens.tiktokAccessToken || tokens.ga4ApiSecret)
+      ? tokens : null;
+  }
+  const legacy = raw.serverTokens;
+  if (legacy && typeof legacy === 'object') {
+    return {
+      metaDestinations: legacy.metaAccessToken
+        ? (raw.platforms?.meta?.pixelIds ?? []).map((pixelId) => ({ pixelId, accessToken: legacy.metaAccessToken }))
+        : [],
+      tiktokAccessToken: legacy.tiktokAccessToken ?? null,
+      ga4ApiSecret: legacy.ga4ApiSecret ?? null,
+    };
+  }
+  return null;
 }

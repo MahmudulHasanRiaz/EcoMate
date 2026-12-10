@@ -9,16 +9,24 @@
  * are NO manual pixel/token fields in WP admin — a site that has not
  * authenticated against EcoMate gets no tracking at all (auth gate).
  *
- * Expected config shape (GET /api/store-bridge/v1/config). Public ids
- * are required; server tokens are optional fields the EcoMate config
- * API adds for direct site-side sending — absent token = that platform
- * sends browser-only and the settings page says so, nothing is invented:
+ * Expected config shape (GET /api/store-bridge/v1/config, alignment
+ * verified 2026-12-10). Canonical credentials live in
+ * `serverCredentials` {meta[] {pixelId,accessToken}, tiktok
+ * {pixelCode,accessToken}|null, ga4 {measurementId,apiSecret}|null,
+ * googleAds {conversionId,conversionLabel,labels}|null}; the backend
+ * also mirrors tokens into `platforms.*` for this plugin's shipped
+ * shape. Both are read (canonical wins) so either side can move first.
+ * Absent token = that platform sends browser-only, nothing invented:
  *   platforms.meta.destinations[] {pixelId, accessToken?, testEventCode?}
- *     (legacy platforms.meta.pixelIds[] still read, browser-only)
+ *     (legacy platforms.meta.pixelIds[] still read, browser-only;
+ *     server-only destinations arrive via serverCredentials.meta and
+ *     are flagged browserPixelEnabled=false so no browser pixel inits)
  *   platforms.tiktok {pixelCode, accessToken?}
  *   platforms.ga4 {measurementId, apiSecret?, serverEvents?}
- *   platforms.googleAds {conversionId?, labels?{event:label}}
+ *   platforms.googleAds {conversionId?, conversionLabel? (Purchase
+ *     label — never fired on site), labels?{event:label} pre-purchase}
  *   platforms.clarity {projectId}
+ *   externalTracking {suppressPurchaseOnSite, contentId:'sku', ...}
  *   consent {required}
  *   wordpressCompanion {orderRestriction, incompleteCapture,
  *     phoneValidation, codCeiling}
@@ -167,9 +175,10 @@ final class EcoMate_Companion_Config {
 					}
 					$seen[ $id ]   = true;
 					$out['meta'][] = array(
-						'pixelId'       => $id,
-						'accessToken'   => isset( $d['accessToken'] ) ? (string) $d['accessToken'] : '',
-						'testEventCode' => isset( $d['testEventCode'] ) ? (string) $d['testEventCode'] : '',
+						'pixelId'             => $id,
+						'accessToken'         => isset( $d['accessToken'] ) ? (string) $d['accessToken'] : '',
+						'testEventCode'       => isset( $d['testEventCode'] ) ? (string) $d['testEventCode'] : '',
+						'browserPixelEnabled' => true,
 					);
 				}
 			} elseif ( ! empty( $p['meta']['pixelIds'] ) && is_array( $p['meta']['pixelIds'] ) ) {
@@ -179,7 +188,7 @@ final class EcoMate_Companion_Config {
 						continue;
 					}
 					$seen[ $id ]   = true;
-					$out['meta'][] = array( 'pixelId' => $id, 'accessToken' => '', 'testEventCode' => '' );
+					$out['meta'][] = array( 'pixelId' => $id, 'accessToken' => '', 'testEventCode' => '', 'browserPixelEnabled' => true );
 				}
 			}
 		}
@@ -205,6 +214,57 @@ final class EcoMate_Companion_Config {
 			}
 			$out['google_ads'] = array(
 				'conversionId' => (string) $p['googleAds']['conversionId'],
+				'labels'       => $labels,
+			);
+		}
+		// Canonical credentials (serverCredentials) — fill/override the
+		// platforms.* mirror, and add server-only Meta destinations.
+		$sc = isset( $c['serverCredentials'] ) && is_array( $c['serverCredentials'] )
+			? $c['serverCredentials'] : array();
+		if ( ! empty( $p['meta']['enabled'] ) && ! empty( $sc['meta'] ) && is_array( $sc['meta'] ) ) {
+			$by_id = array();
+			foreach ( $out['meta'] as $i => $d ) {
+				$by_id[ $d['pixelId'] ] = $i;
+			}
+			foreach ( $sc['meta'] as $d ) {
+				if ( ! is_array( $d ) || empty( $d['pixelId'] ) ) {
+					continue;
+				}
+				$id = (string) $d['pixelId'];
+				if ( isset( $by_id[ $id ] ) ) {
+					if ( ! empty( $d['accessToken'] ) ) {
+						$out['meta'][ $by_id[ $id ] ]['accessToken'] = (string) $d['accessToken'];
+					}
+				} else {
+					$out['meta'][] = array(
+						'pixelId'             => $id,
+						'accessToken'         => isset( $d['accessToken'] ) ? (string) $d['accessToken'] : '',
+						'testEventCode'       => '',
+						'browserPixelEnabled' => false,
+					);
+				}
+			}
+		}
+		if ( '' === $out['tiktok']['accessToken'] && ! empty( $sc['tiktok']['accessToken'] )
+			&& ! empty( $p['tiktok']['enabled'] ) ) {
+			$out['tiktok']['accessToken'] = (string) $sc['tiktok']['accessToken'];
+			if ( '' === $out['tiktok']['pixelCode'] && ! empty( $sc['tiktok']['pixelCode'] ) ) {
+				$out['tiktok']['pixelCode'] = (string) $sc['tiktok']['pixelCode'];
+			}
+		}
+		if ( '' === $out['ga4']['apiSecret'] && ! empty( $sc['ga4']['apiSecret'] )
+			&& ! empty( $p['ga4']['enabled'] ) ) {
+			$out['ga4']['apiSecret'] = (string) $sc['ga4']['apiSecret'];
+		}
+		if ( '' === $out['google_ads']['conversionId'] && ! empty( $sc['googleAds']['conversionId'] ) ) {
+			$labels = array();
+			if ( isset( $sc['googleAds']['labels'] ) && is_array( $sc['googleAds']['labels'] ) ) {
+				foreach ( $sc['googleAds']['labels'] as $event => $label ) {
+					$labels[ sanitize_key( (string) $event ) ] = sanitize_text_field( (string) $label );
+				}
+			}
+			$out['google_ads'] = array(
+				'conversionId' => (string) $sc['googleAds']['conversionId'],
 				'labels'       => $labels,
 			);
 		}

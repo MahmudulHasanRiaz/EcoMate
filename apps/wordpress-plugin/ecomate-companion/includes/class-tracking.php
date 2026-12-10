@@ -209,11 +209,21 @@ final class EcoMate_Companion_Tracking {
 		$p = EcoMate_Companion_Config::platforms();
 		// Public ids ONLY below — tokens stay in PHP.
 		$config = array(
-			'metaPixelIds'   => array_map(
-				static function ( $d ) {
-					return $d['pixelId'];
-				},
-				$p['meta']
+			// Browser pixels only — server-only destinations
+			// (browserPixelEnabled=false, via serverCredentials) must
+			// never init a browser pixel; ajax_event still sends to them.
+			'metaPixelIds'   => array_values(
+				array_map(
+					static function ( $d ) {
+						return $d['pixelId'];
+					},
+					array_filter(
+						$p['meta'],
+						static function ( $d ) {
+							return ! isset( $d['browserPixelEnabled'] ) || $d['browserPixelEnabled'];
+						}
+					)
+				)
 			),
 			'tiktokPixelId'  => $p['tiktok']['pixelCode'],
 			'ga4Id'          => $p['ga4']['measurementId'],
