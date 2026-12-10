@@ -68,6 +68,7 @@ import {
   metaSubscribe,
   ProviderAccount,
   ProviderError,
+  tiktokAuthorizeUrl,
   tiktokExchangeCode,
   tiktokRefreshToken,
   tiktokSendMessage,
@@ -372,10 +373,7 @@ export class InboxChannelsService {
     const redirectUri = callbackUri(channel);
     let connectUrl: string;
     if (channel === 'TIKTOK') {
-      const url = new URL(apps.tiktok.authUrl as string);
-      url.searchParams.set('redirect_uri', redirectUri);
-      url.searchParams.set('state', state);
-      connectUrl = url.toString();
+      connectUrl = tiktokAuthorizeUrl(apps, redirectUri, state);
     } else {
       const configId =
         channel === 'WHATSAPP'

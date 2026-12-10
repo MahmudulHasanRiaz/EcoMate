@@ -97,6 +97,28 @@ export function metaAuthorizeUrl(
   return `https://www.facebook.com/${graphVersion(apps)}/dialog/oauth?${qs}`;
 }
 
+/**
+ * TikTok Login Kit authorize URL. The console stores only the base
+ * authorization URL (https://www.tiktok.com/v2/auth/authorize/);
+ * TikTok requires client_key + scope + response_type=code on top of
+ * redirect_uri/state — a bare base URL fails at TikTok with a
+ * missing-parameter error, so always build the full query here.
+ * Scope is the app's approved baseline (user.info.basic).
+ */
+export function tiktokAuthorizeUrl(
+  apps: InboxChannelApps,
+  redirectUri: string,
+  state: string,
+): string {
+  const url = new URL(apps.tiktok.authUrl as string);
+  url.searchParams.set('client_key', apps.tiktok.clientId ?? '');
+  url.searchParams.set('scope', 'user.info.basic');
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('redirect_uri', redirectUri);
+  url.searchParams.set('state', state);
+  return url.toString();
+}
+
 export async function metaExchangeCode(
   apps: InboxChannelApps,
   code: string,
