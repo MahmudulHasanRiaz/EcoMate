@@ -1,10 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NestMiddleware } from '@nestjs/common';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'crypto';
-import type { FastifyRequest, FastifyReply } from 'fastify';
 import { PrismaService } from '../prisma/prisma.service';
 import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
 
-const COURIER_WEBHOOK_PATTERN = /^\/api\/webhooks\/courier\/(\w+)/;
+// Middie may present the full original URL or the mount-stripped path.
+const COURIER_WEBHOOK_PATTERN = /^\/(?:api\/)?(?:webhooks\/)?courier\/(\w+)/;
 
 /**
  * Middleware that captures rate-limit rejections (429) for courier webhook paths.
@@ -16,12 +17,17 @@ const COURIER_WEBHOOK_PATTERN = /^\/api\/webhooks\/courier\/(\w+)/;
  * Runs via NestJS middleware consumer — lightweight, no-op for non-webhook paths.
  */
 @Injectable()
-export class WebhookRateLimitCaptureMiddleware {
+export class WebhookRateLimitCaptureMiddleware implements NestMiddleware {
   private readonly logger = new Logger(WebhookRateLimitCaptureMiddleware.name);
 
   constructor(private readonly prisma: PrismaService) {}
 
-  use(req: FastifyRequest, reply: FastifyReply, next: () => void): void {
+  use(req: IncomingMessage, res: ServerResponse, next: () => void): void {
+    // Nest middleware on Fastify runs via @fastify/middie, which passes the
+    // RAW Node req/res (IncomingMessage/ServerResponse) — NOT FastifyRequest/
+    // FastifyReply. There is no res.raw / req.ip here; touching them throws
+    // and would 500 every courier webhook. Diagnostics must never break the
+    // webhook path, so hook attachment is fail-open.
     // Security (LOW): strip the query string (?token=) before matching and
     // storing — RedX authenticates via `?token=`, and persisting req.url
     // verbatim would write the secret into WebhookAttempt rows.
@@ -36,20 +42,22 @@ export class WebhookRateLimitCaptureMiddleware {
     const courier = match[1];
     const correlationId = randomUUID();
 
-    // Attach hook to capture 429 after the guard runs (guard executes after middleware)
-    reply.raw.on('finish', () => {
-      const statusCode = reply.statusCode;
-      if (statusCode === 429) {
-        this.captureRateLimit(courier, req, path, correlationId).catch(() => {});
-      }
-    });
+    try {
+      res.on('finish', () => {
+        if (res.statusCode === 429) {
+          this.captureRateLimit(courier, req, path, correlationId).catch(() => {});
+        }
+      });
+    } catch {
+      // fail-open: never block a courier webhook for diagnostics
+    }
 
     next();
   }
 
   private async captureRateLimit(
     courier: string,
-    req: FastifyRequest,
+    req: IncomingMessage,
     path: string,
     correlationId: string,
   ): Promise<void> {
@@ -81,12 +89,12 @@ export class WebhookRateLimitCaptureMiddleware {
     }
   }
 
-  private extractSourceIp(req: FastifyRequest): string {
+  private extractSourceIp(req: IncomingMessage): string {
     const forwarded = req.headers['x-forwarded-for'];
     if (typeof forwarded === 'string') {
       const first = forwarded.split(',')[0].trim();
       if (first && first !== 'unknown') return first;
     }
-    return req.ip || req.socket?.remoteAddress || '0.0.0.0';
+    return req.socket?.remoteAddress || '0.0.0.0';
   }
 }

@@ -210,6 +210,30 @@ describe('Webhook echo-auth security blockers (TDD RED)', () => {
       expect(storedPath).not.toContain('?');
       expect(storedPath).toBe('/api/webhooks/courier/redx');
     });
+
+    it('raw res non-429 → no capture, next called', async () => {
+      const prismaMock: any = { webhookAttempt: { create: jest.fn() } };
+      const mw = new WebhookRateLimitCaptureMiddleware(prismaMock);
+      let finishCb: (() => void) | null = null;
+      const req: any = { url: '/api/webhooks/courier/pathao', method: 'POST', headers: {}, socket: { remoteAddress: '5.5.5.5' } };
+      const res: any = { statusCode: 202, on: jest.fn((ev: string, cb: () => void) => { if (ev === 'finish') finishCb = cb; }) };
+      const next = jest.fn();
+      expect(() => mw.use(req, res, next)).not.toThrow();
+      expect(next).toHaveBeenCalled();
+      finishCb!();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(prismaMock.webhookAttempt.create).not.toHaveBeenCalled();
+    });
+
+    it('non-webhook path → next only, no hook', () => {
+      const prismaMock: any = { webhookAttempt: { create: jest.fn() } };
+      const mw = new WebhookRateLimitCaptureMiddleware(prismaMock);
+      const res: any = { statusCode: 429, on: jest.fn() };
+      const next = jest.fn();
+      mw.use({ url: '/api/orders', method: 'GET', headers: {} } as any, res, next);
+      expect(next).toHaveBeenCalled();
+      expect(res.on).not.toHaveBeenCalled();
+    });
   });
 
   describe('404-race: behavior unchanged (404 + loud log)', () => {
