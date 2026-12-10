@@ -39,7 +39,7 @@ describe('Add Section menu', () => {
         </SidebarProvider>
       </QueryClientProvider>,
     )
-    await userEvent.click(ui.getByRole('button', { name: 'Add Landing Page' }))
+    await userEvent.click(ui.getByRole('button', { name: 'Add New' }).first())
     await userEvent.click(ui.getByRole('tab', { name: 'Content' }))
     await userEvent.click(ui.getByRole('button', { name: 'Add Section' }))
 
