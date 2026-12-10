@@ -34,7 +34,9 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::metric::{allocate_discount, resolve_return, resolve_revenue_event, RevenueEventInput, TimelineEntry};
+use crate::metric::{
+    allocate_discount, resolve_return, resolve_revenue_event, RevenueEventInput, TimelineEntry,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -218,22 +220,36 @@ fn expand_line(line: &ProductLineInput) -> Vec<Attribution> {
     }
 }
 
-fn matches_scope(attr: &Attribution, line: &ProductLineInput, scope: Option<&ProductScope>) -> bool {
+fn matches_scope(
+    attr: &Attribution,
+    line: &ProductLineInput,
+    scope: Option<&ProductScope>,
+) -> bool {
     let Some(scope) = scope else { return true };
     if let Some(p) = &scope.product_id {
-        if &attr.product_id != p { return false; }
+        if &attr.product_id != p {
+            return false;
+        }
     }
     if let Some(v) = &scope.variant_id {
-        if attr.variant_id.as_deref() != Some(v.as_str()) { return false; }
+        if attr.variant_id.as_deref() != Some(v.as_str()) {
+            return false;
+        }
     }
     if let Some(c) = &scope.category_id {
-        if !attr.category_ids.iter().any(|x| x == c) { return false; }
+        if !attr.category_ids.iter().any(|x| x == c) {
+            return false;
+        }
     }
     if let Some(w) = &scope.warehouse_id {
-        if line.source_warehouse_id.as_deref() != Some(w.as_str()) { return false; }
+        if line.source_warehouse_id.as_deref() != Some(w.as_str()) {
+            return false;
+        }
     }
     if let Some(ids) = &scope.product_ids {
-        if !ids.iter().any(|x| x == &attr.product_id) { return false; }
+        if !ids.iter().any(|x| x == &attr.product_id) {
+            return false;
+        }
     }
     true
 }
@@ -261,7 +277,8 @@ pub fn compute_product_pnl(input: &ProductPnlInput) -> ProductPnlResult {
         });
         let ret = resolve_return(&order.timeline, rev.revenue_date);
         let in_cohort = rev.recognised && in_range(rev.revenue_date, input.range);
-        let in_return = rev.recognised && ret.reverses_revenue && in_range(ret.return_at, input.range);
+        let in_return =
+            rev.recognised && ret.reverses_revenue && in_range(ret.return_at, input.range);
         if !in_cohort && !in_return {
             continue; // TS skips per-attribution; same observable result.
         }
@@ -426,7 +443,11 @@ pub fn compute_product_pnl(input: &ProductPnlInput) -> ProductPnlResult {
         uncosted_units: sum(&|a| a.uncosted_units),
         uncosted_lines: variants.iter().map(|a| a.uncosted_lines).sum(),
     };
-    ProductPnlResult { variants, uncosted_lines, totals }
+    ProductPnlResult {
+        variants,
+        uncosted_lines,
+        totals,
+    }
 }
 
 /// JSON boundary (money as strings, same contract as `boundary.rs`).
@@ -435,7 +456,9 @@ pub fn compute_product_pnl_json(input_json: &str) -> Result<String, crate::error
         crate::error::ComputeError::InvalidInput(format!("invalid ProductPnlInput JSON: {e}"))
     })?;
     serde_json::to_string(&compute_product_pnl(&input)).map_err(|e| {
-        crate::error::ComputeError::InvalidInput(format!("failed to serialize ProductPnlResult: {e}"))
+        crate::error::ComputeError::InvalidInput(format!(
+            "failed to serialize ProductPnlResult: {e}"
+        ))
     })
 }
 
@@ -467,7 +490,11 @@ mod tests {
             marketing_cost: Decimal::ZERO,
         }
     }
-    fn order(id: &str, items: Vec<ProductLineInput>, timeline: Vec<TimelineEntry>) -> ProductOrderInput {
+    fn order(
+        id: &str,
+        items: Vec<ProductLineInput>,
+        timeline: Vec<TimelineEntry>,
+    ) -> ProductOrderInput {
         ProductOrderInput {
             id: id.into(),
             subtotal: dec!(1000),
@@ -478,7 +505,11 @@ mod tests {
             dispatch_delivered_at: None,
             shipping_cost: Some(dec!(60)),
             items,
-            payments: vec![ProductPaymentInput { amount: dec!(960), status: "PAID".into(), fee_amount: Some(dec!(10)) }],
+            payments: vec![ProductPaymentInput {
+                amount: dec!(960),
+                status: "PAID".into(),
+                fee_amount: Some(dec!(10)),
+            }],
         }
     }
     fn delivered() -> Vec<TimelineEntry> {
@@ -491,7 +522,11 @@ mod tests {
         // contribution = 900-120-60-10 = 710.
         let input = ProductPnlInput {
             range: range(),
-            orders: vec![order("o1", vec![line("p1", dec!(500), dec!(2), Some(dec!(60)))], delivered())],
+            orders: vec![order(
+                "o1",
+                vec![line("p1", dec!(500), dec!(2), Some(dec!(60)))],
+                delivered(),
+            )],
             scope: None,
         };
         let r = compute_product_pnl(&input);
@@ -506,9 +541,17 @@ mod tests {
 
     #[test]
     fn undelivered_order_contributes_no_row() {
-        let mut o = order("o2", vec![line("p1", dec!(500), dec!(1), Some(dec!(60)))], vec![]);
+        let mut o = order(
+            "o2",
+            vec![line("p1", dec!(500), dec!(1), Some(dec!(60)))],
+            vec![],
+        );
         o.status = "Pending".into();
-        let r = compute_product_pnl(&ProductPnlInput { range: range(), orders: vec![o], scope: None });
+        let r = compute_product_pnl(&ProductPnlInput {
+            range: range(),
+            orders: vec![o],
+            scope: None,
+        });
         assert!(r.variants.is_empty());
         assert_eq!(r.totals.net, Decimal::ZERO);
     }
@@ -522,7 +565,11 @@ mod tests {
         ];
         let r = compute_product_pnl(&ProductPnlInput {
             range: range(),
-            orders: vec![order("o3", vec![line("p1", dec!(500), dec!(2), Some(dec!(60)))], tl)],
+            orders: vec![order(
+                "o3",
+                vec![line("p1", dec!(500), dec!(2), Some(dec!(60)))],
+                tl,
+            )],
             scope: None,
         });
         assert_eq!(r.totals.gross, Decimal::ZERO);
@@ -535,8 +582,18 @@ mod tests {
     fn combo_expands_by_quantity_share_host_attributes_nothing() {
         let mut host = line("combo", dec!(1000), dec!(1), Some(dec!(999)));
         host.combo_components = vec![
-            ProductComponentInput { product_id: "a".into(), variant_id: None, total_quantity: dec!(3), category_ids: vec![] },
-            ProductComponentInput { product_id: "b".into(), variant_id: None, total_quantity: dec!(1), category_ids: vec![] },
+            ProductComponentInput {
+                product_id: "a".into(),
+                variant_id: None,
+                total_quantity: dec!(3),
+                category_ids: vec![],
+            },
+            ProductComponentInput {
+                product_id: "b".into(),
+                variant_id: None,
+                total_quantity: dec!(1),
+                category_ids: vec![],
+            },
         ];
         let r = compute_product_pnl(&ProductPnlInput {
             range: range(),
@@ -554,7 +611,11 @@ mod tests {
     fn uncosted_line_reported_never_backfilled() {
         let r = compute_product_pnl(&ProductPnlInput {
             range: range(),
-            orders: vec![order("o5", vec![line("p1", dec!(500), dec!(2), None)], delivered())],
+            orders: vec![order(
+                "o5",
+                vec![line("p1", dec!(500), dec!(2), None)],
+                delivered(),
+            )],
             scope: None,
         });
         assert_eq!(r.totals.cogs, Decimal::ZERO);
@@ -579,7 +640,10 @@ mod tests {
     fn scope_filters_and_missing_coverage_flags() {
         let mut o = order(
             "o7",
-            vec![line("p1", dec!(500), dec!(1), Some(dec!(60))), line("p2", dec!(500), dec!(1), Some(dec!(60)))],
+            vec![
+                line("p1", dec!(500), dec!(1), Some(dec!(60))),
+                line("p2", dec!(500), dec!(1), Some(dec!(60))),
+            ],
             delivered(),
         );
         o.shipping_cost = None;
@@ -587,7 +651,10 @@ mod tests {
         let r = compute_product_pnl(&ProductPnlInput {
             range: range(),
             orders: vec![o],
-            scope: Some(ProductScope { product_id: Some("p2".into()), ..Default::default() }),
+            scope: Some(ProductScope {
+                product_id: Some("p2".into()),
+                ..Default::default()
+            }),
         });
         assert_eq!(r.variants.len(), 1);
         assert_eq!(r.variants[0].product_id, "p2");

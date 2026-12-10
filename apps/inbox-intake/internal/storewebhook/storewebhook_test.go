@@ -111,8 +111,12 @@ func TestCustomReplayWindow(t *testing.T) {
 	now := int64(1_700_000_000)
 	sign := func(ts int64) string {
 		m := hmac.New(sha256.New, []byte(secret))
-		fmt.Fprintf(m, "d9.%d.", ts)
-		m.Write(raw)
+		if _, err := fmt.Fprintf(m, "d9.%d.", ts); err != nil {
+			t.Fatalf("sign prefix: %v", err)
+		}
+		if _, err := m.Write(raw); err != nil {
+			t.Fatalf("sign body: %v", err)
+		}
 		return hex.EncodeToString(m.Sum(nil))
 	}
 	sink := &fakeSink{}

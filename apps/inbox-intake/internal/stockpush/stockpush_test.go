@@ -73,7 +73,16 @@ func TestShopifyQuantitiesSkipsIncomplete(t *testing.T) {
 
 func TestTokenBucketPerStore(t *testing.T) {
 	b := NewBuckets(0.0001, 2) // burst 2, negligible refill
-	if !b.Allow("s1") || !b.Allow("s1") || b.Allow("s1") {
+	// Burst 2: first two calls consume tokens, third is capped.
+	// Sequential statements (Allow has side effects; a chained ||
+	// of identical calls is both lint-flagged and unclear).
+	if !b.Allow("s1") {
+		t.Fatal("first burst call must pass")
+	}
+	if !b.Allow("s1") {
+		t.Fatal("second burst call must pass")
+	}
+	if b.Allow("s1") {
 		t.Fatal("burst cap")
 	}
 	if !b.Allow("s2") {

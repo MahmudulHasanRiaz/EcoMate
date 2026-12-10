@@ -74,7 +74,9 @@ func TestGA4GroupKeySeparatesClients(t *testing.T) {
 	if GA4GroupKey("G-1", "client-a") == GA4GroupKey("G-1", "client-b") {
 		t.Fatal("GA4 batching must never merge client_ids")
 	}
-	if GA4GroupKey("G-1", "client-a") != GA4GroupKey("G-1", "client-a") {
+	first := GA4GroupKey("G-1", "client-a")
+	second := GA4GroupKey("G-1", "client-a")
+	if first != second {
 		t.Fatal("stable key")
 	}
 }

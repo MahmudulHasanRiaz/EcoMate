@@ -7,8 +7,9 @@
  *   anomaly row (J-06 — was a generic 401 before the Phase 9 fix).
  * - Disconnected / unknown / NATIVE store → the SAME generic 401.
  * - Oversized payload → 413, malformed JSON → 400, neither reaching intake.
- * - Courier / marketing / bKash verifiers unchanged (JSON.stringify-based,
- *   decoupled from the raw-body capture).
+ * - Marketing verifier is raw-body + fail-closed (2026-12-09 audit);
+ *   courier verifier raw-body based (deprecated JSON.stringify helper
+ *   retained only for legacy spec fixtures).
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -192,12 +193,19 @@ describe('P6 courier/marketing/bKash verifiers unchanged', () => {
     return fs.readFileSync(path.resolve(__dirname, '..', '..', '..', rel), 'utf8');
   }
 
-  it('keeps JSON.stringify verification, decoupled from raw-body capture', () => {
+  it('marketing verifies HMAC over raw body and fails closed; courier raw-body based', () => {
     const marketing = readSource('marketing/marketing-webhooks.controller.ts');
-    expect(marketing).toMatch(/JSON\.stringify\(payload\)/);
-    expect(marketing).not.toMatch(/raw-body-capture|isStoreWebhookPath/);
+    // True invariant (2026-12-09 audit): HMAC over the exact bytes Meta
+    // signed (captured rawBody), constant-time compare, and reject when
+    // secret/raw/signature is missing — never JSON.stringify(payload),
+    // whose key order/whitespace is not the signed byte string.
+    expect(marketing).toMatch(/Buffer\.isBuffer\(req\?\.rawBody\)/);
+    expect(marketing).toMatch(/\.update\(raw \?\? Buffer\.alloc\(0\)\)/);
+    expect(marketing).toMatch(/timingSafeEqualText\(provided\.toLowerCase\(\), expected\)/);
+    expect(marketing).toMatch(/!appSecret\?\.value \|\|\s*!raw \|\|\s*!provided/);
+    expect(marketing).not.toMatch(/JSON\.stringify\(payload\)/);
     const courier = readSource('courier-manager/webhook-verifier.ts');
-    expect(courier).toMatch(/JSON\.stringify\(body\)/);
+    expect(courier).toMatch(/verifyRawHmacSha256Hex\(\s*rawBody/);
     expect(courier).not.toMatch(/raw-body-capture|isStoreWebhookPath/);
   });
 
