@@ -7,12 +7,13 @@ import { AxiosError } from 'axios'
 const mockGet = vi.hoisted(() => vi.fn())
 const mockPost = vi.hoisted(() => vi.fn())
 const mockDelete = vi.hoisted(() => vi.fn())
+const mockPatch = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/api-client', () => ({
   apiClient: {
     get: mockGet,
     post: mockPost,
-    patch: vi.fn(),
+    patch: mockPatch,
     delete: mockDelete,
   },
 }))
@@ -64,6 +65,7 @@ import { InboxWorkspace } from './index'
 import { InboxChannels } from './channels'
 import { ThreadView } from './thread-view'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { useAuthStore } from '@/stores/auth-store'
 
 function renderWorkspace() {
   const client = new QueryClient({
@@ -85,35 +87,46 @@ function renderWithClient(node: React.ReactNode) {
   )
 }
 
-function renderThread(messages: Array<{
-  id: string
-  body: string
-  kind: string
-  senderName?: string
-  senderUserId?: string
-  createdAt?: string
-  attachment?: { kind: string; url: string; name?: string }
-}>) {
+function renderThread(
+  messages: Array<Record<string, unknown> & { id: string; body: string; kind: string }>,
+  conversationOverrides: Record<string, unknown> = {},
+) {
   return renderWithClient(
     <ThreadView
-      conversation={{
-        id: 'c1',
-        channel: 'WEBSITE',
-        status: 'OPEN',
-        customerName: 'Visitor',
-        unreadCount: 0,
-        tags: [],
-        messages,
-        customer: { name: 'Visitor', recentOrders: [] },
-      }}
+      conversation={
+        {
+          id: 'c1',
+          channel: 'WEBSITE',
+          status: 'OPEN',
+          customerName: 'Visitor',
+          unreadCount: 0,
+          tags: [],
+          messages,
+          customer: { name: 'Visitor', recentOrders: [] },
+          ...conversationOverrides,
+        } as never
+      }
       onBack={() => {}}
     />,
   )
 }
 
+function signInAsMe() {
+  useAuthStore.getState().auth.setUser({
+    id: 'me',
+    email: 'me@example.com',
+    role: 'admin',
+    permissions: [],
+  })
+}
+
 describe('InboxWorkspace', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useAuthStore.getState().auth.setUser(null)
+    window.localStorage.clear()
+    mockPatch.mockResolvedValue({ data: {} })
+    mockPost.mockResolvedValue({ data: {} })
   })
 
   it('shows the locked add-on state without the feature', async () => {
@@ -292,7 +305,7 @@ describe('InboxWorkspace', () => {
     expect(await screen.getByText('Catalog', { exact: true }).all()).toHaveLength(0)
     expect(await screen.getByText('Saved replies', { exact: true }).all()).toHaveLength(0)
     await expect
-      .element(screen.getByRole('button', { name: 'Attach photo, voice message or catalog' }))
+      .element(screen.getByRole('button', { name: 'Attach photo, video, PDF, voice message or catalog' }))
       .toBeInTheDocument()
     await expect
       .element(screen.getByRole('button', { name: 'Saved replies' }))
@@ -310,7 +323,7 @@ describe('InboxWorkspace', () => {
     ])
     await expect.element(screen.getByText('Hi', { exact: true })).toBeInTheDocument()
     await screen
-      .getByRole('button', { name: 'Attach photo, voice message or catalog' })
+      .getByRole('button', { name: 'Attach photo, video, PDF, voice message or catalog' })
       .click()
     await screen.getByRole('menuitem', { name: 'Catalog' }).click()
     await expect.element(screen.getByRole('heading', { name: 'Send catalog' })).toBeInTheDocument()
@@ -395,5 +408,167 @@ describe('InboxWorkspace', () => {
     await expect.element(openLink).toBeInTheDocument()
     await expect.element(openLink).toHaveAttribute('href', tinyPng)
     await expect.element(openLink).toHaveAttribute('target', '_blank')
+  })
+
+  it('shows reactions under the bubble and toggles my own from chip and picker', async () => {
+    signInAsMe()
+    mockGet.mockImplementation(() => Promise.resolve({ data: [] }))
+    mockPost.mockResolvedValue({ data: { reactions: [] } })
+    const screen = await renderThread([
+      {
+        id: 'm1', body: 'Nice!', kind: 'inbound', senderName: 'Visitor',
+        reactions: [
+          { emoji: '❤️', actorType: 'customer', actorUserId: null },
+          { emoji: '👍', actorType: 'staff', actorUserId: 'me' },
+        ],
+      },
+    ])
+    await expect.element(screen.getByText('Nice!')).toBeInTheDocument()
+    // My chip toggles off with an empty emoji.
+    await screen.getByRole('button', { name: /including yours/ }).click()
+    await vi.waitFor(() =>
+      expect(mockPost).toHaveBeenCalledWith(
+        '/inbox/conversations/c1/messages/m1/reactions',
+        { emoji: '' },
+      ),
+    )
+    // Picker (always-visible button, touch friendly) sets a new one.
+    await screen.getByRole('button', { name: 'React to this message' }).click()
+    await screen.getByRole('button', { name: 'React with 😂' }).click()
+    await vi.waitFor(() =>
+      expect(mockPost).toHaveBeenCalledWith(
+        '/inbox/conversations/c1/messages/m1/reactions',
+        { emoji: '😂' },
+      ),
+    )
+  })
+
+  it('edits and deletes my own website messages; deleted and edited render honestly', async () => {
+    signInAsMe()
+    mockGet.mockImplementation(() => Promise.resolve({ data: [] }))
+    mockPatch.mockResolvedValue({ data: { id: 'm1', body: 'Fixed text', direction: 'OUTBOUND', editedAt: '2026-12-10T00:00:00Z' } })
+    mockDelete.mockResolvedValue({ data: { id: 'm2', body: '', direction: 'OUTBOUND', deletedAt: '2026-12-10T01:00:00Z' } })
+    const screen = await renderThread([
+      { id: 'm1', body: 'Old text', kind: 'reply', senderName: 'Me', senderUserId: 'me', editedAt: '2026-12-09T00:00:00Z', createdAt: '2026-12-09T00:00:00Z' },
+      { id: 'm2', body: 'Remove me', kind: 'reply', senderName: 'Me', senderUserId: 'me', createdAt: '2026-12-09T00:01:00Z' },
+      { id: 'm3', body: 'Gone', kind: 'reply', senderName: 'Me', senderUserId: 'me', deletedAt: '2026-12-09T00:02:00Z', createdAt: '2026-12-09T00:02:00Z' },
+    ])
+    await expect.element(screen.getByText('edited')).toBeInTheDocument()
+    await expect.element(screen.getByText('This message was deleted')).toBeInTheDocument()
+    expect(await screen.getByText('Gone', { exact: true }).all()).toHaveLength(0)
+
+    await screen.getByRole('button', { name: 'Message actions' }).first().click()
+    await screen.getByRole('menuitem', { name: 'Edit' }).click()
+    await userEvent.fill(screen.getByLabelText('Edit message'), 'Fixed text')
+    await screen.getByRole('button', { name: 'Save' }).click()
+    await vi.waitFor(() =>
+      expect(mockPatch).toHaveBeenCalledWith(
+        '/inbox/conversations/c1/messages/m1',
+        { body: 'Fixed text' },
+      ),
+    )
+    await expect.element(screen.getByText('Fixed text')).toBeInTheDocument()
+
+    await screen.getByRole('button', { name: 'Message actions' }).last().click()
+    await screen.getByRole('menuitem', { name: 'Delete' }).click()
+    await screen.getByRole('button', { name: 'Delete' }).click()
+    await vi.waitFor(() =>
+      expect(mockDelete).toHaveBeenCalledWith('/inbox/conversations/c1/messages/m2'),
+    )
+    expect(await screen.getByText('Remove me', { exact: true }).all()).toHaveLength(0)
+  })
+
+  it('offers no edit/delete on external channels and says so in detail', async () => {
+    signInAsMe()
+    mockGet.mockImplementation(() => Promise.resolve({ data: [] }))
+    const screen = await renderThread(
+      [{ id: 'm1', body: 'WhatsApp reply', kind: 'reply', senderName: 'Me', senderUserId: 'me' }],
+      { channel: 'WHATSAPP' },
+    )
+    await expect.element(screen.getByText('WhatsApp reply')).toBeInTheDocument()
+    expect(await screen.getByRole('button', { name: 'Message actions' }).all()).toHaveLength(0)
+    await screen.getByRole('button', { name: 'Message details for Me' }).click()
+    await expect.element(screen.getByText('Unsupported by platform')).toBeInTheDocument()
+  })
+
+  it('labels Seen/Delivered per message from status and restored readThrough', async () => {
+    mockGet.mockImplementation(() => Promise.resolve({ data: [] }))
+    const screen = await renderThread(
+      [
+        { id: 'm1', body: 'One', kind: 'reply', senderName: 'Me', status: 'SENT', createdAt: '2026-12-09T00:00:00Z' },
+        { id: 'm2', body: 'Two', kind: 'reply', senderName: 'Me', status: 'DELIVERED', createdAt: '2026-12-09T00:01:00Z' },
+        { id: 'm3', body: 'Three', kind: 'reply', senderName: 'Me', status: 'SENT', createdAt: '2026-12-09T00:02:00Z' },
+      ],
+      { readThrough: 'm1' },
+    )
+    await expect.element(screen.getByText(/Seen/)).toBeInTheDocument()
+    await expect.element(screen.getByText(/Delivered/)).toBeInTheDocument()
+    await expect.element(screen.getByText(/Sent/)).toBeInTheDocument()
+    // A live inbox.read advances the watermark over every message.
+    mockSocket.listeners.get('inbox.read')?.({
+      id: 'evt-read-thread', type: 'inbox.read', conversationId: 'c1',
+      actor: 'visitor', readThrough: 'm3',
+    })
+    await vi.waitFor(async () =>
+      expect(await screen.getByText(/Seen/).all()).toHaveLength(3),
+    )
+    expect(window.localStorage.getItem('inbox-read-through:c1')).toBe('m3')
+  })
+
+  it('renders file, location, contact and sticker attachments', async () => {
+    mockGet.mockImplementation(() => Promise.resolve({ data: [] }))
+    const screen = await renderThread([
+      { id: 'm1', body: '', kind: 'inbound', senderName: 'Visitor', attachment: { kind: 'file', url: '/uploads/invoice.pdf', name: 'invoice.pdf', mimeType: 'application/pdf', sizeBytes: 2048 } },
+      { id: 'm2', body: '', kind: 'inbound', senderName: 'Visitor', attachment: { kind: 'location', url: '', latitude: 23.8103, longitude: 90.4125, address: 'Dhaka' } },
+      { id: 'm3', body: '', kind: 'inbound', senderName: 'Visitor', attachment: { kind: 'contact', url: '', contactName: 'Rahim', contactPhone: '+8801000000000' } },
+      { id: 'm4', body: '', kind: 'inbound', senderName: 'Visitor', attachment: { kind: 'sticker', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' } },
+    ])
+    const file = screen.getByRole('link', { name: 'Open file invoice.pdf' })
+    await expect.element(file).toBeInTheDocument()
+    await expect.element(file).toHaveAttribute('href', 'https://api.example.test/uploads/invoice.pdf')
+    await expect.element(screen.getByText(/PDF · 2 KB/)).toBeInTheDocument()
+    const location = screen.getByRole('link', { name: /Open location/ })
+    await expect.element(location).toHaveAttribute('href', /23\.8103,90\.4125/)
+    await expect.element(screen.getByText('Rahim')).toBeInTheDocument()
+    await expect.element(screen.getByRole('link', { name: '+8801000000000' })).toHaveAttribute('href', 'tel:+8801000000000')
+    await expect.element(screen.getByAltText('Sticker')).toBeInTheDocument()
+  })
+
+  it('quick-replies input: /shortcut lists matches and inserts; dropdown searches', async () => {
+    mockGet.mockImplementation((url: string) =>
+      Promise.resolve({
+        data:
+          url === '/inbox/saved-replies'
+            ? [
+                { id: 's1', title: 'Delivery time', body: 'Delivery in 2 days.', shortcut: 'delivery' },
+                { id: 's2', title: 'Payment', body: 'Cash on delivery.', shortcut: 'pay' },
+              ]
+            : [],
+      }),
+    )
+    const screen = await renderThread([{ id: 'm1', body: 'Hi', kind: 'inbound' }])
+    const reply = screen.getByRole('textbox', { name: 'Reply' })
+    await userEvent.fill(reply, '/del')
+    await expect.element(screen.getByText('Delivery time')).toBeInTheDocument()
+    expect(await screen.getByText('Payment', { exact: true }).all()).toHaveLength(0)
+    await screen.getByText('Delivery time').click()
+    await expect.element(reply).toHaveValue('Delivery in 2 days.')
+
+    await screen.getByRole('button', { name: 'Saved replies' }).click()
+    await userEvent.fill(screen.getByLabelText('Search saved replies'), 'pay')
+    await expect.element(screen.getByText('Payment')).toBeInTheDocument()
+    expect(await screen.getByText('Delivery time', { exact: true }).all()).toHaveLength(0)
+  })
+
+  it('posts typing to the contract endpoint while composing', async () => {
+    mockGet.mockImplementation(() => Promise.resolve({ data: [] }))
+    mockPost.mockResolvedValue({ data: {} })
+    const screen = await renderThread([{ id: 'm1', body: 'Hi', kind: 'inbound' }])
+    await userEvent.fill(screen.getByRole('textbox', { name: 'Reply' }), 'Hello')
+    await vi.waitFor(() =>
+      expect(mockPost).toHaveBeenCalledWith('/inbox/conversations/c1/typing', {
+        typing: true,
+      }),
+    )
   })
 })

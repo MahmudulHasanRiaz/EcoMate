@@ -1,6 +1,15 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
-import { Check, CornerUpLeft, Plus, ShoppingBag, X } from 'lucide-react'
+import {
+  Check,
+  CornerUpLeft,
+  FileText,
+  MapPin,
+  Plus,
+  ShoppingBag,
+  UserRound,
+  X,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { normalizePhone } from '@/lib/phone-utils'
@@ -14,8 +23,24 @@ function money(value: number): string {
 }
 
 /** Clean placeholder for expired/deleted/blocked media — never a broken link. */
+function formatBytes(bytes?: number | null): string | null {
+  if (!bytes || bytes <= 0) return null
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 function MediaUnavailable({ kind, blocked }: { kind: string; blocked: boolean }) {
-  const label = kind === 'voice' ? 'voice message' : kind === 'video' ? 'video' : 'photo'
+  const label =
+    kind === 'voice'
+      ? 'voice message'
+      : kind === 'video'
+        ? 'video'
+        : kind === 'file' || kind === 'document'
+          ? 'file'
+          : kind === 'sticker'
+            ? 'sticker'
+            : 'photo'
   return (
     <span className='mb-1 block rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground'>
       {blocked ? `This ${label} was removed by the store.` : `This ${label} is no longer available.`}
@@ -32,43 +57,149 @@ function AttachmentView({
 }) {
   const [failed, setFailed] = useState(false)
   const attachment = message.attachment
-  if (!attachment?.url) return null
-  const unavailable = attachment.status === 'expired' || attachment.status === 'blocked' || failed
+  if (!attachment) return null
+  const kind = attachment.kind
+  const unavailable =
+    attachment.status === 'expired' || attachment.status === 'blocked' || failed
   // Stored URLs are relative (/uploads/…) and only resolve on the API
   // origin — the admin host itself does not serve /uploads, so the raw
   // URL paints nothing here (the visitor widget works because it runs
   // on the storefront origin, which does serve them). Resolve exactly
   // like every other admin media surface (mediaUrl).
-  const src = mediaUrl(attachment.url)
+  const src = attachment.url ? mediaUrl(attachment.url) : ''
+  const cardClass =
+    'flex max-w-64 items-center gap-2 rounded-md bg-background/70 px-2 py-1.5 text-xs text-foreground'
+  let content: ReactNode = null
+  if (kind === 'location') {
+    const hasCoords = attachment.latitude != null && attachment.longitude != null
+    const label = attachment.label || attachment.address || 'Shared location'
+    const mapsUrl = hasCoords
+      ? `https://www.google.com/maps/search/?api=1&query=${attachment.latitude},${attachment.longitude}`
+      : attachment.address
+        ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(attachment.address)}`
+        : src || null
+    const inner = (
+      <>
+        <MapPin className='size-4 shrink-0 text-primary-ink' aria-hidden />
+        <span className='min-w-0'>
+          <span className='block truncate font-medium'>{label}</span>
+          {attachment.address && attachment.address !== label && (
+            <span className='block truncate text-muted-foreground'>{attachment.address}</span>
+          )}
+          {hasCoords && (
+            <span className='block text-muted-foreground'>
+              {attachment.latitude!.toFixed(5)}, {attachment.longitude!.toFixed(5)}
+            </span>
+          )}
+        </span>
+      </>
+    )
+    content = mapsUrl ? (
+      <a
+        href={mapsUrl}
+        target='_blank'
+        rel='noreferrer'
+        onClick={(e) => e.stopPropagation()}
+        className={`${cardClass} hover:underline`}
+        aria-label={`Open location ${label} in Maps`}
+      >
+        {inner}
+      </a>
+    ) : (
+      <span className={cardClass}>{inner}</span>
+    )
+  } else if (kind === 'contact') {
+    const name = attachment.contactName || attachment.name || 'Shared contact'
+    content = (
+      <span className={cardClass}>
+        <UserRound className='size-4 shrink-0 text-primary-ink' aria-hidden />
+        <span className='min-w-0'>
+          <span className='block truncate font-medium'>{name}</span>
+          {attachment.contactPhone && (
+            <a
+              href={`tel:${attachment.contactPhone}`}
+              onClick={(e) => e.stopPropagation()}
+              className='block truncate text-primary-ink hover:underline'
+            >
+              {attachment.contactPhone}
+            </a>
+          )}
+          {attachment.contactEmail && (
+            <a
+              href={`mailto:${attachment.contactEmail}`}
+              onClick={(e) => e.stopPropagation()}
+              className='block truncate text-primary-ink hover:underline'
+            >
+              {attachment.contactEmail}
+            </a>
+          )}
+        </span>
+      </span>
+    )
+  } else if (!src || unavailable) {
+    content = <MediaUnavailable kind={kind} blocked={attachment.status === 'blocked'} />
+  } else if (kind === 'image' || kind === 'sticker') {
+    // No link wrapper: the bubble itself is the message-details
+    // control, and a link covering the image hijacks that click
+    // (opens a new tab instead of the details popover). The full
+    // image opens from the details popover instead.
+    // bg-muted + a fixed paint box (w-full, capped 256px) so the
+    // thumbnail never shows the bubble's blue background through
+    // while loading — or if the bytes fail to decode. Stickers keep
+    // their natural shape, smaller, without the photo paint box.
+    content = (
+      <img
+        src={src}
+        alt={attachment.name ?? (kind === 'sticker' ? 'Sticker' : 'Photo')}
+        className={
+          kind === 'sticker'
+            ? 'block h-auto max-h-32 w-auto max-w-32 object-contain'
+            : 'block h-auto max-h-56 w-full max-w-64 rounded-md bg-muted object-cover'
+        }
+        loading='lazy'
+        onError={() => setFailed(true)}
+      />
+    )
+  } else if (kind === 'video') {
+    content = (
+      <video src={src} controls preload='metadata' className='max-h-56 max-w-full rounded-md' onError={() => setFailed(true)}>
+        Your browser cannot play this video.
+      </video>
+    )
+  } else if (kind === 'voice' || attachment.mimeType?.startsWith('audio/')) {
+    content = (
+      <audio src={src} controls preload='metadata' className='h-9 w-56 max-w-full' onError={() => setFailed(true)}>
+        Your browser cannot play this voice message.
+      </audio>
+    )
+  } else {
+    // file / document (PDF) and any unknown kind with a URL: a clean
+    // file card that opens the document — never an <audio> fallback.
+    const size = formatBytes(attachment.sizeBytes)
+    content = (
+      <a
+        href={src}
+        target='_blank'
+        rel='noreferrer'
+        onClick={(e) => e.stopPropagation()}
+        className={`${cardClass} hover:underline`}
+        aria-label={`Open file ${attachment.name ?? 'Document'}`}
+      >
+        <FileText className='size-4 shrink-0 text-primary-ink' aria-hidden />
+        <span className='min-w-0'>
+          <span className='block truncate font-medium'>{attachment.name ?? 'Document'}</span>
+          <span className='block text-muted-foreground'>
+            {attachment.mimeType === 'application/pdf' ? 'PDF' : 'File'}
+            {size ? ` · ${size}` : ''}
+          </span>
+        </span>
+      </a>
+    )
+  }
   return (
     <span className='block'>
-      {unavailable ? (
-        <MediaUnavailable kind={attachment.kind} blocked={attachment.status === 'blocked'} />
-      ) : attachment.kind === 'image' ? (
-        // No link wrapper: the bubble itself is the message-details
-        // control, and a link covering the image hijacks that click
-        // (opens a new tab instead of the details popover). The full
-        // image opens from the details popover instead.
-        // bg-muted + a fixed paint box (w-full, capped 256px) so the
-        // thumbnail never shows the bubble's blue background through
-        // while loading — or if the bytes fail to decode.
-        <img
-          src={src}
-          alt={attachment.name ?? 'Photo'}
-          className='block h-auto max-h-56 w-full max-w-64 rounded-md bg-muted object-cover'
-          loading='lazy'
-          onError={() => setFailed(true)}
-        />
-      ) : attachment.kind === 'video' ? (
-        <video src={src} controls preload='metadata' className='max-h-56 max-w-full rounded-md' onError={() => setFailed(true)}>
-          Your browser cannot play this video.
-        </video>
-      ) : (
-        <audio src={src} controls preload='metadata' className='h-9 w-56 max-w-full' onError={() => setFailed(true)}>
-          Your browser cannot play this voice message.
-        </audio>
-      )}
-      {onRemoveMedia && !unavailable && (
+      {content}
+      {onRemoveMedia && !unavailable && src && (
         <button
           type='button'
           onClick={(e) => {
@@ -338,7 +469,7 @@ function QuoteView({
       <span className='block font-semibold'>
         {message.quoted.senderLabel || 'Reply'}
       </span>
-      <span className='line-clamp-2 block'>{message.quoted.body}</span>
+      <span className='line-clamp-2 block'>{message.quoted.body || 'Media message'}</span>
     </>
   )
   // Tap the quote to jump to the original message in the thread.
@@ -506,6 +637,13 @@ export function MessageBody({
   onRemoveMedia?: (message: InboxMessage) => void
 }) {
   const isCatalog = Boolean(message.catalog?.products.length)
+  if (message.deletedAt) {
+    return (
+      <span className='block text-muted-foreground italic'>
+        This message was deleted
+      </span>
+    )
+  }
   return (
     <span className='group relative block'>
       <QuoteView message={message} onJumpToMessage={onJumpToMessage} />
@@ -537,6 +675,9 @@ export function MessageBody({
         onCollected={onCollected}
         onAddProduct={onAddProduct}
       />
+      {message.editedAt && (
+        <span className='block text-[10px] opacity-70'>edited</span>
+      )}
       {onReply && message.kind !== 'note' && (
         <button
           type='button'

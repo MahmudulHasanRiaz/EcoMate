@@ -148,8 +148,14 @@ func TestReadSemanticsAdminVsVisitor(t *testing.T) {
 	if readEv["actor"] != "admin" || readEv["channel"] != "WEBSITE" {
 		t.Errorf("admin read event = %v", readEv)
 	}
-	if _, present := readEv["readThrough"]; present {
-		t.Errorf("admin read event carries readThrough: %v", readEv)
+	// Staff read stamps staffReadThroughAt and carries it as
+	// readThrough (Node markRead parity) so clients can render
+	// seen-per-message.
+	if readEv["readThrough"] == nil || readEv["readThrough"] == "" {
+		t.Errorf("admin read event missing readThrough: %v", readEv)
+	}
+	if conv.StaffReadThroughAt == nil {
+		t.Errorf("staffReadThroughAt not stamped after admin read")
 	}
 	// Missing conversation -> read_failed.
 	if ack := a.emit(4, "read", map[string]any{"conversationId": "nope"}); ack["ok"] != false || ack["error"] != "read_failed" {

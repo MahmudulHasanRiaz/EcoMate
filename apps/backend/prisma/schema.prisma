@@ -6943,6 +6943,12 @@ model InboxConversation {
   lastMessagePreview String?   @db.Text
   firstResponseAt    DateTime?
   resolvedAt         DateTime?
+  // Read receipts (2026-12-10): latest message timestamp each side has
+  // seen. Staff side is stamped by markRead; customer side by the
+  // channel ingest / visitor read path. Null = never read (unknown,
+  // never fabricated from unreadCount).
+  customerReadThroughAt DateTime?
+  staffReadThroughAt    DateTime?
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
@@ -7007,14 +7013,45 @@ model InboxMessage {
   /// keeps the text and loses only the attachment.
   mediaStatus       String   @default("ACTIVE")
   mediaExpiredAt    DateTime?
+  // Edit / delete (2026-12-10, website channel only — external
+  // providers do not offer a reliable edit/delete for business
+  // messages, so the API refuses there instead of faking it).
+  // Delete is soft: deletedAt set + body cleared; the row stays so
+  // quotes/reactions/audit keep their anchor.
+  editedAt          DateTime?
+  deletedAt         DateTime?
   createdAt         DateTime @default(now())
   updatedAt         DateTime @default(now()) @updatedAt
+
+  reactions InboxMessageReaction[]
 
   @@unique([tenantId, externalMessageId])
   @@index([tenantId, conversationId, createdAt])
   @@index([tenantId, status, createdAt])
   @@index([tenantId, mediaStatus, createdAt])
   @@index([tenantId, conversationId, replyToMessageId])
+}
+
+/// One reaction per actor per message (2026-12-10). actorKey is the
+/// stable per-actor identity the unique rides on: the staff userId
+/// for staff, the provider sender id (or 'customer:visitor') for the
+/// customer side, so provider webhook reactions and staff reactions
+/// share one table without needing a user row for the customer.
+model InboxMessageReaction {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id          String   @id @default(uuid())
+  messageId   String
+  message     InboxMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  // STAFF | CUSTOMER
+  actorType   String
+  actorKey    String
+  actorUserId String?
+  emoji       String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@unique([tenantId, messageId, actorKey])
+  @@index([tenantId, messageId])
 }
 
 model InboxTag {

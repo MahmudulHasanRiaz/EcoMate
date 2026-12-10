@@ -14,12 +14,15 @@ import (
 // parseAttachment return shape.
 func metadataJSON(m *domain.Message) ([]byte, error) {
 	meta := map[string]any{}
+	for k, v := range m.ExtraMetadata {
+		meta[k] = v
+	}
 	if m.ClientMessageID != nil && *m.ClientMessageID != "" {
 		meta["clientMessageId"] = *m.ClientMessageID
 	}
 	if m.Attachment != nil {
 		a := m.Attachment
-		meta["attachment"] = map[string]any{
+		att := map[string]any{
 			"kind":            a.Kind,
 			"url":             a.URL,
 			"mimeType":        a.MimeType,
@@ -29,6 +32,28 @@ func metadataJSON(m *domain.Message) ([]byte, error) {
 			"mediaId":         a.MediaID,
 			"status":          a.Status,
 		}
+		if a.Latitude != nil {
+			att["latitude"] = *a.Latitude
+		}
+		if a.Longitude != nil {
+			att["longitude"] = *a.Longitude
+		}
+		if a.Address != nil {
+			att["address"] = *a.Address
+		}
+		if a.Contact != nil {
+			att["contact"] = a.Contact
+		}
+		if a.ProviderMediaID != nil {
+			att["providerMediaId"] = *a.ProviderMediaID
+		}
+		if a.Caption != nil {
+			att["caption"] = *a.Caption
+		}
+		meta["attachment"] = att
+	}
+	if len(m.QuickReplies) > 0 {
+		meta["quickReplies"] = m.QuickReplies
 	}
 	if m.Catalog != nil {
 		meta["catalog"] = m.Catalog
@@ -58,14 +83,25 @@ func applyMetadata(m *domain.Message, raw []byte) error {
 		Catalog         any                `json:"catalog"`
 		CatalogOrder    any                `json:"catalogOrder"`
 		Send            *domain.SendStamp  `json:"send"`
+		QuickReplies    []string           `json:"quickReplies"`
 	}
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return err
+	}
+	var all map[string]any
+	if err := json.Unmarshal(raw, &all); err == nil {
+		for _, known := range []string{"clientMessageId", "attachment", "catalog", "catalogOrder", "send", "quickReplies"} {
+			delete(all, known)
+		}
+		if len(all) > 0 {
+			m.ExtraMetadata = all
+		}
 	}
 	m.ClientMessageID = meta.ClientMessageID
 	m.Attachment = meta.Attachment
 	m.Catalog = meta.Catalog
 	m.CatalogOrder = meta.CatalogOrder
 	m.Send = meta.Send
+	m.QuickReplies = meta.QuickReplies
 	return nil
 }

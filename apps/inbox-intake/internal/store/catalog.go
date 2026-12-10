@@ -22,7 +22,7 @@ func (s *PostgresStore) MarkConversationRead(ctx context.Context, tenantID, conv
 	var channel string
 	err = tx.QueryRow(ctx, `
 		UPDATE "InboxConversation"
-		SET "unreadCount" = 0, "updatedAt" = $3
+		SET "unreadCount" = 0, "staffReadThroughAt" = $3, "updatedAt" = $3
 		WHERE tenant_id = $1::uuid AND id = $2
 		RETURNING channel`, tenantID, conversationID, nowMS()).Scan(&channel)
 	if errors.Is(err, pgx.ErrNoRows) {

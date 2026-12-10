@@ -52,6 +52,7 @@ func lockMessageTx(ctx context.Context, tx pgx.Tx, tenantID, messageID string) (
 		&m.SenderUserID, &m.ReplyToMessageID, &m.QuotedBody, &m.QuotedDirection,
 		&m.QuotedSenderLabel, &m.ExternalMessageID, &m.Status, &m.Attempts, &m.LastError,
 		&metadata, &m.MediaStatus, &m.MediaExpiredAt, &m.CreatedAt, &m.UpdatedAt,
+		&m.EditedAt, &m.DeletedAt,
 		&customerName, &firstName, &lastName, &metadataAgain,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -144,6 +145,19 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	}
 
 	out := SendContext{Message: msg, Conversation: conv}
+	if msg.ReplyToMessageID != nil {
+		var quotedExternal *string
+		err := tx.QueryRow(ctx, `
+			SELECT "externalMessageId" FROM "InboxMessage"
+			WHERE tenant_id = $1::uuid AND id = $2`,
+			tenantID, *msg.ReplyToMessageID).Scan(&quotedExternal)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return SendContext{}, "", fmt.Errorf("claim send quoted id: %w", err)
+		}
+		if quotedExternal != nil {
+			out.QuotedExternalID = *quotedExternal
+		}
+	}
 	conn, err := scanConnection(tx.QueryRow(ctx, `
 		SELECT `+connectionCols+` FROM "InboxChannelConnection"
 		WHERE tenant_id = $1::uuid AND id = $2`, tenantID, conv.ConnectionID))

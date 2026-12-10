@@ -65,6 +65,10 @@
 #     4 indexes; all-or-none) and 20261210150000_landing_page_custom_js
 #     (one additive LandingPage.customJs column, IF NOT EXISTS;
 #     present -> applied, absent -> rolled back so re-apply fills it).
+# v18: Probe for 20261210160000_inbox_messaging_features (4 additive
+#     columns + InboxMessageReaction table/indexes, all IF NOT EXISTS;
+#     everything present -> applied, anything missing -> rolled back
+#     so re-apply fills only the missing pieces).
 
 set -e
 
@@ -1208,6 +1212,37 @@ probe_ddl() {
              AND column_name IN ('progress','stage','manifest','createdBy','expiresAt');"
       )"
       if [ "$col_count" = "5" ]; then
+        echo "APPLIED"
+      else
+        echo "NOT_APPLIED"
+      fi
+      ;;
+
+
+    20261210160000_inbox_messaging_features)
+      # DDL, all idempotent: InboxMessage.editedAt/deletedAt,
+      # InboxConversation.customerReadThroughAt/staffReadThroughAt,
+      # InboxMessageReaction table + unique + index. All present ->
+      # applied; anything missing -> NOT_APPLIED (resolve
+      # --rolled-back, then migrate deploy re-applies and fills only
+      # the missing pieces).
+      col_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns
+           WHERE (table_name = 'InboxMessage'
+                    AND column_name IN ('editedAt','deletedAt'))
+              OR (table_name = 'InboxConversation'
+                    AND column_name IN ('customerReadThroughAt','staffReadThroughAt'));"
+      )"
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.tables WHERE table_name = 'InboxMessageReaction';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('InboxMessageReaction_tenant_id_messageId_actorKey_key','InboxMessageReaction_tenant_id_messageId_idx');"
+      )"
+      if [ "$col_count" = "4" ] && [ "$tbl" = "1" ] && [ "$idx" = "2" ]; then
         echo "APPLIED"
       else
         echo "NOT_APPLIED"

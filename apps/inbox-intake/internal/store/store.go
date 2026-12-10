@@ -58,6 +58,56 @@ type IngestParams struct {
 	CustomerName      *string
 	CustomerPhone     *string
 	ProviderEventID   string
+	// Attachment is the provider attachment (metadata.attachment),
+	// already normalised; provider media carries providerMediaId
+	// and no URL — never a fabricated link.
+	Attachment *domain.Attachment
+	// ReplyToExternalID is the quoted provider message id
+	// (Meta reply_to.mid, WhatsApp context.id, TikTok
+	// referenced_message_info). Resolved to the internal quote
+	// snapshot when the target is stored in this conversation.
+	ReplyToExternalID string
+	// Direction: "" or INBOUND normally; OUTBOUND for Meta echoes
+	// (message sent from the page/IG app itself, Node ingestInbound
+	// direction:'OUTBOUND' — no unread bump, no reopen).
+	Direction string
+	// ExtraMetadata: provider keys Node stores verbatim
+	// (quickReplyPayload, postback, interactive, ...).
+	ExtraMetadata map[string]any
+}
+
+// ReactionParams is one customer reaction webhook (Node
+// ingestReaction). Empty Emoji removes the actor's reaction.
+type ReactionParams struct {
+	TenantID         string
+	Channel          string
+	ConnectionID     string
+	ExternalThreadID string
+	TargetExternalID string
+	Emoji            string
+	ActorKey         string
+}
+
+// ReadWatermarkParams is one customer read event (Node
+// ingestReadWatermark): a watermark time (Messenger) and/or a
+// seen message id (Instagram/TikTok).
+type ReadWatermarkParams struct {
+	TenantID         string
+	Channel          string
+	ConnectionID     string
+	ExternalThreadID string
+	Watermark        *time.Time
+	SeenExternalID   string
+	// DeliveryOnly marks DELIVERED instead of READ and does not
+	// stamp customerReadThroughAt (Meta delivery watermark).
+	DeliveryOnly bool
+}
+
+// ReadWatermarkResult carries what the inbox.read event needs.
+type ReadWatermarkResult struct {
+	ConversationID string
+	ReadThrough    time.Time
+	Applied        bool
 }
 
 // IngestResult is the outcome of an atomic ingest. Duplicate=true
@@ -122,6 +172,26 @@ type Store interface {
 	// for the inbox.read/updated events. ErrNotFound when the
 	// conversation does not exist (Node 404s -> read_failed).
 	MarkConversationRead(ctx context.Context, tenantID, conversationID string) (channel string, err error)
+
+	// RecordReaction upserts/deletes one InboxMessageReaction row
+	// for the message with TargetExternalID (Node ingestReaction).
+	// applied=false (nil error) when the target is unknown — the
+	// webhook still acks; a retry cannot make it appear. The
+	// returned message carries its full reaction list.
+	RecordReaction(ctx context.Context, in ReactionParams) (msg *domain.Message, applied bool, err error)
+
+	// ApplyMessageEdit applies a provider edit/delete to the
+	// INBOUND message with externalMessageID (Node
+	// ingestMessageEdit): body replaced when non-nil (nil body =
+	// stamp editedAt only, never blank), deleted stamps deletedAt
+	// and clears the body. Unknown target = applied=false.
+	ApplyMessageEdit(ctx context.Context, tenantID, externalMessageID string, body *string, deleted bool) (msg *domain.Message, applied bool, err error)
+
+	// MarkCustomerReadThrough advances customerReadThroughAt
+	// (monotonic) and marks outbound SENT/DELIVERED at/before the
+	// watermark READ (Node ingestReadWatermark). Unknown
+	// conversation = Applied=false, nil error.
+	MarkCustomerReadThrough(ctx context.Context, in ReadWatermarkParams) (ReadWatermarkResult, error)
 
 	// ResolveCatalog resolves admin-chosen product ids into the
 	// metadata.catalog snapshot (Node resolveCatalogProducts):
@@ -189,13 +259,15 @@ type MemoryStore struct {
 	conversations map[string]*domain.Conversation
 	convByThread  map[string]string // tenant|connection|thread -> conversationID
 	messages      map[string]*domain.Message
-	msgByExternal map[string]string      // tenant|externalMessageID -> messageID
-	msgByClient   map[string]string      // tenant|conversation|clientMessageID -> messageID
-	order         []string               // message ids in creation order
-	profiles      map[string]string      // tenant|userID -> display name
-	products      map[string]catalogSeed // tenant|productID -> snapshot seed
-	media         map[string]bool        // tenant|mediaID -> exists
-	connections   map[string]*Connection // tenant|connectionID -> connection (send path)
+	msgByExternal map[string]string          // tenant|externalMessageID -> messageID
+	msgByClient   map[string]string          // tenant|conversation|clientMessageID -> messageID
+	order         []string                   // message ids in creation order
+	profiles      map[string]string          // tenant|userID -> display name
+	products      map[string]catalogSeed     // tenant|productID -> snapshot seed
+	media         map[string]bool            // tenant|mediaID -> exists
+	connections   map[string]*Connection     // tenant|connectionID -> connection (send path)
+	reactions     map[string]domain.Reaction // tenant|messageID|actorKey -> reaction
+	reactionOrder []string                   // reaction keys in creation order
 }
 
 // catalogSeed is a pre-resolved catalog snapshot card (tests/dev;
@@ -217,6 +289,7 @@ func NewMemoryStore() *MemoryStore {
 		products:      map[string]catalogSeed{},
 		media:         map[string]bool{},
 		connections:   map[string]*Connection{},
+		reactions:     map[string]domain.Reaction{},
 	}
 }
 
@@ -308,16 +381,51 @@ func (s *MemoryStore) IngestInbound(_ context.Context, in IngestParams) (IngestR
 	}
 
 	conv := s.upsertConversationLocked(in)
+	direction := in.Direction
+	if direction == "" {
+		direction = domain.DirectionInbound
+	}
+	status := domain.StatusReceived
+	if direction == domain.DirectionOutbound {
+		status = domain.StatusSent
+	}
 	msg := &domain.Message{
 		ID:                uuid.NewString(),
 		TenantID:          in.TenantID,
 		ConversationID:    conv.ID,
-		Direction:         domain.DirectionInbound,
+		Direction:         direction,
 		Body:              in.Body,
 		ExternalMessageID: strPtr(in.ExternalMessageID),
-		Status:            domain.StatusReceived,
+		Status:            status,
 		MediaStatus:       "ACTIVE",
+		Attachment:        in.Attachment,
+		ExtraMetadata:     in.ExtraMetadata,
 		CreatedAt:         nowMS(),
+	}
+	// Quote resolve by provider id within this conversation (Node
+	// ingestInbound): snapshot copied so the thread renders even if
+	// the target later expires. Unknown target keeps only the
+	// metadata.quoteExternalMessageId the caller recorded.
+	if in.ReplyToExternalID != "" {
+		if targetID, ok := s.msgByExternal[in.TenantID+"|"+in.ReplyToExternalID]; ok {
+			if target := s.messages[targetID]; target != nil && target.ConversationID == conv.ID {
+				msg.ReplyToMessageID = &target.ID
+				quoted := target.Body
+				if r := []rune(quoted); len(r) > 2000 {
+					quoted = string(r[:2000])
+				}
+				msg.QuotedBody = &quoted
+				msg.QuotedDirection = &target.Direction
+				label := "Store"
+				if target.Direction == domain.DirectionInbound {
+					label = "Customer"
+					if conv.CustomerName != nil && *conv.CustomerName != "" {
+						label = *conv.CustomerName
+					}
+				}
+				msg.QuotedSenderLabel = &label
+			}
+		}
 	}
 	now := msg.CreatedAt
 	msg.UpdatedAt = &now
@@ -331,11 +439,16 @@ func (s *MemoryStore) IngestInbound(_ context.Context, in IngestParams) (IngestR
 func (s *MemoryStore) upsertConversationLocked(in IngestParams) *domain.Conversation {
 	key := in.TenantID + "|" + in.ConnectionID + "|" + in.ExternalThreadID
 	now := nowMS()
-	preview := domain.Preview(in.Body)
+	preview := domain.RichPreview(in.Body, in.Attachment, nil)
+	if preview == "" {
+		preview = domain.Preview(in.Body)
+	}
 	if id, ok := s.convByThread[key]; ok {
 		c := s.conversations[id]
-		c.Status = "OPEN"
-		c.UnreadCount++
+		if in.Direction != domain.DirectionOutbound {
+			c.Status = "OPEN"
+			c.UnreadCount++
+		}
 		c.LastMessageAt = &now
 		c.LastMessagePreview = &preview
 		if name := normalizePtr(in.CustomerName); name != nil {
@@ -356,7 +469,7 @@ func (s *MemoryStore) upsertConversationLocked(in IngestParams) *domain.Conversa
 		CustomerName:       normalizePtr(in.CustomerName),
 		CustomerPhone:      normalizePtr(in.CustomerPhone),
 		Status:             "OPEN",
-		UnreadCount:        1,
+		UnreadCount:        map[bool]int{true: 0, false: 1}[in.Direction == domain.DirectionOutbound],
 		LastMessageAt:      &now,
 		LastMessagePreview: &preview,
 		CreatedAt:          now,
@@ -505,7 +618,7 @@ func (s *MemoryStore) GetMessage(_ context.Context, tenantID, conversationID, me
 	if !ok || m.TenantID != tenantID || m.ConversationID != conversationID {
 		return nil, ErrNotFound
 	}
-	return cloneMessage(m), nil
+	return s.withReactionsLocked(cloneMessage(m)), nil
 }
 
 func (s *MemoryStore) FindByClientMessageID(_ context.Context, tenantID, conversationID, clientMessageID string) (*domain.Message, error) {
@@ -546,10 +659,18 @@ func (s *MemoryStore) MarkOutboundRead(_ context.Context, tenantID, conversation
 			m.UpdatedAt = &now
 		}
 	}
+	conv := s.conversations[conversationID]
+	through := nowMS()
+	if latest != nil {
+		through = latest.CreatedAt
+	}
+	if conv.CustomerReadThroughAt == nil || through.After(*conv.CustomerReadThroughAt) {
+		conv.CustomerReadThroughAt = &through
+	}
 	if latest == nil {
 		return nil, nil // conversation exists, nothing outbound yet
 	}
-	return cloneMessage(latest), nil
+	return s.withReactionsLocked(cloneMessage(latest)), nil
 }
 
 // MarkConversationRead clears unreadCount (admin read); outbound
@@ -565,7 +686,9 @@ func (s *MemoryStore) MarkConversationRead(_ context.Context, tenantID, conversa
 		return "", ErrNotFound
 	}
 	conv.UnreadCount = 0
-	conv.UpdatedAt = nowMS()
+	now := nowMS()
+	conv.StaffReadThroughAt = &now
+	conv.UpdatedAt = now
 	return conv.Channel, nil
 }
 
@@ -673,6 +796,7 @@ func (s *MemoryStore) StaffName(_ context.Context, tenantID, userID string) (str
 // no role column since the identity collapse; Node's select of
 // `role` there is stale).
 func (s *MemoryStore) namedLocked(m *domain.Message) *domain.Message {
+	m = s.withReactionsLocked(m)
 	if m.Direction == domain.DirectionInbound {
 		name := "Customer"
 		if conv, ok := s.conversations[m.ConversationID]; ok &&
@@ -722,7 +846,159 @@ func cloneConversation(c *domain.Conversation) *domain.Conversation {
 
 func cloneMessage(m *domain.Message) *domain.Message {
 	cp := *m
+	if m.Reactions != nil {
+		cp.Reactions = append([]domain.Reaction(nil), m.Reactions...)
+	}
+	if m.QuickReplies != nil {
+		cp.QuickReplies = append([]string(nil), m.QuickReplies...)
+	}
+	if m.ExtraMetadata != nil {
+		cp.ExtraMetadata = make(map[string]any, len(m.ExtraMetadata))
+		for k, v := range m.ExtraMetadata {
+			cp.ExtraMetadata[k] = v
+		}
+	}
+	if m.Attachment != nil {
+		att := *m.Attachment
+		cp.Attachment = &att
+	}
 	return &cp
+}
+
+// withReactionsLocked attaches the stored reaction rows (creation
+// order) to a cloned message. Caller holds s.mu.
+func (s *MemoryStore) withReactionsLocked(m *domain.Message) *domain.Message {
+	m.Reactions = nil
+	for _, key := range s.reactionOrder {
+		r, ok := s.reactions[key]
+		if !ok {
+			continue
+		}
+		parts := strings.SplitN(key, "|", 3)
+		if len(parts) == 3 && parts[0] == m.TenantID && parts[1] == m.ID {
+			m.Reactions = append(m.Reactions, r)
+		}
+	}
+	return m
+}
+
+// RecordReaction mirrors Node ingestReaction + recordReaction:
+// empty emoji deletes, otherwise upsert by (tenant, message,
+// actorKey). Unknown target is a no-op, never an error.
+func (s *MemoryStore) RecordReaction(_ context.Context, in ReactionParams) (*domain.Message, bool, error) {
+	if err := requireTenant(in.TenantID); err != nil {
+		return nil, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, ok := s.msgByExternal[in.TenantID+"|"+in.TargetExternalID]
+	if !ok || in.TargetExternalID == "" {
+		return nil, false, nil
+	}
+	m := s.messages[id]
+	actorKey := in.ActorKey
+	if actorKey == "" {
+		actorKey = in.ExternalThreadID
+	}
+	key := in.TenantID + "|" + m.ID + "|" + actorKey
+	if in.Emoji == "" {
+		delete(s.reactions, key)
+	} else {
+		if _, exists := s.reactions[key]; !exists {
+			s.reactionOrder = append(s.reactionOrder, key)
+		}
+		s.reactions[key] = domain.Reaction{Emoji: in.Emoji, ActorType: "CUSTOMER", ActorKey: actorKey}
+	}
+	now := nowMS()
+	m.UpdatedAt = &now
+	return s.withReactionsLocked(s.namedLocked(cloneMessage(m))), true, nil
+}
+
+// ApplyMessageEdit mirrors Node ingestMessageEdit. Only INBOUND
+// (customer) messages can be edited/deleted by a provider event.
+func (s *MemoryStore) ApplyMessageEdit(_ context.Context, tenantID, externalMessageID string, body *string, deleted bool) (*domain.Message, bool, error) {
+	if err := requireTenant(tenantID); err != nil {
+		return nil, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, ok := s.msgByExternal[tenantID+"|"+externalMessageID]
+	if !ok || externalMessageID == "" {
+		return nil, false, nil
+	}
+	m := s.messages[id]
+	if m.Direction != domain.DirectionInbound {
+		return nil, false, nil
+	}
+	now := nowMS()
+	if m.ExtraMetadata == nil {
+		m.ExtraMetadata = map[string]any{}
+	}
+	if deleted {
+		m.DeletedAt = &now
+		m.Body = ""
+		m.ExtraMetadata["deleted"] = true
+	} else {
+		if body != nil {
+			m.Body = *body
+		}
+		m.EditedAt = &now
+		m.ExtraMetadata["edited"] = true
+	}
+	m.UpdatedAt = &now
+	return s.withReactionsLocked(s.namedLocked(cloneMessage(m))), true, nil
+}
+
+// MarkCustomerReadThrough mirrors Node ingestReadWatermark /
+// ingestDeliveryWatermark.
+func (s *MemoryStore) MarkCustomerReadThrough(_ context.Context, in ReadWatermarkParams) (ReadWatermarkResult, error) {
+	if err := requireTenant(in.TenantID); err != nil {
+		return ReadWatermarkResult{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	convID, ok := s.convByThread[in.TenantID+"|"+in.ConnectionID+"|"+in.ExternalThreadID]
+	if !ok {
+		return ReadWatermarkResult{}, nil
+	}
+	conv := s.conversations[convID]
+	var through time.Time
+	if in.Watermark != nil {
+		through = in.Watermark.UTC()
+	} else if in.SeenExternalID != "" {
+		if id, ok := s.msgByExternal[in.TenantID+"|"+in.SeenExternalID]; ok {
+			through = s.messages[id].CreatedAt
+		}
+	}
+	if through.IsZero() {
+		through = nowMS()
+	}
+	for _, id := range s.order {
+		m := s.messages[id]
+		if m.TenantID != in.TenantID || m.ConversationID != conv.ID || m.Direction != domain.DirectionOutbound {
+			continue
+		}
+		if m.CreatedAt.After(through) {
+			continue
+		}
+		if in.DeliveryOnly {
+			if m.Status == domain.StatusSent {
+				m.Status = domain.StatusDelivered
+			}
+		} else if m.Status == domain.StatusSent || m.Status == domain.StatusDelivered {
+			m.Status = domain.StatusRead
+		}
+	}
+	if !in.DeliveryOnly {
+		if conv.CustomerReadThroughAt == nil || through.After(*conv.CustomerReadThroughAt) {
+			t := through
+			conv.CustomerReadThroughAt = &t
+		} else {
+			through = *conv.CustomerReadThroughAt
+		}
+	}
+	conv.UpdatedAt = nowMS()
+	return ReadWatermarkResult{ConversationID: conv.ID, ReadThrough: through, Applied: true}, nil
 }
 
 func strPtr(s string) *string { return &s }

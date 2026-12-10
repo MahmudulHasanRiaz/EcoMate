@@ -973,6 +973,7 @@ func (c *Conn) onSend(ctx context.Context, t *token.SocketTicket, body json.RawM
 		Kind              string         `json:"kind"`
 		Attachment        map[string]any `json:"attachment"`
 		CatalogProductIDs []string       `json:"catalogProductIds"`
+		QuickReplies      []string       `json:"quickReplies"`
 	}
 	_ = json.Unmarshal(body, &in)
 	text := strings.TrimSpace(in.Body)
@@ -999,6 +1000,7 @@ func (c *Conn) onSend(ctx context.Context, t *token.SocketTicket, body json.RawM
 		ReplyToMessageID:  in.ReplyToMessageID,
 		Attachment:        in.Attachment,
 		CatalogProductIDs: in.CatalogProductIDs,
+		QuickReplies:      in.QuickReplies,
 	})
 	if err != nil {
 		return map[string]any{"ok": false, "error": truncateErr(err)}
@@ -1187,6 +1189,18 @@ func eventPayload(ev events.Event) map[string]any {
 	}
 	if ev.ReadThrough != "" {
 		m["readThrough"] = ev.ReadThrough
+	}
+	if ev.Internal {
+		m["internal"] = true
+	}
+	if ev.MessageID != "" {
+		m["messageId"] = ev.MessageID
+	}
+	if ev.Reaction != nil {
+		m["reaction"] = ev.Reaction
+	}
+	if ev.Reactions != nil {
+		m["reactions"] = ev.Reactions
 	}
 	if ev.Type == events.TypeViewer {
 		if ev.Viewer != nil {

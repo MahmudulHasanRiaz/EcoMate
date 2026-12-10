@@ -163,7 +163,7 @@ func retryTx[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 const conversationCols = `tenant_id::text, id, "connectionId", channel, "externalThreadId",
 	"customerId", "customerName", "customerPhone", status, "assignedToUserId",
 	"unreadCount", "lastMessageAt", "lastMessagePreview", "firstResponseAt",
-	"resolvedAt", "createdAt", "updatedAt"`
+	"resolvedAt", "createdAt", "updatedAt", "customerReadThroughAt", "staffReadThroughAt"`
 
 // messageCols selects a message (alias m) plus the two display-name
 // sources Node's attachSenderNames joins: the conversation's
@@ -172,6 +172,7 @@ const messageCols = `m.tenant_id::text, m.id, m."conversationId", m.direction, m
 	m."senderUserId", m."replyToMessageId", m."quotedBody", m."quotedDirection",
 	m."quotedSenderLabel", m."externalMessageId", m.status, m.attempts, m."lastError",
 	m.metadata, m."mediaStatus", m."mediaExpiredAt", m."createdAt", m."updatedAt",
+	m."editedAt", m."deletedAt",
 	c."customerName", u."firstName", u."lastName"`
 
 const messageJoins = `
@@ -189,6 +190,7 @@ func scanConversation(row rowScanner) (*domain.Conversation, error) {
 		&c.CustomerID, &c.CustomerName, &c.CustomerPhone, &c.Status, &c.AssignedToUserID,
 		&c.UnreadCount, &c.LastMessageAt, &c.LastMessagePreview, &c.FirstResponseAt,
 		&c.ResolvedAt, &c.CreatedAt, &c.UpdatedAt,
+		&c.CustomerReadThroughAt, &c.StaffReadThroughAt,
 	)
 	if err != nil {
 		return nil, err
@@ -207,6 +209,7 @@ func scanMessage(row rowScanner) (*domain.Message, error) {
 		&m.SenderUserID, &m.ReplyToMessageID, &m.QuotedBody, &m.QuotedDirection,
 		&m.QuotedSenderLabel, &m.ExternalMessageID, &m.Status, &m.Attempts, &m.LastError,
 		&metadata, &m.MediaStatus, &m.MediaExpiredAt, &m.CreatedAt, &m.UpdatedAt,
+		&m.EditedAt, &m.DeletedAt,
 		&customerName, &firstName, &lastName,
 	)
 	if err != nil {
@@ -350,16 +353,24 @@ func (s *PostgresStore) ingestOnce(ctx context.Context, in IngestParams) (Ingest
 	// 3. Conversation upsert — Node ingestInbound semantics exactly:
 	//    create unread=1; conflict reopen + unread increment;
 	//    customer name/phone only when supplied.
-	preview := domain.Preview(in.Body)
+	preview := domain.RichPreview(in.Body, in.Attachment, nil)
+	if preview == "" {
+		preview = domain.Preview(in.Body)
+	}
+	direction := in.Direction
+	if direction == "" {
+		direction = domain.DirectionInbound
+	}
+	isEcho := direction == domain.DirectionOutbound
 	conv, err := scanConversation(tx.QueryRow(ctx, `
 		INSERT INTO "InboxConversation" (
 			tenant_id, id, "connectionId", channel, "externalThreadId",
 			"customerName", "customerPhone", status, "unreadCount",
 			"lastMessageAt", "lastMessagePreview", "createdAt", "updatedAt")
-		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, 'OPEN', 1, $8, $9, $8, $8)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, 'OPEN', CASE WHEN $10 THEN 0 ELSE 1 END, $8, $9, $8, $8)
 		ON CONFLICT (tenant_id, "connectionId", "externalThreadId") DO UPDATE SET
-			status = 'OPEN',
-			"unreadCount" = "InboxConversation"."unreadCount" + 1,
+			status = CASE WHEN $10 THEN "InboxConversation".status ELSE 'OPEN' END,
+			"unreadCount" = "InboxConversation"."unreadCount" + CASE WHEN $10 THEN 0 ELSE 1 END,
 			"lastMessageAt" = EXCLUDED."lastMessageAt",
 			"lastMessagePreview" = EXCLUDED."lastMessagePreview",
 			"customerName" = CASE WHEN EXCLUDED."customerName" IS NOT NULL
@@ -369,10 +380,54 @@ func (s *PostgresStore) ingestOnce(ctx context.Context, in IngestParams) (Ingest
 			"updatedAt" = EXCLUDED."updatedAt"
 		RETURNING `+conversationCols,
 		in.TenantID, uuid.NewString(), in.ConnectionID, in.Channel, in.ExternalThreadID,
-		normalizePtr(in.CustomerName), normalizePtr(in.CustomerPhone), now, preview,
+		normalizePtr(in.CustomerName), normalizePtr(in.CustomerPhone), now, preview, isEcho,
 	))
 	if err != nil {
 		return IngestResult{}, fmt.Errorf("upsert conversation: %w", err)
+	}
+
+	// 3b. Quote resolve by provider id in this conversation (Node
+	// ingestInbound): snapshot copied; unknown target keeps only
+	// metadata.quoteExternalMessageId.
+	var replyToID, quotedBody, quotedDirection, quotedLabel *string
+	if in.ReplyToExternalID != "" {
+		var targetID, targetBody, targetDirection string
+		err := tx.QueryRow(ctx, `
+			SELECT id, body, direction FROM "InboxMessage"
+			WHERE tenant_id = $1::uuid AND "conversationId" = $2
+				AND "externalMessageId" = $3`,
+			in.TenantID, conv.ID, in.ReplyToExternalID).Scan(&targetID, &targetBody, &targetDirection)
+		switch {
+		case err == nil:
+			replyToID = &targetID
+			qb := targetBody
+			if r := []rune(qb); len(r) > 2000 {
+				qb = string(r[:2000])
+			}
+			quotedBody = &qb
+			quotedDirection = &targetDirection
+			label := "Store"
+			if targetDirection == domain.DirectionInbound {
+				label = "Customer"
+				if conv.CustomerName != nil && *conv.CustomerName != "" {
+					label = *conv.CustomerName
+				}
+			}
+			quotedLabel = &label
+		case errors.Is(err, pgx.ErrNoRows):
+		default:
+			return IngestResult{}, fmt.Errorf("resolve quote: %w", err)
+		}
+	}
+	metadata, err := metadataJSON(&domain.Message{
+		Attachment: in.Attachment, ExtraMetadata: in.ExtraMetadata,
+	})
+	if err != nil {
+		return IngestResult{}, fmt.Errorf("pack ingest metadata: %w", err)
+	}
+	msgStatus := domain.StatusReceived
+	if isEcho {
+		msgStatus = domain.StatusSent
 	}
 
 	// 4. Message. A concurrent ingest of the same externalMessageId
@@ -381,16 +436,20 @@ func (s *PostgresStore) ingestOnce(ctx context.Context, in IngestParams) (Ingest
 	msg, err := scanMessage(tx.QueryRow(ctx, `
 		INSERT INTO "InboxMessage" (
 			tenant_id, id, "conversationId", direction, body,
-			"externalMessageId", status, attempts, "mediaStatus",
+			"replyToMessageId", "quotedBody", "quotedDirection", "quotedSenderLabel",
+			"externalMessageId", status, attempts, metadata, "mediaStatus",
 			"createdAt", "updatedAt")
-		VALUES ($1::uuid, $2, $3, 'INBOUND', $4, $5, 'RECEIVED', 0, 'ACTIVE', $6, $6)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12::jsonb, 'ACTIVE', $13, $13)
 		ON CONFLICT (tenant_id, "externalMessageId") DO NOTHING
 		RETURNING tenant_id::text, id, "conversationId", direction, body,
 			"senderUserId", "replyToMessageId", "quotedBody", "quotedDirection",
 			"quotedSenderLabel", "externalMessageId", status, attempts, "lastError",
 			metadata, "mediaStatus", "mediaExpiredAt", "createdAt", "updatedAt",
-			$7::text, NULL::text, NULL::text`,
-		in.TenantID, uuid.NewString(), conv.ID, in.Body, in.ExternalMessageID, now,
+			"editedAt", "deletedAt",
+			$14::text, NULL::text, NULL::text`,
+		in.TenantID, uuid.NewString(), conv.ID, direction, in.Body,
+		replyToID, quotedBody, quotedDirection, quotedLabel,
+		in.ExternalMessageID, msgStatus, metadata, now,
 		conv.CustomerName,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -499,6 +558,7 @@ func (s *PostgresStore) createOnce(ctx context.Context, m *domain.Message) (crea
 			"senderUserId", "replyToMessageId", "quotedBody", "quotedDirection",
 			"quotedSenderLabel", "externalMessageId", status, attempts, "lastError",
 			metadata, "mediaStatus", "mediaExpiredAt", "createdAt", "updatedAt",
+			"editedAt", "deletedAt",
 			$18::text, NULL::text, NULL::text`,
 		cp.TenantID, cp.ID, cp.ConversationID, cp.Direction, cp.Body, cp.SenderUserID,
 		cp.ReplyToMessageID, cp.QuotedBody, cp.QuotedDirection, cp.QuotedSenderLabel,
@@ -705,6 +765,18 @@ func (s *PostgresStore) MarkOutboundRead(ctx context.Context, tenantID, conversa
 		tenantID, conversationID, nowMS()); err != nil {
 		return nil, fmt.Errorf("mark outbound read: %w", err)
 	}
+	// Visitor read stamps customerReadThroughAt at the latest
+	// outbound message (Node visitorMarkRead), monotonic.
+	if _, err := tx.Exec(ctx, `
+		UPDATE "InboxConversation"
+		SET "customerReadThroughAt" = GREATEST(
+			COALESCE("customerReadThroughAt", '-infinity'::timestamptz),
+			(SELECT "createdAt" FROM "InboxMessage" WHERE tenant_id = $1::uuid AND id = $2)),
+			"updatedAt" = $3
+		WHERE tenant_id = $1::uuid AND id = $4`,
+		tenantID, latestID, nowMS(), conversationID); err != nil {
+		return nil, fmt.Errorf("stamp customer read-through: %w", err)
+	}
 	msg, err := scanMessage(tx.QueryRow(ctx, `
 		SELECT `+messageCols+` FROM "InboxMessage" m`+messageJoins+`
 		WHERE m.tenant_id = $1::uuid AND m.id = $2`, tenantID, latestID))
@@ -783,6 +855,9 @@ func (s *PostgresStore) MessagesAfter(ctx context.Context, tenantID, conversatio
 		out = out[:limit]
 	}
 	s.stampAttachments(ctx, tx, tenantID, out)
+	if err := attachReactionsPG(ctx, tx, tenantID, out); err != nil {
+		return nil, "", err
+	}
 	return out, nextCursor, nil
 }
 

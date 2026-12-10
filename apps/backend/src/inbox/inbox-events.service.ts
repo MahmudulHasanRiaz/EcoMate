@@ -51,7 +51,9 @@ export type InboxRealtimeType =
   | 'inbox.presence'
   | 'inbox.viewer'
   | 'inbox.viewer-request'
-  | 'inbox.read';
+  | 'inbox.read'
+  | 'inbox.reaction'
+  | 'inbox.message-updated';
 
 export interface ConversationViewer {
   userId: string;
@@ -62,6 +64,13 @@ export interface ConversationViewer {
 /** Presence lock TTL: a viewer heartbeat refreshes every ~15s; a lock
  * older than this with no heartbeat is stale and may be taken. */
 export const VIEWER_LOCK_TTL_MS = 45_000;
+
+export interface InboxRealtimeReaction {
+  emoji: string;
+  actorType: string;
+  actorKey: string;
+  actorUserId?: string | null;
+}
 
 export interface InboxRealtimeMessage {
   id: string;
@@ -91,9 +100,27 @@ export interface InboxRealtimeMessage {
     direction: string;
     senderLabel: string;
   } | null;
+  /** Edit/delete stamps (website channel); deleted => body '' + no attachment. */
+  editedAt?: string | null;
+  deletedAt?: string | null;
+  reactions?: InboxRealtimeReaction[];
+  quickReplies?: string[] | null;
+  template?: { name: string; language: string; parameters?: string[] } | null;
   attachment?: {
     kind: string;
-    url: string;
+    url?: string;
+    latitude?: number | null;
+    longitude?: number | null;
+    address?: string | null;
+    contact?: {
+      name: string;
+      phone: string;
+      email?: string | null;
+      organization?: string | null;
+    } | null;
+    /** Raw WhatsApp contacts list on contact attachments (legacy rows
+     * may also carry kind 'contacts'; clients normalise to 'contact'). */
+    contacts?: unknown[] | null;
     mimeType?: string | null;
     sizeBytes?: number | null;
     durationSeconds?: number | null;
@@ -132,6 +159,11 @@ export interface InboxEvent {
   channel?: string;
   message?: InboxRealtimeMessage;
   actor?: 'admin' | 'visitor';
+  /** Internal-note events stay in the admin room, never the visitor room. */
+  internal?: boolean;
+  messageId?: string;
+  reaction?: InboxRealtimeReaction & { removed?: boolean };
+  reactions?: InboxRealtimeReaction[];
   typing?: boolean;
   presence?: { admins: number; visitors: number };
   readThrough?: string;
@@ -174,6 +206,14 @@ export function realtimeMessage(row: {
   metadata?: unknown;
   mediaStatus?: string | null;
   mediaExpiredAt?: Date | string | null;
+  editedAt?: Date | string | null;
+  deletedAt?: Date | string | null;
+  reactions?: Array<{
+    emoji: string;
+    actorType: string;
+    actorKey: string;
+    actorUserId?: string | null;
+  }> | null;
   replyToMessageId?: string | null;
   quotedBody?: string | null;
   quotedDirection?: string | null;
@@ -185,11 +225,37 @@ export function realtimeMessage(row: {
     row.metadata && typeof row.metadata === 'object'
       ? (row.metadata as Record<string, unknown>)
       : {};
+  const deletedAt = row.deletedAt
+    ? row.deletedAt instanceof Date
+      ? row.deletedAt.toISOString()
+      : String(row.deletedAt)
+    : null;
   return {
     id: row.id,
     conversationId: row.conversationId,
     direction: row.direction,
-    body: row.body,
+    // A deleted message renders as a tombstone everywhere: no body,
+    // no attachment, no quote payload leaks back through the wire.
+    body: deletedAt ? '' : row.body,
+    editedAt: row.editedAt
+      ? row.editedAt instanceof Date
+        ? row.editedAt.toISOString()
+        : String(row.editedAt)
+      : null,
+    deletedAt,
+    reactions: (row.reactions ?? []).map((r) => ({
+      emoji: r.emoji,
+      actorType: r.actorType,
+      actorKey: r.actorKey,
+      actorUserId: r.actorUserId ?? null,
+    })),
+    quickReplies: Array.isArray(metadata.quickReplies)
+      ? (metadata.quickReplies as string[])
+      : null,
+    template:
+      metadata.template && typeof metadata.template === 'object'
+        ? (metadata.template as InboxRealtimeMessage['template'])
+        : null,
     status: row.status,
     lastError: row.lastError ?? null,
     mediaStatus: row.mediaStatus ?? 'ACTIVE',
@@ -205,7 +271,7 @@ export function realtimeMessage(row: {
       typeof metadata.clientMessageId === 'string' ? metadata.clientMessageId : null,
     replyToMessageId: row.replyToMessageId ?? null,
     quoted:
-      row.replyToMessageId && row.quotedBody
+      !deletedAt && row.replyToMessageId && row.quotedBody
         ? {
             messageId: row.replyToMessageId,
             body: row.quotedBody,
@@ -214,11 +280,11 @@ export function realtimeMessage(row: {
           }
         : null,
     attachment:
-      metadata.attachment && typeof metadata.attachment === 'object'
+      !deletedAt && metadata.attachment && typeof metadata.attachment === 'object'
         ? (metadata.attachment as InboxRealtimeMessage['attachment'])
         : null,
     catalog:
-      metadata.catalog && typeof metadata.catalog === 'object'
+      !deletedAt && metadata.catalog && typeof metadata.catalog === 'object'
         ? (metadata.catalog as InboxRealtimeMessage['catalog'])
         : null,
     catalogOrder:
@@ -594,10 +660,13 @@ export class InboxEventsService implements OnModuleDestroy {
       }
       return [inboxConversationRoom(event.tenantId, event.conversationId)];
     }
+    if (event.internal) return [inboxAdminRoom(event.tenantId)];
     if (
       (event.type === 'inbox.typing' ||
         event.type === 'inbox.presence' ||
-        event.type === 'inbox.read') &&
+        event.type === 'inbox.read' ||
+        event.type === 'inbox.reaction' ||
+        event.type === 'inbox.message-updated') &&
       event.conversationId
     ) {
       return [inboxConversationRoom(event.tenantId, event.conversationId)];

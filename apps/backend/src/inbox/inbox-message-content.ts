@@ -8,7 +8,9 @@ import {
   CHAT_VOICE_TOO_LARGE_MESSAGE,
   CHAT_VOICE_TOO_LONG_MESSAGE,
   chatMediaMaxBytes,
+  chatMediaTooLargeMessage,
   isAllowedChatMime,
+  type ChatMediaKind,
 } from './chat-media';
 
 /**
@@ -29,9 +31,30 @@ import {
  * produce these same payload shapes.
  */
 
+export type InboxAttachmentKind =
+  | 'image'
+  | 'video'
+  | 'voice'
+  | 'file'
+  | 'sticker'
+  | 'location'
+  | 'contact';
+
 export interface InboxAttachment {
-  kind: 'image' | 'video' | 'voice';
-  url: string;
+  kind: InboxAttachmentKind;
+  /** Absent for location/contact (structured payloads, no bytes). */
+  url?: string;
+  /** Location payload. */
+  latitude?: number | null;
+  longitude?: number | null;
+  address?: string | null;
+  /** Contact-card payload. */
+  contact?: {
+    name: string;
+    phone: string;
+    email?: string | null;
+    organization?: string | null;
+  } | null;
   mimeType?: string | null;
   sizeBytes?: number | null;
   durationSeconds?: number | null;
@@ -62,6 +85,12 @@ export interface CatalogOrderInfo {
   orderId: string;
   displayId?: string | null;
   total: number;
+}
+
+export interface MessageTemplate {
+  name: string;
+  language: string;
+  parameters?: string[];
 }
 
 export interface MessageContent {
@@ -100,33 +129,104 @@ function cleanUrl(value: unknown): string | null {
 export function parseAttachment(raw: unknown): InboxAttachment | null {
   const v = asRecord(raw);
   if (!v.kind && !v.url) return null;
-  if (v.kind !== 'image' && v.kind !== 'video' && v.kind !== 'voice') {
-    throw new BadRequestException('attachment.kind must be image, video or voice');
+  const kinds: InboxAttachmentKind[] = [
+    'image', 'video', 'voice', 'file', 'sticker', 'location', 'contact',
+  ];
+  // Legacy WhatsApp rows/clients used the provider's plural
+  // 'contacts'; normalise to the one internal kind, 'contact'.
+  if (v.kind === 'contacts') v.kind = 'contact';
+  if (!kinds.includes(v.kind as InboxAttachmentKind)) {
+    throw new BadRequestException(
+      'attachment.kind must be image, video, voice, file, sticker, location or contact',
+    );
   }
+  const kind = v.kind as InboxAttachmentKind;
+  const name = typeof v.name === 'string' ? v.name.trim().slice(0, 160) || null : null;
+
+  // Structured kinds carry no bytes and no URL.
+  if (kind === 'location') {
+    const latitude = typeof v.latitude === 'number' ? v.latitude : NaN;
+    const longitude = typeof v.longitude === 'number' ? v.longitude : NaN;
+    if (
+      !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+      !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+    ) {
+      throw new BadRequestException(
+        'attachment.latitude/longitude must be valid coordinates',
+      );
+    }
+    return {
+      kind,
+      latitude,
+      longitude,
+      name,
+      address:
+        typeof v.address === 'string' ? v.address.trim().slice(0, 300) || null : null,
+    };
+  }
+  if (kind === 'contact') {
+    const c = asRecord(v.contact);
+    const wa = asRecord(Array.isArray(v.contacts) ? v.contacts[0] : null);
+    const waName = asRecord(wa.name);
+    const waPhone = asRecord(Array.isArray(wa.phones) ? wa.phones[0] : null);
+    const waEmail = asRecord(Array.isArray(wa.emails) ? wa.emails[0] : null);
+    const contactName =
+      (typeof c.name === 'string' ? c.name.trim() : '') ||
+      (typeof waName.formatted_name === 'string' ? waName.formatted_name.trim() : '') ||
+      name || '';
+    const phone = (
+      typeof c.phone === 'string'
+        ? c.phone
+        : typeof waPhone.phone === 'string'
+          ? waPhone.phone
+          : typeof waPhone.wa_id === 'string'
+            ? waPhone.wa_id
+            : ''
+    ).trim().slice(0, 40);
+    if (!contactName || !phone) {
+      throw new BadRequestException('attachment.contact needs name and phone');
+    }
+    return {
+      kind,
+      name: contactName.slice(0, 160),
+      contact: {
+        name: contactName.slice(0, 160),
+        phone,
+        email:
+          (typeof c.email === 'string' ? c.email.trim() : '') ||
+          (typeof waEmail.email === 'string' ? waEmail.email.trim() : '')
+            ? ((typeof c.email === 'string' ? c.email.trim() : '') ||
+                (typeof waEmail.email === 'string' ? waEmail.email.trim() : '')).slice(0, 200)
+            : null,
+        organization:
+          typeof c.organization === 'string'
+            ? c.organization.trim().slice(0, 160) || null
+            : typeof asRecord(wa.org).company === 'string'
+              ? String(asRecord(wa.org).company).trim().slice(0, 160) || null
+              : null,
+      },
+    };
+  }
+
+  const mediaKind = kind as ChatMediaKind;
   const url = cleanUrl(v.url);
   if (!url) throw new BadRequestException('attachment.url is required');
   const mimeType =
     typeof v.mimeType === 'string' ? v.mimeType.slice(0, 120) : null;
-  if (mimeType && !isAllowedChatMime(v.kind, mimeType)) {
+  if (mimeType && !isAllowedChatMime(mediaKind, mimeType)) {
     throw new BadRequestException(CHAT_UNSUPPORTED_TYPE_MESSAGE);
   }
   const sizeBytes =
     typeof v.sizeBytes === 'number' && v.sizeBytes > 0
       ? Math.floor(v.sizeBytes)
       : null;
-  if (sizeBytes !== null && sizeBytes > chatMediaMaxBytes(v.kind)) {
-    throw new BadRequestException(
-      v.kind === 'video'
-        ? CHAT_VIDEO_TOO_LARGE_MESSAGE
-        : v.kind === 'voice'
-          ? CHAT_VOICE_TOO_LARGE_MESSAGE
-          : 'Photo is too large for live chat (max 5 MB)',
-    );
+  if (sizeBytes !== null && sizeBytes > chatMediaMaxBytes(mediaKind)) {
+    throw new BadRequestException(chatMediaTooLargeMessage(mediaKind));
   }
   const maxSeconds =
-    v.kind === 'video'
+    kind === 'video'
       ? CHAT_VIDEO_MAX_SECONDS
-      : v.kind === 'voice'
+      : kind === 'voice'
         ? CHAT_VOICE_MAX_SECONDS
         : null;
   const durationSeconds =
@@ -135,7 +235,7 @@ export function parseAttachment(raw: unknown): InboxAttachment | null {
       : null;
   if (durationSeconds !== null && maxSeconds !== null && durationSeconds > maxSeconds) {
     throw new BadRequestException(
-      v.kind === 'video' ? CHAT_VIDEO_TOO_LONG_MESSAGE : CHAT_VOICE_TOO_LONG_MESSAGE,
+      kind === 'video' ? CHAT_VIDEO_TOO_LONG_MESSAGE : CHAT_VOICE_TOO_LONG_MESSAGE,
     );
   }
   const status =
@@ -143,18 +243,50 @@ export function parseAttachment(raw: unknown): InboxAttachment | null {
       ? (v.status as 'ok' | 'expired' | 'blocked')
       : null;
   return {
-    kind: v.kind,
+    kind,
     url,
     mimeType,
     sizeBytes,
     durationSeconds,
-    name: typeof v.name === 'string' ? v.name.slice(0, 160) : null,
+    name,
     mediaId:
       typeof v.mediaId === 'string' && v.mediaId.trim()
         ? v.mediaId.trim().slice(0, 100)
         : null,
     status,
   };
+}
+
+/** Validate quick-reply chips: trimmed, deduped, <=13, each <=80 chars. */
+export function parseQuickReplies(raw: unknown): string[] | null {
+  if (raw === undefined || raw === null) return null;
+  if (!Array.isArray(raw)) throw new BadRequestException('quickReplies must be an array');
+  const out = [...new Set(raw.map((r) => String(r ?? '').trim()).filter(Boolean))];
+  if (!out.length) return null;
+  if (out.length > 13) throw new BadRequestException('At most 13 quick replies');
+  if (out.some((r) => r.length > 80)) {
+    throw new BadRequestException('Each quick reply must be at most 80 characters');
+  }
+  return out;
+}
+
+/** Validate a WhatsApp template payload (name/language/parameters). */
+export function parseTemplate(raw: unknown): MessageTemplate | null {
+  if (raw === undefined || raw === null) return null;
+  const v = asRecord(raw);
+  const name = typeof v.name === 'string' ? v.name.trim().slice(0, 200) : '';
+  const language = typeof v.language === 'string' ? v.language.trim().slice(0, 20) : '';
+  if (!name || !language) {
+    throw new BadRequestException('template needs name and language');
+  }
+  let parameters: string[] | undefined;
+  if (v.parameters !== undefined) {
+    if (!Array.isArray(v.parameters) || v.parameters.length > 20) {
+      throw new BadRequestException('template.parameters must be at most 20 strings');
+    }
+    parameters = v.parameters.map((param) => String(param ?? '').slice(0, 500));
+  }
+  return { name, language, ...(parameters ? { parameters } : {}) };
 }
 
 /**
@@ -229,6 +361,7 @@ export async function resolveQuote(
         body: string;
         direction: string;
         senderUserId?: string | null;
+        deletedAt?: Date | string | null;
       } | null>;
     };
     userProfile?: {
@@ -257,6 +390,7 @@ export async function resolveQuote(
     where: { tenantId: opts.tenantId, conversationId: opts.conversationId, id } as never,
   });
   if (!target) throw new BadRequestException('Quoted message not found');
+  if (target.deletedAt) throw new BadRequestException('Deleted messages cannot be quoted');
   if (opts.publicMessage && target.direction === 'INTERNAL_NOTE') {
     throw new BadRequestException('Internal notes cannot be quoted in a reply');
   }
@@ -297,12 +431,18 @@ export function contentMetadata(input: {
   attachment?: InboxAttachment | null;
   catalog?: { products: CatalogProductItem[] } | null;
   catalogOrder?: CatalogOrderInfo | null;
+  quickReplies?: string[] | null;
+  template?: MessageTemplate | null;
+  autoReplyRuleId?: string | null;
 }): Record<string, unknown> | undefined {
   const metadata: Record<string, unknown> = {};
   if (input.clientMessageId) metadata.clientMessageId = input.clientMessageId;
   if (input.attachment) metadata.attachment = input.attachment;
   if (input.catalog) metadata.catalog = input.catalog;
   if (input.catalogOrder) metadata.catalogOrder = input.catalogOrder;
+  if (input.quickReplies?.length) metadata.quickReplies = input.quickReplies;
+  if (input.template) metadata.template = input.template;
+  if (input.autoReplyRuleId) metadata.autoReplyRuleId = input.autoReplyRuleId;
   return Object.keys(metadata).length ? metadata : undefined;
 }
 
@@ -311,14 +451,25 @@ export function richPreview(input: {
   body?: string;
   attachment?: InboxAttachment | null;
   catalog?: { products: CatalogProductItem[] } | null;
+  template?: MessageTemplate | null;
 }): string {
   if (input.body?.trim()) return input.body.trim().slice(0, 200);
+  if (input.template) return `Template · ${input.template.name}`.slice(0, 200);
   if (input.attachment) {
-    return input.attachment.kind === 'image'
+    const a = input.attachment;
+    return a.kind === 'image'
       ? 'Photo'
-      : input.attachment.kind === 'video'
+      : a.kind === 'video'
         ? 'Video'
-        : 'Voice message';
+        : a.kind === 'voice'
+          ? 'Voice message'
+          : a.kind === 'file'
+            ? `Document${a.name ? ` · ${a.name}` : ''}`.slice(0, 200)
+            : a.kind === 'sticker'
+              ? 'Sticker'
+              : a.kind === 'location'
+                ? `Location${a.name ? ` · ${a.name}` : ''}`.slice(0, 200)
+                : `Contact${a.contact?.name ? ` · ${a.contact.name}` : ''}`.slice(0, 200);
   }
   if (input.catalog) return `Catalog · ${input.catalog.products.length} products`;
   return '';

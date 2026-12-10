@@ -23,7 +23,11 @@ import {
   LinkConnectionEntityDto,
   CreateAutoReplyRuleDto,
   CreateSavedReplyDto,
+  EditMessageDto,
+  HandoverDto,
   PostMessageDto,
+  ReactToMessageDto,
+  TypingDto,
   UpdateAutoReplyRuleDto,
   UpdateConversationDto,
   UpdateSavedReplyDto,
@@ -355,6 +359,63 @@ export class InboxController {
       throw new BadRequestException("status must be 'blocked' or 'ok'");
     }
     return this.svc.setMessageMediaStatus(id, messageId, dto.status, user?.userId);
+  }
+
+  /** Staff reaction; empty emoji removes it. */
+  @Permissions('create_inbox')
+  @Post('conversations/:id/messages/:messageId/reactions')
+  reactToMessage(
+    @Param('id') id: string,
+    @Param('messageId') messageId: string,
+    @Body() dto: ReactToMessageDto,
+    @CurrentUser() user: { userId: string },
+  ) {
+    return this.svc.reactToMessage(id, messageId, dto, user?.userId);
+  }
+
+  /** Edit own message — website channel only (400 elsewhere, honest). */
+  @Permissions('edit_inbox')
+  @Patch('conversations/:id/messages/:messageId')
+  editMessage(
+    @Param('id') id: string,
+    @Param('messageId') messageId: string,
+    @Body() dto: EditMessageDto,
+    @CurrentUser() user: { userId: string },
+  ) {
+    return this.svc.editMessage(id, messageId, dto, user?.userId);
+  }
+
+  /** Soft-delete own message — website channel only (400 elsewhere). */
+  @Permissions('delete_inbox')
+  @Delete('conversations/:id/messages/:messageId')
+  deleteMessage(
+    @Param('id') id: string,
+    @Param('messageId') messageId: string,
+    @CurrentUser() user: { userId: string },
+  ) {
+    return this.svc.deleteMessage(id, messageId, user?.userId);
+  }
+
+  /** Staff typing indicator (realtime + provider seam where present). */
+  @Permissions('create_inbox')
+  @Post('conversations/:id/typing')
+  sendTyping(
+    @Param('id') id: string,
+    @Body() dto: TypingDto,
+    @CurrentUser() user: { userId: string },
+  ) {
+    return this.svc.sendTyping(id, dto ?? {}, user?.userId);
+  }
+
+  /** Internal reassignment and/or provider thread-control handover. */
+  @PermissionsAny('edit_inbox', 'assign_inbox')
+  @Post('conversations/:id/handover')
+  handoverConversation(
+    @Param('id') id: string,
+    @Body() dto: HandoverDto,
+    @CurrentUser() user: { userId: string },
+  ) {
+    return this.svc.handoverConversation(id, dto ?? {}, user?.userId);
   }
 
   /** One-click collect: save an email/phone/address from a message to the customer profile. */

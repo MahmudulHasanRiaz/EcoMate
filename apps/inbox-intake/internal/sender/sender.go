@@ -318,11 +318,17 @@ func (w *Worker) Process(ctx context.Context, job sendqueue.Job) Outcome {
 		return fail(reason, false)
 	}
 
+	if msg.DeletedAt != nil {
+		return fail("This message was deleted before it could be sent.", false)
+	}
 	catalog, err := provider.NormalizeCatalog(msg.Catalog)
 	if err != nil {
 		return fail("Catalog could not be read for sending. Re-send the products.", false)
 	}
-	parts, err := w.Provider.Plan(channel, msg.Body, msg.Attachment, catalog)
+	parts, err := w.Provider.PlanWithOptions(channel, msg.Body, msg.Attachment, catalog, provider.PlanOptions{
+		QuoteExternalID: sendCtx.QuotedExternalID,
+		QuickReplies:    msg.QuickReplies,
+	})
 	if err != nil {
 		return fail(err.Error(), false)
 	}

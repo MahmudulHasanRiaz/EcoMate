@@ -213,6 +213,8 @@ CREATE TABLE "InboxConversation" (
   "lastMessagePreview" TEXT,
   "firstResponseAt" TIMESTAMP(3),
   "resolvedAt" TIMESTAMP(3),
+  "customerReadThroughAt" TIMESTAMP(3),
+  "staffReadThroughAt" TIMESTAMP(3),
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE (tenant_id, "connectionId", "externalThreadId")
@@ -235,9 +237,23 @@ CREATE TABLE "InboxMessage" (
   metadata JSONB,
   "mediaStatus" TEXT NOT NULL DEFAULT 'ACTIVE',
   "mediaExpiredAt" TIMESTAMP(3),
+  "editedAt" TIMESTAMP(3),
+  "deletedAt" TIMESTAMP(3),
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE (tenant_id, "externalMessageId")
+);
+CREATE TABLE "InboxMessageReaction" (
+  tenant_id UUID NOT NULL DEFAULT (NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid,
+  id TEXT NOT NULL PRIMARY KEY,
+  "messageId" TEXT NOT NULL REFERENCES "InboxMessage"(id) ON DELETE CASCADE,
+  "actorType" TEXT NOT NULL,
+  "actorKey" TEXT NOT NULL,
+  "actorUserId" TEXT,
+  emoji TEXT NOT NULL,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (tenant_id, "messageId", "actorKey")
 );
 CREATE TABLE "InboxWebhookEvent" (
   tenant_id UUID NOT NULL DEFAULT (NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid,
@@ -400,7 +416,7 @@ GRANT USAGE ON SCHEMA public TO ecomate_app;
 DO $$
 DECLARE t TEXT;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['User','InboxChannelConnection','InboxConversation','InboxMessage','InboxWebhookEvent','Product','ProductVariant','AttributeValue','ProductVariantAttributeValue','Media','CourierCredentials','CourierCredentialSet','Dispatch','WebhookAttempt','CourierWebhookEvent'] LOOP
+  FOREACH t IN ARRAY ARRAY['User','InboxChannelConnection','InboxConversation','InboxMessage','InboxMessageReaction','InboxWebhookEvent','Product','ProductVariant','AttributeValue','ProductVariantAttributeValue','Media','CourierCredentials','CourierCredentialSet','Dispatch','WebhookAttempt','CourierWebhookEvent'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format('CREATE POLICY tenant_isolation ON %I USING (tenant_id = (NULLIF(current_setting(''app.tenant_id'', true), ''''))::uuid) WITH CHECK (tenant_id = (NULLIF(current_setting(''app.tenant_id'', true), ''''))::uuid)', t);
@@ -533,11 +549,10 @@ func runPG(binDir, name string, args ...string) *exec.Cmd {
 
 func provisionThrowaway(t *testing.T, binDir string) (string, string) {
 	t.Helper()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := filepath.Join(home, ".inbox-pgtest")
+	// Cluster base under TempDir: the postgres user must traverse
+	// into it, and $HOME is not traversable by postgres on this VM
+	// (mkdir as postgres failed with permission denied).
+	base := filepath.Join(os.TempDir(), "inbox-pgtest")
 	if err := os.MkdirAll(base, 0o777); err != nil {
 		t.Fatal(err)
 	}
@@ -579,6 +594,7 @@ func provisionThrowaway(t *testing.T, binDir string) (string, string) {
 	adminDSN := fmt.Sprintf("postgres://postgres@127.0.0.1:%d/postgres?sslmode=disable", port)
 	ctx := context.Background()
 	var admin *pgx.Conn
+	var err error
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		admin, err = pgx.Connect(ctx, adminDSN)

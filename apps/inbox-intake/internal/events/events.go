@@ -33,15 +33,37 @@ const Namespace = "/inbox"
 
 // Event types (InboxRealtimeType).
 const (
-	TypeUpdated       = "inbox.updated"
-	TypeMessage       = "inbox.message"
-	TypeTyping        = "inbox.typing"
-	TypePresence      = "inbox.presence"
-	TypeViewer        = "inbox.viewer"
-	TypeViewerRequest = "inbox.viewer-request"
-	TypeViewerEvicted = "inbox.viewer-evicted"
-	TypeRead          = "inbox.read"
+	TypeUpdated        = "inbox.updated"
+	TypeMessage        = "inbox.message"
+	TypeTyping         = "inbox.typing"
+	TypePresence       = "inbox.presence"
+	TypeViewer         = "inbox.viewer"
+	TypeViewerRequest  = "inbox.viewer-request"
+	TypeViewerEvicted  = "inbox.viewer-evicted"
+	TypeRead           = "inbox.read"
+	TypeReaction       = "inbox.reaction"
+	TypeMessageUpdated = "inbox.message-updated"
 )
+
+// Reaction is the wire reaction (Node InboxRealtimeReaction).
+type Reaction struct {
+	Emoji       string  `json:"emoji" msgpack:"emoji"`
+	ActorType   string  `json:"actorType" msgpack:"actorType"`
+	ActorKey    string  `json:"actorKey" msgpack:"actorKey"`
+	ActorUserID *string `json:"actorUserId,omitempty" msgpack:"actorUserId"`
+	Removed     bool    `json:"removed,omitempty" msgpack:"removed,omitempty"`
+}
+
+func reactionsFrom(in []domain.Reaction) []Reaction {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Reaction, len(in))
+	for i, r := range in {
+		out[i] = Reaction{Emoji: r.Emoji, ActorType: r.ActorType, ActorKey: r.ActorKey, ActorUserID: r.ActorUserID}
+	}
+	return out
+}
 
 // EnvelopeVersion is the current version of the durable event envelope.
 const EnvelopeVersion = 1
@@ -93,6 +115,10 @@ type RealtimeMessage struct {
 	Attachment       *domain.Attachment `json:"attachment" msgpack:"attachment"`
 	Catalog          any                `json:"catalog" msgpack:"catalog"`
 	CatalogOrder     any                `json:"catalogOrder,omitempty" msgpack:"catalogOrder"`
+	EditedAt         *string            `json:"editedAt,omitempty" msgpack:"editedAt,omitempty"`
+	DeletedAt        *string            `json:"deletedAt,omitempty" msgpack:"deletedAt,omitempty"`
+	Reactions        []Reaction         `json:"reactions,omitempty" msgpack:"reactions,omitempty"`
+	QuickReplies     []string           `json:"quickReplies,omitempty" msgpack:"quickReplies,omitempty"`
 	CreatedAt        string             `json:"createdAt" msgpack:"createdAt"`
 	UpdatedAt        *string            `json:"updatedAt,omitempty" msgpack:"updatedAt,omitempty"`
 }
@@ -136,11 +162,26 @@ func RealtimeMessageFrom(m *domain.Message) *RealtimeMessage {
 		s := m.UpdatedAt.UTC().Format(time.RFC3339Nano)
 		updatedAt = &s
 	}
+	var editedAt, deletedAt *string
+	if m.EditedAt != nil {
+		s := m.EditedAt.UTC().Format(time.RFC3339Nano)
+		editedAt = &s
+	}
+	if m.DeletedAt != nil {
+		s := m.DeletedAt.UTC().Format(time.RFC3339Nano)
+		deletedAt = &s
+	}
+	// Deleted tombstone (Node realtimeMessage): body blank, no
+	// quote/attachment/catalog — the row only anchors the thread.
+	body, attachment, catalog, catalogOrder := m.Body, m.Attachment, m.Catalog, m.CatalogOrder
+	if m.DeletedAt != nil {
+		body, quoted, attachment, catalog, catalogOrder = "", nil, nil, nil, nil
+	}
 	return &RealtimeMessage{
 		ID:               m.ID,
 		ConversationID:   m.ConversationID,
 		Direction:        m.Direction,
-		Body:             m.Body,
+		Body:             body,
 		Status:           m.Status,
 		LastError:        m.LastError,
 		MediaStatus:      mediaStatus,
@@ -151,9 +192,13 @@ func RealtimeMessageFrom(m *domain.Message) *RealtimeMessage {
 		ClientMessageID:  m.ClientMessageID,
 		ReplyToMessageID: m.ReplyToMessageID,
 		Quoted:           quoted,
-		Attachment:       m.Attachment,
-		Catalog:          m.Catalog,
-		CatalogOrder:     m.CatalogOrder,
+		Attachment:       attachment,
+		Catalog:          catalog,
+		CatalogOrder:     catalogOrder,
+		EditedAt:         editedAt,
+		DeletedAt:        deletedAt,
+		Reactions:        reactionsFrom(m.Reactions),
+		QuickReplies:     m.QuickReplies,
 		CreatedAt:        m.CreatedAt.UTC().Format(time.RFC3339Nano),
 		UpdatedAt:        updatedAt,
 	}
@@ -192,6 +237,11 @@ type Event struct {
 	Typing         *bool            `json:"typing,omitempty" msgpack:"typing"`
 	Presence       *Presence        `json:"presence,omitempty" msgpack:"presence"`
 	ReadThrough    string           `json:"readThrough,omitempty" msgpack:"readThrough"`
+	// Internal-note events stay in the admin room (Node roomsFor).
+	Internal  bool       `json:"internal,omitempty" msgpack:"internal"`
+	MessageID string     `json:"messageId,omitempty" msgpack:"messageId"`
+	Reaction  *Reaction  `json:"reaction,omitempty" msgpack:"reaction"`
+	Reactions []Reaction `json:"reactions,omitempty" msgpack:"reactions,omitempty"`
 	// Viewer is explicit null on inbox.viewer when the lock is
 	// released/pruned (Node broadcastViewer(..., null)) — the wire
 	// renderers (realtime eventPayload, publish eventToMap) always
@@ -230,7 +280,10 @@ func RoomsFor(ev Event) []string {
 			return []string{AdminRoom(ev.TenantID)}
 		}
 		return []string{ConversationRoom(ev.TenantID, ev.ConversationID)}
-	case TypeTyping, TypePresence, TypeRead, TypeViewerRequest, TypeViewerEvicted:
+	case TypeTyping, TypePresence, TypeRead, TypeViewerRequest, TypeViewerEvicted, TypeReaction, TypeMessageUpdated:
+		if ev.Internal {
+			return []string{AdminRoom(ev.TenantID)}
+		}
 		if ev.ConversationID != "" {
 			return []string{ConversationRoom(ev.TenantID, ev.ConversationID)}
 		}

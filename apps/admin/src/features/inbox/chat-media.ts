@@ -3,13 +3,15 @@
  * (backend `apps/backend/src/inbox/chat-media.ts`). Instant feedback
  * only — the server re-validates everything on upload and on send.
  *
- * Photos ≤ 5 MB, voice ≤ 5 MB / 2 min, video ≤ 10 MB / 60 s.
+ * Photos ≤ 5 MB, voice ≤ 5 MB / 2 min, video ≤ 10 MB / 60 s,
+ * PDF documents ≤ 10 MB.
  * Oversized video is rejected with the Messenger/WhatsApp fallback.
  */
 
 export const CHAT_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 export const CHAT_VIDEO_MAX_BYTES = 10 * 1024 * 1024
 export const CHAT_VOICE_MAX_BYTES = 5 * 1024 * 1024
+export const CHAT_DOCUMENT_MAX_BYTES = 10 * 1024 * 1024
 export const CHAT_VIDEO_MAX_SECONDS = 60
 export const CHAT_VOICE_MAX_SECONDS = 120
 
@@ -30,17 +32,22 @@ export const CHAT_VOICE_TYPES = new Set([
   'audio/x-m4a',
 ])
 
-/** File-picker accept list: photos + voice. Video is picked through
+export const CHAT_DOCUMENT_TYPES = new Set(['application/pdf'])
+
+/** File-picker accept list: photos, voice and PDF documents. Video is picked through
  * the same input (small clips allowed) — the picker cannot express
  * size, so oversized video is rejected with a clear message instead. */
 export const CHAT_FILE_ACCEPT =
-  'image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm,audio/webm,audio/ogg,audio/mp4,audio/mpeg,audio/wav,audio/x-m4a'
+  'image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm,audio/webm,audio/ogg,audio/mp4,audio/mpeg,audio/wav,audio/x-m4a,application/pdf,.pdf'
 
-export function chatFileKind(type: string): 'image' | 'video' | 'voice' | null {
+export function chatFileKind(
+  type: string,
+): 'image' | 'video' | 'voice' | 'file' | null {
   const mime = type.split(';')[0].trim().toLowerCase()
   if (CHAT_IMAGE_TYPES.has(mime)) return 'image'
   if (CHAT_VIDEO_TYPES.has(mime)) return 'video'
   if (CHAT_VOICE_TYPES.has(mime)) return 'voice'
+  if (CHAT_DOCUMENT_TYPES.has(mime)) return 'file'
   return null
 }
 
@@ -48,7 +55,12 @@ export function chatFileKind(type: string): 'image' | 'video' | 'voice' | null {
 export function chatFileError(file: File, durationSeconds?: number | null): string | null {
   const kind = chatFileKind(file.type)
   if (!kind) {
-    return 'Only photos (JPG, PNG, WebP, GIF, AVIF), short videos (MP4, WebM, up to 10 MB / 60 seconds) and voice messages are allowed in live chat.'
+    return 'Only photos (JPG, PNG, WebP, GIF, AVIF), short videos (MP4, WebM, up to 10 MB / 60 seconds), voice messages and PDF documents (up to 10 MB) are allowed in live chat.'
+  }
+  if (kind === 'file') {
+    return file.size > CHAT_DOCUMENT_MAX_BYTES
+      ? 'That PDF is too large for live chat (max 10 MB). Please send a smaller file.'
+      : null
   }
   if (kind === 'image' && file.size > CHAT_IMAGE_MAX_BYTES) {
     return 'That photo is too large for live chat (max 5 MB). Please send a smaller photo.'

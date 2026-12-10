@@ -122,16 +122,41 @@ const (
 	PartMedia           PartKind = "media"            // Meta attachment / WhatsApp media / TikTok image
 	PartCatalogTemplate PartKind = "catalog_template" // Meta generic template
 	PartProductCard     PartKind = "product_card"     // WhatsApp image+caption or text card
+	PartQuickReplies    PartKind = "quick_replies"    // WhatsApp interactive buttons / TikTok QA card
 )
+
+// QuickReply is one staff chip. Title is what the customer sees and
+// taps; Payload rides back on the tap (defaults to the title —
+// metadata.quickReplies stores plain strings).
+type QuickReply struct {
+	Title   string
+	Payload string
+}
+
+// PlanOptions carries quote + quick-reply transmission (Node
+// buildSendParts parity).
+type PlanOptions struct {
+	// QuoteExternalID is the quoted message's provider id. Instagram
+	// sends reply_to, WhatsApp context, TikTok
+	// referenced_message_info; Messenger has no quote parameter —
+	// the local snapshot renders in admin, never faked.
+	QuoteExternalID string
+	QuickReplies    []string
+}
 
 // Part is one provider call in a send. A message with body +
 // attachment + catalog is several parts; progress is persisted per
 // part so retries resume instead of duplicating delivered parts.
 type Part struct {
 	Kind       PartKind
-	Text       string                  // text part body / media caption
+	Text       string                  // text part body / media caption / quick-reply prompt
 	Attachment *domain.Attachment      // media part (URL already absolutized)
 	Products   []domain.CatalogProduct // catalog part (URLs absolutized where possible)
+	// QuickReplies ride this part (Meta quick_replies on a text
+	// part; WhatsApp interactive / TikTok QA card parts).
+	QuickReplies []QuickReply
+	// QuoteExternalID quotes this provider message on this part.
+	QuoteExternalID string
 }
 
 // Text limits per provider (chars). Longer bodies split into
@@ -208,6 +233,11 @@ func (c *Client) absolutize(raw string, media bool) (string, error) {
 // channel. A planning error is a clear, staff-visible FAILED reason
 // (non-retryable): the content cannot be delivered as-is.
 func (c *Client) Plan(channel, body string, attachment *domain.Attachment, catalog *domain.Catalog) ([]Part, error) {
+	return c.PlanWithOptions(channel, body, attachment, catalog, PlanOptions{})
+}
+
+// PlanWithOptions is Plan plus quote transmission and quick replies.
+func (c *Client) PlanWithOptions(channel, body string, attachment *domain.Attachment, catalog *domain.Catalog, opts PlanOptions) ([]Part, error) {
 	body = strings.TrimSpace(body)
 	var parts []Part
 
@@ -215,7 +245,22 @@ func (c *Client) Plan(channel, body string, attachment *domain.Attachment, catal
 	// after the media); WhatsApp carries the body as the media
 	// caption when it fits (≤1024), else as following text.
 	var media *Part
-	if attachment != nil {
+	if attachment != nil && (attachment.Kind == "location" || attachment.Kind == "contact") {
+		if channel == domain.ChannelWhatsApp {
+			att := *attachment
+			media = &Part{Kind: PartMedia, Attachment: &att}
+		} else {
+			// Meta/TikTok have no structured location/contact send:
+			// honest text rendering, never a failed file send.
+			rendered := renderStructuredAttachment(attachment)
+			if body != "" {
+				body += "\n"
+			}
+			body += rendered
+			attachment = nil
+		}
+	}
+	if attachment != nil && media == nil {
 		abs, err := c.absolutize(attachment.URL, true)
 		if err != nil {
 			return nil, &Error{Message: "Attachment could not be sent to " + channelName(channel) + ": " + err.Error() + ". Re-attach the file or send a public https link.", Retryable: false}
@@ -272,10 +317,177 @@ func (c *Client) Plan(channel, body string, attachment *domain.Attachment, catal
 		parts = append(parts, catalogParts...)
 	}
 
+	parts = applyQuickReplies(channel, parts, opts.QuickReplies)
+	applyQuote(channel, parts, opts.QuoteExternalID)
+
 	if len(parts) == 0 {
 		return nil, &Error{Message: "Nothing to send: the message has no text, attachment or catalog.", Retryable: false}
 	}
 	return parts, nil
+}
+
+func renderStructuredAttachment(a *domain.Attachment) string {
+	if a.Kind == "location" {
+		label := ""
+		if a.Name != nil {
+			label = *a.Name
+		} else if a.Address != nil {
+			label = *a.Address
+		}
+		out := "Location: " + label
+		if a.Latitude != nil && a.Longitude != nil {
+			out += fmt.Sprintf(" https://maps.google.com/?q=%v,%v", *a.Latitude, *a.Longitude)
+		}
+		return strings.TrimSpace(out)
+	}
+	name, phone := "", ""
+	if a.Contact != nil {
+		name, phone = a.Contact.Name, a.Contact.Phone
+	}
+	return strings.TrimSpace("Contact: " + name + " " + phone)
+}
+
+func normalizeQuickReplies(raw []string) []QuickReply {
+	var out []QuickReply
+	for _, r := range raw {
+		title := strings.TrimSpace(r)
+		if title == "" {
+			continue
+		}
+		out = append(out, QuickReply{Title: title, Payload: title})
+		if len(out) == 13 {
+			break
+		}
+	}
+	return out
+}
+
+// applyQuickReplies attaches chips per channel capability:
+//   - Meta: quick_replies on the last text part (max 13).
+//   - WhatsApp: interactive reply buttons (max 3; extras stay
+//     visible as a numbered list). The last text part becomes the
+//     interactive body when it fits 1024 chars, else a separate
+//     prompt part follows so no body text is truncated away.
+//   - TikTok: TEMPLATE QA_BUTTON_CARD (official shape; Node's
+//     QUESTION_ANSWER_CARD is not in TikTok's docs). Max 3 buttons,
+//     title <=40; a short single text part becomes the card title,
+//     otherwise the card follows with a prompt title.
+func applyQuickReplies(channel string, parts []Part, raw []string) []Part {
+	quick := normalizeQuickReplies(raw)
+	if len(quick) == 0 {
+		return parts
+	}
+	lastText := -1
+	for i, part := range parts {
+		if part.Kind == PartText {
+			lastText = i
+		}
+	}
+	switch channel {
+	case domain.ChannelMessenger, domain.ChannelInstagram:
+		if lastText < 0 {
+			parts = append(parts, Part{Kind: PartText, Text: "Please choose an option:"})
+			lastText = len(parts) - 1
+		}
+		for i := range quick {
+			quick[i].Title = truncateRunes(quick[i].Title, 20)
+			quick[i].Payload = truncateRunes(quick[i].Payload, 1000)
+		}
+		parts[lastText].QuickReplies = quick
+	case domain.ChannelWhatsApp:
+		buttons := quick
+		var extra []QuickReply
+		if len(quick) > 3 {
+			buttons, extra = quick[:3], quick[3:]
+		}
+		for i := range buttons {
+			buttons[i].Title = truncateRunes(buttons[i].Title, 20)
+			buttons[i].Payload = truncateRunes(buttons[i].Payload, 256)
+		}
+		extraText := ""
+		for n, q := range extra {
+			extraText += fmt.Sprintf("\n%d. %s", n+4, q.Title)
+		}
+		if lastText >= 0 && utf8.RuneCountInString(parts[lastText].Text+extraText) <= 1024 {
+			parts[lastText].Kind = PartQuickReplies
+			parts[lastText].Text += extraText
+			parts[lastText].QuickReplies = buttons
+		} else {
+			if extraText != "" {
+				if lastText >= 0 {
+					parts[lastText].Text += extraText
+				} else {
+					parts = append(parts, Part{Kind: PartText, Text: strings.TrimPrefix(extraText, "\n")})
+				}
+			}
+			parts = append(parts, Part{
+				Kind: PartQuickReplies, Text: "Please choose an option:",
+				QuickReplies: buttons,
+			})
+		}
+	case domain.ChannelTikTok:
+		buttons := quick
+		var extra []QuickReply
+		if len(quick) > 3 {
+			buttons, extra = quick[:3], quick[3:]
+		}
+		for i := range buttons {
+			buttons[i].Title = truncateRunes(buttons[i].Title, 20)
+			buttons[i].Payload = truncateRunes(buttons[i].Payload, 40)
+		}
+		extraText := ""
+		for n, q := range extra {
+			extraText += fmt.Sprintf("\n%d. %s", n+4, q.Title)
+		}
+		textCount := 0
+		for _, part := range parts {
+			if part.Kind == PartText {
+				textCount++
+			}
+		}
+		if lastText >= 0 && textCount == 1 && extraText == "" &&
+			utf8.RuneCountInString(parts[lastText].Text) <= 40 {
+			parts[lastText].Kind = PartQuickReplies
+			parts[lastText].QuickReplies = buttons
+		} else {
+			if extraText != "" {
+				if lastText >= 0 {
+					parts[lastText].Text += extraText
+				} else {
+					parts = append(parts, Part{Kind: PartText, Text: strings.TrimPrefix(extraText, "\n")})
+				}
+			}
+			parts = append(parts, Part{
+				Kind: PartQuickReplies, Text: "Please choose an option:",
+				QuickReplies: buttons,
+			})
+		}
+	}
+	return parts
+}
+
+// applyQuote stamps the quote on the first eligible part only
+// (Node stamps attachment + first text, which can double-quote;
+// one provider quote per message is the honest equivalent).
+// TikTok quotes are text-only per official docs: an image-only
+// message sends unquoted rather than inventing visible text.
+func applyQuote(channel string, parts []Part, quoteExternalID string) {
+	if quoteExternalID == "" || len(parts) == 0 {
+		return
+	}
+	switch channel {
+	case domain.ChannelInstagram, domain.ChannelWhatsApp:
+		parts[0].QuoteExternalID = quoteExternalID
+	case domain.ChannelTikTok:
+		for i, part := range parts {
+			if part.Kind == PartText {
+				parts[i].QuoteExternalID = quoteExternalID
+				return
+			}
+		}
+	case domain.ChannelMessenger:
+		// No Send API quote parameter; local snapshot only.
+	}
 }
 
 func attachmentLabel(kind string) string {
@@ -587,6 +799,18 @@ func (c *Client) metaSend(ctx context.Context, req SendRequest, part Part) (stri
 	default:
 		return "", &Error{Message: "Unsupported part for " + channelName(req.Channel), Retryable: false}
 	}
+	if len(part.QuickReplies) > 0 {
+		quick := make([]map[string]any, len(part.QuickReplies))
+		for i, q := range part.QuickReplies {
+			quick[i] = map[string]any{
+				"content_type": "text", "title": q.Title, "payload": q.Payload,
+			}
+		}
+		message["quick_replies"] = quick
+	}
+	if req.Channel == domain.ChannelInstagram && part.QuoteExternalID != "" {
+		message["reply_to"] = map[string]any{"mid": part.QuoteExternalID}
+	}
 	body, err := c.jsonFetch(ctx, http.MethodPost,
 		c.graphURL(req, "/"+url.PathEscape(req.AccountID)+"/messages"),
 		map[string]string{"authorization": "Bearer " + req.Token},
@@ -615,12 +839,66 @@ func productSubtitle(p domain.CatalogProduct) string {
 func (c *Client) whatsappSend(ctx context.Context, req SendRequest, part Part) (string, error) {
 	to := strings.TrimPrefix(req.RecipientID, "+")
 	payload := map[string]any{"messaging_product": "whatsapp", "to": to}
+	if part.QuoteExternalID != "" {
+		payload["context"] = map[string]any{"message_id": part.QuoteExternalID}
+	}
 	switch part.Kind {
+	case PartQuickReplies:
+		buttons := make([]map[string]any, len(part.QuickReplies))
+		for i, q := range part.QuickReplies {
+			buttons[i] = map[string]any{
+				"type":  "reply",
+				"reply": map[string]any{"id": q.Payload, "title": q.Title},
+			}
+		}
+		payload["type"] = "interactive"
+		payload["interactive"] = map[string]any{
+			"type":   "button",
+			"body":   map[string]any{"text": truncateRunes(part.Text, 1024)},
+			"action": map[string]any{"buttons": buttons},
+		}
 	case PartText:
 		payload["type"] = "text"
 		payload["text"] = map[string]any{"body": part.Text}
 	case PartMedia:
-		mediaType := map[string]string{"image": "image", "video": "video", "voice": "audio", "file": "document"}[part.Attachment.Kind]
+		if part.Attachment.Kind == "location" {
+			loc := map[string]any{}
+			if part.Attachment.Latitude != nil {
+				loc["latitude"] = *part.Attachment.Latitude
+			}
+			if part.Attachment.Longitude != nil {
+				loc["longitude"] = *part.Attachment.Longitude
+			}
+			if part.Attachment.Name != nil && *part.Attachment.Name != "" {
+				loc["name"] = *part.Attachment.Name
+			}
+			if part.Attachment.Address != nil && *part.Attachment.Address != "" {
+				loc["address"] = *part.Attachment.Address
+			}
+			payload["type"] = "location"
+			payload["location"] = loc
+			break
+		}
+		if part.Attachment.Kind == "contact" && part.Attachment.Contact != nil {
+			card := part.Attachment.Contact
+			contact := map[string]any{
+				"name": map[string]any{
+					"formatted_name": card.Name,
+					"first_name":     strings.Fields(card.Name + " ")[0],
+				},
+				"phones": []map[string]any{{"phone": card.Phone, "type": "CELL"}},
+			}
+			if card.Email != nil && *card.Email != "" {
+				contact["emails"] = []map[string]any{{"email": *card.Email}}
+			}
+			if card.Organization != nil && *card.Organization != "" {
+				contact["org"] = map[string]any{"company": *card.Organization}
+			}
+			payload["type"] = "contacts"
+			payload["contacts"] = []map[string]any{contact}
+			break
+		}
+		mediaType := map[string]string{"image": "image", "video": "video", "voice": "audio", "file": "document", "sticker": "sticker"}[part.Attachment.Kind]
 		if mediaType == "" {
 			mediaType = "document"
 		}
@@ -677,7 +955,23 @@ func (c *Client) tiktokSend(ctx context.Context, req SendRequest, part Part) (st
 		// unverified against the real API (see SENDS.md).
 		"conversation_id": req.RecipientID,
 	}
+	if part.QuoteExternalID != "" && part.Kind == PartText {
+		payload["referenced_message_info"] = map[string]any{
+			"referenced_message_id": part.QuoteExternalID,
+		}
+	}
 	switch part.Kind {
+	case PartQuickReplies:
+		buttons := make([]map[string]any, len(part.QuickReplies))
+		for i, q := range part.QuickReplies {
+			buttons[i] = map[string]any{"type": "REPLY", "title": q.Title, "id": q.Payload}
+		}
+		payload["message_type"] = "TEMPLATE"
+		payload["template"] = map[string]any{
+			"type":    "QA_BUTTON_CARD",
+			"title":   truncateRunes(part.Text, 40),
+			"buttons": buttons,
+		}
 	case PartText:
 		payload["message_type"] = "TEXT"
 		payload["text"] = map[string]any{"body": part.Text}

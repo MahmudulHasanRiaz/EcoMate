@@ -86,6 +86,71 @@ export class PostMessageDto {
   @IsString({ each: true })
   @ArrayMaxSize(20)
   catalogProductIds?: string[];
+
+  /**
+   * Quick-reply buttons/chips offered with this message (Messenger /
+   * Instagram / WhatsApp interactive / website chips). Stored in
+   * message metadata; the provider send worker translates per
+   * channel. Max 13 (Messenger's cap), each trimmed, <= 80 chars.
+   */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @ArrayMaxSize(13)
+  quickReplies?: string[];
+
+  /**
+   * WhatsApp template message (approved template name + language +
+   * body parameters). WhatsApp only — the service refuses it on
+   * other channels instead of silently sending plain text. Stored
+   * in message metadata; body may be empty when a template is set.
+   */
+  @IsOptional()
+  template?: { name: string; language: string; parameters?: string[] };
+}
+
+export class ReactToMessageDto {
+  /** Emoji to set; empty string removes the staff member's reaction. */
+  @IsString()
+  @MaxLength(32)
+  emoji: string;
+}
+
+export class EditMessageDto {
+  @IsString()
+  @MaxLength(10000)
+  body: string;
+}
+
+export class TypingDto {
+  /** Defaults to true; false clears the typing indicator. */
+  @IsOptional()
+  @IsBoolean()
+  typing?: boolean;
+}
+
+export class HandoverDto {
+  /**
+   * Provider thread-control handover: 'pass' hands the thread to
+   * another app (Meta handover protocol), 'take' takes it back.
+   * Website chat has no thread control — refused there unless this
+   * is purely an internal assignment (assignedToUserId below).
+   */
+  @IsOptional()
+  @IsIn(['pass', 'take', 'release'])
+  action?: 'pass' | 'take' | 'release';
+
+  /** Target app id for action=pass (provider-specific). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  targetAppId?: string;
+
+  /** Internal handover: reassign the conversation (null unassigns). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  assignedToUserId?: string | null;
 }
 
 export class CollectCustomerInfoDto {

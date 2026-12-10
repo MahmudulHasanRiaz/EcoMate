@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   CHAT_FILE_ACCEPT,
+  CHAT_DOCUMENT_MAX_BYTES,
   CHAT_IMAGE_MAX_BYTES,
   CHAT_VIDEO_MAX_BYTES,
   CHAT_VOICE_MAX_BYTES,
@@ -21,7 +22,7 @@ describe('chat media client guardrails', () => {
     expect(chatFileKind('audio/mpeg')).toBe('voice')
     expect(chatFileKind('video/mp4')).toBe('video')
     expect(chatFileKind('image/svg+xml')).toBeNull()
-    expect(chatFileKind('application/pdf')).toBeNull()
+    expect(chatFileKind('application/pdf')).toBe('file')
     expect(chatFileKind('image/heic')).toBeNull()
   })
 
@@ -29,6 +30,7 @@ describe('chat media client guardrails', () => {
     expect(chatFileError(file('image/jpeg', 1024))).toBeNull()
     expect(chatFileError(file('audio/webm', 1024), 90)).toBeNull()
     expect(chatFileError(file('video/mp4', 1024), 30)).toBeNull()
+    expect(chatFileError(file('application/pdf', 1024))).toBeNull()
   })
 
   it('rejects oversized photos and voice', () => {
@@ -47,14 +49,19 @@ describe('chat media client guardrails', () => {
     expect(chatFileError(file('video/mp4', 100), 61)).toMatch(/60 seconds/)
   })
 
-  it('rejects unsupported types outright', () => {
-    expect(chatFileError(file('application/pdf', 10))).toMatch(/Only photos/)
+  it('rejects oversized PDFs and unsupported types outright', () => {
+    expect(
+      chatFileError(file('application/pdf', CHAT_DOCUMENT_MAX_BYTES + 1)),
+    ).toMatch(/max 10 MB/)
     expect(chatFileError(file('image/svg+xml', 10))).toMatch(/Only photos/)
+    expect(chatFileError(file('application/zip', 10))).toMatch(/PDF documents/)
   })
 
   it('exposes a picker accept list without video/* wildcards', () => {
     expect(CHAT_FILE_ACCEPT).toContain('image/jpeg')
     expect(CHAT_FILE_ACCEPT).toContain('audio/webm')
+    expect(CHAT_FILE_ACCEPT).toContain('application/pdf')
+    expect(CHAT_FILE_ACCEPT).toContain('.pdf')
     expect(CHAT_FILE_ACCEPT).not.toContain('image/*')
     expect(CHAT_FILE_ACCEPT).not.toContain('video/*')
   })

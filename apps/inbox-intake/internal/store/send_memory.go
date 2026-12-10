@@ -94,6 +94,12 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 		Message:      s.namedLocked(cloneMessage(m)),
 		Conversation: cloneConversation(conv),
 	}
+	if m.ReplyToMessageID != nil {
+		if target := s.messages[*m.ReplyToMessageID]; target != nil &&
+			target.TenantID == tenantID && target.ExternalMessageID != nil {
+			ctx.QuotedExternalID = *target.ExternalMessageID
+		}
+	}
 	ctx.Message.Send = cloneSendStamp(next)
 	if conn := s.connections[tenantID+"|"+conv.ConnectionID]; conn != nil {
 		cp := *conn

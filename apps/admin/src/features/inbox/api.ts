@@ -124,6 +124,10 @@ export interface MessagePage {
   /** Newest-first, as returned by the cursor endpoint. */
   items: InboxMessage[]
   nextCursor: string | null
+  /** Customer read watermark (ISO) restoring Seen on reload. */
+  readThrough?: string | null
+  customerReadThroughAt?: string | null
+  staffReadThroughAt?: string | null
 }
 
 export interface InboxRealtimeEvent {
@@ -132,6 +136,13 @@ export interface InboxRealtimeEvent {
   conversationId?: string
   channel?: string
   message?: InboxMessage
+  /** Patch-style events (reaction / message-updated) may carry only these. */
+  messageId?: string
+  reactions?: MessageReaction[]
+  body?: string
+  editedAt?: string | null
+  deletedAt?: string | null
+  status?: string
   actor?: 'admin' | 'visitor'
   typing?: boolean
   presence?: { admins: number; visitors: number }
@@ -162,6 +173,8 @@ export interface ConversationSummary {
   salesChannelEntityName?: string
   salesChannelEntityUsername?: string | null
   salesChannelEntityPhone?: string | null
+  /** Customer read watermark (message id or ISO time), when reported. */
+  readThrough?: string | null
   waitingMinutes?: number | null
   priority?: 'urgent' | 'high' | 'normal' | string
   /** Response-time insight: customer message → first staff reply. */
@@ -188,8 +201,26 @@ export interface MessageQuote {
 }
 
 export interface MessageAttachment {
-  kind: 'image' | 'video' | 'voice' | string
+  kind:
+    | 'image'
+    | 'video'
+    | 'voice'
+    | 'file'
+    | 'document'
+    | 'location'
+    | 'contact'
+    | 'sticker'
+    | string
   url: string
+  /** Location attachments (url may be empty). */
+  latitude?: number | null
+  longitude?: number | null
+  address?: string | null
+  label?: string | null
+  /** Contact-card attachments (url may be empty). */
+  contactName?: string | null
+  contactPhone?: string | null
+  contactEmail?: string | null
   mimeType?: string | null
   sizeBytes?: number | null
   durationSeconds?: number | null
@@ -212,6 +243,17 @@ export interface CatalogItem {
   variants?: Array<{ variantId: string; variantName: string; price: number }> | null
 }
 
+export interface MessageReaction {
+  emoji: string
+  /** e.g. 'staff' / 'customer' — who reacted, by side. */
+  actorType?: string | null
+  /** Staff user id when a staff member reacted; null for the customer. */
+  actorUserId?: string | null
+}
+
+/** The fixed reaction set offered in the picker. */
+export const REACTION_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🙏'] as const
+
 export interface InboxMessage {
   id: string
   body: string
@@ -232,6 +274,9 @@ export interface InboxMessage {
   attachment?: MessageAttachment | null
   catalog?: { products: CatalogItem[] } | null
   catalogOrder?: { orderId: string; displayId?: string | null; total: number } | null
+  reactions?: MessageReaction[]
+  editedAt?: string | null
+  deletedAt?: string | null
   /** Optimistic local row awaiting the server ack. */
   pending?: boolean
   failed?: boolean
@@ -414,6 +459,8 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
     salesChannelEntityPhone:
       asString(raw.salesChannelEntityPhone) ??
       asString(asRecord(asRecord(raw.connection).salesChannelEntity).phone),
+    readThrough:
+      asString(pick(raw, ['readThrough', 'customerReadThrough', 'customerReadThroughAt', 'readThroughMessageId'])) ?? null,
     waitingMinutes:
       typeof raw.waitingMinutes === 'number' ? raw.waitingMinutes : null,
     priority: asString(raw.priority),
@@ -453,6 +500,22 @@ function normalizeMessage(rawInput: unknown): InboxMessage {
   // metadata on REST list payloads — accept both shapes.
   const metadataRaw = asRecord(raw.metadata)
   const attachmentRaw = asRecord(raw.attachment ?? metadataRaw.attachment)
+  const locationRaw = asRecord(attachmentRaw.location)
+  // Legacy WhatsApp rows: kind 'contacts' + raw provider list.
+  // Normalise to the one internal kind, 'contact', with card fields
+  // lifted from contacts[0] when no contact card is present.
+  const waContact = asRecord(
+    Array.isArray(attachmentRaw.contacts) ? attachmentRaw.contacts[0] : null,
+  )
+  const waName = asRecord(waContact.name)
+  const waPhone = asRecord(
+    Array.isArray(waContact.phones) ? waContact.phones[0] : null,
+  )
+  const waEmail = asRecord(
+    Array.isArray(waContact.emails) ? waContact.emails[0] : null,
+  )
+  const contactRaw = asRecord(attachmentRaw.contact)
+  const reactionsRaw = raw.reactions ?? metadataRaw.reactions
   const catalogRaw = asRecord(raw.catalog ?? metadataRaw.catalog)
   const catalogOrderRaw = asRecord(raw.catalogOrder ?? metadataRaw.catalogOrder)
   return {
@@ -486,10 +549,58 @@ function normalizeMessage(rawInput: unknown): InboxMessage {
             senderLabel: asString(quotedRaw.senderLabel) ?? '',
           }
         : null,
+    reactions: Array.isArray(reactionsRaw)
+      ? (reactionsRaw as unknown[])
+          .map((entry) => {
+            const reaction = asRecord(entry)
+            return {
+              emoji: asString(reaction.emoji) ?? '',
+              actorType:
+                asString(pick(reaction, ['actorType', 'type'])) ?? null,
+              actorUserId:
+                asString(pick(reaction, ['actorUserId', 'userId'])) ?? null,
+            }
+          })
+          .filter((reaction) => reaction.emoji)
+      : [],
+    editedAt: asString(pick(raw, ['editedAt'])) ?? asString(metadataRaw.editedAt) ?? null,
+    deletedAt: asString(pick(raw, ['deletedAt'])) ?? asString(metadataRaw.deletedAt) ?? null,
     attachment: Object.keys(attachmentRaw).length
       ? {
-          kind: asString(attachmentRaw.kind) ?? '',
+          kind:
+            asString(attachmentRaw.kind) === 'contacts'
+              ? 'contact'
+              : (asString(attachmentRaw.kind) ?? ''),
           url: asString(attachmentRaw.url) ?? '',
+          latitude:
+            asNumber(pick(attachmentRaw, ['latitude', 'lat'])) ??
+            asNumber(pick(locationRaw, ['latitude', 'lat'])) ??
+            null,
+          longitude:
+            asNumber(pick(attachmentRaw, ['longitude', 'lng', 'lon'])) ??
+            asNumber(pick(locationRaw, ['longitude', 'lng', 'lon'])) ??
+            null,
+          address:
+            asString(attachmentRaw.address) ?? asString(locationRaw.address) ?? null,
+          label:
+            asString(pick(attachmentRaw, ['label', 'title'])) ??
+            asString(pick(locationRaw, ['label', 'name', 'title'])) ??
+            null,
+          contactName:
+            asString(pick(attachmentRaw, ['contactName'])) ??
+            asString(pick(contactRaw, ['name', 'contactName'])) ??
+            asString(waName.formatted_name) ??
+            null,
+          contactPhone:
+            asString(pick(attachmentRaw, ['contactPhone'])) ??
+            asString(pick(contactRaw, ['phone', 'contactPhone'])) ??
+            asString(pick(waPhone, ['phone', 'wa_id'])) ??
+            null,
+          contactEmail:
+            asString(pick(attachmentRaw, ['contactEmail'])) ??
+            asString(pick(contactRaw, ['email', 'contactEmail'])) ??
+            asString(waEmail.email) ??
+            null,
           mimeType: asString(attachmentRaw.mimeType),
           sizeBytes: asNumber(attachmentRaw.sizeBytes),
           durationSeconds: asNumber(attachmentRaw.durationSeconds),
@@ -722,7 +833,20 @@ const REALTIME_EVENTS = [
   'inbox.typing',
   'inbox.presence',
   'inbox.read',
+  'inbox.reaction',
+  'inbox.message-updated',
+  'inbox.viewer-request',
+  'inbox.viewer-evicted',
 ] as const
+
+function normalizeActor(value: unknown): { userId: string; name: string } | undefined {
+  const raw = asRecord(value)
+  if (!Object.keys(raw).length) return undefined
+  return {
+    userId: asString(pick(raw, ['userId', 'id'])) ?? '',
+    name: asString(raw.name) ?? '',
+  }
+}
 
 export function subscribeInboxEvents(
   onEvent: (event: InboxRealtimeEvent) => void,
@@ -756,6 +880,41 @@ export function subscribeInboxEvents(
           ? (data.presence as { admins: number; visitors: number })
           : undefined,
       readThrough: asString(data.readThrough),
+      messageId:
+        asString(data.messageId) ??
+        asString(asRecord(data.message).id),
+      // Patch fields stay undefined when absent so a thin event never
+      // wipes reactions / edited / deleted state already on screen.
+      reactions: Array.isArray(data.reactions)
+        ? normalizeMessage({ reactions: data.reactions }).reactions
+        : Array.isArray(asRecord(data.message).reactions)
+          ? normalizeMessage(data.message).reactions
+          : undefined,
+      body:
+        typeof data.body === 'string'
+          ? data.body
+          : typeof asRecord(data.message).body === 'string'
+            ? (asRecord(data.message).body as string)
+            : undefined,
+      editedAt:
+        'editedAt' in data || 'editedAt' in asRecord(data.message)
+          ? (asString(data.editedAt ?? asRecord(data.message).editedAt) ?? null)
+          : undefined,
+      deletedAt:
+        'deletedAt' in data || 'deletedAt' in asRecord(data.message)
+          ? (asString(data.deletedAt ?? asRecord(data.message).deletedAt) ?? null)
+          : undefined,
+      status: asString(data.status) ?? asString(asRecord(data.message).status),
+      viewer: (() => {
+        const viewer = normalizeActor(data.viewer)
+        return viewer
+          ? { ...viewer, since: asString(asRecord(data.viewer).since) }
+          : data.viewer === null
+            ? null
+            : undefined
+      })(),
+      from: normalizeActor(data.from),
+      by: normalizeActor(data.by),
       at: asString(data.at),
     })
   }
@@ -834,6 +993,74 @@ export function requestInboxViewer(conversationId: string) {
 
 export function emitInboxTyping(typing: boolean) {
   inboxSocket?.emit('typing', { typing })
+}
+
+/**
+ * Typing indicator over HTTP (contract endpoint). Works for every
+ * channel — the backend forwards it to the platform / visitor widget.
+ * Fire-and-forget: a failed typing ping must never surface as an error.
+ */
+export function postInboxTyping(
+  conversationId: string,
+  typing: boolean,
+): Promise<void> {
+  return apiClient
+    .post(`/inbox/conversations/${encodeURIComponent(conversationId)}/typing`, {
+      typing,
+    })
+    .then(() => undefined)
+    .catch(() => undefined)
+}
+
+/**
+ * A reaction/edit/delete call may answer with the full message or a
+ * thin patch ({ reactions } / { body, editedAt } / { deletedAt }).
+ * Normalise both to a message patch the thread can merge by id.
+ */
+export function normalizeMessagePatch(payload: unknown): Partial<InboxMessage> {
+  const raw = asRecord(unwrapObject(payload, ['message']))
+  if (asString(pick(raw, ['id', 'messageId']))) {
+    const message = normalizeMessage(raw)
+    // Drop normalised defaults for fields the server did not send, so
+    // merging the patch cannot wipe optimistic reactions/body state.
+    if (!Array.isArray(raw.reactions)) delete message.reactions
+    if (typeof pick(raw, ['body', 'text', 'content']) !== 'string') {
+      delete (message as Partial<InboxMessage>).body
+    }
+    if (!('editedAt' in raw)) delete message.editedAt
+    if (!('deletedAt' in raw)) delete message.deletedAt
+    return message
+  }
+  const patch: Partial<InboxMessage> = {}
+  if (Array.isArray(raw.reactions)) {
+    patch.reactions = normalizeMessage({ reactions: raw.reactions }).reactions
+  }
+  if (typeof raw.body === 'string') patch.body = raw.body
+  if ('editedAt' in raw) patch.editedAt = asString(raw.editedAt) ?? null
+  if ('deletedAt' in raw) patch.deletedAt = asString(raw.deletedAt) ?? null
+  if (asString(raw.status)) patch.status = asString(raw.status)
+  return patch
+}
+
+/**
+ * Per-message delivery label for an outbound reply. `seenThrough` is
+ * the readThrough watermark resolved by the caller (this message is
+ * at or before it) — status wins when the server already marked the
+ * message seen/read, the watermark covers the rest, so Seen survives
+ * a reload instead of living in a session boolean.
+ */
+export function messageStatusLabel(
+  message: InboxMessage,
+  seenThrough = false,
+): string | null {
+  if (message.kind !== 'reply') return null
+  if (message.failed) return 'Failed'
+  if (message.pending) return 'Sending…'
+  const status = (message.status ?? '').toUpperCase()
+  if (status === 'SEEN' || status === 'READ' || seenThrough) return 'Seen'
+  if (status === 'DELIVERED') return 'Delivered'
+  if (status === 'SENT' || status === 'QUEUED' || status === '') return 'Sent'
+  return status.charAt(0) + status.slice(1).toLowerCase()
 }
 
 export function emitInboxRead(conversationId: string) {
@@ -939,12 +1166,16 @@ export async function uploadInboxMedia(
   const mimeType = data.mimeType ?? file.type
   return {
     kind:
-      data.kind ??
-      (mimeType.startsWith('video/')
-        ? 'video'
-        : mimeType.startsWith('audio/')
-          ? 'voice'
-          : 'image'),
+      data.kind === 'document'
+        ? 'file'
+        : (data.kind ??
+          (mimeType.startsWith('video/')
+            ? 'video'
+            : mimeType.startsWith('audio/')
+              ? 'voice'
+              : mimeType === 'application/pdf'
+                ? 'file'
+                : 'image')),
     url: data.url,
     mimeType,
     sizeBytes: data.size ?? file.size,
@@ -1194,6 +1425,12 @@ export const inboxApi = {
         return {
           items: unwrapList(res.data, ['messages']).map(normalizeMessage),
           nextCursor: asString(raw.nextCursor) ?? null,
+          readThrough:
+            asString(pick(raw, ['readThrough', 'customerReadThrough', 'customerReadThroughAt'])) ?? null,
+          customerReadThroughAt:
+            asString(pick(raw, ['customerReadThroughAt', 'customerReadThrough'])) ?? null,
+          staffReadThroughAt:
+            asString(pick(raw, ['staffReadThroughAt', 'staffReadThrough'])) ?? null,
         }
       }),
 
@@ -1289,6 +1526,50 @@ export const inboxApi = {
     status: 'blocked' | 'ok',
   ): Promise<InboxMessage> => setMessageMediaStatus(conversationId, messageId, status),
 
+  /** Typing indicator (all channels; backend forwards it). */
+  typing: (conversationId: string, typing: boolean) =>
+    postInboxTyping(conversationId, typing),
+
+  /**
+   * React to a message. An empty emoji removes the caller's own
+   * reaction (toggle-off); a different emoji replaces it.
+   */
+  reactToMessage: (
+    conversationId: string,
+    messageId: string,
+    emoji: string,
+  ): Promise<Partial<InboxMessage>> =>
+    apiClient
+      .post(
+        `/inbox/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/reactions`,
+        { emoji },
+      )
+      .then((res) => normalizeMessagePatch(res.data)),
+
+  /** Edit a sent message — website channel only (platforms forbid it). */
+  editMessage: (
+    conversationId: string,
+    messageId: string,
+    body: string,
+  ): Promise<Partial<InboxMessage>> =>
+    apiClient
+      .patch(
+        `/inbox/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+        { body },
+      )
+      .then((res) => normalizeMessagePatch(res.data)),
+
+  /** Delete a sent message — website channel only. */
+  deleteMessage: (
+    conversationId: string,
+    messageId: string,
+  ): Promise<Partial<InboxMessage>> =>
+    apiClient
+      .delete(
+        `/inbox/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+      )
+      .then((res) => normalizeMessagePatch(res.data)),
+
   /** Backend deletes by tag id; resolve the name via the tag list. */
   removeTag: async (id: string, tag: string) => {
     const res = await apiClient.get('/inbox/tags')
@@ -1313,13 +1594,28 @@ export const inboxApi = {
     ),
 
   createSavedReply: (input: { title: string; body: string; shortcut?: string }) =>
-    apiClient.post('/inbox/saved-replies', { title: input.title, body: input.body }).then((res) => res.data),
+    apiClient
+      .post('/inbox/saved-replies', {
+        title: input.title,
+        body: input.body,
+        // Shortcut must persist — it powers the composer's /shortcut
+        // quick-replies input. (Previously dropped here, so it never saved.)
+        ...(input.shortcut !== undefined ? { shortcut: input.shortcut } : {}),
+      })
+      .then((res) => res.data),
 
   updateSavedReply: (
     id: string,
     input: { title: string; body: string; shortcut?: string },
   ) =>
-    apiClient.patch(`/inbox/saved-replies/${id}`, { title: input.title, body: input.body }).then((res) => res.data),
+    apiClient
+      .patch(`/inbox/saved-replies/${id}`, {
+        title: input.title,
+        body: input.body,
+        // Sent even when empty so clearing a shortcut actually clears it.
+        ...(input.shortcut !== undefined ? { shortcut: input.shortcut } : {}),
+      })
+      .then((res) => res.data),
 
   deleteSavedReply: (id: string) =>
     apiClient.delete(`/inbox/saved-replies/${id}`).then((res) => res.data),

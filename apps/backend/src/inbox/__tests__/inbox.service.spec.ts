@@ -904,7 +904,7 @@ describe('InboxService entity/account filters + queues + bulk', () => {
     }));
     expect(prisma.inboxConversation.updateMany.mock.calls[1][0].data.status).toBe('RESOLVED');
     await inTenant(() => svc.bulkConversations({ ids: ['c1'], action: 'markRead' }));
-    expect(prisma.inboxConversation.updateMany.mock.calls[2][0].data).toEqual({ unreadCount: 0 });
+    expect(prisma.inboxConversation.updateMany.mock.calls[2][0].data).toEqual({ unreadCount: 0, staffReadThroughAt: expect.any(Date) });
     await expect(inTenant(() => svc.bulkConversations({
       ids: Array.from({ length: 101 }, (_, i) => `c${i}`), action: 'markRead',
     }))).rejects.toThrow(BadRequestException);

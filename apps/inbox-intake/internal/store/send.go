@@ -54,6 +54,12 @@ type SendContext struct {
 	// OutboundSinceInbound counts delivered outbound messages after
 	// LastInboundAt (TikTok's 10-per-48h rule).
 	OutboundSinceInbound int
+	// QuotedExternalID is the provider id of the quoted message
+	// (replyToMessageId target), for IG reply_to / WhatsApp context /
+	// TikTok referenced_message_info. Empty when the quote target
+	// has no provider id yet — send proceeds unquoted, the local
+	// snapshot still renders.
+	QuotedExternalID string
 }
 
 // TokenRefreshFunc performs the provider refresh call with the

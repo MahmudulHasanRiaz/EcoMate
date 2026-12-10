@@ -26,9 +26,13 @@ vi.mock('socket.io-client', () => ({ io: mockIo }))
 
 import {
   INBOX_CHANNELS,
+  REACTION_EMOJIS,
+  getInboxSocket,
   groupChannels,
   inboxApi,
   inboxSocketTarget,
+  messageStatusLabel,
+  sendInboxMessageRealtime,
   subscribeInboxEvents,
 } from './api'
 
@@ -609,5 +613,203 @@ describe('one-click collect', () => {
       sourceText: 'a@b.com',
     })
     expect(res.duplicate).toBe(false)
+  })
+})
+
+describe('reactions, edit/delete, typing', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockApi.get.mockResolvedValue({ data: [] })
+    mockApi.post.mockResolvedValue({ data: {} })
+    mockApi.patch.mockResolvedValue({ data: {} })
+    mockApi.delete.mockResolvedValue({ data: {} })
+  })
+
+  it('posts a reaction, empty emoji removes, patches and deletes (website)', async () => {
+    mockApi.post.mockResolvedValue({
+      data: { reactions: [{ emoji: '❤️', actorType: 'staff', actorUserId: 'me' }] },
+    })
+    const reacted = await inboxApi.reactToMessage('c1', 'm1', '❤️')
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages/m1/reactions',
+      { emoji: '❤️' },
+    )
+    expect(reacted.reactions).toEqual([
+      { emoji: '❤️', actorType: 'staff', actorUserId: 'me' },
+    ])
+    await inboxApi.reactToMessage('c1', 'm1', '')
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages/m1/reactions',
+      { emoji: '' },
+    )
+    expect(REACTION_EMOJIS).toEqual(['❤️', '👍', '😂', '😮', '😢', '🙏'])
+
+    mockApi.patch.mockResolvedValue({
+      data: { id: 'm1', body: 'Fixed', direction: 'OUTBOUND', editedAt: '2026-12-10T00:00:00Z' },
+    })
+    const edited = await inboxApi.editMessage('c1', 'm1', 'Fixed')
+    expect(mockApi.patch).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages/m1',
+      { body: 'Fixed' },
+    )
+    expect(edited.body).toBe('Fixed')
+    expect(edited.editedAt).toBe('2026-12-10T00:00:00Z')
+
+    mockApi.delete.mockResolvedValue({
+      data: { id: 'm1', body: '', direction: 'OUTBOUND', deletedAt: '2026-12-10T01:00:00Z' },
+    })
+    const deleted = await inboxApi.deleteMessage('c1', 'm1')
+    expect(mockApi.delete).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages/m1',
+    )
+    expect(deleted.deletedAt).toBe('2026-12-10T01:00:00Z')
+  })
+
+  it('posts typing and never rejects on failure', async () => {
+    await inboxApi.typing('c1', true)
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/typing',
+      { typing: true },
+    )
+    mockApi.post.mockRejectedValue(new Error('down'))
+    await expect(inboxApi.typing('c1', false)).resolves.toBeUndefined()
+  })
+
+  it('persists the saved-reply shortcut, including clearing it', async () => {
+    await inboxApi.createSavedReply({ title: 'Delivery', body: '2 days', shortcut: 'delivery' })
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/saved-replies', {
+      title: 'Delivery',
+      body: '2 days',
+      shortcut: 'delivery',
+    })
+    await inboxApi.updateSavedReply('s1', { title: 'Delivery', body: '3 days', shortcut: '' })
+    expect(mockApi.patch).toHaveBeenCalledWith('/inbox/saved-replies/s1', {
+      title: 'Delivery',
+      body: '3 days',
+      shortcut: '',
+    })
+  })
+
+  it('normalises reactions, edited/deleted, status and rich attachments', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'm1', body: 'Hi', direction: 'OUTBOUND', status: 'DELIVERED',
+            editedAt: '2026-12-10T00:00:00Z',
+            reactions: [
+              { emoji: '👍', actorType: 'customer', actorUserId: null },
+              { emoji: '❤️', actorType: 'staff', actorUserId: 'me' },
+            ],
+            metadata: { attachment: { kind: 'file', url: '/uploads/a.pdf', name: 'a.pdf', mimeType: 'application/pdf', sizeBytes: 2048 } },
+          },
+          { id: 'm2', body: '', direction: 'INBOUND', metadata: { attachment: { kind: 'location', location: { latitude: 23.81, longitude: 90.41, address: 'Dhaka' } } } },
+          { id: 'm3', body: '', direction: 'INBOUND', metadata: { attachment: { kind: 'contact', contact: { name: 'Rahim', phone: '+8801000000000' } } } },
+          { id: 'm4', body: '', direction: 'INBOUND', deletedAt: '2026-12-10T02:00:00Z', metadata: { attachment: { kind: 'sticker', url: '/uploads/s.webp' } } },
+          { id: 'm5', body: '', direction: 'INBOUND', metadata: { attachment: { kind: 'contacts', contacts: [{ name: { formatted_name: 'Karim' }, phones: [{ wa_id: '8801000000001' }] }] } } },
+        ],
+        nextCursor: null,
+        readThrough: '2026-12-10T03:00:00Z',
+        customerReadThroughAt: '2026-12-10T03:00:00Z',
+        staffReadThroughAt: '2026-12-10T04:00:00Z',
+      },
+    })
+    const page = await inboxApi.messages('c1', {})
+    expect(page.items[0].reactions).toHaveLength(2)
+    expect(page.items[0].editedAt).toBe('2026-12-10T00:00:00Z')
+    expect(page.items[0].status).toBe('DELIVERED')
+    expect(page.items[0].attachment).toMatchObject({ kind: 'file', name: 'a.pdf' })
+    expect(page.items[1].attachment).toMatchObject({ kind: 'location', latitude: 23.81, longitude: 90.41, address: 'Dhaka' })
+    expect(page.items[2].attachment).toMatchObject({ kind: 'contact', contactName: 'Rahim', contactPhone: '+8801000000000' })
+    expect(page.items[3].attachment?.kind).toBe('sticker')
+    expect(page.items[3].deletedAt).toBe('2026-12-10T02:00:00Z')
+    // Legacy WA 'contacts' rows normalise to 'contact' with card fields.
+    expect(page.items[4].attachment).toMatchObject({ kind: 'contact', contactName: 'Karim', contactPhone: '8801000000001' })
+    expect(page.readThrough).toBe('2026-12-10T03:00:00Z')
+    expect(page.staffReadThroughAt).toBe('2026-12-10T04:00:00Z')
+  })
+
+  it('restores readThrough on conversations and labels delivery per message', async () => {
+    mockApi.get.mockResolvedValue({
+      data: { items: [{ id: 'c1', channel: 'WEBSITE', status: 'OPEN', customerName: 'V', unreadCount: 0, readThrough: 'm2' }] },
+    })
+    const [conversation] = await inboxApi.conversations()
+    expect(conversation.readThrough).toBe('m2')
+    const base = { id: 'm', body: 'x', kind: 'reply' }
+    expect(messageStatusLabel({ ...base, status: 'SENT' })).toBe('Sent')
+    expect(messageStatusLabel({ ...base, status: 'DELIVERED' })).toBe('Delivered')
+    expect(messageStatusLabel({ ...base, status: 'DELIVERED' }, true)).toBe('Seen')
+    expect(messageStatusLabel({ ...base, status: 'SEEN' })).toBe('Seen')
+    expect(messageStatusLabel({ ...base, status: 'READ' })).toBe('Seen')
+    expect(messageStatusLabel({ ...base, pending: true })).toBe('Sending…')
+    expect(messageStatusLabel({ ...base, kind: 'inbound', status: 'SEEN' })).toBeNull()
+  })
+
+  it('subscribes reaction/message-updated/viewer events and passes from/by/readThrough', () => {
+    const onEvent = vi.fn()
+    const unsubscribe = subscribeInboxEvents(onEvent)
+    for (const name of [
+      'inbox.reaction',
+      'inbox.message-updated',
+      'inbox.viewer-request',
+      'inbox.viewer-evicted',
+      'inbox.read',
+    ]) {
+      expect(mockSocket.listeners.has(name)).toBe(true)
+    }
+    mockSocket.listeners.get('inbox.viewer-request')?.({
+      id: 'evt-viewer-req', type: 'inbox.viewer-request', conversationId: 'c1',
+      from: { userId: 'u2', name: 'Ben' },
+    })
+    mockSocket.listeners.get('inbox.viewer-evicted')?.({
+      id: 'evt-viewer-evict', type: 'inbox.viewer-evicted', conversationId: 'c1',
+      by: { userId: 'u2', name: 'Ben' },
+    })
+    mockSocket.listeners.get('inbox.reaction')?.({
+      id: 'evt-reaction', type: 'inbox.reaction', conversationId: 'c1', messageId: 'm1',
+      reactions: [{ emoji: '😂', actorType: 'customer', actorUserId: null }],
+    })
+    mockSocket.listeners.get('inbox.message-updated')?.({
+      id: 'evt-updated', type: 'inbox.message-updated', conversationId: 'c1', messageId: 'm1',
+      body: 'Fixed', editedAt: '2026-12-10T00:00:00Z',
+    })
+    mockSocket.listeners.get('inbox.read')?.({
+      id: 'evt-read', type: 'inbox.read', conversationId: 'c1', actor: 'visitor', readThrough: 'm9',
+    })
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ from: { userId: 'u2', name: 'Ben' } }))
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ by: { userId: 'u2', name: 'Ben' } }))
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      messageId: 'm1',
+      reactions: [{ emoji: '😂', actorType: 'customer', actorUserId: null }],
+    }))
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'm1', body: 'Fixed' }))
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ readThrough: 'm9' }))
+    unsubscribe()
+  })
+
+  it('keeps the quote on attachment and catalog sends', async () => {
+    getInboxSocket()
+    const emitWithAck = vi.fn().mockResolvedValue({
+      ok: true,
+      message: { id: 'm9', body: '', direction: 'OUTBOUND', replyToMessageId: 'm1' },
+    })
+    mockSocket.timeout.mockReturnValue({ emitWithAck } as never)
+    await sendInboxMessageRealtime({
+      conversationId: 'c1', body: '', kind: 'reply', clientMessageId: 'cm1',
+      replyToMessageId: 'm1',
+      attachment: { kind: 'file', url: '/uploads/a.pdf', name: 'a.pdf' },
+    })
+    expect(emitWithAck).toHaveBeenCalledWith('message:send', expect.objectContaining({
+      replyToMessageId: 'm1',
+      attachment: expect.objectContaining({ kind: 'file' }),
+    }))
+    await sendInboxMessageRealtime({
+      conversationId: 'c1', body: '', kind: 'reply', clientMessageId: 'cm2',
+      replyToMessageId: 'm1', catalogProductIds: ['p1'],
+    })
+    expect(emitWithAck).toHaveBeenCalledWith('message:send', expect.objectContaining({
+      replyToMessageId: 'm1',
+      catalogProductIds: ['p1'],
+    }))
   })
 })

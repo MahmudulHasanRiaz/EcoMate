@@ -47,6 +47,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -63,6 +64,7 @@ import (
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/ingest"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/platform"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/ratelimit"
+	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/store"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/token"
 
 	"github.com/google/uuid"
@@ -526,33 +528,109 @@ func (s *Server) metaEvents(w http.ResponseWriter, r *http.Request) {
 		if !binding.found {
 			continue // unknown account: silent drop, no oracle
 		}
-		if ev.MID != "" && ev.SenderID != "" && !ev.IsEcho {
-			body := ev.Text
+		key := binding.tenantID + "|" + binding.connectionID + "|" + ev.SenderID
+		tenantID, connectionID := binding.tenantID, binding.connectionID
+
+		// Edit / delete first (Node order): they target an earlier
+		// message and are not new thread messages.
+		if ev.EditMID != "" || ev.IsDeleted {
+			target := ev.EditMID
+			if target == "" {
+				target = ev.MID
+			}
+			editText, deleted, channel := ev.EditText, ev.IsDeleted, ev.Channel
+			jobs = append(jobs, webhookJob{key: key, run: func(ctx context.Context) error {
+				return s.ingest.IngestMessageEdit(ctx, tenantID, channel, target, editText, deleted)
+			}})
+		} else if ev.MID != "" && ev.SenderID != "" {
+			// Echoes (sent from the page/IG app) ingest as OUTBOUND
+			// addressed to the customer — thread is the recipient.
+			threadID, direction := ev.SenderID, domain.DirectionInbound
+			if ev.IsEcho {
+				threadID, direction = ev.RecipientID, domain.DirectionOutbound
+			}
+			if threadID != "" {
+				body := ev.Text
+				if body == "" {
+					if ev.Attachment != nil {
+						body = "[" + ev.Attachment.Kind + "]"
+					} else {
+						body = "[message]"
+					}
+				}
+				in := ingest.IngestInboundInput{
+					Channel:           ev.Channel,
+					ConnectionID:      connectionID,
+					TenantID:          tenantID,
+					ExternalThreadID:  threadID,
+					ExternalMessageID: ev.MID,
+					Body:              body,
+					ProviderEventID:   ev.Channel + ":" + ev.MID,
+					Attachment:        ev.Attachment,
+					ReplyToExternalID: ev.ReplyToMID,
+					Direction:         direction,
+					ExtraMetadata:     ev.ExtraMetadata,
+				}
+				jobs = append(jobs, webhookJob{
+					key: binding.tenantID + "|" + binding.connectionID + "|" + threadID,
+					run: func(ctx context.Context) error {
+						_, err := s.ingest.IngestInbound(ctx, in)
+						return err
+					},
+				})
+			}
+		}
+		if (ev.PostbackPayload != "" || ev.PostbackTitle != "") && ev.SenderID != "" {
+			mid := ev.PostbackMID
+			if mid == "" {
+				mid = fmt.Sprintf("postback:%s:%d:%s", ev.SenderID, ev.TimestampMS, ev.PostbackPayload)
+			}
+			body := ev.PostbackTitle
 			if body == "" {
-				body = "[attachment]"
+				body = ev.PostbackPayload
 			}
 			in := ingest.IngestInboundInput{
 				Channel:           ev.Channel,
-				ConnectionID:      binding.connectionID,
-				TenantID:          binding.tenantID,
+				ConnectionID:      connectionID,
+				TenantID:          tenantID,
 				ExternalThreadID:  ev.SenderID,
-				ExternalMessageID: ev.MID,
+				ExternalMessageID: mid,
 				Body:              body,
-				ProviderEventID:   ev.Channel + ":" + ev.MID,
-			}
-			jobs = append(jobs, webhookJob{
-				key: binding.tenantID + "|" + binding.connectionID + "|" + ev.SenderID,
-				run: func(ctx context.Context) error {
-					_, err := s.ingest.IngestInbound(ctx, in)
-					return err
+				ProviderEventID:   ev.Channel + ":" + mid,
+				ExtraMetadata: map[string]any{
+					"postback": map[string]any{"title": ev.PostbackTitle, "payload": ev.PostbackPayload},
 				},
-			})
+			}
+			jobs = append(jobs, webhookJob{key: key, run: func(ctx context.Context) error {
+				_, err := s.ingest.IngestInbound(ctx, in)
+				return err
+			}})
+		}
+		if ev.ReactionMID != "" {
+			in := store.ReactionParams{
+				TenantID: tenantID, Channel: ev.Channel, ConnectionID: connectionID,
+				ExternalThreadID: ev.SenderID, TargetExternalID: ev.ReactionMID,
+				Emoji: ev.ReactionEmoji, ActorKey: ev.SenderID,
+			}
+			jobs = append(jobs, webhookJob{key: key, run: func(ctx context.Context) error {
+				return s.ingest.IngestReaction(ctx, in)
+			}})
+		}
+		if ev.ReadWatermark != nil || ev.ReadMID != "" {
+			in := store.ReadWatermarkParams{
+				TenantID: tenantID, Channel: ev.Channel, ConnectionID: connectionID,
+				ExternalThreadID: ev.SenderID, Watermark: ev.ReadWatermark,
+				SeenExternalID: ev.ReadMID,
+			}
+			jobs = append(jobs, webhookJob{key: key, run: func(ctx context.Context) error {
+				return s.ingest.IngestReadWatermark(ctx, in)
+			}})
 		}
 		for _, mid := range ev.DeliveryMIDs {
 			if mid == "" {
 				continue
 			}
-			tenantID, mid := binding.tenantID, mid
+			mid := mid
 			jobs = append(jobs, webhookJob{
 				key: tenantID + "|status|" + mid,
 				run: func(ctx context.Context) error {
@@ -560,9 +638,16 @@ func (s *Server) metaEvents(w http.ResponseWriter, r *http.Request) {
 				},
 			})
 		}
-		// message_reads / messaging_seen carry a watermark, not mids;
-		// per-message read state is not derivable — recorded nowhere
-		// rather than fabricated (same as Node).
+		if len(ev.DeliveryMIDs) == 0 && ev.DeliveryWatermark != nil {
+			in := store.ReadWatermarkParams{
+				TenantID: tenantID, Channel: ev.Channel, ConnectionID: connectionID,
+				ExternalThreadID: ev.SenderID, Watermark: ev.DeliveryWatermark,
+				DeliveryOnly: true,
+			}
+			jobs = append(jobs, webhookJob{key: key, run: func(ctx context.Context) error {
+				return s.ingest.IngestReadWatermark(ctx, in)
+			}})
+		}
 	}
 	s.finishWebhook(w, "meta", s.runJobs(ctx, jobs))
 }
@@ -604,7 +689,33 @@ func (s *Server) whatsappEvents(w http.ResponseWriter, r *http.Request) {
 			continue // unknown account: silent drop, no oracle
 		}
 		for _, m := range ch.Messages {
-			if m.ID == "" || m.From == "" {
+			if m.From == "" {
+				continue
+			}
+			key := binding.tenantID + "|" + binding.connectionID + "|" + m.From
+			tenantID, connectionID := binding.tenantID, binding.connectionID
+			// Reaction / edit / revoke target an earlier message;
+			// they are not new thread messages.
+			if m.Type == "reaction" {
+				in := store.ReactionParams{
+					TenantID: tenantID, Channel: domain.ChannelWhatsApp,
+					ConnectionID: connectionID, ExternalThreadID: m.From,
+					TargetExternalID: m.ReactionTarget, Emoji: m.ReactionEmoji,
+					ActorKey: m.From,
+				}
+				jobs = append(jobs, webhookJob{key: key, run: func(ctx context.Context) error {
+					return s.ingest.IngestReaction(ctx, in)
+				}})
+				continue
+			}
+			if m.Type == "edit" || m.Type == "revoke" {
+				target, editBody, revoke := m.EditTarget, m.EditBody, m.IsRevoke
+				jobs = append(jobs, webhookJob{key: key, run: func(ctx context.Context) error {
+					return s.ingest.IngestMessageEdit(ctx, tenantID, domain.ChannelWhatsApp, target, editBody, revoke)
+				}})
+				continue
+			}
+			if m.ID == "" {
 				continue // id-less event: cannot dedupe or thread it
 			}
 			body := m.Text
@@ -613,17 +724,20 @@ func (s *Server) whatsappEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			in := ingest.IngestInboundInput{
 				Channel:           domain.ChannelWhatsApp,
-				ConnectionID:      binding.connectionID,
-				TenantID:          binding.tenantID,
+				ConnectionID:      connectionID,
+				TenantID:          tenantID,
 				ExternalThreadID:  m.From,
 				ExternalMessageID: m.ID,
 				Body:              body,
 				CustomerName:      strPtrOrNil(m.ProfileName),
 				CustomerPhone:     phonePtr(m.From),
 				ProviderEventID:   domain.ChannelWhatsApp + ":" + m.ID,
+				Attachment:        m.Attachment,
+				ReplyToExternalID: m.ContextID,
+				ExtraMetadata:     m.ExtraMetadata,
 			}
 			jobs = append(jobs, webhookJob{
-				key: binding.tenantID + "|" + binding.connectionID + "|" + m.From,
+				key: key,
 				run: func(ctx context.Context) error {
 					_, err := s.ingest.IngestInbound(ctx, in)
 					return err
@@ -679,7 +793,7 @@ func (s *Server) tiktokEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid payload", http.StatusBadRequest)
 		return
 	}
-	if !isMsg || msg.MessageID == "" || msg.ConversationID == "" {
+	if !isMsg || msg.ConversationID == "" || (msg.Kind == "message" && msg.MessageID == "") {
 		// Non-message event, or an id-less message that cannot be
 		// deduped/threaded (empty ids poison the unique key).
 		writeJSON(w, http.StatusOK, map[string]any{"received": true})
@@ -696,25 +810,44 @@ func (s *Server) tiktokEvents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"received": true})
 		return
 	}
-	body := msg.Body
-	if body == "" {
-		body = "[message]"
-	}
 	release, err := s.acquireIngest(ctx)
 	if err != nil {
 		s.finishWebhook(w, "tiktok", err)
 		return
 	}
 	defer release()
-	_, err = s.ingest.IngestInbound(ctx, ingest.IngestInboundInput{
-		Channel:           domain.ChannelTikTok,
-		ConnectionID:      binding.ConnectionID,
-		TenantID:          binding.TenantID,
-		ExternalThreadID:  msg.ConversationID,
-		ExternalMessageID: msg.MessageID,
-		Body:              body,
-		ProviderEventID:   domain.ChannelTikTok + ":" + msg.MessageID,
-	})
+	switch msg.Kind {
+	case "reaction":
+		err = s.ingest.IngestReaction(ctx, store.ReactionParams{
+			TenantID: binding.TenantID, Channel: domain.ChannelTikTok,
+			ConnectionID: binding.ConnectionID, ExternalThreadID: msg.ConversationID,
+			TargetExternalID: msg.ReactionTarget, Emoji: msg.ReactionEmoji,
+			ActorKey: msg.ActorKey,
+		})
+	case "read":
+		err = s.ingest.IngestReadWatermark(ctx, store.ReadWatermarkParams{
+			TenantID: binding.TenantID, Channel: domain.ChannelTikTok,
+			ConnectionID: binding.ConnectionID, ExternalThreadID: msg.ConversationID,
+			Watermark: msg.ReadWatermark, SeenExternalID: msg.ReadMessageID,
+		})
+	default:
+		body := msg.Body
+		if body == "" {
+			body = "[message]"
+		}
+		_, err = s.ingest.IngestInbound(ctx, ingest.IngestInboundInput{
+			Channel:           domain.ChannelTikTok,
+			ConnectionID:      binding.ConnectionID,
+			TenantID:          binding.TenantID,
+			ExternalThreadID:  msg.ConversationID,
+			ExternalMessageID: msg.MessageID,
+			Body:              body,
+			ProviderEventID:   domain.ChannelTikTok + ":" + msg.MessageID,
+			Attachment:        msg.Attachment,
+			ReplyToExternalID: msg.ReplyToID,
+			ExtraMetadata:     msg.ExtraMetadata,
+		})
+	}
 	s.finishWebhook(w, "tiktok", err)
 }
 

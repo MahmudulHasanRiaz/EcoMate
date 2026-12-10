@@ -10,8 +10,12 @@ import {
   LayoutGrid,
   Lock,
   Mic,
+  MoreHorizontal,
   MoreVertical,
+  Pencil,
   Plus,
+  SmilePlus,
+  Trash2,
   Send,
   StickyNote,
   UserRound,
@@ -33,10 +37,12 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { cn, mediaUrl } from '@/lib/utils'
 import {
   CONVERSATION_STATUSES,
+  REACTION_EMOJIS,
   emitInboxHeartbeat,
   emitInboxRead,
-  emitInboxTyping,
   inboxApi,
+  messageStatusLabel,
+  postInboxTyping,
   joinInboxConversation,
   leaveInboxConversation,
   requestInboxViewer,
@@ -46,6 +52,7 @@ import {
   type ConversationDetail,
   type InboxMessage,
   type MessageAttachment,
+  type SavedReply,
 } from './api'
 import { CatalogPickerDialog } from './catalog-picker-dialog'
 import { CreateOrderDialog } from './create-order-dialog'
@@ -62,6 +69,37 @@ import { ChannelIdentityBadge, ResponseTimeBadge, relativeTime } from './shared'
 
 const selectClass =
   'h-8 min-w-0 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+
+/** Saved-reply search: shortcut matches first, then title/body. */
+function filterSavedReplies(replies: SavedReply[], query: string): SavedReply[] {
+  const q = query.trim().toLowerCase().replace(/^\//, '')
+  if (!q) return replies
+  const score = (reply: SavedReply) =>
+    reply.shortcut?.toLowerCase().replace(/^\//, '').startsWith(q)
+      ? 0
+      : reply.title.toLowerCase().includes(q)
+        ? 1
+        : reply.body.toLowerCase().includes(q) ||
+            reply.shortcut?.toLowerCase().includes(q)
+          ? 2
+          : 3
+  return replies
+    .map((reply) => ({ reply, score: score(reply) }))
+    .filter((entry) => entry.score < 3)
+    .sort((a, b) => a.score - b.score)
+    .map((entry) => entry.reply)
+}
+
+const readThroughKey = (conversationId: string) =>
+  `inbox-read-through:${conversationId}`
+
+function storedReadThrough(conversationId: string): string | null {
+  try {
+    return window.localStorage.getItem(readThroughKey(conversationId))
+  } catch {
+    return null
+  }
+}
 
 /**
  * Compact message detail, shown as a small Messenger-like popover on
@@ -93,17 +131,29 @@ function MessageDetail({
     message.senderName ??
     (message.kind === 'inbound' ? conversation.customerName : 'Staff')
   const sent = message.createdAt ? new Date(message.createdAt) : null
-  const type = message.kind === 'note'
-    ? 'Internal note'
-    : message.attachment
-      ? message.attachment.kind === 'voice'
-        ? 'Voice message'
-        : message.attachment.kind === 'video'
-          ? 'Video'
-          : 'Photo'
-      : message.catalog?.products.length
-        ? 'Catalog'
-        : 'Text message'
+  const type = message.deletedAt
+    ? 'Deleted message'
+    : message.kind === 'note'
+      ? 'Internal note'
+      : message.attachment
+        ? message.attachment.kind === 'voice'
+          ? 'Voice message'
+          : message.attachment.kind === 'video'
+            ? 'Video'
+            : message.attachment.kind === 'file' ||
+                message.attachment.kind === 'document'
+              ? 'File'
+              : message.attachment.kind === 'location'
+                ? 'Location'
+                : message.attachment.kind === 'contact'
+                  ? 'Contact'
+                  : message.attachment.kind === 'sticker'
+                    ? 'Sticker'
+                    : 'Photo'
+        : message.catalog?.products.length
+          ? 'Catalog'
+          : 'Text message'
+  const isWebsite = conversation.channel === 'WEBSITE'
   const rows: Array<[string, ReactNode]> = [
     ['From', (
       <span key='from' className='flex items-center gap-1.5'>
@@ -112,10 +162,28 @@ function MessageDetail({
       </span>
     )],
     ['Sent', sent ? sent.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'],
-    ['Status', message.failed ? (message.lastError ? `Failed — ${message.lastError}` : 'Failed') : message.pending ? 'Sending…' : message.status ?? 'Sent'],
+    ['Status', message.failed ? (message.lastError ? `Failed — ${message.lastError}` : 'Failed') : (messageStatusLabel(message) ?? message.status ?? 'Sent')],
     ['Channel', conversation.channel],
     ['Type', type],
     ['Replies', String(replyCount)],
+    ...(message.editedAt
+      ? [['Edited', new Date(message.editedAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })] as [string, ReactNode]]
+      : []),
+    ...(message.deletedAt
+      ? [['Deleted', new Date(message.deletedAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })] as [string, ReactNode]]
+      : []),
+    ...(message.reactions?.length
+      ? [['Reactions', message.reactions.map((r) => r.emoji).join(' ')] as [string, ReactNode]]
+      : []),
+    // Honest platform limit: external channels cannot edit/delete a
+    // sent message, so no menu is offered there — say so here instead.
+    ...(!isWebsite && message.kind === 'reply'
+      ? [['Edit / delete', (
+          <span key='unsupported' title={`Edit and delete are unsupported by ${conversation.channel}`}>
+            Unsupported by platform
+          </span>
+        )] as [string, ReactNode]]
+      : []),
   ]
   return (
     <>
@@ -157,7 +225,7 @@ function MessageDetail({
             rel='noreferrer'
             className='inline-flex items-center gap-1 font-medium text-primary-ink hover:underline'
           >
-            Open {message.attachment.kind === 'voice' ? 'voice message' : message.attachment.kind === 'video' ? 'video' : 'full image'}
+            Open {message.attachment.kind === 'voice' ? 'voice message' : message.attachment.kind === 'video' ? 'video' : message.attachment.kind === 'file' || message.attachment.kind === 'document' ? 'file' : message.attachment.kind === 'sticker' ? 'sticker' : 'full image'}
             <ExternalLink className='size-3' aria-hidden />
           </a>
         </div>
@@ -237,9 +305,43 @@ export function ThreadView({
   const [resumed, setResumed] = useState<InboxMessage[]>([])
   const [visitorTyping, setVisitorTyping] = useState(false)
   const [presence, setPresence] = useState<{ admins: number; visitors: number } | null>(null)
-  const [seenByVisitor, setSeenByVisitor] = useState(false)
+  /**
+   * Customer read watermark (message id or ISO time). Restored from
+   * the conversation payload / local storage on open and advanced by
+   * inbox.read — Seen is derived per message from this + status, not
+   * a session boolean that resets (and over-claims) on reload.
+   */
+  const [readThrough, setReadThrough] = useState<string | null>(
+    () => conversation.readThrough ?? storedReadThrough(conversation.id),
+  )
+  /** Local merges for reactions / edits / deletes / realtime patches. */
+  const [messagePatches, setMessagePatches] = useState<
+    Record<string, Partial<InboxMessage>>
+  >({})
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editDraft, setEditDraft] = useState('')
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [reactionPickerId, setReactionPickerId] = useState<string | null>(null)
+  const [savedReplySearch, setSavedReplySearch] = useState('')
+  const currentUserId = useAuthStore((s) => s.auth.user?.id)
+
+  const patchMessage = (messageId: string, patch: Partial<InboxMessage>) =>
+    setMessagePatches((current) => ({
+      ...current,
+      [messageId]: { ...current[messageId], ...patch },
+    }))
+
+  const applyReadThrough = (value: string) => {
+    setReadThrough(value)
+    try {
+      window.localStorage.setItem(readThroughKey(conversation.id), value)
+    } catch {
+      // Storage unavailable — the server status still restores Seen.
+    }
+  }
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastTypingEmit = useRef(0)
+  const typingStopTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [nextCursor, setNextCursor] = useState<string | null | undefined>(
     undefined,
   )
@@ -256,6 +358,24 @@ export function ThreadView({
     queryFn: inboxApi.savedReplies,
     staleTime: 60_000,
   })
+
+  useEffect(() => {
+    setMessagePatches({})
+    setEditingId(null)
+    setConfirmDeleteId(null)
+    setReactionPickerId(null)
+    setSavedReplySearch('')
+    setReadThrough(
+      conversation.readThrough ?? storedReadThrough(conversation.id),
+    )
+    // Reset only when switching threads, not on every refetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation.id])
+
+  useEffect(() => {
+    if (conversation.readThrough) applyReadThrough(conversation.readThrough)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation.readThrough])
 
   useEffect(() => {
     if (conversation.unreadCount > 0) {
@@ -291,7 +411,36 @@ export function ThreadView({
         }
       }
       if (event.type === 'inbox.presence' && event.presence) setPresence(event.presence)
-      if (event.type === 'inbox.read' && event.actor === 'visitor') setSeenByVisitor(true)
+      if (event.type === 'inbox.read' && event.actor !== 'admin' && event.readThrough) {
+        applyReadThrough(event.readThrough)
+      }
+      if (
+        (event.type === 'inbox.reaction' ||
+          event.type === 'inbox.message-updated') &&
+        (event.message?.id || event.messageId)
+      ) {
+        const targetId = event.message?.id ?? event.messageId!
+        // Strip normalised defaults; the explicit patch fields below
+        // (undefined when the event omitted them) are the truth.
+        const {
+          reactions: _reactions,
+          body: _body,
+          editedAt: _editedAt,
+          deletedAt: _deletedAt,
+          status: _status,
+          ...messagePatch
+        } = event.message ?? {}
+        patchMessage(targetId, {
+          ...messagePatch,
+          ...(event.reactions ? { reactions: event.reactions } : {}),
+          ...(event.body !== undefined ? { body: event.body } : {}),
+          ...(event.editedAt !== undefined ? { editedAt: event.editedAt } : {}),
+          ...(event.deletedAt !== undefined
+            ? { deletedAt: event.deletedAt }
+            : {}),
+          ...(event.status ? { status: event.status } : {}),
+        })
+      }
       if (event.type === 'inbox.message' && event.message?.kind === 'inbound') {
         emitInboxRead(conversation.id)
       }
@@ -299,7 +448,11 @@ export function ThreadView({
         setHandoverRequest({ userId: event.from.userId, name: event.from.name })
       }
       if (event.type === 'inbox.viewer-evicted') {
-        toast.info('Another admin took over this conversation.')
+        toast.info(
+          event.by?.name
+            ? `${event.by.name} took over this conversation.`
+            : 'Another admin took over this conversation.',
+        )
         onBack()
       }
     })
@@ -307,6 +460,8 @@ export function ThreadView({
       cancelled = true
       unsubscribe()
       clearInterval(heartbeatTimer)
+      if (typingStopTimer.current) clearTimeout(typingStopTimer.current)
+      void postInboxTyping(conversation.id, false)
       leaveInboxConversation()
       if (typingTimer.current) clearTimeout(typingTimer.current)
     }
@@ -336,6 +491,7 @@ export function ThreadView({
       const el = scrollRef.current
       scrollAdjustRef.current = el ? el.scrollHeight : null
       setNextCursor(page.nextCursor)
+      if (page.readThrough) applyReadThrough(page.readThrough)
       // Page is newest-first; store oldest-first, deduped against
       // everything already shown (the first page overlaps the
       // thread's initial load).
@@ -365,10 +521,30 @@ export function ThreadView({
     for (const message of optimistic) {
       if (!clientIds.has(message.clientMessageId ?? message.id)) byId.set(message.id, message)
     }
-    return [...byId.values()].sort((a, b) =>
-      String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')),
+    return [...byId.values()]
+      .map((message) =>
+        messagePatches[message.id]
+          ? { ...message, ...messagePatches[message.id] }
+          : message,
+      )
+      .sort((a, b) =>
+        String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')),
+      )
+  }, [olderMessages, conversation.messages, resumed, optimistic, messagePatches])
+
+  const readThroughIndex = readThrough
+    ? visibleMessages.findIndex((m) => m.id === readThrough)
+    : -1
+  const seenThrough = (message: InboxMessage, index: number) => {
+    if (!readThrough) return false
+    if (readThroughIndex >= 0) return index <= readThroughIndex
+    const watermark = Date.parse(readThrough)
+    return (
+      !Number.isNaN(watermark) &&
+      Boolean(message.createdAt) &&
+      Date.parse(message.createdAt!) <= watermark
     )
-  }, [olderMessages, conversation.messages, resumed, optimistic])
+  }
 
   const onError = (fallback: string) => () => toast.error(fallback)
 
@@ -416,7 +592,7 @@ export function ThreadView({
       ])
       setDraft('')
       setReplyTarget(null)
-      emitInboxTyping(false)
+      void postInboxTyping(conversation.id, false)
     },
     onSuccess: (message, input) => {
       setOptimistic((current) =>
@@ -470,6 +646,8 @@ export function ThreadView({
         body: '',
         kind: 'reply',
         clientMessageId: newClientMessageId(),
+        // Quote survives an attachment send, same as a text reply.
+        replyToMessageId: replyTarget?.id,
         attachment,
       })
     } catch (error) {
@@ -488,6 +666,99 @@ export function ThreadView({
       invalidate()
     },
     onError: () => toast.error('Could not remove that media.'),
+  })
+
+  /** Own reaction on a message, if any (staff side, by user id). */
+  const ownReaction = (message: InboxMessage) =>
+    currentUserId
+      ? message.reactions?.find((r) => r.actorUserId === currentUserId)
+      : undefined
+
+  const reactionMutation = useMutation({
+    mutationFn: (input: { message: InboxMessage; emoji: string }) =>
+      inboxApi.reactToMessage(conversation.id, input.message.id, input.emoji),
+    onMutate: (input) => {
+      const previous = input.message.reactions ?? []
+      const withoutOwn = previous.filter(
+        (r) => !currentUserId || r.actorUserId !== currentUserId,
+      )
+      patchMessage(input.message.id, {
+        reactions: input.emoji
+          ? [
+              ...withoutOwn,
+              { emoji: input.emoji, actorType: 'staff', actorUserId: currentUserId ?? null },
+            ]
+          : withoutOwn,
+      })
+      return { previous }
+    },
+    onSuccess: (patch, input) => {
+      if (patch.reactions) patchMessage(input.message.id, { reactions: patch.reactions })
+    },
+    onError: (_error, input, context) => {
+      if (context) patchMessage(input.message.id, { reactions: context.previous })
+      toast.error('Could not update that reaction.')
+    },
+  })
+
+  /** Toggle: tapping my current emoji removes it (empty emoji). */
+  const toggleReaction = (message: InboxMessage, emoji: string) => {
+    setReactionPickerId(null)
+    reactionMutation.mutate({
+      message,
+      emoji: ownReaction(message)?.emoji === emoji ? '' : emoji,
+    })
+  }
+
+  const editMutation = useMutation({
+    mutationFn: (input: { message: InboxMessage; body: string }) =>
+      inboxApi.editMessage(conversation.id, input.message.id, input.body),
+    onMutate: (input) => {
+      patchMessage(input.message.id, {
+        body: input.body,
+        editedAt: new Date().toISOString(),
+      })
+      setEditingId(null)
+      return { previousBody: input.message.body, previousEditedAt: input.message.editedAt }
+    },
+    onSuccess: (patch, input) => {
+      patchMessage(input.message.id, {
+        ...(patch.body !== undefined ? { body: patch.body } : {}),
+        ...(patch.editedAt !== undefined ? { editedAt: patch.editedAt } : {}),
+      })
+      invalidate()
+    },
+    onError: (_error, input, context) => {
+      if (context) {
+        patchMessage(input.message.id, {
+          body: context.previousBody,
+          editedAt: context.previousEditedAt ?? null,
+        })
+      }
+      toast.error('Could not edit that message.')
+    },
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (message: InboxMessage) =>
+      inboxApi.deleteMessage(conversation.id, message.id),
+    onMutate: (message) => {
+      patchMessage(message.id, { deletedAt: new Date().toISOString() })
+      setConfirmDeleteId(null)
+      return { previousDeletedAt: message.deletedAt }
+    },
+    onSuccess: (patch, message) => {
+      if (patch.deletedAt !== undefined) {
+        patchMessage(message.id, { deletedAt: patch.deletedAt })
+      }
+      invalidate()
+    },
+    onError: (_error, message, context) => {
+      patchMessage(message.id, {
+        deletedAt: context?.previousDeletedAt ?? null,
+      })
+      toast.error('Could not delete that message.')
+    },
   })
 
   const toggleRecording = async () => {
@@ -535,6 +806,8 @@ export function ThreadView({
       body: '',
       kind: 'reply',
       clientMessageId: newClientMessageId(),
+      // Quote survives a catalog send, same as a text reply.
+      replyToMessageId: replyTarget?.id,
       catalogProductIds: productIds,
     })
   }
@@ -561,7 +834,6 @@ export function ThreadView({
     onError: onError('Could not remove the tag.'),
   })
 
-  const currentUserId = useAuthStore((s) => s.auth.user?.id)
   const staff = staffQuery.data ?? []
   const savedReplies = savedRepliesQuery.data ?? []
   const statusOptions = CONVERSATION_STATUSES.includes(
@@ -578,6 +850,24 @@ export function ThreadView({
   /** Send is active only when there is text to send (media sends
       immediately from the attach menu, so nothing staged is needed). */
   const canSend = draft.trim().length > 0
+
+  /**
+   * Quick-replies input: typing `/shortcut` (or `/search text`) in the
+   * composer lists matching saved replies above it; Enter or a tap
+   * replaces the draft with the reply body.
+   */
+  const quickReplyQuery =
+    kind === 'reply' && draft.startsWith('/') && !draft.includes('\n')
+      ? draft.slice(1)
+      : null
+  const quickReplies =
+    quickReplyQuery !== null
+      ? filterSavedReplies(savedReplies, quickReplyQuery).slice(0, 6)
+      : []
+  const searchedSavedReplies = filterSavedReplies(
+    savedReplies,
+    savedReplySearch,
+  )
 
   return (
     <div className='flex min-h-0 min-w-0 flex-1'>
@@ -866,6 +1156,129 @@ export function ThreadView({
                 const showMeta = !next || next.kind !== message.kind || authorKey(next) !== authorKey(message) || !next.createdAt || !message.createdAt || new Date(next.createdAt).getTime() - new Date(message.createdAt).getTime() > 5 * 60_000
                 const detailOpen = detailMessageId === message.id
                 const replyCount = visibleMessages.filter((m) => m.replyToMessageId === message.id).length
+                const deleted = Boolean(message.deletedAt)
+                const isOwn =
+                  Boolean(currentUserId) &&
+                  message.senderUserId === currentUserId
+                // Edit/delete exist only on the website channel and
+                // only for my own sent replies — external platforms
+                // forbid both (the detail popover says so honestly).
+                const canEditDelete =
+                  conversation.channel === 'WEBSITE' &&
+                  isOwn &&
+                  !inbound &&
+                  !note &&
+                  !deleted &&
+                  !message.pending &&
+                  Boolean(message.body)
+                const canReact = !note && !deleted && !message.pending
+                const myReaction = ownReaction(message)
+                const reactionGroups = [...(message.reactions ?? [])].reduce(
+                  (groups, reaction) => {
+                    const group = groups.get(reaction.emoji) ?? {
+                      count: 0,
+                      own: false,
+                    }
+                    group.count += 1
+                    if (currentUserId && reaction.actorUserId === currentUserId) {
+                      group.own = true
+                    }
+                    groups.set(reaction.emoji, group)
+                    return groups
+                  },
+                  new Map<string, { count: number; own: boolean }>(),
+                )
+                const statusLabel = messageStatusLabel(
+                  message,
+                  seenThrough(message, index),
+                )
+                const editing = editingId === message.id
+                const confirmingDelete = confirmDeleteId === message.id
+                const messageActions = (canReact || canEditDelete) && (
+                  <span className='flex shrink-0 items-center gap-0.5 self-center'>
+                    {canReact && (
+                      <Popover
+                        open={reactionPickerId === message.id}
+                        onOpenChange={(open) =>
+                          setReactionPickerId(open ? message.id : null)
+                        }
+                      >
+                        <PopoverTrigger asChild>
+                          <button
+                            type='button'
+                            aria-label='React to this message'
+                            title='React'
+                            className='flex size-6 items-center justify-center rounded-full text-muted-foreground opacity-70 transition-opacity hover:bg-muted hover:text-foreground hover:opacity-100 focus-visible:opacity-100 group-hover/msg:opacity-100'
+                          >
+                            <SmilePlus className='size-3.5' aria-hidden />
+                          </button>
+                        </PopoverTrigger>
+                        <PopoverContent
+                          align={inbound ? 'start' : 'end'}
+                          side='top'
+                          className='flex w-auto gap-0.5 p-1'
+                        >
+                          {REACTION_EMOJIS.map((emoji) => (
+                            <button
+                              key={emoji}
+                              type='button'
+                              aria-label={`React with ${emoji}`}
+                              aria-pressed={myReaction?.emoji === emoji}
+                              title={
+                                myReaction?.emoji === emoji
+                                  ? 'Remove my reaction'
+                                  : `React ${emoji}`
+                              }
+                              onClick={() => toggleReaction(message, emoji)}
+                              className={cn(
+                                'flex size-8 items-center justify-center rounded-full text-base hover:bg-muted',
+                                myReaction?.emoji === emoji &&
+                                  'bg-primary-soft ring-1 ring-primary',
+                              )}
+                            >
+                              {emoji}
+                            </button>
+                          ))}
+                        </PopoverContent>
+                      </Popover>
+                    )}
+                    {canEditDelete && (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type='button'
+                            aria-label='Message actions'
+                            title='Message actions'
+                            className='flex size-6 items-center justify-center rounded-full text-muted-foreground opacity-70 transition-opacity hover:bg-muted hover:text-foreground hover:opacity-100 focus-visible:opacity-100 group-hover/msg:opacity-100'
+                          >
+                            <MoreHorizontal className='size-3.5' aria-hidden />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                          align={inbound ? 'start' : 'end'}
+                          className='w-36'
+                        >
+                          <DropdownMenuItem
+                            onSelect={() => {
+                              setEditDraft(message.body)
+                              setEditingId(message.id)
+                            }}
+                          >
+                            <Pencil className='size-3.5' aria-hidden />
+                            Edit
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onSelect={() => setConfirmDeleteId(message.id)}
+                            className='text-destructive focus:text-destructive'
+                          >
+                            <Trash2 className='size-3.5' aria-hidden />
+                            Delete
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
+                  </span>
+                )
                 return (
                   <li
                     key={message.id}
@@ -885,77 +1298,184 @@ export function ThreadView({
                         {authorName}
                       </span>
                     )}
-                    <Popover
-                      open={detailOpen}
-                      onOpenChange={(open) => setDetailMessageId(open ? message.id : null)}
-                    >
-                      <PopoverTrigger asChild>
-                        <div
-                          role='button'
-                          tabIndex={0}
-                          aria-label={`Message details for ${authorName}`}
-                          title='Click for message details'
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault()
-                              setDetailMessageId(detailOpen ? null : message.id)
-                            }
-                          }}
-                          className={cn(
-                            'max-w-[85%] cursor-pointer rounded-md px-2.5 py-1.5 text-sm whitespace-pre-wrap break-words outline-none focus-visible:ring-2 focus-visible:ring-ring/50 sm:max-w-[70%]',
-                            inbound && 'bg-muted text-foreground',
-                            !inbound &&
-                              !note &&
-                              'bg-primary text-primary-foreground',
-                            note &&
-                              'border border-warning/40 bg-warning-soft text-foreground',
-                            highlightId === message.id && 'ring-2 ring-primary',
-                          )}
-                        >
-                          {note && (
-                            <span className='mb-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground'>
-                              <StickyNote className='size-3' aria-hidden />
-                              Internal note
-                            </span>
-                          )}
-                          <MessageBody
-                            message={message}
-                            onReply={note ? undefined : setReplyTarget}
-                            conversationId={conversation.id}
-                            customer={conversation.customer}
-                            onCollected={invalidate}
-                            onAddProduct={(product) => {
-                              setOrderPrefill(product)
-                              setOrderDialogOpen(true)
-                            }}
-                            onJumpToMessage={jumpToMessage}
-                            onRemoveMedia={(m) => removeMediaMutation.mutate(m)}
-                          />
-                        </div>
-                      </PopoverTrigger>
-                      <PopoverContent
-                        align={inbound ? 'start' : 'end'}
-                        side='bottom'
-                        className='w-60 p-2.5 text-xs'
+                    <div className='group/msg flex w-fit max-w-[92%] items-center gap-0.5 sm:max-w-[76%]'>
+                      {!inbound && messageActions}
+                      <Popover
+                        open={detailOpen}
+                        onOpenChange={(open) => setDetailMessageId(open ? message.id : null)}
                       >
-                        <MessageDetail
-                          message={message}
-                          conversation={conversation}
-                          replyCount={replyCount}
-                          onJumpToMessage={jumpToMessage}
-                          onClose={() => setDetailMessageId(null)}
-                        />
-                      </PopoverContent>
-                    </Popover>
-                    {showMeta && (
+                        <PopoverTrigger asChild>
+                          <div
+                            role='button'
+                            tabIndex={0}
+                            aria-label={`Message details for ${authorName}`}
+                            title='Click for message details'
+                            onKeyDown={(e) => {
+                              if (editing || confirmingDelete) return
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                setDetailMessageId(detailOpen ? null : message.id)
+                              }
+                            }}
+                            className={cn(
+                              'min-w-0 cursor-pointer rounded-md px-2.5 py-1.5 text-sm whitespace-pre-wrap break-words outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                              inbound && 'bg-muted text-foreground',
+                              !inbound &&
+                                !note &&
+                                !deleted &&
+                                'bg-primary text-primary-foreground',
+                              note &&
+                                'border border-warning/40 bg-warning-soft text-foreground',
+                              deleted && 'bg-muted text-muted-foreground',
+                              highlightId === message.id && 'ring-2 ring-primary',
+                            )}
+                          >
+                            {note && (
+                              <span className='mb-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground'>
+                                <StickyNote className='size-3' aria-hidden />
+                                Internal note
+                              </span>
+                            )}
+                            {editing ? (
+                              <span
+                                className='block w-56 max-w-full'
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <Textarea
+                                  value={editDraft}
+                                  onChange={(e) => setEditDraft(e.target.value)}
+                                  aria-label='Edit message'
+                                  rows={2}
+                                  autoFocus
+                                  className='min-h-9 bg-background text-sm text-foreground'
+                                />
+                                <span className='mt-1 flex justify-end gap-1'>
+                                  <Button
+                                    size='sm'
+                                    variant='ghost'
+                                    className='h-7 px-2 text-xs'
+                                    onClick={() => setEditingId(null)}
+                                  >
+                                    Cancel
+                                  </Button>
+                                  <Button
+                                    size='sm'
+                                    className='h-7 px-2 text-xs'
+                                    disabled={
+                                      !editDraft.trim() ||
+                                      editDraft.trim() === message.body ||
+                                      editMutation.isPending
+                                    }
+                                    onClick={() =>
+                                      editMutation.mutate({
+                                        message,
+                                        body: editDraft.trim(),
+                                      })
+                                    }
+                                  >
+                                    Save
+                                  </Button>
+                                </span>
+                              </span>
+                            ) : confirmingDelete ? (
+                              <span
+                                className='block'
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <span className='block text-xs font-medium'>
+                                  Delete this message?
+                                </span>
+                                <span className='mt-1 flex justify-end gap-1'>
+                                  <Button
+                                    size='sm'
+                                    variant='ghost'
+                                    className='h-7 px-2 text-xs'
+                                    onClick={() => setConfirmDeleteId(null)}
+                                  >
+                                    Keep
+                                  </Button>
+                                  <Button
+                                    size='sm'
+                                    variant='destructive'
+                                    className='h-7 px-2 text-xs'
+                                    disabled={deleteMutation.isPending}
+                                    onClick={() => deleteMutation.mutate(message)}
+                                  >
+                                    Delete
+                                  </Button>
+                                </span>
+                              </span>
+                            ) : (
+                              <MessageBody
+                                message={message}
+                                onReply={note || deleted ? undefined : setReplyTarget}
+                                conversationId={conversation.id}
+                                customer={conversation.customer}
+                                onCollected={invalidate}
+                                onAddProduct={(product) => {
+                                  setOrderPrefill(product)
+                                  setOrderDialogOpen(true)
+                                }}
+                                onJumpToMessage={jumpToMessage}
+                                onRemoveMedia={(m) => removeMediaMutation.mutate(m)}
+                              />
+                            )}
+                          </div>
+                        </PopoverTrigger>
+                        <PopoverContent
+                          align={inbound ? 'start' : 'end'}
+                          side='bottom'
+                          className='w-60 p-2.5 text-xs'
+                        >
+                          <MessageDetail
+                            message={message}
+                            conversation={conversation}
+                            replyCount={replyCount}
+                            onJumpToMessage={jumpToMessage}
+                            onClose={() => setDetailMessageId(null)}
+                          />
+                        </PopoverContent>
+                      </Popover>
+                      {inbound && messageActions}
+                    </div>
+                    {!deleted && reactionGroups.size > 0 && (
+                      <span className='mt-0.5 flex flex-wrap gap-1 px-1'>
+                        {[...reactionGroups.entries()].map(([emoji, group]) => (
+                          <button
+                            key={emoji}
+                            type='button'
+                            aria-label={`${emoji} reaction, ${group.count}${group.own ? ', including yours — tap to remove' : ' — tap to react'}`}
+                            aria-pressed={group.own}
+                            title={group.own ? 'Remove my reaction' : `React ${emoji}`}
+                            onClick={() => toggleReaction(message, emoji)}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-full border bg-background px-1.5 py-px text-[11px] leading-tight hover:bg-muted',
+                              group.own && 'border-primary bg-primary-soft',
+                            )}
+                          >
+                            {emoji}
+                            {group.count > 1 && (
+                              <span className='font-medium text-muted-foreground'>
+                                {group.count}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </span>
+                    )}
+                    {(showMeta || statusLabel) && (
                       <span className={cn('mt-0.5 max-w-[85%] px-1 text-[10px] break-words sm:max-w-[70%]', message.failed ? 'text-destructive' : 'text-muted-foreground')}>
-                        {message.failed
-                          ? `Failed${message.lastError ? ` — ${message.lastError}` : ''} · `
-                          : message.pending
-                            ? 'Sending… · '
-                            : ''}
-                        {relativeTime(message.createdAt)}
-                        {!inbound && !note && seenByVisitor && index === visibleMessages.length - 1 ? ' · Seen' : ''}
+                        {[
+                          message.failed && message.lastError
+                            ? `Failed — ${message.lastError}`
+                            : null,
+                          showMeta ? relativeTime(message.createdAt) : null,
+                          statusLabel && !(message.failed && message.lastError)
+                            ? statusLabel
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </span>
                     )}
                   </li>
@@ -1014,13 +1534,51 @@ export function ThreadView({
               </span>
             )}
           </div>
+          {quickReplyQuery !== null && savedReplies.length > 0 && (
+            <div
+              className='mb-1.5 overflow-hidden rounded-md border'
+              role='listbox'
+              aria-label='Quick replies'
+            >
+              {quickReplies.length === 0 ? (
+                <p className='px-2 py-1.5 text-xs text-muted-foreground'>
+                  No saved reply matches “/{quickReplyQuery}”.
+                </p>
+              ) : (
+                quickReplies.map((reply) => (
+                  <button
+                    key={reply.id}
+                    type='button'
+                    role='option'
+                    aria-selected={false}
+                    onClick={() => setDraft(reply.body)}
+                    className='flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-muted'
+                  >
+                    {reply.shortcut && (
+                      <span className='shrink-0 rounded bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
+                        /{reply.shortcut.replace(/^\//, '')}
+                      </span>
+                    )}
+                    <span className='min-w-0'>
+                      <span className='block truncate text-xs font-medium'>
+                        {reply.title}
+                      </span>
+                      <span className='block truncate text-[11px] text-muted-foreground'>
+                        {reply.body}
+                      </span>
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
           <div className='flex items-end gap-1'>
             <input
               ref={fileInputRef}
               type='file'
               accept={CHAT_FILE_ACCEPT}
               className='hidden'
-              aria-label='Attach photo, short video or voice message'
+              aria-label='Attach photo, short video, PDF document or voice message'
               onChange={(e) => {
                 const file = e.target.files?.[0]
                 e.target.value = ''
@@ -1035,7 +1593,7 @@ export function ThreadView({
                     variant='ghost'
                     className='size-9 shrink-0 px-0'
                     disabled={uploading || sendMutation.isPending}
-                    aria-label='Attach photo, voice message or catalog'
+                    aria-label='Attach photo, video, PDF, voice message or catalog'
                     title='Attach'
                   >
                     <Plus className='size-4' aria-hidden />
@@ -1044,7 +1602,7 @@ export function ThreadView({
                 <DropdownMenuContent align='start' side='top' className='w-48'>
                   <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
                     <ImagePlus className='size-3.5' aria-hidden />
-                    Photo / video
+                    Photo / video / PDF
                   </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => void toggleRecording()}>
                     <Mic className='size-3.5' aria-hidden />
@@ -1079,12 +1637,38 @@ export function ThreadView({
               onChange={(e) => {
                 setDraft(e.target.value)
                 const now = Date.now()
-                if (kind === 'reply' && now - lastTypingEmit.current > 1500) {
-                  lastTypingEmit.current = now
-                  emitInboxTyping(Boolean(e.target.value.trim()))
+                if (kind === 'reply') {
+                  if (now - lastTypingEmit.current > 1500) {
+                    lastTypingEmit.current = now
+                    void postInboxTyping(
+                      conversation.id,
+                      Boolean(e.target.value.trim()),
+                    )
+                  }
+                  // Idle for 3s: tell the customer we stopped typing.
+                  if (typingStopTimer.current) {
+                    clearTimeout(typingStopTimer.current)
+                  }
+                  typingStopTimer.current = setTimeout(
+                    () => void postInboxTyping(conversation.id, false),
+                    3000,
+                  )
                 }
               }}
               onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  quickReplyQuery !== null &&
+                  quickReplies.length > 0
+                ) {
+                  e.preventDefault()
+                  setDraft(quickReplies[0].body)
+                  return
+                }
+                if (e.key === 'Escape' && quickReplyQuery !== null) {
+                  setDraft('')
+                  return
+                }
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault()
                   submitReply()
@@ -1097,7 +1681,7 @@ export function ThreadView({
                     ? 'Recording voice…'
                     : uploading
                       ? 'Uploading…'
-                      : 'Write a reply…'
+                      : 'Write a reply…  (/ for saved replies)'
               }
               aria-label={kind === 'note' ? 'Internal note' : 'Reply'}
               rows={1}
@@ -1110,7 +1694,7 @@ export function ThreadView({
                   variant='ghost'
                   className='size-9 shrink-0 px-0'
                   aria-label='Saved replies'
-                  title='Saved replies'
+                  title='Saved replies — or type /shortcut in the reply box'
                 >
                   <Bookmark className='size-4' aria-hidden />
                 </Button>
@@ -1123,22 +1707,48 @@ export function ThreadView({
                 <DropdownMenuLabel className='text-xs'>
                   Insert a saved reply
                 </DropdownMenuLabel>
+                {savedReplies.length > 0 && (
+                  <div className='px-1.5 pb-1.5'>
+                    <Input
+                      value={savedReplySearch}
+                      onChange={(e) => setSavedReplySearch(e.target.value)}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      placeholder='Search title, shortcut or text…'
+                      aria-label='Search saved replies'
+                      className='h-8 text-xs'
+                    />
+                  </div>
+                )}
                 {savedReplies.length === 0 ? (
                   <p className='px-2 py-1.5 text-xs text-muted-foreground'>
                     No saved replies yet. Create them under Saved Replies.
                   </p>
+                ) : searchedSavedReplies.length === 0 ? (
+                  <p className='px-2 py-1.5 text-xs text-muted-foreground'>
+                    No saved reply matches that search.
+                  </p>
                 ) : (
-                  savedReplies.map((reply) => (
+                  searchedSavedReplies.map((reply) => (
                     <DropdownMenuItem
                       key={reply.id}
-                      onSelect={() =>
+                      onSelect={() => {
+                        setSavedReplySearch('')
                         setDraft((current) =>
-                          current ? `${current}\n${reply.body}` : reply.body,
+                          current && !current.startsWith('/')
+                            ? `${current}\n${reply.body}`
+                            : reply.body,
                         )
-                      }
+                      }}
                       className='flex flex-col items-start gap-0.5'
                     >
-                      <span className='text-xs font-medium'>{reply.title}</span>
+                      <span className='flex items-center gap-1.5 text-xs font-medium'>
+                        {reply.title}
+                        {reply.shortcut && (
+                          <span className='rounded bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
+                            /{reply.shortcut.replace(/^\//, '')}
+                          </span>
+                        )}
+                      </span>
                       <span className='line-clamp-2 text-[11px] text-muted-foreground'>
                         {reply.body}
                       </span>

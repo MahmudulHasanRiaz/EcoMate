@@ -55,6 +55,16 @@ async function jsonFetch(
     );
   }
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  // TikTok answers HTTP 200 with a non-zero top-level `code` on
+  // failure (Go sender parity) — reading that as success stored an
+  // empty external id. Meta bodies carry no numeric top-level code.
+  if (res.ok && typeof body['code'] === 'number' && body['code'] !== 0) {
+    throw new ProviderError(
+      String(body['message'] ?? `TikTok error ${body['code']}`),
+      res.status,
+      false,
+    );
+  }
   if (!res.ok) {
     const err = (body['error'] ?? {}) as Record<string, unknown>;
     const message = String(
@@ -151,10 +161,53 @@ export async function metaSubscribe(
   );
 }
 
+// message_reactions / message_edits / messaging_handovers are
+// subscribed on both Meta surfaces so reaction, edit/delete and
+// handover/standby events reach ingest (see inbox-webhooks.controller).
 export const MESSENGER_WEBHOOK_FIELDS =
-  'messages,message_echoes,messaging_postbacks,message_deliveries,message_reads,messaging_reactions,messaging_referrals,messaging_optins';
+  'messages,message_echoes,messaging_postbacks,message_deliveries,message_reads,messaging_reactions,message_reactions,message_edits,messaging_handovers,messaging_referrals,messaging_optins';
 export const INSTAGRAM_WEBHOOK_FIELDS =
-  'messages,messaging_seen,messaging_postbacks,messaging_reactions,messaging_referrals,messaging_optins';
+  'messages,messaging_seen,messaging_postbacks,messaging_reactions,message_reactions,message_edits,messaging_handovers,messaging_referrals,messaging_optins';
+
+async function metaPost(
+  apps: InboxChannelApps,
+  accountId: string,
+  token: string,
+  edge: string,
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return jsonFetch(graph(apps, `/${accountId}/${edge}`), {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+/**
+ * Send one Messenger/Instagram Send API payload (text, attachment,
+ * generic-template catalog, quick_replies, IG reply_to quote — the
+ * caller composes `message`). Returns mid.
+ * NOTE: Messenger has no quote/reply_to send parameter (Instagram
+ * does); Messenger quotes stay a local snapshot only — documented,
+ * never silently faked as a provider quote.
+ */
+export async function metaSendMessage(
+  apps: InboxChannelApps,
+  accountId: string,
+  token: string,
+  recipientId: string,
+  message: Record<string, unknown>,
+): Promise<string> {
+  const body = await metaPost(apps, accountId, token, 'messages', {
+    recipient: { id: recipientId },
+    messaging_type: 'RESPONSE',
+    message,
+  });
+  return String(body['message_id'] ?? '');
+}
 
 /** Send a text message via Messenger/Instagram Send API. Returns mid. */
 export async function metaSendText(
@@ -164,19 +217,98 @@ export async function metaSendText(
   recipientId: string,
   text: string,
 ): Promise<string> {
-  const body = await jsonFetch(graph(apps, `/${accountId}/messages`), {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      recipient: { id: recipientId },
-      messaging_type: 'RESPONSE',
-      message: { text },
-    }),
+  return metaSendMessage(apps, accountId, token, recipientId, { text });
+}
+
+/** Meta sender_action: mark_seen / typing_on / typing_off. */
+export async function metaSenderAction(
+  apps: InboxChannelApps,
+  accountId: string,
+  token: string,
+  recipientId: string,
+  action: 'mark_seen' | 'typing_on' | 'typing_off',
+): Promise<void> {
+  await metaPost(apps, accountId, token, 'messages', {
+    recipient: { id: recipientId },
+    sender_action: action,
   });
-  return String(body['message_id'] ?? '');
+}
+
+/**
+ * React / unreact on Messenger or Instagram. Instagram only supports
+ * the "love" reaction, so a heart emoji maps to `love` and any other
+ * emoji is an honest non-retryable error instead of a wrong reaction.
+ * Empty emoji = unreact.
+ */
+export async function metaSendReaction(
+  apps: InboxChannelApps,
+  accountId: string,
+  token: string,
+  recipientId: string,
+  targetMid: string,
+  emoji: string,
+  channel: 'MESSENGER' | 'INSTAGRAM',
+): Promise<void> {
+  if (!emoji) {
+    await metaPost(apps, accountId, token, 'messages', {
+      recipient: { id: recipientId },
+      sender_action: 'unreact',
+      payload: { message_id: targetMid },
+    });
+    return;
+  }
+  let reaction = emoji;
+  if (channel === 'INSTAGRAM') {
+    if (!['❤️', '❤', '♥️', '♥', 'love'].includes(emoji)) {
+      throw new ProviderError(
+        'Instagram only supports the love (❤️) reaction',
+        400,
+        false,
+      );
+    }
+    reaction = 'love';
+  }
+  await metaPost(apps, accountId, token, 'messages', {
+    recipient: { id: recipientId },
+    sender_action: 'react',
+    payload: { message_id: targetMid, reaction },
+  });
+}
+
+/**
+ * Messenger handover protocol. `pass` -> pass_thread_control to
+ * targetAppId, `take` -> take_thread_control, `release` -> pass back
+ * to the primary receiver (Meta has no release edge; targetAppId is
+ * the app to release to and is required).
+ */
+export async function metaHandover(
+  apps: InboxChannelApps,
+  accountId: string,
+  token: string,
+  recipientId: string,
+  action: 'pass' | 'take' | 'release',
+  targetAppId?: string | null,
+  metadata?: string,
+): Promise<void> {
+  if (action === 'take') {
+    await metaPost(apps, accountId, token, 'take_thread_control', {
+      recipient: { id: recipientId },
+      ...(metadata ? { metadata } : {}),
+    });
+    return;
+  }
+  if (!targetAppId) {
+    throw new ProviderError(
+      `Handover ${action} requires targetAppId (the app receiving thread control)`,
+      400,
+      false,
+    );
+  }
+  await metaPost(apps, accountId, token, 'pass_thread_control', {
+    recipient: { id: recipientId },
+    target_app_id: targetAppId,
+    ...(metadata ? { metadata } : {}),
+  });
 }
 
 /** WhatsApp: list WABAs + phone numbers for the BISU token. */
@@ -237,13 +369,17 @@ export async function whatsappSubscribe(
   );
 }
 
-/** Send WhatsApp text (24h customer-service window). Returns wamid. */
-export async function whatsappSendText(
+/**
+ * Send one WhatsApp Cloud API payload (text / media by link /
+ * location / contacts / interactive buttons / template / reaction,
+ * optionally quoting via `context: {message_id}`). Returns wamid.
+ */
+export async function whatsappSendMessage(
   apps: InboxChannelApps,
   phoneNumberId: string,
   token: string,
   toE164: string,
-  text: string,
+  payload: Record<string, unknown>,
 ): Promise<string> {
   const body = await jsonFetch(graph(apps, `/${phoneNumberId}/messages`), {
     method: 'POST',
@@ -253,13 +389,83 @@ export async function whatsappSendText(
     },
     body: JSON.stringify({
       messaging_product: 'whatsapp',
+      recipient_type: 'individual',
       to: toE164.replace(/^\+/, ''),
-      type: 'text',
-      text: { body: text },
+      ...payload,
     }),
   });
   const messages = Array.isArray(body['messages']) ? body['messages'] : [];
   return String((messages[0] as Record<string, unknown> | undefined)?.['id'] ?? '');
+}
+
+/** Send WhatsApp text (24h customer-service window). Returns wamid. */
+export async function whatsappSendText(
+  apps: InboxChannelApps,
+  phoneNumberId: string,
+  token: string,
+  toE164: string,
+  text: string,
+): Promise<string> {
+  return whatsappSendMessage(apps, phoneNumberId, token, toE164, {
+    type: 'text',
+    text: { body: text },
+  });
+}
+
+/**
+ * Mark an inbound WhatsApp message read; the typing indicator rides
+ * the same call (`typing_indicator`) and expires on its own — there
+ * is no typing-off call. Caller passes the latest inbound wamid.
+ */
+export async function whatsappMarkRead(
+  apps: InboxChannelApps,
+  phoneNumberId: string,
+  token: string,
+  wamid: string,
+  typing = false,
+): Promise<void> {
+  await jsonFetch(graph(apps, `/${phoneNumberId}/messages`), {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      status: 'read',
+      message_id: wamid,
+      ...(typing ? { typing_indicator: { type: 'text' } } : {}),
+    }),
+  });
+}
+
+/**
+ * WhatsApp thread control (coexistence handover) — best-effort and
+ * config-gated by the caller (connection metadata flag); the edge is
+ * only available to numbers onboarded for coexistence, so this is
+ * never attempted on a plain Cloud API number.
+ */
+export async function whatsappThreadControl(
+  apps: InboxChannelApps,
+  phoneNumberId: string,
+  token: string,
+  toE164: string,
+  action: 'pass' | 'take' | 'release',
+  targetAppId?: string | null,
+): Promise<void> {
+  await jsonFetch(graph(apps, `/${phoneNumberId}/thread_control`), {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to: toE164.replace(/^\+/, ''),
+      action,
+      ...(targetAppId ? { target_app_id: targetAppId } : {}),
+    }),
+  });
 }
 
 const TIKTOK_BASE = 'https://business-api.tiktok.com/open_api/v1.3';
@@ -320,12 +526,16 @@ export async function tiktokRefreshToken(
   };
 }
 
-/** Send TikTok DM text to an existing conversation. */
-export async function tiktokSendText(
+/**
+ * Send one TikTok Business Messaging payload to an existing
+ * conversation (TEXT, QA card, or a quote via
+ * `referenced_message_info`). Returns message_id.
+ */
+export async function tiktokSendMessage(
   businessId: string,
   token: string,
   conversationId: string,
-  text: string,
+  payload: Record<string, unknown>,
 ): Promise<string> {
   const body = await jsonFetch(`${TIKTOK_BASE}/business/message/send/`, {
     method: 'POST',
@@ -334,10 +544,35 @@ export async function tiktokSendText(
       business_id: businessId,
       recipient_type: 'CONVERSATION',
       conversation_id: conversationId,
-      message_type: 'TEXT',
-      text: { body: text },
+      ...payload,
     }),
   });
   const data = (body['data'] ?? {}) as Record<string, unknown>;
   return String(data['message_id'] ?? '');
+}
+
+/** Send TikTok DM text to an existing conversation. */
+export async function tiktokSendText(
+  businessId: string,
+  token: string,
+  conversationId: string,
+  text: string,
+): Promise<string> {
+  return tiktokSendMessage(businessId, token, conversationId, {
+    message_type: 'TEXT',
+    text: { body: text },
+  });
+}
+
+/** TikTok SENDER_ACTION: MARK_READ / TYPING (no typing-off action). */
+export async function tiktokSenderAction(
+  businessId: string,
+  token: string,
+  conversationId: string,
+  action: 'MARK_READ' | 'TYPING',
+): Promise<void> {
+  await tiktokSendMessage(businessId, token, conversationId, {
+    message_type: 'SENDER_ACTION',
+    sender_action: { action },
+  });
 }

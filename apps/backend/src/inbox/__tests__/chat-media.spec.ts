@@ -32,10 +32,10 @@ describe('chat media guardrails', () => {
     expect(classifyChatMedia('audio/webm')).toBe('voice');
     expect(classifyChatMedia('audio/mpeg')).toBe('voice');
     expect(classifyChatMedia('video/mp4')).toBe('video');
-    // Never trust the extension/header alone: svg, pdf, heic and
+    // Never trust the extension/header alone: svg, heic and
     // generic octet-stream are outside the allow-list.
     expect(classifyChatMedia('image/svg+xml')).toBeNull();
-    expect(classifyChatMedia('application/pdf')).toBeNull();
+    expect(classifyChatMedia('application/pdf')).toBe('file');
     expect(classifyChatMedia('image/heic')).toBeNull();
     expect(classifyChatMedia('application/octet-stream')).toBeNull();
     expect(classifyChatMedia('image/png; charset=binary')).toBe('image');

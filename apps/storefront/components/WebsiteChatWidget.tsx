@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { CornerUpLeft, ImagePlus, MessageCircle, Mic, Send, X } from "lucide-react";
+import { CornerUpLeft, ImagePlus, MessageCircle, Mic, Pencil, Send, SmilePlus, Trash2, X } from "lucide-react";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import { isWebsiteLiveChatSettingOn } from "@/lib/api/storefront-config";
 
@@ -38,6 +38,13 @@ interface ChatAttachment {
   durationSeconds?: number | null;
   name?: string | null;
   mediaId?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  address?: string | null;
+  label?: string | null;
+  contactName?: string | null;
+  contactPhone?: string | null;
+  contactEmail?: string | null;
   /** 'expired' (file deleted) / 'blocked' (removed by the store):
    * render the placeholder, never the raw URL. Absent = available. */
   status?: 'ok' | 'expired' | 'blocked' | null;
@@ -54,6 +61,16 @@ interface CatalogItem {
   variants?: Array<{ variantId: string; variantName: string; price: number }> | null;
 }
 
+interface ChatReaction {
+  emoji: string;
+  actorType?: string | null;
+  actorKey?: string | null;
+  actorUserId?: string | null;
+}
+
+/** Same fixed picker the admin thread uses. */
+const REACTION_EMOJIS = ["❤️", "👍", "😂", "😮", "😢", "🙏"];
+
 interface ChatMessage {
   id: string;
   body: string;
@@ -68,6 +85,10 @@ interface ChatMessage {
   attachment?: ChatAttachment | null;
   catalog?: { products: CatalogItem[] } | null;
   catalogOrder?: { orderId: string; displayId?: string | null; total: number } | null;
+  reactions?: ChatReaction[];
+  editedAt?: string | null;
+  deletedAt?: string | null;
+  quickReplies?: string[] | null;
 }
 
 type Raw = Record<string, unknown>;
@@ -102,7 +123,7 @@ const CHAT_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'imag
 const CHAT_VIDEO_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
 const CHAT_VOICE_TYPES = new Set(['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/x-m4a']);
 const CHAT_FILE_ACCEPT =
-  'image/jpeg,image/png,image/webp,image/gif,image/avif,audio/webm,audio/ogg,audio/mp4,audio/mpeg,audio/wav,audio/x-m4a';
+  'image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime,audio/webm,audio/ogg,audio/mp4,audio/mpeg,audio/wav,audio/x-m4a';
 
 function chatFileError(file: File, durationSeconds?: number | null): string | null {
   const type = file.type.split(';')[0].trim().toLowerCase();
@@ -139,7 +160,34 @@ function WidgetAttachment({ attachment }: { attachment: ChatAttachment }) {
   if (attachment.status === 'expired' || attachment.status === 'blocked' || failed) {
     return <MediaUnavailable kind={attachment.kind} blocked={attachment.status === 'blocked'} />;
   }
-  if (attachment.kind === 'image') {
+  if (attachment.kind === 'location') {
+    const hasCoords = attachment.latitude != null && attachment.longitude != null;
+    const label = attachment.label || attachment.name || attachment.address || (hasCoords ? `${attachment.latitude}, ${attachment.longitude}` : 'Location');
+    return hasCoords ? (
+      <a href={`https://maps.google.com/?q=${attachment.latitude},${attachment.longitude}`} target="_blank" rel="noreferrer" className="mb-1 block rounded-lg bg-black/5 px-2.5 py-2 text-xs underline">
+        Location: {label}{attachment.address && attachment.address !== label ? ` · ${attachment.address}` : ''}
+      </a>
+    ) : (
+      <span className="mb-1 block rounded-lg bg-black/5 px-2.5 py-2 text-xs">Location: {label}</span>
+    );
+  }
+  if (attachment.kind === 'contact') {
+    return (
+      <span className="mb-1 block rounded-lg bg-black/5 px-2.5 py-2 text-xs">
+        <span className="block font-semibold">{attachment.contactName || attachment.name || 'Contact'}</span>
+        {attachment.contactPhone && <span className="block">{attachment.contactPhone}</span>}
+        {attachment.contactEmail && <span className="block">{attachment.contactEmail}</span>}
+      </span>
+    );
+  }
+  if ((attachment.kind === 'file' || attachment.kind === 'document') && attachment.url) {
+    return (
+      <a href={attachment.url} target="_blank" rel="noreferrer" className="mb-1 block rounded-lg bg-black/5 px-2.5 py-2 text-xs underline">
+        {attachment.name || 'Download file'}
+      </a>
+    );
+  }
+  if (attachment.kind === 'image' || attachment.kind === 'sticker') {
     return (
       <a href={attachment.url} target="_blank" rel="noreferrer" className="mb-1 block">
         <img src={attachment.url} alt={attachment.name ?? 'Photo'} className="max-h-48 max-w-full rounded-lg object-cover" loading="lazy" onError={() => setFailed(true)} />
@@ -160,19 +208,64 @@ function asRecord(value: unknown): Raw {
   return value && typeof value === "object" ? (value as Raw) : {};
 }
 
+function normalizeReactions(raw: unknown): ChatReaction[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => {
+      const r = asRecord(item);
+      return {
+        emoji: String(r.emoji ?? ""),
+        actorType: typeof r.actorType === "string" ? r.actorType : null,
+        actorKey: typeof r.actorKey === "string" ? r.actorKey : null,
+        actorUserId: typeof r.actorUserId === "string" ? r.actorUserId : null,
+      };
+    })
+    .filter((r) => r.emoji);
+}
+
+function normalizeQuickReplies(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out = raw
+    .map((item) =>
+      typeof item === "string"
+        ? item.trim()
+        : String(asRecord(item).title ?? asRecord(item).label ?? asRecord(item).text ?? "").trim(),
+    )
+    .filter(Boolean)
+    .slice(0, 13);
+  return out.length ? out : null;
+}
+
 function normalizeMessage(input: unknown): ChatMessage | null {
   const raw = asRecord(input);
+  const metadata = asRecord(raw.metadata);
   const direction = String(raw.direction ?? raw.kind ?? raw.type ?? "").toUpperCase();
   if (direction === "INTERNAL_NOTE" || direction === "NOTE" || raw.isNote === true) {
     return null; // internal notes are never shown to visitors
   }
-  const body = typeof raw.body === "string" ? raw.body : typeof raw.text === "string" ? raw.text : "";
-  const attachment = asRecord(raw.attachment);
-  const catalog = asRecord(raw.catalog);
-  const catalogOrder = asRecord(raw.catalogOrder);
+  const deletedAt =
+    typeof raw.deletedAt === "string" ? raw.deletedAt : typeof metadata.deletedAt === "string" ? metadata.deletedAt : null;
+  const editedAt =
+    typeof raw.editedAt === "string" ? raw.editedAt : typeof metadata.editedAt === "string" ? metadata.editedAt : null;
+  const body = deletedAt ? "" : typeof raw.body === "string" ? raw.body : typeof raw.text === "string" ? raw.text : "";
+  const attachment = asRecord(raw.attachment ?? metadata.attachment);
+  const catalog = asRecord(raw.catalog ?? metadata.catalog);
+  const catalogOrder = asRecord(raw.catalogOrder ?? metadata.catalogOrder);
+  // Legacy WhatsApp rows used kind "contacts"; normalise to "contact".
+  const attachmentKind = attachment.kind === "contacts" ? "contact" : attachment.kind;
+  const hasAttachment = Boolean(
+    attachment.url || attachmentKind === "location" || attachmentKind === "contact",
+  );
   // Media / catalog messages may carry no text body — keep them.
-  if (!body && !attachment.url && !Array.isArray(catalog.products) && !catalogOrder.orderId) return null;
+  // Deleted tombstones keep their place in the thread too.
+  if (!body && !hasAttachment && !Array.isArray(catalog.products) && !catalogOrder.orderId && !deletedAt) return null;
   const quoted = asRecord(raw.quoted);
+  const location = asRecord(attachment.location);
+  const contact = asRecord(attachment.contact);
+  const waContact = asRecord(Array.isArray(attachment.contacts) ? attachment.contacts[0] : null);
+  const waName = asRecord(waContact.name);
+  const waPhone = asRecord(Array.isArray(waContact.phones) ? waContact.phones[0] : null);
+  const waEmail = asRecord(Array.isArray(waContact.emails) ? waContact.emails[0] : null);
   return {
     id: String(raw.id ?? raw.messageId ?? `${body}-${String(raw.createdAt ?? "")}`),
     body,
@@ -181,12 +274,16 @@ function normalizeMessage(input: unknown): ChatMessage | null {
     clientMessageId:
       typeof raw.clientMessageId === "string"
         ? raw.clientMessageId
-        : typeof asRecord(raw.metadata).clientMessageId === "string"
-          ? String(asRecord(raw.metadata).clientMessageId)
+        : typeof metadata.clientMessageId === "string"
+          ? String(metadata.clientMessageId)
           : undefined,
     status: typeof raw.status === "string" ? raw.status : undefined,
+    reactions: normalizeReactions(raw.reactions ?? metadata.reactions),
+    editedAt,
+    deletedAt,
+    quickReplies: normalizeQuickReplies(raw.quickReplies ?? metadata.quickReplies),
     quoted:
-      quoted.body || raw.replyToMessageId
+      !deletedAt && (quoted.body || raw.replyToMessageId)
         ? {
             messageId: String(raw.replyToMessageId ?? quoted.messageId ?? ""),
             body: String(quoted.body ?? ""),
@@ -194,21 +291,29 @@ function normalizeMessage(input: unknown): ChatMessage | null {
             senderLabel: String(quoted.senderLabel ?? ""),
           }
         : null,
-    attachment: attachment.url
-      ? {
-          kind: String(attachment.kind ?? ""),
-          url: String(attachment.url),
-          mimeType: typeof attachment.mimeType === "string" ? attachment.mimeType : null,
-          durationSeconds: typeof attachment.durationSeconds === "number" ? attachment.durationSeconds : null,
-          name: typeof attachment.name === "string" ? attachment.name : null,
-          mediaId: typeof attachment.mediaId === "string" ? attachment.mediaId : null,
-          status:
-            attachment.status === "expired" || attachment.status === "blocked" || attachment.status === "ok"
-              ? attachment.status
-              : null,
-        }
-      : null,
-    catalog: Array.isArray(catalog.products)
+    attachment:
+      !deletedAt && hasAttachment
+        ? {
+            kind: String(attachmentKind ?? ""),
+            url: typeof attachment.url === "string" ? attachment.url : "",
+            mimeType: typeof attachment.mimeType === "string" ? attachment.mimeType : null,
+            durationSeconds: typeof attachment.durationSeconds === "number" ? attachment.durationSeconds : null,
+            name: typeof attachment.name === "string" ? attachment.name : null,
+            mediaId: typeof attachment.mediaId === "string" ? attachment.mediaId : null,
+            latitude: typeof attachment.latitude === "number" ? attachment.latitude : typeof location.latitude === "number" ? location.latitude : null,
+            longitude: typeof attachment.longitude === "number" ? attachment.longitude : typeof location.longitude === "number" ? location.longitude : null,
+            address: typeof attachment.address === "string" ? attachment.address : typeof location.address === "string" ? location.address : null,
+            label: typeof attachment.label === "string" ? attachment.label : typeof location.name === "string" ? location.name : null,
+            contactName: typeof attachment.contactName === "string" ? attachment.contactName : typeof contact.name === "string" && contact.name ? contact.name : typeof waName.formatted_name === "string" ? waName.formatted_name : null,
+            contactPhone: typeof attachment.contactPhone === "string" ? attachment.contactPhone : typeof contact.phone === "string" && contact.phone ? contact.phone : typeof waPhone.phone === "string" ? waPhone.phone : typeof waPhone.wa_id === "string" ? waPhone.wa_id : null,
+            contactEmail: typeof attachment.contactEmail === "string" ? attachment.contactEmail : typeof contact.email === "string" && contact.email ? contact.email : typeof waEmail.email === "string" ? waEmail.email : null,
+            status:
+              attachment.status === "expired" || attachment.status === "blocked" || attachment.status === "ok"
+                ? attachment.status
+                : null,
+          }
+        : null,
+    catalog: !deletedAt && Array.isArray(catalog.products)
       ? {
           products: (catalog.products as unknown[]).map((p) => {
             const item = asRecord(p);
@@ -234,7 +339,7 @@ function normalizeMessage(input: unknown): ChatMessage | null {
           }),
         }
       : null,
-    catalogOrder: catalogOrder.orderId
+    catalogOrder: !deletedAt && catalogOrder.orderId
       ? {
           orderId: String(catalogOrder.orderId),
           displayId: typeof catalogOrder.displayId === "string" ? catalogOrder.displayId : null,
@@ -242,6 +347,71 @@ function normalizeMessage(input: unknown): ChatMessage | null {
         }
       : null,
   };
+}
+
+/** Staff read watermark: ISO time, "<ISO>|<messageId>", or a bare id. */
+interface ReadWatermark { at?: string; id?: string }
+
+function parseWatermark(raw: unknown): ReadWatermark | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const value = raw.trim();
+  const [head, tail] = value.split("|");
+  if (!Number.isNaN(Date.parse(head))) return { at: head, id: tail || undefined };
+  return { id: value };
+}
+
+function messageSeen(message: ChatMessage, watermark: ReadWatermark | null): boolean {
+  if (message.status === "READ" || message.status === "SEEN") return true;
+  if (!watermark) return false;
+  if (watermark.id && message.id === watermark.id) return true;
+  if (watermark.at && message.createdAt) {
+    if (message.createdAt < watermark.at) return true;
+    if (message.createdAt === watermark.at && (!watermark.id || message.id <= watermark.id)) return true;
+  }
+  return false;
+}
+
+function formatTime(iso?: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function formatFullTime(iso?: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
+}
+
+function isOwnReaction(reaction: ChatReaction): boolean {
+  return (
+    reaction.actorKey === "customer:visitor" ||
+    String(reaction.actorType ?? "").toUpperCase() === "CUSTOMER" ||
+    String(reaction.actorType ?? "").toUpperCase() === "VISITOR"
+  );
+}
+
+/** Best-effort video duration probe; server re-validates either way. */
+function probeVideoDuration(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    try {
+      const url = URL.createObjectURL(file);
+      const video = document.createElement("video");
+      video.preload = "metadata";
+      video.onloadedmetadata = () => {
+        URL.revokeObjectURL(url);
+        resolve(Number.isFinite(video.duration) ? video.duration : null);
+      };
+      video.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      };
+      video.src = url;
+    } catch {
+      resolve(null);
+    }
+  });
 }
 
 async function fetchJson(path: string, init?: RequestInit): Promise<{ ok: boolean; status: number; data: Raw }> {
@@ -381,7 +551,14 @@ export default function WebsiteChatWidget() {
   const [connected, setConnected] = useState(false);
   const [storeTyping, setStoreTyping] = useState(false);
   const [storeOnline, setStoreOnline] = useState(false);
-  const [seen, setSeen] = useState(false);
+  const [adminReadThrough, setAdminReadThrough] = useState<ReadWatermark | null>(null);
+  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
+  const [reactingId, setReactingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [swipe, setSwipe] = useState<{ id: string; dx: number } | null>(null);
+  const touchStartRef = useRef<{ id: string; x: number; y: number } | null>(null);
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [recording, setRecording] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -475,6 +652,18 @@ export default function WebsiteChatWidget() {
         .filter((m): m is ChatMessage => m !== null)
         .reverse();
       setNextCursor(typeof data.nextCursor === "string" ? data.nextCursor : null);
+      const conversation = asRecord(data.conversation);
+      const staffWatermark = parseWatermark(
+        data.staffReadThroughAt ?? data.adminReadThroughAt ?? data.readThrough ??
+          conversation.staffReadThroughAt ?? conversation.adminReadThroughAt,
+      );
+      if (staffWatermark) {
+        setAdminReadThrough((current) =>
+          !current?.at || (staffWatermark.at && staffWatermark.at > current.at)
+            ? staffWatermark
+            : current,
+        );
+      }
       setMessages((current) => mergeMessages(current, page));
     },
     [stored, clearStored],
@@ -569,8 +758,47 @@ export default function WebsiteChatWidget() {
           setStoreOnline(Number(event?.presence?.admins ?? 0) > 0);
         });
         socket.on("inbox.read", (event: any) => {
-          if (event?.actor === "admin") setSeen(true);
+          if (event?.actor !== "admin") return;
+          const watermark = parseWatermark(event.readThrough);
+          if (watermark) {
+            setAdminReadThrough((current) =>
+              !current?.at || (watermark.at && watermark.at >= current.at) ? watermark : current,
+            );
+          } else {
+            // No watermark carried: everything sent so far was seen.
+            const latestMine = [...messagesRef.current].filter((m) => m.mine && m.createdAt).pop();
+            if (latestMine) setAdminReadThrough({ at: latestMine.createdAt, id: latestMine.id });
+          }
         });
+        const applyPatch = (event: any) => {
+          if (event?.id) {
+            if (seenEvents.has(event.id)) return;
+            seenEvents.add(event.id);
+          }
+          const full = normalizeMessage(event?.message);
+          const messageId = String(event?.messageId ?? full?.id ?? "");
+          if (!messageId) return;
+          setMessages((current) =>
+            current.map((m) => {
+              if (m.id !== messageId) return m;
+              if (full) return { ...m, ...full, mine: m.mine };
+              return {
+                ...m,
+                ...(Array.isArray(event.reactions)
+                  ? { reactions: normalizeReactions(event.reactions) }
+                  : {}),
+                ...(typeof event.body === "string" ? { body: event.body } : {}),
+                ...(event.editedAt !== undefined ? { editedAt: event.editedAt } : {}),
+                ...(event.deletedAt !== undefined
+                  ? { deletedAt: event.deletedAt, body: event.deletedAt ? "" : m.body }
+                  : {}),
+                ...(typeof event.status === "string" ? { status: event.status } : {}),
+              };
+            }),
+          );
+        };
+        socket.on("inbox.reaction", applyPatch);
+        socket.on("inbox.message-updated", applyPatch);
       })
       .catch(() => setConnected(false));
 
@@ -594,8 +822,8 @@ export default function WebsiteChatWidget() {
 
   if (!settingOn || !enabled) return null;
 
-  const send = async (attachment?: ChatAttachment) => {
-    const body = draft.trim();
+  const send = async (attachment?: ChatAttachment, bodyOverride?: string) => {
+    const body = (bodyOverride ?? draft).trim();
     if ((!body && !attachment) || sending) return;
     const clientMessageId =
       typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -603,8 +831,8 @@ export default function WebsiteChatWidget() {
         : `c-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setSending(true);
     setError("");
-    setDraft("");
-    const replyTo = replyTarget;
+    if (!bodyOverride) setDraft("");
+    const replyTo = bodyOverride ? null : replyTarget;
     setReplyTarget(null);
     setMessages((current) => [
       ...current,
@@ -681,6 +909,90 @@ export default function WebsiteChatWidget() {
       setError("Message could not be sent. Please try again.");
     } finally {
       setSending(false);
+    }
+  };
+
+  const visitorMessagePath = (messageId: string, suffix = "") => {
+    const { conversationId, visitorToken } = stored();
+    return {
+      visitorToken,
+      path: `/api/inbox/public/website/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}${suffix}`,
+    };
+  };
+
+  const patchLocalMessage = (messageId: string, patch: Partial<ChatMessage>) =>
+    setMessages((current) => current.map((m) => (m.id === messageId ? { ...m, ...patch } : m)));
+
+  const reactToMessage = async (message: ChatMessage, emoji: string) => {
+    const mine = (message.reactions ?? []).find(isOwnReaction);
+    const nextEmoji = mine?.emoji === emoji ? "" : emoji; // tap again removes
+    const previous = message.reactions ?? [];
+    const optimistic = [
+      ...previous.filter((r) => !isOwnReaction(r)),
+      ...(nextEmoji
+        ? [{ emoji: nextEmoji, actorType: "CUSTOMER", actorKey: "customer:visitor" }]
+        : []),
+    ];
+    patchLocalMessage(message.id, { reactions: optimistic });
+    setReactingId(null);
+    try {
+      const { path, visitorToken } = visitorMessagePath(message.id, "/reactions");
+      const res = await fetchJson(path, {
+        method: "POST",
+        body: JSON.stringify({ visitorToken, emoji: nextEmoji }),
+      });
+      if (!res.ok) throw new Error("reaction failed");
+      const reactions = normalizeReactions(
+        res.data.reactions ?? asRecord(res.data.message).reactions,
+      );
+      if (reactions.length || !nextEmoji) patchLocalMessage(message.id, { reactions });
+    } catch {
+      patchLocalMessage(message.id, { reactions: previous });
+      setError("Could not save that reaction. Please try again.");
+    }
+  };
+
+  const saveEdit = async (message: ChatMessage) => {
+    const body = editDraft.trim();
+    if (!body || body === message.body) {
+      setEditingId(null);
+      return;
+    }
+    const previous = { body: message.body, editedAt: message.editedAt ?? null };
+    patchLocalMessage(message.id, { body, editedAt: new Date().toISOString() });
+    setEditingId(null);
+    try {
+      const { path, visitorToken } = visitorMessagePath(message.id);
+      const res = await fetchJson(path, {
+        method: "PATCH",
+        body: JSON.stringify({ visitorToken, body }),
+      });
+      if (!res.ok) throw new Error("edit failed");
+      const updated = normalizeMessage(res.data.message ?? res.data);
+      if (updated) patchLocalMessage(message.id, { body: updated.body, editedAt: updated.editedAt ?? previous.editedAt });
+    } catch {
+      patchLocalMessage(message.id, previous);
+      setError("Could not edit that message. Please try again.");
+    }
+  };
+
+  const deleteOwnMessage = async (message: ChatMessage) => {
+    const previous = { body: message.body, deletedAt: message.deletedAt ?? null };
+    patchLocalMessage(message.id, { body: "", deletedAt: new Date().toISOString() });
+    setDeletingId(null);
+    setActiveMessageId(null);
+    try {
+      const { path, visitorToken } = visitorMessagePath(message.id);
+      const res = await fetchJson(path, {
+        method: "DELETE",
+        body: JSON.stringify({ visitorToken }),
+      });
+      if (!res.ok) throw new Error("delete failed");
+      const updated = normalizeMessage(res.data.message ?? res.data);
+      if (updated?.deletedAt) patchLocalMessage(message.id, { deletedAt: updated.deletedAt });
+    } catch {
+      patchLocalMessage(message.id, previous);
+      setError("Could not delete that message. Please try again.");
     }
   };
 
@@ -982,57 +1294,205 @@ export default function WebsiteChatWidget() {
                     </span>
                   </li>
                 ))}
-                {messages.map((message) => (
-                  <li key={message.id} className={`group flex ${message.mine ? "justify-end" : "justify-start"}`}>
+                {messages.map((message) => {
+                  const deleted = Boolean(message.deletedAt);
+                  const active = activeMessageId === message.id;
+                  const reactions = message.reactions ?? [];
+                  const grouped = REACTION_EMOJIS.concat(
+                    [...new Set(reactions.map((r) => r.emoji))].filter(
+                      (e) => !REACTION_EMOJIS.includes(e),
+                    ),
+                  )
+                    .map((emoji) => ({
+                      emoji,
+                      count: reactions.filter((r) => r.emoji === emoji).length,
+                      mine: reactions.some((r) => r.emoji === emoji && isOwnReaction(r)),
+                    }))
+                    .filter((g) => g.count > 0);
+                  const seen = message.mine && !message.pending && !message.failed && messageSeen(message, adminReadThrough);
+                  const footer = [
+                    message.editedAt && !deleted ? "Edited" : "",
+                    formatTime(message.createdAt),
+                    message.mine
+                      ? message.failed
+                        ? "Failed"
+                        : message.pending
+                          ? "Sending…"
+                          : seen
+                            ? "Seen"
+                            : message.status === "DELIVERED"
+                              ? "Delivered"
+                              : "Sent"
+                      : "",
+                  ].filter(Boolean).join(" · ");
+                  const canAct = !deleted && !message.pending && !message.id.startsWith("optimistic:");
+                  return (
+                  <li key={message.id} className={`group flex flex-col ${message.mine ? "items-end" : "items-start"}`}>
                     <span
                       className={`relative max-w-[85%] whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-sm ${
                         message.mine ? "bg-brand-blue text-white" : "bg-gray-100 text-gray-900"
-                      }`}
+                      } ${deleted ? "italic opacity-70" : ""}`}
+                      style={swipe?.id === message.id ? { transform: `translateX(${swipe.dx}px)` } : undefined}
+                      onClick={() => canAct && setActiveMessageId(active ? null : message.id)}
+                      onTouchStart={(e) => {
+                        const t = e.touches[0];
+                        touchStartRef.current = { id: message.id, x: t.clientX, y: t.clientY };
+                      }}
+                      onTouchMove={(e) => {
+                        const startTouch = touchStartRef.current;
+                        if (!startTouch || startTouch.id !== message.id || !canAct) return;
+                        const t = e.touches[0];
+                        const dx = t.clientX - startTouch.x;
+                        const dy = t.clientY - startTouch.y;
+                        if (Math.abs(dx) > Math.abs(dy) && dx > 8) {
+                          setSwipe({ id: message.id, dx: Math.min(dx, 64) });
+                        }
+                      }}
+                      onTouchEnd={() => {
+                        if (swipe?.id === message.id && swipe.dx >= 48) {
+                          setReplyTarget(message);
+                          composerRef.current?.focus();
+                        }
+                        setSwipe(null);
+                        touchStartRef.current = null;
+                      }}
                     >
-                      {message.quoted && (
-                        <span className="mb-1 block rounded border-l-2 border-current/40 pl-2 text-xs opacity-80">
-                          <span className="block font-semibold">{message.quoted.senderLabel || "Reply"}</span>
-                          <span className="line-clamp-2 block">{message.quoted.body}</span>
+                      {deleted ? (
+                        "This message was deleted"
+                      ) : editingId === message.id ? (
+                        <span className="block" onClick={(e) => e.stopPropagation()}>
+                          <textarea
+                            aria-label="Edit message"
+                            value={editDraft}
+                            onChange={(e) => setEditDraft(e.target.value)}
+                            rows={2}
+                            className="w-56 max-w-full rounded-md border border-gray-300 px-2 py-1 text-sm text-gray-900 outline-none"
+                          />
+                          <span className="mt-1 flex gap-1.5">
+                            <button type="button" onClick={() => void saveEdit(message)} className="rounded-md bg-white px-2 py-0.5 text-xs font-medium text-brand-blue">Save</button>
+                            <button type="button" onClick={() => setEditingId(null)} className="rounded-md px-2 py-0.5 text-xs font-medium opacity-80">Cancel</button>
+                          </span>
+                        </span>
+                      ) : (
+                        <>
+                          {message.quoted && (
+                            <span className="mb-1 block rounded border-l-2 border-current/40 pl-2 text-xs opacity-80">
+                              <span className="block font-semibold">{message.quoted.senderLabel || "Reply"}</span>
+                              <span className="line-clamp-2 block">{message.quoted.body}</span>
+                            </span>
+                          )}
+                          {message.attachment && <WidgetAttachment attachment={message.attachment} />}
+                          {message.catalog?.products.length ? (
+                            <span className="-mx-0.5 flex gap-2 overflow-x-auto py-0.5">
+                              {message.catalog.products.map((item) => (
+                                <WidgetCatalogCard
+                                  key={`${item.productId}-${item.variantId ?? ""}`}
+                                  item={item}
+                                  messageId={message.id}
+                                  ordering={orderingId === message.id}
+                                  ordered={orderedIds.has(message.id)}
+                                  onOrder={(input) => void orderCatalog(input)}
+                                />
+                              ))}
+                            </span>
+                          ) : null}
+                          {message.catalogOrder && (
+                            <span className="mb-1 block rounded-md bg-green-100 px-2 py-1 text-xs font-medium text-green-800">
+                              Order {message.catalogOrder.displayId ?? ""} placed · {money(message.catalogOrder.total)}
+                            </span>
+                          )}
+                          {message.body}
+                        </>
+                      )}
+                      {footer && (
+                        <span className="mt-0.5 block text-right text-[10px] opacity-75" title={formatFullTime(message.createdAt)}>
+                          {footer}
                         </span>
                       )}
-                      {message.attachment && <WidgetAttachment attachment={message.attachment} />}
-                      {message.catalog?.products.length ? (
-                        <span className="-mx-0.5 flex gap-2 overflow-x-auto py-0.5">
-                          {message.catalog.products.map((item) => (
-                            <WidgetCatalogCard
-                              key={`${item.productId}-${item.variantId ?? ""}`}
-                              item={item}
-                              messageId={message.id}
-                              ordering={orderingId === message.id}
-                              ordered={orderedIds.has(message.id)}
-                              onOrder={(input) => void orderCatalog(input)}
-                            />
-                          ))}
-                        </span>
-                      ) : null}
-                      {message.catalogOrder && (
-                        <span className="mb-1 block rounded-md bg-green-100 px-2 py-1 text-xs font-medium text-green-800">
-                          Order {message.catalogOrder.displayId ?? ""} placed · {money(message.catalogOrder.total)}
-                        </span>
-                      )}
-                      {message.body}
-                      {(message.pending || message.failed) && (
-                        <span className="mt-0.5 block text-[10px] opacity-75">
-                          {message.failed ? "Failed" : "Sending…"}
+                      {canAct && (
+                        <span
+                          className={`absolute -top-3 ${message.mine ? "left-0" : "right-0"} ${active ? "flex" : "hidden group-hover:flex group-focus-within:flex"} items-center gap-0.5 rounded-full border border-gray-200 bg-white p-0.5 text-gray-500 shadow-sm`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button type="button" aria-label="React to this message" title="React" className="rounded-full p-1 hover:bg-gray-100" onClick={() => setReactingId(reactingId === message.id ? null : message.id)}>
+                            <SmilePlus size={12} aria-hidden />
+                          </button>
+                          <button type="button" aria-label="Reply to this message" title="Reply" className="rounded-full p-1 hover:bg-gray-100" onClick={() => { setReplyTarget(message); composerRef.current?.focus(); }}>
+                            <CornerUpLeft size={12} aria-hidden />
+                          </button>
+                          {message.mine && message.body && !message.attachment && (
+                            <button type="button" aria-label="Edit this message" title="Edit" className="rounded-full p-1 hover:bg-gray-100" onClick={() => { setEditingId(message.id); setEditDraft(message.body); }}>
+                              <Pencil size={12} aria-hidden />
+                            </button>
+                          )}
+                          {message.mine && (
+                            <button type="button" aria-label="Delete this message" title="Delete" className="rounded-full p-1 hover:bg-gray-100" onClick={() => setDeletingId(message.id)}>
+                              <Trash2 size={12} aria-hidden />
+                            </button>
+                          )}
                         </span>
                       )}
-                      <button
-                        type="button"
-                        aria-label="Reply to this message"
-                        title="Reply"
-                        className="absolute -top-2 right-0 hidden rounded-full border border-gray-200 bg-white p-1 text-gray-500 shadow-sm group-hover:block"
-                        onClick={() => setReplyTarget(message)}
-                      >
-                        <CornerUpLeft size={12} aria-hidden />
-                      </button>
                     </span>
+                    {reactingId === message.id && canAct && (
+                      <span className="mt-1 flex gap-0.5 rounded-full border border-gray-200 bg-white px-1.5 py-1 shadow-sm" role="group" aria-label="Choose a reaction">
+                        {REACTION_EMOJIS.map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            aria-label={`React with ${emoji}`}
+                            className={`rounded-full px-1 text-base leading-none hover:bg-gray-100 ${reactions.some((r) => r.emoji === emoji && isOwnReaction(r)) ? "bg-brand-blue/10 ring-1 ring-brand-blue" : ""}`}
+                            onClick={() => void reactToMessage(message, emoji)}
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </span>
+                    )}
+                    {grouped.length > 0 && !deleted && (
+                      <span className="mt-0.5 flex gap-1">
+                        {grouped.map((g) => (
+                          <button
+                            key={g.emoji}
+                            type="button"
+                            aria-label={`${g.emoji} reaction${g.count > 1 ? `, ${g.count}` : ""}`}
+                            className={`rounded-full border px-1.5 py-0.5 text-[11px] leading-none ${g.mine ? "border-brand-blue bg-brand-blue/10" : "border-gray-200 bg-white"}`}
+                            onClick={() => canAct && void reactToMessage(message, g.emoji)}
+                          >
+                            {g.emoji}{g.count > 1 ? ` ${g.count}` : ""}
+                          </button>
+                        ))}
+                      </span>
+                    )}
+                    {deletingId === message.id && (
+                      <span className="mt-1 flex items-center gap-1.5 rounded-md bg-gray-100 px-2 py-1 text-xs text-gray-700">
+                        Delete this message?
+                        <button type="button" onClick={() => void deleteOwnMessage(message)} className="font-semibold text-brand-danger">Delete</button>
+                        <button type="button" onClick={() => setDeletingId(null)} className="font-medium">Cancel</button>
+                      </span>
+                    )}
                   </li>
-                ))}
+                  );
+                })}
+                {(() => {
+                  const latestStore = [...messages].reverse().find((m) => !m.mine && !m.deletedAt);
+                  const chips = latestStore?.quickReplies ?? [];
+                  if (!chips.length || step !== "chat") return null;
+                  return (
+                    <li className="flex flex-wrap gap-1.5 pt-1" aria-label="Quick replies">
+                      {chips.map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          disabled={sending}
+                          onClick={() => void send(undefined, chip)}
+                          className="rounded-full border border-brand-blue px-2.5 py-1 text-xs font-medium text-brand-blue hover:bg-brand-blue hover:text-white disabled:opacity-40"
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </li>
+                  );
+                })()}
                 {introTyping && (
                   <li className="flex justify-start" aria-label="Store is typing">
                     <span className="flex gap-1 rounded-xl bg-gray-100 px-2.5 py-2">
@@ -1048,9 +1508,6 @@ export default function WebsiteChatWidget() {
 
           {storeTyping && (
             <p className="px-3 pt-1 text-[11px] text-gray-500" role="status">Store is typing…</p>
-          )}
-          {seen && messages.some((m) => m.mine && !m.pending && !m.failed) && (
-            <p className="px-3 pt-1 text-right text-[10px] text-gray-400">Seen</p>
           )}
           {error && <p className="px-3 pt-2 text-xs text-brand-danger">{error}</p>}
 
@@ -1097,19 +1554,24 @@ export default function WebsiteChatWidget() {
               type="file"
               accept={CHAT_FILE_ACCEPT}
               className="hidden"
-              aria-label="Attach photo or voice message"
+              aria-label="Attach photo, video or voice message"
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 e.target.value = "";
-                if (file) void uploadMedia(file);
+                if (!file) return;
+                if (file.type.startsWith("video/")) {
+                  void probeVideoDuration(file).then((duration) => uploadMedia(file, duration));
+                } else {
+                  void uploadMedia(file);
+                }
               }}
             />
             {step === "chat" && (
               <>
                 <button
                   type="button"
-                  aria-label="Attach photo or voice message"
-                  title="Photo / voice"
+                  aria-label="Attach photo, video or voice message"
+                  title="Photo / video / voice"
                   disabled={uploading || sending}
                   onClick={() => fileInputRef.current?.click()}
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-gray-500 hover:bg-gray-100 disabled:opacity-40"

@@ -522,6 +522,8 @@ describe('visitor reply, media and catalog order', () => {
           size: 9,
         }),
       ).rejects.toThrow(/Invalid file signature/);
+      // Documents are supported now: a PDF with bad magic bytes is
+      // rejected on signature, a real PDF is accepted as kind 'file'.
       await expect(
         svc.visitorUpload('conv-1', token(), {
           buffer: Buffer.from('x'),
@@ -529,7 +531,15 @@ describe('visitor reply, media and catalog order', () => {
           filename: 'p.pdf',
           size: 1,
         }),
-      ).rejects.toThrow(/Only photos/);
+      ).rejects.toThrow(/Invalid file signature/);
+      const pdf = Buffer.from('%PDF-1.7 fake');
+      const doc = await svc.visitorUpload('conv-1', token(), {
+        buffer: pdf,
+        mimetype: 'application/pdf',
+        filename: 'p.pdf',
+        size: pdf.length,
+      });
+      expect(doc.kind).toBe('file');
     });
   });
 
@@ -672,6 +682,44 @@ describe('visitor reply, media and catalog order', () => {
       const live = page.items.find((m: any) => m.id === 'm-live');
       expect(gone?.attachment?.status).toBe('expired');
       expect(live?.attachment?.status ?? 'ok').toBe('ok');
+    });
+  });
+
+  it('messagePage/visitorMessages carry reactions + readThrough watermarks', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat', 'inbox_website_chat']);
+    const at = new Date('2026-12-07T10:00:00.000Z');
+    const customerReadThroughAt = new Date('2026-12-07T11:00:00.000Z');
+    const staffReadThroughAt = new Date('2026-12-07T12:00:00.000Z');
+    prisma.inboxConversation.findFirst.mockResolvedValue({
+      id: 'conv-1', channel: 'WEBSITE', customerReadThroughAt, staffReadThroughAt,
+    });
+    prisma.inboxMessage.findMany.mockResolvedValue([
+      {
+        id: 'm1', conversationId: 'conv-1', direction: 'OUTBOUND', body: 'hi',
+        status: 'READ', createdAt: at, metadata: {},
+        reactions: [{ emoji: '❤️', actorType: 'CUSTOMER', actorKey: 'customer:visitor', actorUserId: null }],
+      },
+    ]);
+    await inTenant(async () => {
+      const page: any = await svc.messagePage(TENANT, 'conv-1');
+      expect(prisma.inboxMessage.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: expect.objectContaining({ reactions: expect.anything() }),
+        }),
+      );
+      expect(page.items[0].reactions).toEqual([
+        { emoji: '❤️', actorType: 'CUSTOMER', actorKey: 'customer:visitor', actorUserId: null },
+      ]);
+      // Admin page: readThrough is the customer's watermark.
+      expect(page.readThrough).toBe(customerReadThroughAt.toISOString());
+      expect(page.customerReadThroughAt).toBe(customerReadThroughAt.toISOString());
+      expect(page.staffReadThroughAt).toBe(staffReadThroughAt.toISOString());
+
+      const visitorPage: any = await svc.visitorMessages('conv-1', token());
+      expect(visitorPage.items[0].reactions).toHaveLength(1);
+      // Visitor page: readThrough is staff's watermark (widget Seen).
+      expect(visitorPage.readThrough).toBe(staffReadThroughAt.toISOString());
+      expect(visitorPage.customerReadThroughAt).toBe(customerReadThroughAt.toISOString());
     });
   });
 

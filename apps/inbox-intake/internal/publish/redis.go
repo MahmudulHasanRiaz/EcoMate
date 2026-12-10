@@ -115,6 +115,18 @@ func eventToMap(ev events.Event) map[string]any {
 	if ev.ReadThrough != "" {
 		m["readThrough"] = ev.ReadThrough
 	}
+	if ev.Internal {
+		m["internal"] = true
+	}
+	if ev.MessageID != "" {
+		m["messageId"] = ev.MessageID
+	}
+	if ev.Reaction != nil {
+		m["reaction"] = ev.Reaction
+	}
+	if ev.Reactions != nil {
+		m["reactions"] = ev.Reactions
+	}
 	// inbox.viewer always carries the viewer key — explicit null
 	// when the lock was released/pruned (Node broadcastViewer(...,
 	// null)); omitting it leaves a stale viewer badge on clients.

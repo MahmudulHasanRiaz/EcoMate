@@ -1,5 +1,5 @@
 {
-  "description": "Synthetic webhook corpus. Each file is the raw provider POST body; expected is what the Go parsers must produce today (including current drops: postbacks, read watermarks, media captions). ingestOnce means replaying the parsed messages through IngestInbound must store exactly one message.",
+  "description": "Synthetic webhook corpus. Each file is the raw provider POST body; expected is what the Go parsers must produce (reactions, read watermarks, edits, media captions included). ingestOnce means replaying the parsed messages through IngestInbound must store exactly one message.",
   "corpus": [
     {
       "file": "meta-messenger-text.json",
@@ -174,7 +174,7 @@
     {
       "file": "whatsapp-media-image.json",
       "provider": "whatsapp",
-      "description": "WhatsApp image message with caption (caption is not read today; body falls back to [image] at ingest)",
+      "description": "WhatsApp image message with caption (caption is the body, attachment carries providerMediaId)",
       "expected": {
         "changes": [
           {
@@ -184,7 +184,7 @@
                 "from": "8801700000001",
                 "id": "wamid.fixture.media",
                 "type": "image",
-                "text": "",
+                "text": "Synthetic caption",
                 "profileName": "Synthetic Customer"
               }
             ],
@@ -279,7 +279,7 @@
     {
       "file": "tiktok-duplicate.json",
       "provider": "tiktok",
-      "description": "TikTok im_receive_msg replayed verbatim (same message_id; dedupe input — replay is a second POST of this body)",
+      "description": "TikTok im_receive_msg replayed verbatim (same message_id; dedupe input \u2014 replay is a second POST of this body)",
       "expected": {
         "ok": true,
         "message": {

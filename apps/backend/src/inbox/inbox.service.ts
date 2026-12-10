@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Optional,
@@ -25,6 +26,8 @@ import {
   asRecord,
   contentMetadata,
   parseAttachment,
+  parseQuickReplies,
+  parseTemplate,
   resolveQuote,
   richPreview,
   type CatalogProductItem,
@@ -38,7 +41,11 @@ import {
   INBOX_CHANNELS,
   INBOX_CONVERSATION_STATUSES,
   InboxChannel,
+  EditMessageDto,
+  HandoverDto,
   PostMessageDto,
+  ReactToMessageDto,
+  TypingDto,
   UpdateAutoReplyRuleDto,
   UpdateConversationDto,
   UpdateSavedReplyDto,
@@ -72,6 +79,41 @@ const DELIVERED_STATUSES = ['Delivered'];
 const RETURNED_CANCELLED_FAILED_STATUSES = ['Returned', 'Cancelled', 'Damaged'];
 
 const THREAD_MESSAGE_LIMIT = 200;
+
+/**
+ * Provider messaging seam (providers slice owns the implementation on
+ * InboxChannelsService): reactions / seen / typing / thread-control
+ * handover per external channel. All optional here so this slice
+ * compiles and behaves honestly before/without them: local state is
+ * always recorded, `providerDelivered` reports whether the provider
+ * call actually happened — never a fake delivered.
+ */
+export interface InboxChannelsMessagingSeam {
+  /** Provider-first; also records the reaction row (actorKey=userId). */
+  sendReaction?: (
+    conversationId: string,
+    messageId: string,
+    emoji: string,
+    actorUserId?: string,
+  ) => Promise<{ providerDelivered?: boolean } | unknown>;
+  /** Stamps staffReadThroughAt + unread=0, publishes inbox.read,
+   * provider seen best-effort. */
+  markSeen?: (
+    conversationId: string,
+  ) => Promise<{ providerDelivered?: boolean } | unknown>;
+  /** Website: publishes inbox.typing. External: provider typing. */
+  sendTyping?: (
+    conversationId: string,
+    typing: boolean,
+  ) => Promise<{ providerDelivered?: boolean } | unknown>;
+  /** Provider thread control; audits + publishes inbox.updated. */
+  handover?: (
+    conversationId: string,
+    action: 'pass' | 'take' | 'release',
+    targetAppId?: string | null,
+    actorUserId?: string,
+  ) => Promise<unknown>;
+}
 
 /**
  * Strict birthday parse for one-click collect: only YYYY-MM-DD, a real
@@ -366,7 +408,8 @@ export class InboxService {
       take: Math.min(100, Math.max(1, limit || 50)),
     });
     const named = await attachSenderNames(this.prisma as never, tenantId, rows as never);
-    return { items: named.map((row) => realtimeMessage(row as never)), nextCursor: null };
+    const withReactions = await this.attachReactions(tenantId, named);
+    return { items: withReactions.map((row) => realtimeMessage(row as never)), nextCursor: null };
   }
 
   // ── Conversations ───────────────────────────────────────────────────
@@ -715,6 +758,7 @@ export class InboxService {
       data.resolvedAt = dto.status === 'RESOLVED' ? new Date() : null;
     } else if (dto.action === 'markRead') {
       data.unreadCount = 0;
+      data.staffReadThroughAt = new Date();
     } else {
       throw new BadRequestException('Unknown bulk action');
     }
@@ -758,10 +802,13 @@ export class InboxService {
       this.customerSummary(conversation),
     ]);
 
-    const named = await attachSenderNames(
-      this.prisma as never,
+    const named = await this.attachReactions(
       tenantId,
-      [...messagesDesc].reverse() as never,
+      await attachSenderNames(
+        this.prisma as never,
+        tenantId,
+        [...messagesDesc].reverse() as never,
+      ),
     );
     return {
       ...this.conversationView(conversation),
@@ -806,7 +853,10 @@ export class InboxService {
       data.status = dto.status;
       data.resolvedAt = dto.status === 'RESOLVED' ? new Date() : null;
     }
-    if (dto.markRead) data.unreadCount = 0;
+    if (dto.markRead) {
+      data.unreadCount = 0;
+      data.staffReadThroughAt = new Date();
+    }
 
     const updated = await this.prisma.inboxConversation.update({
       where: { id },
@@ -826,13 +876,25 @@ export class InboxService {
       },
     });
     if (dto.markRead) {
-      this.events?.publish({
-        type: 'inbox.read',
-        tenantId,
-        conversationId: id,
-        channel: existing.channel,
-        actor: 'admin',
-      });
+      const seam = this.channelsSeam();
+      if (existing.channel !== 'WEBSITE' && seam?.markSeen) {
+        // Delegates: stamps staffReadThroughAt, clears unread,
+        // publishes inbox.read, provider seen best-effort.
+        try {
+          await seam.markSeen(id);
+        } catch {
+          /* local read stamp above already stands */
+        }
+      } else {
+        this.events?.publish({
+          type: 'inbox.read',
+          tenantId,
+          conversationId: id,
+          channel: existing.channel,
+          actor: 'admin',
+          readThrough: (data.staffReadThroughAt as Date).toISOString(),
+        });
+      }
     }
     this.events?.publish({
       type: 'inbox.updated',
@@ -922,18 +984,25 @@ export class InboxService {
     return conversation;
   }
 
-  async postMessage(id: string, dto: PostMessageDto, userId?: string) {
+  async postMessage(
+    id: string,
+    dto: PostMessageDto,
+    userId?: string,
+    opts?: { autoReplyRuleId?: string },
+  ) {
     const tenantId = requireTenantId();
     const body = dto.body?.trim() ?? '';
     const attachment = parseAttachment(dto.attachment);
+    const quickReplies = parseQuickReplies(dto.quickReplies);
+    const template = parseTemplate(dto.template);
     const catalog = dto.catalogProductIds?.length
       ? await this.resolveCatalogProducts(tenantId, dto.catalogProductIds)
       : null;
-    if (!body && !attachment && !catalog) {
-      throw new BadRequestException('body, attachment or catalog is required');
+    if (!body && !attachment && !catalog && !template) {
+      throw new BadRequestException('body, attachment, catalog or template is required');
     }
     if (body.length > 10000) throw new BadRequestException('body must be at most 10000 characters');
-    if (dto.direction === 'INTERNAL_NOTE' && (attachment || catalog)) {
+    if (dto.direction === 'INTERNAL_NOTE' && (attachment || catalog || quickReplies || template)) {
       throw new BadRequestException('Internal notes are text only');
     }
     const conversation = await this.prisma.inboxConversation.findFirst({
@@ -946,6 +1015,11 @@ export class InboxService {
     if (dto.direction === 'OUTBOUND') {
       this.channels?.assertChannelFeature(
         conversation.channel as InboxChannel,
+      );
+    }
+    if (template && conversation.channel !== 'WHATSAPP') {
+      throw new BadRequestException(
+        `Template messages are WhatsApp-only; this conversation is ${conversation.channel}. Send a normal message instead.`,
       );
     }
     const clientMessageId = this.channels?.cleanClientMessageId(dto.clientMessageId);
@@ -1003,7 +1077,14 @@ export class InboxService {
       publicMessage: dto.direction === 'OUTBOUND',
     });
 
-    const metadata = contentMetadata({ clientMessageId, attachment, catalog });
+    const metadata = contentMetadata({
+      clientMessageId,
+      attachment,
+      catalog,
+      quickReplies,
+      template,
+      autoReplyRuleId: opts?.autoReplyRuleId ?? null,
+    });
     const message = await this.prisma.inboxMessage.create({
       data: {
         tenantId,
@@ -1025,7 +1106,7 @@ export class InboxService {
         where: { id },
         data: {
           lastMessageAt: message.createdAt,
-          lastMessagePreview: richPreview({ body, attachment, catalog }),
+          lastMessagePreview: richPreview({ body, attachment, catalog, template }),
           ...(conversation.firstResponseAt
             ? {}
             : { firstResponseAt: message.createdAt }),
@@ -1041,6 +1122,542 @@ export class InboxService {
     const [named] = await attachSenderNames(this.prisma as never, tenantId, [message] as never);
     this.events?.publishMessage({ tenantId, channel: conversation.channel, message: named as never });
     return named as never;
+  }
+
+  // ── Messaging features: reactions, edit/delete, typing, handover ──
+
+  private channelsSeam(): InboxChannelsMessagingSeam | undefined {
+    return this.channels as unknown as
+      | InboxChannelsMessagingSeam
+      | undefined;
+  }
+
+  /** Batch-attach reactions to message rows (one query per page). */
+  private async attachReactions<T>(
+    tenantId: string,
+    rows: T[],
+  ): Promise<Array<T & { reactions: unknown[] }>> {
+    const ids = rows.map((row) => (row as { id: string }).id);
+    const model = (this.prisma as Record<string, any>).inboxMessageReaction;
+    if (!rows.length || !model?.findMany) {
+      return rows.map((row) => ({ ...row, reactions: [] }));
+    }
+    const reactions = await model.findMany({
+      where: { tenantId, messageId: { in: ids } },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        messageId: true,
+        emoji: true,
+        actorType: true,
+        actorKey: true,
+        actorUserId: true,
+      },
+    });
+    const byMessage = new Map<string, unknown[]>();
+    for (const reaction of reactions) {
+      const list = byMessage.get(reaction.messageId) ?? [];
+      list.push(reaction);
+      byMessage.set(reaction.messageId, list);
+    }
+    return rows.map((row) => ({
+      ...row,
+      reactions: byMessage.get((row as { id: string }).id) ?? [],
+    }));
+  }
+
+  private async messageInConversation(
+    tenantId: string,
+    conversationId: string,
+    messageId: string,
+  ) {
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id: conversationId },
+      select: { id: true, channel: true, lastMessagePreview: true },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    const message = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, conversationId, id: messageId },
+    });
+    if (!message) throw new NotFoundException('Message not found');
+    return { conversation, message };
+  }
+
+  /**
+   * Staff reaction on a message. Empty emoji removes it. One reaction
+   * per staff member per message (unique tenant+message+actorKey);
+   * reacting again replaces the emoji. External channels also send
+   * the provider reaction via the channels seam when the message has
+   * a provider id — provider-first, so a provider refusal never
+   * leaves a local reaction the customer cannot see. Website/notes
+   * are local-only and genuinely delivered through the database.
+   */
+  async reactToMessage(
+    conversationId: string,
+    messageId: string,
+    dto: ReactToMessageDto,
+    userId?: string,
+  ) {
+    const tenantId = requireTenantId();
+    if (!userId) throw new BadRequestException('Staff user is required to react');
+    const emoji = (dto.emoji ?? '').trim();
+    if (emoji && (emoji.length > 32 || /\s/.test(emoji))) {
+      throw new BadRequestException('emoji must be a single emoji');
+    }
+    const { conversation, message } = await this.messageInConversation(
+      tenantId,
+      conversationId,
+      messageId,
+    );
+    if ((message as { deletedAt?: Date | null }).deletedAt) {
+      throw new BadRequestException('Cannot react to a deleted message');
+    }
+    const actorKey = userId;
+    let providerDelivered =
+      conversation.channel === 'WEBSITE' ||
+      message.direction === 'INTERNAL_NOTE';
+    const seam = this.channelsSeam();
+    if (seam?.sendReaction && message.direction !== 'INTERNAL_NOTE') {
+      // Providers slice: provider-first (honest 400/409 for TikTok /
+      // no provider id / disconnected) and records the reaction row
+      // itself (actorKey = userId) — delegating avoids double rows.
+      await seam.sendReaction(conversationId, messageId, emoji, userId);
+      providerDelivered = true;
+    } else {
+      // No seam (or internal note, which never leaves the building):
+      // local row only; providerDelivered reports the truth above.
+      const model = (this.prisma as Record<string, any>).inboxMessageReaction;
+      if (!emoji) {
+        await model.deleteMany({ where: { tenantId, messageId, actorKey } });
+      } else {
+        await model.upsert({
+          where: {
+            tenantId_messageId_actorKey: { tenantId, messageId, actorKey },
+          },
+          create: {
+            tenantId,
+            messageId,
+            actorType: 'STAFF',
+            actorKey,
+            actorUserId: userId,
+            emoji,
+          },
+          update: { emoji, actorType: 'STAFF', actorUserId: userId },
+        });
+      }
+    }
+    const [withReactions] = await this.attachReactions(tenantId, [
+      { id: messageId },
+    ]);
+    const reactions = withReactions.reactions as Array<{
+      emoji: string;
+      actorType: string;
+      actorKey: string;
+      actorUserId?: string | null;
+    }>;
+    this.events?.publish({
+      type: 'inbox.reaction',
+      tenantId,
+      conversationId,
+      channel: conversation.channel,
+      actor: 'admin',
+      internal: message.direction === 'INTERNAL_NOTE',
+      messageId,
+      reaction: {
+        emoji,
+        actorType: 'STAFF',
+        actorKey,
+        actorUserId: userId,
+        removed: !emoji,
+      },
+      reactions,
+    });
+    return {
+      messageId,
+      emoji: emoji || null,
+      reactions,
+      providerDelivered,
+    };
+  }
+
+  /**
+   * Edit a staff message. Website channel only: external providers
+   * do not offer reliable business-message edit, so other channels
+   * get an honest 400 instead of a local-only edit the customer
+   * never sees. Only the author may edit.
+   */
+  async editMessage(
+    conversationId: string,
+    messageId: string,
+    dto: EditMessageDto,
+    userId?: string,
+  ) {
+    const tenantId = requireTenantId();
+    const body = dto.body?.trim() ?? '';
+    if (!body) throw new BadRequestException('body must not be empty');
+    if (body.length > 10000) {
+      throw new BadRequestException('body must be at most 10000 characters');
+    }
+    const { conversation, message } = await this.messageInConversation(
+      tenantId,
+      conversationId,
+      messageId,
+    );
+    if (conversation.channel !== 'WEBSITE') {
+      throw new BadRequestException(
+        `Editing messages is not supported on ${conversation.channel}; only website live chat messages can be edited. Send a follow-up message instead.`,
+      );
+    }
+    if (message.direction === 'INBOUND') {
+      throw new BadRequestException('Customer messages cannot be edited');
+    }
+    if (!userId || message.senderUserId !== userId) {
+      throw new ForbiddenException('Only the author can edit this message');
+    }
+    if ((message as { deletedAt?: Date | null }).deletedAt) {
+      throw new BadRequestException('Deleted messages cannot be edited');
+    }
+    const updated = await this.prisma.inboxMessage.update({
+      where: { id: messageId },
+      data: { body, editedAt: new Date() } as never,
+    });
+    await this.refreshPreviewIfLatest(tenantId, conversationId, messageId, body);
+    return this.publishMessageUpdated(
+      tenantId,
+      conversation.channel,
+      updated,
+    );
+  }
+
+  /**
+   * Soft-delete a staff message (website channel only, author only).
+   * Body is cleared; the row remains as a tombstone so quotes,
+   * reactions and audit keep their anchor.
+   */
+  async deleteMessage(
+    conversationId: string,
+    messageId: string,
+    userId?: string,
+  ) {
+    const tenantId = requireTenantId();
+    const { conversation, message } = await this.messageInConversation(
+      tenantId,
+      conversationId,
+      messageId,
+    );
+    if (conversation.channel !== 'WEBSITE') {
+      throw new BadRequestException(
+        `Deleting messages is not supported on ${conversation.channel}; only website live chat messages can be deleted.`,
+      );
+    }
+    if (message.direction === 'INBOUND') {
+      throw new BadRequestException('Customer messages cannot be deleted');
+    }
+    if (!userId || message.senderUserId !== userId) {
+      throw new ForbiddenException('Only the author can delete this message');
+    }
+    if ((message as { deletedAt?: Date | null }).deletedAt) {
+      throw new BadRequestException('Message is already deleted');
+    }
+    const updated = await this.prisma.inboxMessage.update({
+      where: { id: messageId },
+      data: { body: '', deletedAt: new Date() } as never,
+    });
+    await this.refreshPreviewIfLatest(
+      tenantId,
+      conversationId,
+      messageId,
+      'Message deleted',
+    );
+    return this.publishMessageUpdated(
+      tenantId,
+      conversation.channel,
+      updated,
+    );
+  }
+
+  private async refreshPreviewIfLatest(
+    tenantId: string,
+    conversationId: string,
+    messageId: string,
+    preview: string,
+  ): Promise<void> {
+    const latest = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, conversationId, direction: { not: 'INTERNAL_NOTE' } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true },
+    } as never);
+    if (latest?.id === messageId) {
+      await this.prisma.inboxConversation.update({
+        where: { id: conversationId },
+        data: { lastMessagePreview: preview.slice(0, 200) },
+      });
+    }
+  }
+
+  private async publishMessageUpdated(
+    tenantId: string,
+    channel: string,
+    row: { id: string; direction: string },
+  ) {
+    const [named] = await attachSenderNames(
+      this.prisma as never,
+      tenantId,
+      [row] as never,
+    );
+    const [withReactions] = await this.attachReactions(tenantId, [named]);
+    const wire = realtimeMessage(withReactions as never);
+    this.events?.publish({
+      type: 'inbox.message-updated',
+      tenantId,
+      conversationId: wire.conversationId,
+      channel,
+      actor: 'admin',
+      internal: row.direction === 'INTERNAL_NOTE',
+      messageId: wire.id,
+      message: wire,
+    });
+    this.events?.publish({
+      type: 'inbox.updated',
+      tenantId,
+      conversationId: wire.conversationId,
+      channel,
+    });
+    return wire;
+  }
+
+  /**
+   * Staff typing indicator. Website chat delivers over realtime;
+   * external channels go through the provider seam when present
+   * (providerDelivered reports the truth either way).
+   */
+  async sendTyping(
+    conversationId: string,
+    dto: TypingDto,
+    userId?: string,
+  ) {
+    const tenantId = requireTenantId();
+    const typing = dto.typing ?? true;
+    const conversation = await this.assertConversation(conversationId);
+    let providerDelivered = conversation.channel === 'WEBSITE';
+    const seam = this.channelsSeam();
+    if (seam?.sendTyping) {
+      const result = (await seam.sendTyping(conversationId, typing)) as
+        | { providerDelivered?: boolean }
+        | undefined;
+      providerDelivered = result?.providerDelivered ?? true;
+      // Seam publishes inbox.typing itself on website; externally the
+      // provider indicator is what the customer sees, and other staff
+      // clients still get the realtime event from here.
+      if (conversation.channel !== 'WEBSITE') {
+        this.events?.publish({
+          type: 'inbox.typing',
+          tenantId,
+          conversationId,
+          channel: conversation.channel,
+          actor: 'admin',
+          typing,
+        });
+      }
+    } else {
+      this.events?.publish({
+        type: 'inbox.typing',
+        tenantId,
+        conversationId,
+        channel: conversation.channel,
+        actor: 'admin',
+        typing,
+      });
+    }
+    return { ok: true, typing, providerDelivered, userId: userId ?? null };
+  }
+
+  /**
+   * Handover: internal reassignment (any channel) and/or provider
+   * thread-control pass/take (external channels, via the seam).
+   * Website chat has no thread control — a provider handover there
+   * is an honest 400, not a silent no-op.
+   */
+  async handoverConversation(
+    conversationId: string,
+    dto: HandoverDto,
+    userId?: string,
+  ) {
+    const tenantId = requireTenantId();
+    const conversation = await this.assertConversation(conversationId);
+    const wantsProvider =
+      dto.action !== undefined || dto.targetAppId !== undefined;
+    const wantsAssign = dto.assignedToUserId !== undefined;
+    if (!wantsProvider && !wantsAssign) {
+      throw new BadRequestException(
+        'Provide action/targetAppId for provider handover, or assignedToUserId for internal handover',
+      );
+    }
+    let providerDelivered = false;
+    if (wantsProvider) {
+      if (conversation.channel === 'WEBSITE') {
+        throw new BadRequestException(
+          'Thread-control handover is not supported on website live chat; use assignedToUserId for internal handover.',
+        );
+      }
+      const seam = this.channelsSeam();
+      if (!seam?.handover) {
+        throw new BadRequestException(
+          `Thread-control handover is not available for ${conversation.channel} yet.`,
+        );
+      }
+      await seam.handover(
+        conversationId,
+        dto.action ?? 'pass',
+        dto.targetAppId ?? null,
+        userId,
+      );
+      providerDelivered = true;
+    }
+    let assignedToUserId: string | null | undefined;
+    if (wantsAssign) {
+      if (dto.assignedToUserId) {
+        const user = await this.prisma.userProfile.findFirst({
+          where: { tenantId, id: dto.assignedToUserId, status: 'active' },
+          select: { id: true },
+        });
+        if (!user) throw new NotFoundException('Assignee not found');
+      }
+      assignedToUserId = dto.assignedToUserId ?? null;
+      await this.prisma.inboxConversation.update({
+        where: { id: conversationId },
+        data: { assignedToUserId },
+      });
+    }
+    if (wantsAssign || !wantsProvider) {
+      // Provider handover already audited + published in the seam.
+      await this.channels?.audit(
+        tenantId,
+        'inbox.conversation.handover',
+        conversation.channel,
+        conversationId,
+        userId,
+      );
+      this.events?.publish({
+        type: 'inbox.updated',
+        tenantId,
+        conversationId,
+        channel: conversation.channel,
+      });
+    }
+    return {
+      ok: true,
+      action: dto.action ?? null,
+      assignedToUserId: assignedToUserId ?? null,
+      providerDelivered,
+    };
+  }
+
+  /**
+   * Customer-side read receipt stamp. Called by the channel ingest /
+   * visitor read path (other slice) when the customer has seen the
+   * thread through `at` (default now). Monotonic: never moves back.
+   */
+  async markCustomerRead(conversationId: string, at?: Date) {
+    const tenantId = requireTenantId();
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id: conversationId },
+      select: { id: true, channel: true, customerReadThroughAt: true },
+    } as never);
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    const when = at ?? new Date();
+    const current = (conversation as { customerReadThroughAt?: Date | null })
+      .customerReadThroughAt;
+    if (current && current.getTime() >= when.getTime()) {
+      return { ok: true, customerReadThroughAt: current.toISOString() };
+    }
+    await this.prisma.inboxConversation.update({
+      where: { id: conversationId },
+      data: { customerReadThroughAt: when } as never,
+    });
+    this.events?.publish({
+      type: 'inbox.read',
+      tenantId,
+      conversationId,
+      channel: conversation.channel,
+      actor: 'visitor',
+      readThrough: when.toISOString(),
+    });
+    return { ok: true, customerReadThroughAt: when.toISOString() };
+  }
+
+  /**
+   * Execute tenant auto-reply rules on an inbound customer message.
+   * Called by the channel ingest path (other slice) after the inbound
+   * message is stored. First enabled rule (oldest first) whose
+   * channel matches (null = all) and whose keyword appears in the
+   * body wins. Never throws into ingest: every outcome is reported
+   * as { sent, reason? }. A 60s per-conversation cooldown stops
+   * keyword ping-pong loops; the reply is stamped
+   * metadata.autoReplyRuleId so it is identifiable (and countable).
+   */
+  async maybeAutoReply(
+    conversationId: string,
+    body: string,
+    channel: string,
+  ): Promise<{
+    sent: boolean;
+    ruleId?: string;
+    messageId?: string;
+    reason?: string;
+  }> {
+    try {
+      const tenantId = requireTenantId();
+      const text = (body ?? '').trim().toLowerCase();
+      if (!text) return { sent: false, reason: 'empty-body' };
+      const rules = await this.prisma.inboxAutoReplyRule.findMany({
+        where: {
+          tenantId,
+          isEnabled: true,
+          OR: [{ channel: null }, { channel }],
+        },
+        orderBy: { createdAt: 'asc' },
+      } as never);
+      const rule = (rules as Array<{
+        id: string;
+        triggerKeywords: string[];
+        replyBody: string;
+      }>).find((candidate) =>
+        (candidate.triggerKeywords ?? []).some((keyword) => {
+          const needle = keyword.trim().toLowerCase();
+          return needle.length > 0 && text.includes(needle);
+        }),
+      );
+      if (!rule) return { sent: false, reason: 'no-match' };
+      const recentOutbound = await this.prisma.inboxMessage.findMany({
+        where: { tenantId, conversationId, direction: 'OUTBOUND' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 5,
+        select: { createdAt: true, metadata: true },
+      } as never);
+      const cooldownMs = 60_000;
+      const lastAutoReply = (
+        recentOutbound as Array<{ createdAt: Date; metadata: unknown }>
+      ).find((row) => asRecord(row.metadata).autoReplyRuleId);
+      if (
+        lastAutoReply &&
+        Date.now() - new Date(lastAutoReply.createdAt).getTime() < cooldownMs
+      ) {
+        return { sent: false, ruleId: rule.id, reason: 'cooldown' };
+      }
+      const message = (await this.postMessage(
+        conversationId,
+        { direction: 'OUTBOUND', body: rule.replyBody },
+        undefined,
+        { autoReplyRuleId: rule.id },
+      )) as { id: string };
+      return { sent: true, ruleId: rule.id, messageId: message.id };
+    } catch (error) {
+      return {
+        sent: false,
+        reason:
+          error instanceof Error ? error.message : 'auto-reply failed',
+      };
+    }
   }
 
   /**

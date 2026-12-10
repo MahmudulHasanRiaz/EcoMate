@@ -20,6 +20,7 @@ const EMPTY_DRAFT: Draft = { title: '', shortcut: '', body: '' }
 function SavedRepliesBody() {
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<Draft | null>(null)
+  const [search, setSearch] = useState('')
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
 
   const query = useQuery({
@@ -36,9 +37,9 @@ function SavedRepliesBody() {
       const payload = {
         title: input.title.trim(),
         body: input.body.trim(),
-        ...(input.shortcut.trim()
-          ? { shortcut: input.shortcut.trim() }
-          : {}),
+        // Always sent (even empty) so setting AND clearing a shortcut
+        // both persist — it powers the composer's /shortcut input.
+        shortcut: input.shortcut.trim().replace(/^\//, ''),
       }
       return input.id
         ? inboxApi.updateSavedReply(input.id, payload)
@@ -75,6 +76,16 @@ function SavedRepliesBody() {
     )
   }
 
+  const visibleReplies = query.data.filter((reply) => {
+    const q = search.trim().toLowerCase().replace(/^\//, '')
+    if (!q) return true
+    return (
+      reply.title.toLowerCase().includes(q) ||
+      reply.body.toLowerCase().includes(q) ||
+      (reply.shortcut?.toLowerCase().replace(/^\//, '').includes(q) ?? false)
+    )
+  })
+
   const startEdit = (reply: SavedReply) =>
     setDraft({
       id: reply.id,
@@ -89,6 +100,15 @@ function SavedRepliesBody() {
         <p className='min-w-0 flex-1 text-sm text-muted-foreground'>
           Reusable answers your team can insert while replying.
         </p>
+        {query.data.length > 0 && (
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder='Search title, shortcut or text…'
+            aria-label='Search saved replies'
+            className='h-8 w-full text-sm sm:w-56'
+          />
+        )}
         {!draft && (
           <Button size='sm' className='h-8' onClick={() => setDraft(EMPTY_DRAFT)}>
             <Plus className='size-3.5' aria-hidden />
@@ -121,7 +141,7 @@ function SavedRepliesBody() {
               onChange={(e) =>
                 setDraft({ ...draft, shortcut: e.target.value })
               }
-              placeholder='Shortcut (optional)'
+              placeholder='Shortcut, e.g. delivery (optional)'
               aria-label='Saved reply shortcut'
               className='h-8 text-sm sm:w-44'
             />
@@ -169,9 +189,13 @@ function SavedRepliesBody() {
             Create one for answers your team sends often.
           </p>
         </div>
+      ) : visibleReplies.length === 0 ? (
+        <p className='rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground'>
+          No saved reply matches that search.
+        </p>
       ) : (
         <ul className='flex flex-col gap-2'>
-          {query.data.map((reply) => (
+          {visibleReplies.map((reply) => (
             <li
               key={reply.id}
               className='flex items-start gap-2 rounded-md border bg-card p-3'
@@ -181,7 +205,7 @@ function SavedRepliesBody() {
                   {reply.title}
                   {reply.shortcut && (
                     <span className='ml-2 rounded bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
-                      {reply.shortcut}
+                      /{reply.shortcut.replace(/^\//, '')}
                     </span>
                   )}
                 </p>

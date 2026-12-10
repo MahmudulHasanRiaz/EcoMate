@@ -384,7 +384,7 @@ describe('WebsiteChatWidget rich messages', () => {
     await renderWidget();
     await act(async () => { (byLabel('Open live chat') as HTMLButtonElement).click(); await sleep(100); });
     const input = container.querySelector(
-      'input[aria-label="Attach photo or voice message"]',
+      'input[aria-label="Attach photo, video or voice message"]',
     ) as HTMLInputElement;
     expect(input).not.toBeNull();
     const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'photo.png', { type: 'image/png' });
@@ -436,5 +436,92 @@ describe('WebsiteChatWidget rich messages', () => {
     expect(container.textContent).toContain('This voice message was removed by the store.');
     expect(container.querySelector('img[src="https://cdn.example.com/gone.png"]')).toBeNull();
     expect(container.querySelector('audio[src="https://cdn.example.com/v.webm"]')).toBeNull();
+  });
+
+  it('reactions, edit, delete, seen-per-message, timestamps, tombstone, quick replies, video accept', async () => {
+    window.localStorage.setItem('ecomate.websiteChat.conversationId', 'conv-9');
+    window.localStorage.setItem('ecomate.websiteChat.visitorToken', 'tok-9');
+    const calls: { url: string; init?: any }[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: any) => {
+      calls.push({ url, init });
+      if (url.includes('/status')) return jsonResponse({ enabled: true });
+      if (url.includes('/reactions')) {
+        const emoji = JSON.parse(init.body).emoji;
+        return jsonResponse({ messageId: 'm-store', emoji: emoji || null, reactions: emoji ? [{ emoji, actorType: 'CUSTOMER', actorKey: 'customer:visitor' }] : [] });
+      }
+      if (init?.method === 'PATCH') return jsonResponse({ id: 'm-mine-2', body: JSON.parse(init.body).body, direction: 'INBOUND', createdAt: '2026-12-07T00:12:00Z', editedAt: '2026-12-07T00:13:00Z' });
+      if (init?.method === 'DELETE') return jsonResponse({ id: 'm-mine-2', body: '', direction: 'INBOUND', createdAt: '2026-12-07T00:12:00Z', deletedAt: '2026-12-07T00:14:00Z' });
+      if (url.includes('/conv-9/messages') && init?.method === 'POST') {
+        return jsonResponse({ id: 'm-qr', body: JSON.parse(init.body).body, direction: 'INBOUND', createdAt: '2026-12-07T00:15:00Z' });
+      }
+      if (url.includes('/conv-9/messages')) {
+        return jsonResponse({
+          items: [
+            { id: 'm-store', body: 'Pick one', direction: 'OUTBOUND', createdAt: '2026-12-07T00:11:00Z', quickReplies: ['Yes please'], reactions: [{ emoji: '👍', actorType: 'STAFF', actorKey: 'staff:u1' }] },
+            { id: 'm-mine-2', body: 'second mine', direction: 'INBOUND', status: 'SENT', createdAt: '2026-12-07T00:12:00Z' },
+            { id: 'm-mine-1', body: 'first mine', direction: 'INBOUND', status: 'READ', createdAt: '2026-12-07T00:10:00Z' },
+            { id: 'm-gone', body: '', direction: 'OUTBOUND', createdAt: '2026-12-07T00:09:00Z', deletedAt: '2026-12-07T00:09:30Z' },
+          ],
+          nextCursor: null,
+        });
+      }
+      return jsonResponse({}, false, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderWidget();
+    await act(async () => { (byLabel('Open live chat') as HTMLButtonElement).click(); await sleep(100); });
+
+    // Tombstone + reaction chip + seen-per-message + timestamps.
+    expect(container.textContent).toContain('This message was deleted');
+    expect(byLabel('👍 reaction')).not.toBeNull();
+    expect(container.textContent).toContain('Seen');
+    expect(container.textContent).toContain('Sent');
+    expect(container.textContent).toMatch(/\d{1,2}:\d{2}/);
+
+    // Video in accept list.
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput.accept).toContain('video/mp4');
+    expect(fileInput.accept).toContain('video/webm');
+
+    // React via picker on the store message, then toggle off via chip.
+    const reactButtons = container.querySelectorAll('[aria-label="React to this message"]');
+    // Rendered order: m-mine-1, m-store, m-mine-2 (tombstone has no actions).
+    await act(async () => (reactButtons[1] as HTMLButtonElement).click());
+    await act(async () => (byLabel('React with ❤️') as HTMLButtonElement).click());
+    const reactionCall = calls.find((c) => c.url.includes('/messages/m-store/reactions'));
+    expect(reactionCall).toBeTruthy();
+    expect(JSON.parse(reactionCall!.init.body)).toEqual({ visitorToken: 'tok-9', emoji: '❤️' });
+    await act(async () => (byLabel('❤️ reaction') as HTMLButtonElement).click());
+    const reactionCalls = calls.filter((c) => c.url.includes('/reactions'));
+    expect(JSON.parse(reactionCalls[reactionCalls.length - 1].init.body).emoji).toBe('');
+
+    // Edit own message inline.
+    const editButtons = container.querySelectorAll('[aria-label="Edit this message"]');
+    await act(async () => (editButtons[editButtons.length - 1] as HTMLButtonElement).click());
+    const editBox = byLabel('Edit message') as HTMLTextAreaElement;
+    await act(async () => setValue(editBox, 'second mine (fixed)'));
+    const save = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Save') as HTMLButtonElement;
+    await act(async () => save.click());
+    const patch = calls.find((c) => c.init?.method === 'PATCH');
+    expect(patch!.url).toContain('/messages/m-mine-2');
+    expect(JSON.parse(patch!.init.body)).toEqual({ visitorToken: 'tok-9', body: 'second mine (fixed)' });
+    expect(container.textContent).toContain('Edited');
+
+    // Delete own message with inline confirm.
+    const deleteButtons = container.querySelectorAll('[aria-label="Delete this message"]');
+    await act(async () => (deleteButtons[deleteButtons.length - 1] as HTMLButtonElement).click());
+    expect(container.textContent).toContain('Delete this message?');
+    const confirm = [...container.querySelectorAll('button')].filter((b) => b.textContent === 'Delete').pop() as HTMLButtonElement;
+    await act(async () => confirm.click());
+    const del = calls.find((c) => c.init?.method === 'DELETE');
+    expect(del!.url).toContain('/messages/m-mine-2');
+    expect(JSON.parse(del!.init.body)).toEqual({ visitorToken: 'tok-9' });
+
+    // Quick-reply chip sends its text.
+    const chip = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Yes please') as HTMLButtonElement;
+    expect(chip).toBeTruthy();
+    await act(async () => chip.click());
+    const qrSend = calls.filter((c) => c.url.endsWith('/conv-9/messages') && c.init?.method === 'POST').pop();
+    expect(JSON.parse(qrSend!.init.body).body).toBe('Yes please');
   });
 });
