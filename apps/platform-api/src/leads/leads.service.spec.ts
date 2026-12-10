@@ -535,6 +535,35 @@ describe('LeadsService — export', () => {
   });
 });
 
+describe('LeadsService.toCsv formula injection', () => {
+  it('guards lead-controlled fields, preserves numeric strings', () => {
+    const { service } = makeService();
+    const csv = service.toCsv([
+      {
+        id: 'lead-1',
+        createdAt: new Date('2026-11-18T08:00:00.000Z'),
+        name: '=2+5+cmd',
+        contact: '+8801712345678',
+        contactType: 'phone',
+        monthlyOrders: '-5',
+        message: '\r@SUM(1+1)',
+        status: 'NEW',
+        source: 'landing',
+        utmSource: ' |calc',
+        utmCampaign: null,
+        consentGiven: true,
+        convertedTenantId: null,
+      },
+    ]);
+    expect(csv).toContain("'=2+5+cmd");
+    expect(csv).toContain("'\r@SUM(1+1)");
+    expect(csv).toContain("' |calc");
+    expect(csv).toContain(',+8801712345678,');
+    expect(csv).toContain(',-5,');
+    expect(csv).not.toContain("'+8801712345678");
+  });
+});
+
 describe('LeadsService — convert (C1)', () => {
   function convertedMocks() {
     const { service, prisma, audit } = makeService();

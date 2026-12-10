@@ -5,7 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { csvCell } from '../audit/audit-query.service';
+import { csvCell } from '../common/csv-cell';
 import { AdDispatchService } from '../ad-dispatch/ad-dispatch.service';
 import { AuditService } from '../common/audit.service';
 import { PlatformMailService } from '../common/platform-mail.service';

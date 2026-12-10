@@ -133,6 +133,22 @@ describe('AuditQueryService', () => {
     expect(csv).toContain('"{""note"":""line1\\nline2""}"');
   });
 
+  it('neutralises formula injection in attacker-controlled fields', () => {
+    const { service } = makeService();
+    const csv = service.toCsv([
+      makeRow({
+        action: '=2+5+cmd',
+        userAgent: '\t@SUM(1+1)',
+        actor: { email: 'a@b.test', name: '  +HYPERLINK("https://evil.test")' },
+        tenant: { slug: 'acme', name: '-Acme' },
+      }),
+    ]);
+    expect(csv).toContain("'=2+5+cmd");
+    expect(csv).toContain("'\t@SUM(1+1)");
+    expect(csv).toContain("'  +HYPERLINK");
+    expect(csv).not.toMatch(/(^|,)=2\+5/m);
+  });
+
   it('csvCell handles plain, empty and numeric values', () => {
     expect(csvCell('plain')).toBe('plain');
     expect(csvCell(null)).toBe('');

@@ -58,8 +58,7 @@ function usageRow(tenantId: string, metric: string, value: number, date = '2026-
   return { tenantId, metric, value, date: new Date(date) };
 }
 
-function makeService() {
-  const tenants = [tenantRow(), healthyRow()];
+function makeService(tenants: any[] = [tenantRow(), healthyRow()]) {
   const usage = [
     usageRow('tenant-a', 'orders_per_month', 1000),
     usageRow('tenant-b', 'orders_per_month', 100),
@@ -219,6 +218,29 @@ describe('MarginService exports', () => {
     expect(lines[0]).toBe('tenant,plan,revenue_bdt,cost_bdt,margin_pct,loss_making');
     expect(lines[1]).toContain('Loss Co');
     expect(lines[lines.length - 1]).toMatch(/^FLEET,,4100,2200,/);
+  });
+
+  it('neutralises formula injection in tenant/plan names, keeps numeric margin', async () => {
+    const evil = tenantRow({
+      name: '=2+5+cmd',
+      planVersion: {
+        id: 'pv-a',
+        price: 500,
+        pricing: {
+          baseFee: { amount: 500, currency: 'BDT' },
+          metering: { metric: 'orders_per_month', included: 0, ratePerUnit: 1, minimumMonthly: null },
+          pricedLimits: [{ limitKey: 'staff_users', included: 10, unitPrice: 50 }],
+        },
+        plan: { name: '@SUM(1+1)' },
+      },
+    });
+    const { service } = makeService([evil, healthyRow()]);
+    const csv = await service.exportCsv(30);
+    expect(csv).toContain("'=2+5+cmd");
+    expect(csv).toContain("'@SUM(1+1)");
+    // Negative margin stays a bare number, not apostrophe-prefixed text.
+    expect(csv).toMatch(/,-\d/);
+    expect(csv).not.toContain("'-");
   });
 
   it('exports a PDF starting with the %PDF header', async () => {

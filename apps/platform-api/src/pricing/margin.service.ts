@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import PDFDocument from 'pdfkit';
+import { csvCell } from '../common/csv-cell';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { CommercialConfigService, NoEffectiveCommercialConfigError } from './commercial-config.service';
 import {
@@ -343,11 +344,11 @@ export class MarginService {
       'tenant,plan,revenue_bdt,cost_bdt,margin_pct,loss_making',
       ...sortMarginRows(rows).map((r) =>
         [
-          `"${r.tenantName.replace(/"/g, '""')}"`,
-          `"${(r.planName ?? '').replace(/"/g, '""')}"`,
-          r.revenueBdt ?? '',
-          r.costBdt ?? '',
-          r.marginPct ?? '',
+          csvCell(r.tenantName),
+          csvCell(r.planName ?? ''),
+          csvCell(r.revenueBdt),
+          csvCell(r.costBdt),
+          csvCell(r.marginPct),
           r.lossMaking ? 'yes' : 'no',
         ].join(','),
       ),

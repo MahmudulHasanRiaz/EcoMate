@@ -1,5 +1,9 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { csvCell } from '../common/csv-cell';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+
+// Re-exported for existing importers; the guard lives in common/csv-cell.
+export { csvCell };
 
 export interface AuditQuery {
   page?: string;
@@ -28,15 +32,6 @@ const tenantSelect = {
   slug: true,
   name: true,
 } as const;
-
-/** RFC 4180: quote when the field holds a comma, quote or newline. */
-export function csvCell(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  const text =
-    typeof value === 'string' ? value : JSON.stringify(value) ?? '';
-  if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
-  return text;
-}
 
 @Injectable()
 export class AuditQueryService {
