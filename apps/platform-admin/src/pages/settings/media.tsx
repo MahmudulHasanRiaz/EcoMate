@@ -6,6 +6,14 @@ import {
   type MediaStorageSettings,
 } from '../../lib/media';
 import type { SettingsSectionProps } from './sections';
+import {
+  SxChip,
+  SxDisclosure,
+  SxLabel,
+  SxNote,
+  SxPanel,
+  SxSteps,
+} from './settings-ui';
 
 /**
  * Media storage settings — which backend the media library stores NEW
@@ -50,6 +58,7 @@ export function MediaSection({ onSaved, onError }: SettingsSectionProps) {
 
   const envLocked = storage.driverSource === 'env';
   const pathEnvLocked = storage.localPathSource === 'env';
+  const savedPieces = [Boolean(storage.driver), Boolean(storage.localPath)];
 
   async function saveStorage() {
     setBusy(true);
@@ -77,79 +86,114 @@ export function MediaSection({ onSaved, onError }: SettingsSectionProps) {
       <div className="card-head">
         <div>
           <h2>Media storage</h2>
-          <p>
-            Where the media library stores newly uploaded files. Existing
-            files keep serving from where they live — switching here never
-            moves them.
-          </p>
+          <p>Where newly uploaded files are stored.</p>
         </div>
+        <span className="sx-chips">
+          <SxChip tone="ready">
+            {storage.driver === 'local'
+              ? 'Local server volume'
+              : 'Cloudflare R2'}
+          </SxChip>
+          <SxChip tone="off">R2 · coming soon</SxChip>
+          {envLocked ? (
+            <SxChip tone="incomplete">Env-locked</SxChip>
+          ) : null}
+        </span>
       </div>
 
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Storage driver</span>
-          <select
-            value={driver}
-            onChange={(event) =>
-              setDriver(event.target.value as 'local' | 'r2')
-            }
-            disabled={envLocked || !isSuperadmin}
-            aria-label="Storage driver"
-          >
-            <option value="local">Local server volume</option>
-            <option value="r2" disabled>
-              Cloudflare R2 (coming soon)
-            </option>
-          </select>
-        </label>
-        <label className="inline-field">
-          <span>Local volume path</span>
-          <input
-            value={storage.localPath}
-            readOnly
-            aria-label="Local volume path"
+      <SxPanel
+        glyph="▦"
+        title="Storage driver"
+        subtitle={
+          storage.driver === 'local'
+            ? 'New uploads land on the local volume'
+            : 'New uploads land on Cloudflare R2'
+        }
+        tone={envLocked ? 'incomplete' : 'ready'}
+        statusLabel={envLocked ? 'Env-locked' : 'Active'}
+        segments={{
+          done: savedPieces.filter(Boolean).length,
+          total: savedPieces.length,
+        }}
+      >
+        <span className="sx-chips">
+          <SxChip tone="info">
+            Max {(storage.maxBytes / (1024 * 1024)).toFixed(0)} MB per file
+          </SxChip>
+          <SxChip tone="info">
+            {storage.publicBaseUrl
+              ? `Served from ${storage.publicBaseUrl}`
+              : 'Served from the platform API'}
+          </SxChip>
+        </span>
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <SxLabel saved={Boolean(storage.driver)}>Storage driver</SxLabel>
+            <select
+              value={driver}
+              onChange={(event) =>
+                setDriver(event.target.value as 'local' | 'r2')
+              }
+              disabled={envLocked || !isSuperadmin}
+              aria-label="Storage driver"
+            >
+              <option value="local">Local server volume</option>
+              <option value="r2" disabled>
+                Cloudflare R2 (coming soon)
+              </option>
+            </select>
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={Boolean(storage.localPath)}>
+              Local volume path
+            </SxLabel>
+            <input
+              value={storage.localPath}
+              readOnly
+              aria-label="Local volume path"
+            />
+          </label>
+        </div>
+
+        {envLocked ? (
+          <SxNote tone="incomplete">
+            Driver is set by MEDIA_STORAGE_DRIVER in the server environment —
+            it cannot be changed here.
+          </SxNote>
+        ) : null}
+        {pathEnvLocked ? (
+          <SxNote tone="info">
+            Local path is set by MEDIA_LOCAL_PATH in the server environment.
+          </SxNote>
+        ) : null}
+        <SxDisclosure title="How switching works" count={3}>
+          <SxSteps
+            steps={[
+              'Switching affects new uploads only.',
+              'Existing files keep serving from where they live — nothing is moved.',
+              'Cloudflare R2 is not available yet; the local volume is the active driver.',
+            ]}
           />
-        </label>
-      </div>
+        </SxDisclosure>
+        {!isSuperadmin ? (
+          <SxNote tone="off">
+            Only a superadmin can change media storage settings.
+          </SxNote>
+        ) : null}
 
-      <p className="muted-note">
-        Max upload size: {(storage.maxBytes / (1024 * 1024)).toFixed(0)} MB
-        per file
-        {storage.publicBaseUrl
-          ? ` · Files are served from ${storage.publicBaseUrl}`
-          : ' · Files are served from the platform API'}
-        .
-      </p>
-      {envLocked ? (
-        <p className="muted-note">
-          The driver is set by the server environment
-          (MEDIA_STORAGE_DRIVER), so it cannot be changed here.
-        </p>
-      ) : null}
-      {pathEnvLocked ? (
-        <p className="muted-note">
-          The local path is set by the server environment
-          (MEDIA_LOCAL_PATH).
-        </p>
-      ) : null}
-      {!isSuperadmin ? (
-        <p className="muted-note">
-          Only a superadmin can change media storage settings.
-        </p>
-      ) : null}
-
-      {isSuperadmin ? (
-        <div className="dialog-actions">
-          <button
-            type="button"
-            className="button button--accent"
-            disabled={busy || envLocked || driver === storage.driver}
-            onClick={() => void saveStorage()}
-          >
-            {busy ? 'Saving…' : 'Save media storage'}
-          </button>
-        </div>
-      ) : null}
+        {isSuperadmin ? (
+          <div className="dialog-actions">
+            <button
+              type="button"
+              className="button button--accent"
+              disabled={busy || envLocked || driver === storage.driver}
+              onClick={() => void saveStorage()}
+            >
+              {busy ? 'Saving…' : 'Save media storage'}
+            </button>
+          </div>
+        ) : null}
+      </SxPanel>
     </section>
   );
 }

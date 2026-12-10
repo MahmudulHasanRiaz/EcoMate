@@ -3,6 +3,15 @@ import { Link } from '@tanstack/react-router';
 import { useAuth } from '../../auth';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
+import {
+  SxChip,
+  SxLabel,
+  SxMissing,
+  SxNote,
+  SxPanel,
+  SxToggle,
+  type SxTone,
+} from './settings-ui';
 
 /**
  * Tracking settings: EcoMate's own GA4 / Clarity / Google Ads tags for
@@ -32,6 +41,9 @@ interface OwnTracking {
   meta: { pixelId: string; hasToken: boolean; enabled: boolean };
   tiktok: { pixelId: string; hasToken: boolean; enabled: boolean };
 }
+
+const toneOf = (configured: boolean, enabled: boolean): SxTone =>
+  configured ? 'ready' : enabled ? 'incomplete' : 'off';
 
 export function TrackingSection({ onSaved, onError }: SettingsSectionProps) {
   const { api, session } = useAuth();
@@ -112,9 +124,45 @@ export function TrackingSection({ onSaved, onError }: SettingsSectionProps) {
     }
   }
 
-  const badge = (on: boolean) => (
-    <span className={`badge badge--${on ? 'accent' : 'neutral'}`}>
-      {on ? 'Configured' : 'Not configured'}
+  const ga4Pieces = [
+    { label: 'Measurement ID', done: Boolean(ga4Id.trim()) },
+    {
+      label: 'API secret',
+      done: Boolean(ga4Secret || (config.ga4.hasApiSecret && !clearSecret)),
+    },
+  ];
+  const clarityPieces = [
+    { label: 'Project ID', done: Boolean(clarityId.trim()) },
+  ];
+  const adsPieces = [
+    { label: 'Conversion ID', done: Boolean(adsId.trim()) },
+    { label: 'Signup label', done: Boolean(adsSignupLabel.trim()) },
+    { label: 'Lead label', done: Boolean(adsLeadLabel.trim()) },
+  ];
+  const missingOf = (pieces: { label: string; done: boolean }[]) =>
+    pieces.filter((piece) => !piece.done).map((piece) => piece.label);
+
+  const sharedTone: SxTone =
+    config.meta.pixelId && config.tiktok.pixelId
+      ? 'ready'
+      : config.meta.pixelId || config.tiktok.pixelId
+        ? 'incomplete'
+        : 'off';
+
+  const sharedChips = (
+    label: string,
+    shared: { pixelId: string; hasToken: boolean; enabled: boolean },
+  ) => (
+    <span className="sx-chips">
+      <SxChip tone={shared.pixelId ? 'ready' : 'incomplete'}>
+        {shared.pixelId ? `${label} · pixel ${shared.pixelId}` : `${label} · no pixel`}
+      </SxChip>
+      {shared.pixelId ? (
+        <SxChip tone={shared.hasToken ? 'ready' : 'info'}>
+          {shared.hasToken ? 'Server token saved' : 'Browser only'}
+        </SxChip>
+      ) : null}
+      {!shared.enabled ? <SxChip tone="off">Disabled</SxChip> : null}
     </span>
   );
 
@@ -124,220 +172,221 @@ export function TrackingSection({ onSaved, onError }: SettingsSectionProps) {
         <div>
           <h2>Tracking</h2>
           <p>
-            EcoMate&apos;s own analytics and ad tags on the landing page
-            and this console. A platform with no ID saved loads nothing
-            and sends nothing.
+            EcoMate&apos;s own tags on the landing page and console — no
+            ID saved, nothing loads.
           </p>
         </div>
       </div>
 
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">Google Analytics 4</h3>
-          <p className="muted-note">
-            Browser tag plus server Measurement Protocol for signups the
-            browser tag misses.
-          </p>
-        </div>
-        {badge(config.ga4.configured)}
-      </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Measurement ID</span>
-          <input
-            value={ga4Id}
-            onChange={(e) => setGa4Id(e.target.value)}
-            placeholder="G-XXXXXXXXXX"
-            aria-label="GA4 measurement ID"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>API secret (server events)</span>
-          <input
-            type="password"
-            value={ga4Secret}
-            onChange={(e) => setGa4Secret(e.target.value)}
-            placeholder={
-              config.ga4.hasApiSecret
-                ? 'Secret saved — leave blank to keep it'
-                : 'No secret saved'
-            }
-            aria-label="GA4 API secret"
-            name="ga4-api-secret"
-            autoComplete="new-password"
-            disabled={!isSuperadmin || clearSecret}
-          />
-        </label>
-      </div>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
+      <SxPanel
+        glyph="G4"
+        title="Google Analytics 4"
+        subtitle="Browser tag + server events"
+        tone={toneOf(config.ga4.configured, ga4Enabled)}
+        statusLabel={
+          config.ga4.configured
+            ? config.ga4.serverConfigured
+              ? 'Browser + server'
+              : 'Browser only'
+            : undefined
+        }
+        segments={{
+          done: ga4Pieces.filter((piece) => piece.done).length,
+          total: ga4Pieces.length,
+        }}
+        toggle={
+          <SxToggle
             checked={ga4Enabled}
-            onChange={(e) => setGa4Enabled(e.target.checked)}
+            onChange={setGa4Enabled}
+            label="Enable Google Analytics 4"
             disabled={!isSuperadmin}
           />
-          Enabled
-        </label>
-        {config.ga4.hasApiSecret ? (
-          <label>
+        }
+      >
+        {ga4Enabled && !ga4Id.trim() ? (
+          <SxMissing items={['Measurement ID']} />
+        ) : null}
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <SxLabel saved={Boolean(config.ga4.measurementId)}>
+              Measurement ID
+            </SxLabel>
             <input
-              type="checkbox"
-              checked={clearSecret}
-              onChange={(e) => setClearSecret(e.target.checked)}
+              value={ga4Id}
+              onChange={(e) => setGa4Id(e.target.value)}
+              placeholder="G-XXXXXXXXXX"
+              aria-label="GA4 measurement ID"
               disabled={!isSuperadmin}
             />
-            Clear the saved secret
           </label>
+          <label className="inline-field">
+            <SxLabel saved={config.ga4.hasApiSecret}>
+              API secret (server events)
+            </SxLabel>
+            <input
+              type="password"
+              value={ga4Secret}
+              onChange={(e) => setGa4Secret(e.target.value)}
+              placeholder={
+                config.ga4.hasApiSecret
+                  ? 'Secret saved — leave blank to keep it'
+                  : 'No secret saved'
+              }
+              aria-label="GA4 API secret"
+              name="ga4-api-secret"
+              autoComplete="new-password"
+              disabled={!isSuperadmin || clearSecret}
+            />
+          </label>
+        </div>
+        {config.ga4.hasApiSecret ? (
+          <div className="domain-flags">
+            <label>
+              <input
+                type="checkbox"
+                checked={clearSecret}
+                onChange={(e) => setClearSecret(e.target.checked)}
+                disabled={!isSuperadmin}
+              />
+              Clear the saved secret
+            </label>
+          </div>
         ) : null}
-      </div>
+      </SxPanel>
 
-      <div className="section-divider" aria-hidden="true" />
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">Microsoft Clarity</h3>
-          <p className="muted-note">Heatmaps and session recordings.</p>
-        </div>
-        {badge(config.clarity.configured)}
-      </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Project ID</span>
-          <input
-            value={clarityId}
-            onChange={(e) => setClarityId(e.target.value)}
-            placeholder="e.g. ab12cd34ef"
-            aria-label="Clarity project ID"
-            disabled={!isSuperadmin}
-          />
-        </label>
-      </div>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
+      <SxPanel
+        glyph="Cl"
+        title="Microsoft Clarity"
+        subtitle="Heatmaps and session recordings"
+        tone={toneOf(config.clarity.configured, clarityEnabled)}
+        statusLabel={config.clarity.configured ? 'Configured' : undefined}
+        segments={{
+          done: clarityPieces.filter((piece) => piece.done).length,
+          total: clarityPieces.length,
+        }}
+        toggle={
+          <SxToggle
             checked={clarityEnabled}
-            onChange={(e) => setClarityEnabled(e.target.checked)}
+            onChange={setClarityEnabled}
+            label="Enable Microsoft Clarity"
             disabled={!isSuperadmin}
           />
-          Enabled
-        </label>
-      </div>
-
-      <div className="section-divider" aria-hidden="true" />
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">Google Ads</h3>
-          <p className="muted-note">
-            Conversion tag. Labels come from each conversion action in
-            Google Ads.
-          </p>
+        }
+      >
+        {clarityEnabled && !config.clarity.configured ? (
+          <SxMissing items={missingOf(clarityPieces)} />
+        ) : null}
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <SxLabel saved={Boolean(config.clarity.projectId)}>
+              Project ID
+            </SxLabel>
+            <input
+              value={clarityId}
+              onChange={(e) => setClarityId(e.target.value)}
+              placeholder="e.g. ab12cd34ef"
+              aria-label="Clarity project ID"
+              disabled={!isSuperadmin}
+            />
+          </label>
         </div>
-        {badge(config.googleAds.configured)}
-      </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Conversion ID</span>
-          <input
-            value={adsId}
-            onChange={(e) => setAdsId(e.target.value)}
-            placeholder="AW-123456789"
-            aria-label="Google Ads conversion ID"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Signup conversion label</span>
-          <input
-            value={adsSignupLabel}
-            onChange={(e) => setAdsSignupLabel(e.target.value)}
-            aria-label="Google Ads signup conversion label"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Lead conversion label</span>
-          <input
-            value={adsLeadLabel}
-            onChange={(e) => setAdsLeadLabel(e.target.value)}
-            aria-label="Google Ads lead conversion label"
-            disabled={!isSuperadmin}
-          />
-        </label>
-      </div>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
+      </SxPanel>
+
+      <SxPanel
+        glyph="Ad"
+        title="Google Ads"
+        subtitle="Conversion tag — labels from each conversion action"
+        tone={toneOf(config.googleAds.configured, adsEnabled)}
+        statusLabel={config.googleAds.configured ? 'Configured' : undefined}
+        segments={{
+          done: adsPieces.filter((piece) => piece.done).length,
+          total: adsPieces.length,
+        }}
+        toggle={
+          <SxToggle
             checked={adsEnabled}
-            onChange={(e) => setAdsEnabled(e.target.checked)}
+            onChange={setAdsEnabled}
+            label="Enable Google Ads"
             disabled={!isSuperadmin}
           />
-          Enabled
-        </label>
-      </div>
-
-      <div className="section-divider" aria-hidden="true" />
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">Meta and TikTok</h3>
-          <p className="muted-note">
-            Browser pixel plus server events, using the pixel and token
-            from{' '}
-            <Link to="/settings/$sectionId" params={{ sectionId: 'ad-tracking' }}>
-              Ad tracking
-            </Link>{' '}
-            — entered once, used for leads and signups.
-          </p>
+        }
+      >
+        {adsEnabled && missingOf(adsPieces).length > 0 ? (
+          <SxMissing items={missingOf(adsPieces)} />
+        ) : null}
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <SxLabel saved={Boolean(config.googleAds.conversionId)}>
+              Conversion ID
+            </SxLabel>
+            <input
+              value={adsId}
+              onChange={(e) => setAdsId(e.target.value)}
+              placeholder="AW-123456789"
+              aria-label="Google Ads conversion ID"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={Boolean(config.googleAds.signupLabel)}>
+              Signup conversion label
+            </SxLabel>
+            <input
+              value={adsSignupLabel}
+              onChange={(e) => setAdsSignupLabel(e.target.value)}
+              aria-label="Google Ads signup conversion label"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={Boolean(config.googleAds.leadLabel)}>
+              Lead conversion label
+            </SxLabel>
+            <input
+              value={adsLeadLabel}
+              onChange={(e) => setAdsLeadLabel(e.target.value)}
+              aria-label="Google Ads lead conversion label"
+              disabled={!isSuperadmin}
+            />
+          </label>
         </div>
-      </div>
-      <p className="muted-note">
-        Meta: {config.meta.pixelId ? `pixel ${config.meta.pixelId}` : 'no pixel saved'}
-        {config.meta.pixelId
-          ? config.meta.hasToken
-            ? ', server token saved'
-            : ', no server token (browser only)'
-          : ''}
-        {config.meta.enabled ? '' : ' — disabled'}
-        <br />
-        TikTok:{' '}
-        {config.tiktok.pixelId ? `pixel ${config.tiktok.pixelId}` : 'no pixel saved'}
-        {config.tiktok.pixelId
-          ? config.tiktok.hasToken
-            ? ', server token saved'
-            : ', no server token (browser only)'
-          : ''}
-        {config.tiktok.enabled ? '' : ' — disabled'}
-      </p>
+      </SxPanel>
 
-      <div className="section-divider" aria-hidden="true" />
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">Consent banner</h3>
-          <p className="muted-note">
-            When on, landing page visitors see a consent banner and no
-            tracking script loads until they accept. Default off.
-          </p>
-        </div>
-      </div>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
+      <SxPanel
+        glyph="MT"
+        title="Meta and TikTok"
+        subtitle="Browser pixel + server events · leads and signups"
+        tone={sharedTone}
+        statusLabel="From Ad tracking"
+      >
+        {sharedChips('Meta', config.meta)}
+        {sharedChips('TikTok', config.tiktok)}
+        <SxNote>
+          Pixel and token live in{' '}
+          <Link to="/settings/$sectionId" params={{ sectionId: 'ad-tracking' }}>
+            Ad tracking
+          </Link>{' '}
+          — entered once, read-only here.
+        </SxNote>
+      </SxPanel>
+
+      <SxPanel
+        glyph="✓"
+        title="Consent banner"
+        subtitle="Landing page · nothing loads until visitor accepts"
+        tone={consentRequired ? 'info' : 'off'}
+        statusLabel={consentRequired ? 'On' : 'Off'}
+        toggle={
+          <SxToggle
             checked={consentRequired}
-            onChange={(e) => setConsentRequired(e.target.checked)}
+            onChange={setConsentRequired}
+            label="Require consent on the landing page"
             disabled={!isSuperadmin}
           />
-          Require consent on the landing page
-        </label>
-      </div>
+        }
+      />
 
-      {!isSuperadmin ? (
-        <p className="muted-note">
-          Only a superadmin can change tracking settings.
-        </p>
-      ) : null}
+      {!isSuperadmin ? <SxNote tone="off">Superadmin only.</SxNote> : null}
       <div className="progress-actions">
         <button
           type="button"

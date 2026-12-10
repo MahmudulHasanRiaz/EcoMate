@@ -2,6 +2,14 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
+import {
+  SxChip,
+  SxDisclosure,
+  SxNote,
+  SxPanel,
+  SxSteps,
+  SxToggle,
+} from './settings-ui';
 
 /**
  * Landing settings (Batch 1, items 2 + 5): the default locale a
@@ -55,57 +63,81 @@ export function LandingSection({
       <div className="card-head">
         <div>
           <h2>Landing</h2>
-          <p>
-            The public landing page&apos;s default language and whether
-            search engines may index it.
-          </p>
+          <p>Default language and search indexing.</p>
         </div>
+        <span className="sx-chips">
+          <SxChip tone="info">
+            {defaultLocale === 'en' ? 'English' : 'Bangla'} first
+          </SxChip>
+          <SxChip tone={seoIndexingEnabled ? 'ready' : 'off'}>
+            Indexing {seoIndexingEnabled ? 'on' : 'off'}
+          </SxChip>
+          {envWins ? <SxChip tone="incomplete">Env controlled</SxChip> : null}
+        </span>
       </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Default locale</span>
-          <select
-            value={defaultLocale}
-            onChange={(event) =>
-              setDefaultLocale(event.target.value as 'en' | 'bn')
-            }
-            aria-label="Default locale"
-          >
-            <option value="en">English</option>
-            <option value="bn">Bangla</option>
-          </select>
-        </label>
-      </div>
-      <p className="muted-note">
-        First-time visitors see the landing in this language. Visitors who
-        already picked a language keep their choice.
-      </p>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
+
+      <SxPanel
+        glyph={defaultLocale === 'en' ? 'EN' : 'BN'}
+        title="Default locale"
+        subtitle="First-time visitors only"
+        tone="info"
+        statusLabel={defaultLocale === 'en' ? 'English' : 'Bangla'}
+      >
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <span>Default locale</span>
+            <select
+              value={defaultLocale}
+              onChange={(event) =>
+                setDefaultLocale(event.target.value as 'en' | 'bn')
+              }
+              aria-label="Default locale"
+            >
+              <option value="en">English</option>
+              <option value="bn">Bangla</option>
+            </select>
+          </label>
+        </div>
+        <SxNote tone="off">
+          Visitors who already picked a language keep their choice.
+        </SxNote>
+      </SxPanel>
+
+      <SxPanel
+        glyph="SEO"
+        title="Search indexing"
+        subtitle="Allow search engines to index"
+        tone={seoIndexingEnabled ? 'ready' : 'off'}
+        statusLabel={envWins ? 'Env controlled' : undefined}
+        toggle={
+          <SxToggle
             checked={seoIndexingEnabled}
-            onChange={(event) => setSeoIndexingEnabled(event.target.checked)}
+            onChange={setSeoIndexingEnabled}
+            label="Allow search engines to index the landing"
             disabled={envWins}
           />
-          Allow search engines to index the landing
-        </label>
-      </div>
-      <p className="muted-note">
+        }
+      >
         {envWins ? (
-          <>
-            The SEO_INDEXING_ENABLED environment variable is set, so it
-            controls indexing and this toggle is read-only. Unset the
-            variable (or remove it from the stack env) to manage indexing
-            from here.
-          </>
-        ) : (
-          <>
-            Off hides the landing from search engines (noindex meta,
-            robots disallow-all, empty sitemap) — keep it off on staging.
-          </>
-        )}
-      </p>
+          <SxNote tone="incomplete">
+            SEO_INDEXING_ENABLED is set — this toggle is read-only.
+          </SxNote>
+        ) : !seoIndexingEnabled ? (
+          <SxNote tone="off">
+            Hidden from search engines — keep off on staging.
+          </SxNote>
+        ) : null}
+        <SxDisclosure title="How indexing control works">
+          <SxSteps
+            steps={[
+              'Off serves noindex meta, robots disallow-all and an empty sitemap.',
+              'If SEO_INDEXING_ENABLED is set, it wins and this toggle is read-only.',
+              'Unset that variable in the stack env to manage indexing here.',
+            ]}
+          />
+        </SxDisclosure>
+      </SxPanel>
+
       <div className="progress-actions">
         <button
           type="button"

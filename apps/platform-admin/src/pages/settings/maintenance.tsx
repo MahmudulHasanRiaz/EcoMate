@@ -3,6 +3,14 @@ import { useAuth } from '../../auth';
 import { ConfirmDialog } from '../../components/ui';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
+import {
+  SxChip,
+  SxDisclosure,
+  SxNote,
+  SxPanel,
+  SxSteps,
+  SxToggle,
+} from './settings-ui';
 
 export function MaintenanceSection({
   settings,
@@ -46,60 +54,83 @@ export function MaintenanceSection({
     }
   }
 
+  const savedOn = settings.maintenance.enabled;
+
   return (
     <>
       <section className="card">
         <div className="card-head">
           <div>
             <h2>Maintenance</h2>
-            <p>
-              While maintenance is on, the platform API refuses writes
-              except sign-in, health, internal sync and these settings.
-              Reads keep working.
-            </p>
+            <p>Block platform writes during upgrades.</p>
           </div>
+          <span className="sx-chips">
+            <SxChip tone={savedOn ? 'incomplete' : 'ready'}>
+              {savedOn ? 'Writes blocked' : 'Writes open'}
+            </SxChip>
+            <SxChip tone="info">Reads keep working</SxChip>
+          </span>
         </div>
-        <div className="domain-flags">
-          <label>
-            <input
-              type="checkbox"
+
+        <SxPanel
+          glyph="!"
+          title="Maintenance mode"
+          subtitle="Writes blocked, reads open"
+          tone={maintenanceEnabled ? 'incomplete' : 'off'}
+          statusLabel={maintenanceEnabled ? 'On' : 'Off'}
+          toggle={
+            <SxToggle
               checked={maintenanceEnabled}
-              onChange={(event) =>
-                setMaintenanceEnabled(event.target.checked)
-              }
+              onChange={setMaintenanceEnabled}
+              label="Maintenance mode is on"
             />
-            Maintenance mode is on
-          </label>
-        </div>
-        <div className="domain-config-grid">
-          <label className="inline-field">
-            <span>Message shown to API clients</span>
-            <input
-              value={maintenanceMessage}
-              onChange={(event) =>
-                setMaintenanceMessage(event.target.value)
-              }
-              placeholder="We are upgrading the platform. Please try again soon."
-              aria-label="Maintenance message"
+          }
+        >
+          {maintenanceEnabled && !savedOn ? (
+            <SxNote tone="incomplete">
+              Not saved yet — saving asks for confirmation first.
+            </SxNote>
+          ) : null}
+          <div className="domain-config-grid">
+            <label className="inline-field">
+              <span>Message shown to API clients</span>
+              <input
+                value={maintenanceMessage}
+                onChange={(event) =>
+                  setMaintenanceMessage(event.target.value)
+                }
+                placeholder="We are upgrading the platform. Please try again soon."
+                aria-label="Maintenance message"
+              />
+            </label>
+          </div>
+          <SxDisclosure title="What stays open while on" count={4}>
+            <SxSteps
+              steps={[
+                'Sign-in stays open.',
+                'Health checks stay open.',
+                'Internal sync stays open.',
+                'These settings stay open — everything else is read-only.',
+              ]}
             />
-          </label>
-        </div>
-        <div className="progress-actions">
-          <button
-            type="button"
-            className="button button--accent"
-            onClick={() => {
-              if (maintenanceEnabled && !settings?.maintenance.enabled) {
-                setConfirmEnable(true);
-              } else {
-                void saveMaintenance();
-              }
-            }}
-            disabled={busy}
-          >
-            {busy ? 'Saving…' : 'Save maintenance'}
-          </button>
-        </div>
+          </SxDisclosure>
+          <div className="progress-actions">
+            <button
+              type="button"
+              className="button button--accent"
+              onClick={() => {
+                if (maintenanceEnabled && !settings?.maintenance.enabled) {
+                  setConfirmEnable(true);
+                } else {
+                  void saveMaintenance();
+                }
+              }}
+              disabled={busy}
+            >
+              {busy ? 'Saving…' : 'Save maintenance'}
+            </button>
+          </div>
+        </SxPanel>
       </section>
 
       {confirmEnable ? (

@@ -2,6 +2,15 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
+import {
+  SxChip,
+  SxDisclosure,
+  SxLabel,
+  SxMissing,
+  SxNote,
+  SxPanel,
+  SxSteps,
+} from './settings-ui';
 
 type ExpiryMode = 'NONE' | 'FIXED_DAYS' | 'END_OF_PERIOD';
 
@@ -65,6 +74,15 @@ export function SaasSmtpSection({
       ? priceNumber / (unit === 'PER_1000' ? 1000 : 1)
       : null;
 
+  // Saved-state signal: price is the one piece that gates top-ups;
+  // free starter + low-balance threshold complete the picture.
+  const priced = saasSmtp.pricePerUnit !== null && saasSmtp.pricePerUnit > 0;
+  const savedPieces = [
+    priced,
+    saasSmtp.freeAllowance > 0,
+    saasSmtp.lowBalanceThreshold > 0,
+  ];
+
   async function save() {
     if (!isSuperadmin) return;
     const allowance = Number(freeAllowance);
@@ -117,152 +135,165 @@ export function SaasSmtpSection({
       <div className="card-head">
         <div>
           <h2>SaaS SMTP</h2>
-          <p>
-            The shared email service tenants use when they have no SMTP of
-            their own: the rate, the free starter emails, and when topped-up
-            emails expire. Tenants pay per this rate and receive an email
-            balance — a count of sendable emails, never a money balance.
-          </p>
+          <p>Shared email for tenants without their own SMTP.</p>
         </div>
-        <span
-          className={`badge badge--${saasSmtp.pricePerUnit !== null && saasSmtp.pricePerUnit > 0 ? 'accent' : 'neutral'}`}
-        >
-          {saasSmtp.pricePerUnit !== null && saasSmtp.pricePerUnit > 0
-            ? 'Priced'
-            : 'Not priced'}
+        <span className="sx-chips">
+          <SxChip tone={priced ? 'ready' : 'incomplete'}>
+            {priced ? 'Priced' : 'Not priced'}
+          </SxChip>
+          <SxChip tone="info">
+            {saasSmtp.freeAllowance} free starter emails
+          </SxChip>
         </span>
       </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Rate unit</span>
-          <select
-            value={unit}
-            onChange={(event) =>
-              setUnit(event.target.value as 'PER_EMAIL' | 'PER_1000')
-            }
-            aria-label="Rate unit"
-            disabled={!isSuperadmin}
-          >
-            <option value="PER_EMAIL">Per email</option>
-            <option value="PER_1000">Per 1,000 emails</option>
-          </select>
-        </label>
-        <label className="inline-field">
-          <span>
-            Price per {unit === 'PER_1000' ? '1,000 emails' : 'email'} (৳)
-          </span>
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            value={price}
-            onChange={(event) => setPrice(event.target.value)}
-            placeholder="Empty = not priced (top-ups disabled)"
-            aria-label="Price per unit"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Free starter emails (0–20)</span>
-          <input
-            type="number"
-            min="0"
-            max="20"
-            step="1"
-            value={freeAllowance}
-            onChange={(event) => setFreeAllowance(event.target.value)}
-            aria-label="Free starter emails"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Low-balance threshold (emails)</span>
-          <input
-            type="number"
-            min="0"
-            step="1"
-            value={threshold}
-            onChange={(event) => setThreshold(event.target.value)}
-            aria-label="Low-balance threshold"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Email expiry</span>
-          <select
-            value={expiryMode}
-            onChange={(event) =>
-              setExpiryMode(event.target.value as ExpiryMode)
-            }
-            aria-label="Email expiry mode"
-            disabled={!isSuperadmin}
-          >
-            <option value="NONE">Never expires</option>
-            <option value="FIXED_DAYS">Fixed days after grant</option>
-            <option value="END_OF_PERIOD">End of billing period</option>
-          </select>
-        </label>
-        {expiryMode === 'FIXED_DAYS' ? (
+
+      <SxPanel
+        glyph="৳"
+        title="Rate & balance rules"
+        subtitle="Tenants hold an email count, never a money balance"
+        tone={priced ? 'ready' : 'incomplete'}
+        statusLabel={priced ? 'Priced' : 'Not priced'}
+        segments={{
+          done: savedPieces.filter(Boolean).length,
+          total: savedPieces.length,
+        }}
+      >
+        <SxMissing items={priced ? [] : ['Price']} />
+        <div className="domain-config-grid">
           <label className="inline-field">
-            <span>Expiry days</span>
+            <SxLabel>Rate unit</SxLabel>
+            <select
+              value={unit}
+              onChange={(event) =>
+                setUnit(event.target.value as 'PER_EMAIL' | 'PER_1000')
+              }
+              aria-label="Rate unit"
+              disabled={!isSuperadmin}
+            >
+              <option value="PER_EMAIL">Per email</option>
+              <option value="PER_1000">Per 1,000 emails</option>
+            </select>
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={saasSmtp.pricePerUnit !== null}>
+              Price per {unit === 'PER_1000' ? '1,000 emails' : 'email'} (৳)
+            </SxLabel>
             <input
               type="number"
-              min="1"
-              step="1"
-              value={expiryDays}
-              onChange={(event) => setExpiryDays(event.target.value)}
-              aria-label="Expiry days"
+              min="0"
+              step="0.01"
+              value={price}
+              onChange={(event) => setPrice(event.target.value)}
+              placeholder="Empty = not priced (top-ups disabled)"
+              aria-label="Price per unit"
               disabled={!isSuperadmin}
             />
           </label>
-        ) : null}
-        <label className="inline-field">
-          <span>Warn before expiry (days)</span>
-          <input
-            type="number"
-            min="0"
-            step="1"
-            value={warnDays}
-            onChange={(event) => setWarnDays(event.target.value)}
-            aria-label="Warning days before expiry"
-            disabled={!isSuperadmin}
+          <label className="inline-field">
+            <SxLabel>Free starter emails (0–20)</SxLabel>
+            <input
+              type="number"
+              min="0"
+              max="20"
+              step="1"
+              value={freeAllowance}
+              onChange={(event) => setFreeAllowance(event.target.value)}
+              aria-label="Free starter emails"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel>Low-balance threshold (emails)</SxLabel>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={threshold}
+              onChange={(event) => setThreshold(event.target.value)}
+              aria-label="Low-balance threshold"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel>Email expiry</SxLabel>
+            <select
+              value={expiryMode}
+              onChange={(event) =>
+                setExpiryMode(event.target.value as ExpiryMode)
+              }
+              aria-label="Email expiry mode"
+              disabled={!isSuperadmin}
+            >
+              <option value="NONE">Never expires</option>
+              <option value="FIXED_DAYS">Fixed days after grant</option>
+              <option value="END_OF_PERIOD">End of billing period</option>
+            </select>
+          </label>
+          {expiryMode === 'FIXED_DAYS' ? (
+            <label className="inline-field">
+              <SxLabel>Expiry days</SxLabel>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                value={expiryDays}
+                onChange={(event) => setExpiryDays(event.target.value)}
+                aria-label="Expiry days"
+                disabled={!isSuperadmin}
+              />
+            </label>
+          ) : null}
+          <label className="inline-field">
+            <SxLabel>Warn before expiry (days)</SxLabel>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={warnDays}
+              onChange={(event) => setWarnDays(event.target.value)}
+              aria-label="Warning days before expiry"
+              disabled={!isSuperadmin}
+            />
+          </label>
+        </div>
+        {priceNumber !== null && priceNumber > 0 ? (
+          <SxNote tone="ready">
+            ৳500 buys {previewEmails.toLocaleString('en-US')} emails
+            {minimumTopUp !== null
+              ? ` · smallest top-up ৳${minimumTopUp.toFixed(2)} (1 email)`
+              : ''}
+            .
+          </SxNote>
+        ) : (
+          <SxNote tone="incomplete">
+            No rate set — top-ups are off; free starter emails still work.
+          </SxNote>
+        )}
+        <SxDisclosure title="How tenant email balance works" count={3}>
+          <SxSteps
+            steps={[
+              'Tenants with no SMTP of their own send through this shared service.',
+              'They pay at this rate and receive a count of sendable emails — never a money balance.',
+              'Changing the expiry never rewrites emails already granted — only lots granted after the change use the new rule.',
+            ]}
           />
-        </label>
-      </div>
-      {priceNumber !== null && priceNumber > 0 ? (
-        <p className="muted-note">
-          At this rate, ৳500 buys {previewEmails.toLocaleString('en-US')}{' '}
-          emails
-          {minimumTopUp !== null
-            ? ` — the smallest top-up is ৳${minimumTopUp.toFixed(2)} (the price of 1 email)`
-            : ''}
-          .
-        </p>
-      ) : (
-        <p className="muted-note">
-          No rate is set: tenants cannot buy top-ups yet (their free starter
-          emails still work).
-        </p>
-      )}
-      <p className="muted-note">
-        Changing the expiry never rewrites emails already granted — only
-        lots granted after the change use the new rule.
-      </p>
-      {!isSuperadmin ? (
-        <p className="muted-note">
-          Only a superadmin can change SaaS SMTP settings.
-        </p>
-      ) : null}
-      <div className="progress-actions">
-        <button
-          type="button"
-          className="button button--accent"
-          onClick={() => void save()}
-          disabled={busy || !isSuperadmin}
-        >
-          {busy ? 'Saving…' : 'Save SaaS SMTP settings'}
-        </button>
-      </div>
+        </SxDisclosure>
+        {!isSuperadmin ? (
+          <SxNote tone="off">
+            Only a superadmin can change SaaS SMTP settings.
+          </SxNote>
+        ) : null}
+        <div className="progress-actions">
+          <button
+            type="button"
+            className="button button--accent"
+            onClick={() => void save()}
+            disabled={busy || !isSuperadmin}
+          >
+            {busy ? 'Saving…' : 'Save SaaS SMTP settings'}
+          </button>
+        </div>
+      </SxPanel>
     </section>
   );
 }

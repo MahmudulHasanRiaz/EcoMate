@@ -8,6 +8,7 @@ import {
   parseOrganizationLimitInput,
 } from '../../lib/organization-limit';
 import type { SettingsSectionProps } from './sections';
+import { SxChip, SxDisclosure, SxNote, SxPanel, SxSteps } from './settings-ui';
 
 /**
  * Organization limit (D12, Phase 4): how many organizations (stores)
@@ -36,6 +37,7 @@ export function OrganizationLimitSection({
   if (!settings) return null;
 
   const source = settings.organizationLimit?.source ?? 'default';
+  const stored = source === 'setting';
 
   async function save() {
     const parsed = parseOrganizationLimitInput(limit);
@@ -63,42 +65,62 @@ export function OrganizationLimitSection({
       <div className="card-head">
         <div>
           <h2>Organization limit</h2>
-          <p>
-            The maximum number of stores one user may own. The central auth
-            service enforces this at organization creation; raising it
-            lets one email run more stores, lowering it only affects new
-            stores — existing ones keep working.
-          </p>
+          <p>Stores one user may own.</p>
         </div>
+        <span className="sx-chips">
+          <SxChip tone="info">{limit || '—'} per user</SxChip>
+          <SxChip tone={stored ? 'ready' : 'off'}>
+            {stored ? 'Stored value' : `Default ${ORGANIZATION_LIMIT_DEFAULT}`}
+          </SxChip>
+        </span>
       </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Organizations per user</span>
-          <input
-            type="number"
-            min={ORGANIZATION_LIMIT_MIN}
-            max={ORGANIZATION_LIMIT_MAX}
-            value={limit}
-            onChange={(event) => setLimit(event.target.value)}
-            aria-label="Organizations per user"
+
+      <SxPanel
+        glyph="O"
+        title="Organizations per user"
+        subtitle="Enforced at store creation"
+        tone={stored ? 'ready' : 'info'}
+        statusLabel={stored ? 'Stored' : 'Default'}
+      >
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <span>Organizations per user</span>
+            <input
+              type="number"
+              min={ORGANIZATION_LIMIT_MIN}
+              max={ORGANIZATION_LIMIT_MAX}
+              value={limit}
+              onChange={(event) => setLimit(event.target.value)}
+              aria-label="Organizations per user"
+            />
+          </label>
+        </div>
+        <SxNote tone={stored ? 'ready' : 'off'}>
+          {stored
+            ? 'Stored value in effect — changes apply within about a minute.'
+            : `No stored value — platform default of ${ORGANIZATION_LIMIT_DEFAULT} applies.`}
+        </SxNote>
+        <SxDisclosure title="How the limit applies">
+          <SxSteps
+            steps={[
+              'The central auth service enforces the cap at organization creation.',
+              'Raising it lets one email run more stores.',
+              'Lowering it affects new stores only — existing ones keep working.',
+              'Changes apply within about a minute (60s cache, no restart).',
+            ]}
           />
-        </label>
-      </div>
-      <p className="muted-note">
-        {source === 'setting'
-          ? 'A stored value is in effect. Changes apply within about a minute (the auth service caches the setting).'
-          : `No stored value yet — the platform default of ${ORGANIZATION_LIMIT_DEFAULT} applies.`}
-      </p>
-      <div className="progress-actions">
-        <button
-          type="button"
-          className="button button--accent"
-          onClick={() => void save()}
-          disabled={busy}
-        >
-          {busy ? 'Saving…' : 'Save organization limit'}
-        </button>
-      </div>
+        </SxDisclosure>
+        <div className="progress-actions">
+          <button
+            type="button"
+            className="button button--accent"
+            onClick={() => void save()}
+            disabled={busy}
+          >
+            {busy ? 'Saving…' : 'Save organization limit'}
+          </button>
+        </div>
+      </SxPanel>
     </section>
   );
 }

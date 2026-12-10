@@ -8,6 +8,7 @@ import {
 } from '../../lib/settings';
 import type { PaymentMethod } from '../../types';
 import type { SettingsSectionProps } from './sections';
+import { SxChip, SxDisclosure, SxNote, SxPanel, SxToggle } from './settings-ui';
 
 type MethodConfirm =
   | { kind: 'method-toggle'; method: PaymentMethod }
@@ -136,11 +137,16 @@ export function PaymentMethodsSection({
         <div className="card-head">
           <div>
             <h2>Payment methods</h2>
-            <p>
-              Methods tenants pay with. Deactivate instead of deleting a method
-              that proofs or payments already reference.
-            </p>
+            <p>Manual methods tenants pay with.</p>
           </div>
+          <span className="sx-chips">
+            <SxChip tone={methods.some((m) => m.isActive) ? 'ready' : 'incomplete'}>
+              {methods.filter((m) => m.isActive).length} active
+            </SxChip>
+            <SxChip tone="off">
+              {methods.filter((m) => !m.isActive).length} inactive
+            </SxChip>
+          </span>
           <button
             type="button"
             className="button button--accent"
@@ -150,81 +156,95 @@ export function PaymentMethodsSection({
             Add method
           </button>
         </div>
+
         {methods.length === 0 ? (
-          <p className="muted-note">
-            No payment methods yet. Add one to accept manual payments.
-          </p>
+          <SxNote tone="incomplete">
+            No payment methods yet — add one to accept manual payments.
+          </SxNote>
         ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Type</th>
-                  <th>Name</th>
-                  <th>Account</th>
-                  <th>Order</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {methods.map((method) => (
-                  <tr key={method.id}>
-                    <td>{paymentMethodLabel(method.type)}</td>
-                    <td>{method.name}</td>
-                    <td className="mono">
-                      {method.accountNumber ?? method.accountName ?? '—'}
-                    </td>
-                    <td>{method.sortOrder}</td>
-                    <td>
-                      <span
-                        className={`badge badge--${method.isActive ? 'accent' : 'neutral'}`}
-                      >
-                        {method.isActive ? 'Active' : 'Inactive'}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        <button
-                          type="button"
-                          className="button button--sm"
-                          onClick={() => startEditMethod(method)}
-                          disabled={!!busy}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          className="button button--sm button--ghost"
-                          onClick={() => setConfirm({ kind: 'method-toggle', method })}
-                          disabled={!!busy}
-                        >
-                          {method.isActive ? 'Deactivate' : 'Activate'}
-                        </button>
-                        <button
-                          type="button"
-                          className="button button--sm button--danger"
-                          onClick={() => setConfirm({ kind: 'method-delete', method })}
-                          disabled={!!busy}
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          methods.map((method) => (
+            <SxPanel
+              key={method.id}
+              glyph={paymentMethodLabel(method.type).charAt(0) || '$'}
+              title={method.name}
+              subtitle={paymentMethodLabel(method.type)}
+              tone={method.isActive ? 'ready' : 'off'}
+              statusLabel={method.isActive ? 'Active' : 'Inactive'}
+              toggle={
+                <SxToggle
+                  checked={method.isActive}
+                  onChange={() =>
+                    setConfirm({ kind: 'method-toggle', method })
+                  }
+                  label={
+                    method.isActive
+                      ? `Deactivate ${method.name}`
+                      : `Activate ${method.name}`
+                  }
+                  disabled={!!busy}
+                />
+              }
+            >
+              <span className="sx-chips">
+                <SxChip tone="info">
+                  {method.accountNumber ?? method.accountName ?? 'No account'}
+                </SxChip>
+                {method.accountNumber && method.accountName ? (
+                  <SxChip>{method.accountName}</SxChip>
+                ) : null}
+                <SxChip>Order {method.sortOrder}</SxChip>
+                {method.qrMediaUrl ? <SxChip tone="ready">QR set</SxChip> : null}
+                {method.instructions ? (
+                  <SxChip tone="ready">Instructions set</SxChip>
+                ) : null}
+              </span>
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="button button--sm"
+                  onClick={() => startEditMethod(method)}
+                  disabled={!!busy}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className="button button--sm button--ghost"
+                  onClick={() => setConfirm({ kind: 'method-toggle', method })}
+                  disabled={!!busy}
+                >
+                  {method.isActive ? 'Deactivate' : 'Activate'}
+                </button>
+                <button
+                  type="button"
+                  className="button button--sm button--danger"
+                  onClick={() => setConfirm({ kind: 'method-delete', method })}
+                  disabled={!!busy}
+                >
+                  Delete
+                </button>
+              </div>
+            </SxPanel>
+          ))
         )}
+
+        <SxDisclosure title="Deleting vs deactivating">
+          <SxNote tone="incomplete">
+            Deactivate instead of deleting a method that proofs or payments
+            already reference.
+          </SxNote>
+        </SxDisclosure>
+
         {showMethodForm ? (
-          <>
-            <div className="section-divider" aria-hidden="true" />
-            <h3 className="subsection-title">
-              {editingMethodId
-                ? `Edit ${methodName || 'method'}`
-                : 'Add method'}
-            </h3>
+          <SxPanel
+            glyph="+"
+            title={
+              editingMethodId ? `Edit ${methodName || 'method'}` : 'Add method'
+            }
+            subtitle={paymentMethodLabel(methodType)}
+            tone="info"
+            statusLabel={editingMethodId ? 'Editing' : 'New'}
+          >
             <div className="domain-config-grid">
               <label className="inline-field">
                 <span>Type</span>
@@ -299,33 +319,44 @@ export function PaymentMethodsSection({
                   aria-label="Payment instructions"
                 />
               </label>
-              <div className="progress-actions">
-                <button
-                  type="button"
-                  className="button button--accent"
-                  onClick={() => void saveMethod()}
-                  disabled={!!busy}
-                >
-                  {busy === 'method'
-                    ? 'Saving…'
-                    : editingMethodId
-                      ? 'Save changes'
-                      : 'Add method'}
-                </button>
-                <button
-                  type="button"
-                  className="button button--ghost"
-                  onClick={() => {
-                    setShowMethodForm(false);
-                    setEditingMethodId(null);
-                  }}
-                  disabled={!!busy}
-                >
-                  Cancel
-                </button>
-                </div>
             </div>
-          </>
+            <span className="sx-chips">
+              <SxChip tone={methodName.trim() ? 'ready' : 'incomplete'}>
+                Name {methodName.trim() ? 'set' : 'required'}
+              </SxChip>
+              <SxChip tone={methodAccountNumber.trim() ? 'ready' : 'off'}>
+                Account {methodAccountNumber.trim() ? 'set' : 'optional'}
+              </SxChip>
+              <SxChip tone={methodQrUrl.trim() ? 'ready' : 'off'}>
+                QR {methodQrUrl.trim() ? 'set' : 'optional'}
+              </SxChip>
+            </span>
+            <div className="progress-actions">
+              <button
+                type="button"
+                className="button button--accent"
+                onClick={() => void saveMethod()}
+                disabled={!!busy}
+              >
+                {busy === 'method'
+                  ? 'Saving…'
+                  : editingMethodId
+                    ? 'Save changes'
+                    : 'Add method'}
+              </button>
+              <button
+                type="button"
+                className="button button--ghost"
+                onClick={() => {
+                  setShowMethodForm(false);
+                  setEditingMethodId(null);
+                }}
+                disabled={!!busy}
+              >
+                Cancel
+              </button>
+            </div>
+          </SxPanel>
         ) : null}
       </section>
 

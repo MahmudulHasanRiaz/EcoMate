@@ -12,6 +12,16 @@ import type {
   LeadStatus,
 } from '../../types';
 import type { SettingsSectionProps } from './sections';
+import {
+  SxDisclosure,
+  SxLabel,
+  SxMissing,
+  SxNote,
+  SxPanel,
+  SxSteps,
+  SxToggle,
+  type SxTone,
+} from './settings-ui';
 
 /**
  * Ad tracking settings (CMS batch 2, item 21): per-platform
@@ -28,6 +38,8 @@ export function AdTrackingSection({
   onSaved,
   onError,
 }: SettingsSectionProps) {
+  const { session } = useAuth();
+  const isSuperadmin = session?.user.role === 'SUPERADMIN';
   const adTracking = settings?.adTracking;
   if (!adTracking) return null;
 
@@ -37,25 +49,31 @@ export function AdTrackingSection({
         <div>
           <h2>Ad tracking</h2>
           <p>
-            Server-side lead events for the ad platforms EcoMate runs
-            ads on: when a visitor submits the lead form (instant mode)
-            or a lead reaches a trigger status (validated mode), the
-            platform sends the event to the platform&apos;s API with
-            the attribution the form captured. An unconfigured platform
-            simply never dispatches — nothing errors.
+            Server-side lead events — an unconfigured platform never
+            dispatches.
           </p>
         </div>
       </div>
-      {AD_TRACKING_PLATFORMS.map((platform, index) => (
+      <SxDisclosure title="How dispatch works" count={4}>
+        <SxSteps
+          steps={[
+            'Instant mode: the event sends when a visitor submits the lead form.',
+            'Validated mode: the event sends when a lead reaches the trigger status.',
+            'Each event carries the attribution the form captured, sent to the platform API.',
+            'No pixel ID and token saved means no dispatch — nothing errors.',
+          ]}
+        />
+      </SxDisclosure>
+      {AD_TRACKING_PLATFORMS.map((platform) => (
         <AdPlatformCard
           key={platform.id}
           platform={platform}
           config={adTracking[platform.id]}
-          first={index === 0}
           onSaved={onSaved}
           onError={onError}
         />
       ))}
+      {!isSuperadmin ? <SxNote tone="off">Superadmin only.</SxNote> : null}
     </section>
   );
 }
@@ -63,13 +81,11 @@ export function AdTrackingSection({
 function AdPlatformCard({
   platform,
   config,
-  first,
   onSaved,
   onError,
 }: {
   platform: AdTrackingPlatformDef;
   config: AdTrackingPlatformSettings | undefined;
-  first: boolean;
   onSaved: (message: string) => void;
   onError: (message: string) => void;
 }) {
@@ -126,23 +142,51 @@ function AdPlatformCard({
     }
   }
 
+  const pieces = [
+    { label: platform.idLabel, done: Boolean(pixelId.trim()) },
+    {
+      label: 'Access token',
+      done: Boolean(token || (config.hasToken && !clearToken)),
+    },
+  ];
+  const tone: SxTone = config.configured
+    ? 'ready'
+    : enabled
+      ? 'incomplete'
+      : 'off';
+
   return (
-    <>
-      {!first ? <div className="section-divider" aria-hidden="true" /> : null}
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">{platform.label}</h3>
-          <p className="muted-note">{platform.blurb}</p>
-        </div>
-        <span
-          className={`badge badge--${config.configured ? 'accent' : 'neutral'}`}
-        >
-          {config.configured ? 'Configured' : 'Not configured'}
-        </span>
-      </div>
+    <SxPanel
+      glyph={platform.label.slice(0, 1)}
+      title={platform.label}
+      subtitle={platform.blurb}
+      tone={tone}
+      statusLabel={config.configured ? 'Configured' : undefined}
+      segments={{
+        done: pieces.filter((piece) => piece.done).length,
+        total: pieces.length,
+      }}
+      toggle={
+        <SxToggle
+          checked={enabled}
+          onChange={setEnabled}
+          label={`Enable ${platform.label} ad tracking`}
+          disabled={!isSuperadmin}
+        />
+      }
+    >
+      {enabled && !config.configured ? (
+        <SxMissing
+          items={pieces
+            .filter((piece) => !piece.done)
+            .map((piece) => piece.label)}
+        />
+      ) : null}
       <div className="domain-config-grid">
         <label className="inline-field">
-          <span>{platform.idLabel}</span>
+          <SxLabel saved={Boolean(config.pixelId)}>
+            {platform.idLabel}
+          </SxLabel>
           <input
             value={pixelId}
             onChange={(event) => setPixelId(event.target.value)}
@@ -152,7 +196,7 @@ function AdPlatformCard({
           />
         </label>
         <label className="inline-field">
-          <span>Access token</span>
+          <SxLabel saved={config.hasToken}>Access token</SxLabel>
           <input
             type="password"
             value={token}
@@ -214,17 +258,8 @@ function AdPlatformCard({
           />
         </label>
       </div>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(event) => setEnabled(event.target.checked)}
-            disabled={!isSuperadmin}
-          />
-          Enabled
-        </label>
-        {config.hasToken ? (
+      {config.hasToken ? (
+        <div className="domain-flags">
           <label>
             <input
               type="checkbox"
@@ -234,19 +269,7 @@ function AdPlatformCard({
             />
             Clear the saved token
           </label>
-        ) : null}
-      </div>
-      {!config.configured ? (
-        <p className="muted-note">
-          {platform.label} is not configured yet — no events are sent
-          until a {platform.idLabel.toLowerCase()} and an access token
-          are saved.
-        </p>
-      ) : null}
-      {!isSuperadmin ? (
-        <p className="muted-note">
-          Only a superadmin can change ad tracking settings.
-        </p>
+        </div>
       ) : null}
       <div className="progress-actions">
         <button
@@ -258,6 +281,6 @@ function AdPlatformCard({
           {busy ? 'Saving…' : `Save ${platform.label} settings`}
         </button>
       </div>
-    </>
+    </SxPanel>
   );
 }

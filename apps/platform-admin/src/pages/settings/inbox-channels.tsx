@@ -2,6 +2,19 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
+import {
+  SxChip,
+  SxCopyRow,
+  SxDisclosure,
+  SxLabel,
+  SxMissing,
+  SxNote,
+  SxPanel,
+  SxReadiness,
+  SxSteps,
+  SxToggle,
+  type SxTone,
+} from './settings-ui';
 
 interface MetaForm {
   enabled: boolean;
@@ -22,31 +35,6 @@ interface TikTokForm {
   clientId: string;
   clientSecret: string;
   authUrl: string;
-}
-
-function CopyUrl({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="inline-field">
-      <span>{label}</span>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-        <code style={{ wordBreak: 'break-all', flex: 1 }}>{value}</code>
-        <button
-          type="button"
-          className="button"
-          aria-label={`Copy ${label}`}
-          onClick={() => {
-            void navigator.clipboard?.writeText(value).then(() => {
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1500);
-            });
-          }}
-        >
-          {copied ? 'Copied' : 'Copy'}
-        </button>
-      </div>
-    </div>
-  );
 }
 
 /**
@@ -110,10 +98,7 @@ export function InboxChannelsSection({
         <div className="card-head">
           <div>
             <h2>Inbox channels</h2>
-            <p className="muted-note">
-              The platform API has not reported the inbox channel apps
-              yet.
-            </p>
+            <SxNote tone="incomplete">Waiting for the platform API…</SxNote>
           </div>
         </div>
       </section>
@@ -235,336 +220,275 @@ export function InboxChannelsSection({
   const savedPlaceholder = (saved: boolean, paste: string) =>
     saved ? 'Saved — leave blank to keep it' : paste;
 
+  const metaPieces = [
+    { label: 'App ID', done: Boolean(meta.appId.trim() || inbox.meta.hasAppId) },
+    { label: 'App secret', done: Boolean(meta.appSecret.trim() || inbox.meta.hasAppSecret) },
+    { label: 'Login configuration ID', done: Boolean(meta.configId.trim() || inbox.meta.hasConfigId) },
+    { label: 'Verify token', done: Boolean(meta.verifyToken.trim() || inbox.meta.hasVerifyToken) },
+    { label: 'Graph API version', done: Boolean(meta.graphVersion.trim()) },
+  ];
+  const tiktokPieces = [
+    { label: 'Client ID', done: Boolean(tiktok.clientId.trim() || inbox.tiktok.hasClientId) },
+    { label: 'Client secret', done: Boolean(tiktok.clientSecret.trim() || inbox.tiktok.hasClientSecret) },
+    { label: 'Authorization URL', done: Boolean(tiktok.authUrl.trim()) },
+  ];
+  const whatsappDone = Boolean(whatsapp.configId.trim() || inbox.whatsapp.hasConfigId);
+  const toneOf = (configured: boolean, enabled: boolean): SxTone =>
+    configured ? 'ready' : enabled ? 'incomplete' : 'off';
+  const missingOf = (pieces: { label: string; done: boolean }[]) =>
+    pieces.filter((p) => !p.done).map((p) => p.label);
+
   return (
     <section className="card">
       <div className="card-head">
         <div>
           <h2>Inbox channels</h2>
-          <p>
-            The shared channel apps tenants connect Messenger, Instagram,
-            WhatsApp and TikTok through — one platform configuration.
-            Tenants only approve on the provider; they never enter these
-            credentials. Website live chat needs no app here, but a
-            tenant can activate it only with the Storefront feature.
-          </p>
+          <p>One shared app per provider — tenants just approve.</p>
         </div>
+        <span className="sx-chips">
+          <SxChip tone="info">Messenger</SxChip>
+          <SxChip tone="info">Instagram</SxChip>
+          <SxChip tone="info">WhatsApp</SxChip>
+          <SxChip tone="info">TikTok</SxChip>
+          <SxChip>Website chat · Storefront, no app</SxChip>
+        </span>
       </div>
 
       {inbox.channels ? (
-        <div className="domain-config-grid" aria-label="Channel readiness">
-          {(
-            [
-              ['Messenger', inbox.channels.messenger],
-              ['Instagram', inbox.channels.instagram],
-              ['WhatsApp', inbox.channels.whatsapp],
-              ['TikTok', inbox.channels.tiktok],
-            ] as const
-          ).map(([label, readiness]) => (
-            <div key={label} className="inline-field">
-              <span>
-                {label}: {readiness.configured ? 'Configured' : 'Not configured'}
-              </span>
-              <p className="muted-note">
-                {readiness.configured
-                  ? 'Ready for tenant connect testing. Provider app review/approval is still external.'
-                  : `Missing: ${readiness.missing.join(', ')}`}
-              </p>
-            </div>
-          ))}
-        </div>
+        <SxReadiness
+          items={[
+            { label: 'Messenger', ready: inbox.channels.messenger.configured, missing: inbox.channels.messenger.missing },
+            { label: 'Instagram', ready: inbox.channels.instagram.configured, missing: inbox.channels.instagram.missing },
+            { label: 'WhatsApp', ready: inbox.channels.whatsapp.configured, missing: inbox.channels.whatsapp.missing },
+            { label: 'TikTok', ready: inbox.channels.tiktok.configured, missing: inbox.channels.tiktok.missing },
+          ]}
+        />
       ) : null}
+
       {inbox.urls ? (
-        <div>
-          <h3 className="subsection-title">Provider callback &amp; webhook URLs</h3>
+        <SxDisclosure
+          title="Provider callback & webhook URLs"
+          count={7}
+          tone={inbox.urls.publicApiBaseUrlConfigured ? undefined : 'incomplete'}
+        >
           {!inbox.urls.publicApiBaseUrlConfigured ? (
-            <p className="muted-note">
-              PUBLIC_API_BASE_URL is not configured as an https URL on
-              platform-api, so only paths are shown. Set it (same value
-              as the backend) to get exact copyable URLs.
-            </p>
+            <SxNote tone="incomplete">
+              PUBLIC_API_BASE_URL is not an https URL on platform-api — paths only until it is set.
+            </SxNote>
           ) : null}
-          <div className="domain-config-grid">
-            <CopyUrl label="Messenger OAuth callback" value={inbox.urls.oauthCallbacks.messenger} />
-            <CopyUrl label="Instagram OAuth callback" value={inbox.urls.oauthCallbacks.instagram} />
-            <CopyUrl label="WhatsApp OAuth callback" value={inbox.urls.oauthCallbacks.whatsapp} />
-            <CopyUrl label="TikTok OAuth callback" value={inbox.urls.oauthCallbacks.tiktok} />
-            <CopyUrl label="Meta webhook (Messenger/Instagram)" value={inbox.urls.webhooks.meta} />
-            <CopyUrl label="WhatsApp webhook" value={inbox.urls.webhooks.whatsapp} />
-            <CopyUrl label="TikTok webhook" value={inbox.urls.webhooks.tiktok} />
-          </div>
-          <p className="muted-note">
-            Setup: create the provider app, register the exact callback
-            URL above, configure the webhook URL with the verify token
-            (Meta/WhatsApp), select the messaging products/permissions
-            and webhook fields, complete provider review/approval and
-            test accounts, then save and enable here and test a tenant
-            connect. This page reports configuration readiness only; it
-            does not fake a provider test or approval.
-          </p>
-        </div>
+          <SxCopyRow label="Messenger OAuth callback" value={inbox.urls.oauthCallbacks.messenger} />
+          <SxCopyRow label="Instagram OAuth callback" value={inbox.urls.oauthCallbacks.instagram} />
+          <SxCopyRow label="WhatsApp OAuth callback" value={inbox.urls.oauthCallbacks.whatsapp} />
+          <SxCopyRow label="TikTok OAuth callback" value={inbox.urls.oauthCallbacks.tiktok} />
+          <SxCopyRow label="Meta webhook" value={inbox.urls.webhooks.meta} />
+          <SxCopyRow label="WhatsApp webhook" value={inbox.urls.webhooks.whatsapp} />
+          <SxCopyRow label="TikTok webhook" value={inbox.urls.webhooks.tiktok} />
+          <SxSteps
+            steps={[
+              'Create the provider app and register the exact callback URL.',
+              'Configure the webhook URL with the verify token (Meta / WhatsApp).',
+              'Select the messaging products, permissions and webhook fields.',
+              'Complete provider review / approval and test accounts.',
+              'Save and enable here, then test a tenant connect.',
+            ]}
+          />
+          <SxNote>Readiness here is configuration only — provider approval stays external.</SxNote>
+        </SxDisclosure>
       ) : null}
 
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">Meta (Messenger &amp; Instagram)</h3>
-        </div>
-        <span
-          className={`badge badge--${inbox.meta.configured ? 'accent' : 'neutral'}`}
-        >
-          {inbox.meta.configured ? 'Configured' : 'Not configured'}
-        </span>
-      </div>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
+      <SxPanel
+        glyph="M"
+        title="Meta"
+        subtitle="Messenger & Instagram"
+        tone={toneOf(inbox.meta.configured, meta.enabled)}
+        statusLabel={inbox.meta.configured ? 'Configured' : undefined}
+        segments={{ done: metaPieces.filter((p) => p.done).length, total: metaPieces.length }}
+        toggle={
+          <SxToggle
             checked={meta.enabled}
-            onChange={(event) =>
-              setMeta((c) => ({ ...c, enabled: event.target.checked }))
-            }
+            onChange={(enabled) => setMeta((c) => ({ ...c, enabled }))}
+            label="Enable Meta channel connect"
             disabled={!isSuperadmin}
           />
-          Enable Meta channel connect
-        </label>
-      </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>App ID</span>
-          <input
-            value={meta.appId}
-            onChange={(e) => setMeta((c) => ({ ...c, appId: e.target.value }))}
-            placeholder={savedPlaceholder(inbox.meta.hasAppId, 'Paste the Meta app ID')}
-            aria-label="Meta app ID"
-            autoComplete="off"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>App secret</span>
-          <input
-            type="password"
-            value={meta.appSecret}
-            onChange={(e) =>
-              setMeta((c) => ({ ...c, appSecret: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              inbox.meta.hasAppSecret,
-              'Paste the Meta app secret',
-            )}
-            aria-label="Meta app secret"
-            autoComplete="new-password"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Login configuration ID</span>
-          <input
-            value={meta.configId}
-            onChange={(e) =>
-              setMeta((c) => ({ ...c, configId: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              inbox.meta.hasConfigId,
-              'Paste the Facebook Login configuration ID',
-            )}
-            aria-label="Meta login configuration ID"
-            autoComplete="off"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Webhook verify token</span>
-          <input
-            type="password"
-            value={meta.verifyToken}
-            onChange={(e) =>
-              setMeta((c) => ({ ...c, verifyToken: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              inbox.meta.hasVerifyToken,
-              'Paste the webhook verify token',
-            )}
-            aria-label="Meta webhook verify token"
-            autoComplete="new-password"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Graph API version</span>
-          <input
-            value={meta.graphVersion}
-            onChange={(e) =>
-              setMeta((c) => ({ ...c, graphVersion: e.target.value }))
-            }
-            placeholder="v21.0"
-            aria-label="Meta Graph API version"
-            autoComplete="off"
-            disabled={!isSuperadmin}
-          />
-        </label>
-      </div>
-      {inbox.meta.hasAppId || inbox.meta.hasAppSecret ? (
-        <div className="progress-actions">
-          <button
-            type="button"
-            className="button"
-            onClick={() => clearChannel('meta')}
-            disabled={busy || !isSuperadmin}
-          >
-            Clear Meta credentials
-          </button>
+        }
+      >
+        {meta.enabled && !inbox.meta.configured ? (
+          <SxMissing items={missingOf(metaPieces)} />
+        ) : null}
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <SxLabel saved={inbox.meta.hasAppId}>App ID</SxLabel>
+            <input
+              value={meta.appId}
+              onChange={(e) => setMeta((c) => ({ ...c, appId: e.target.value }))}
+              placeholder={savedPlaceholder(inbox.meta.hasAppId, 'Paste the Meta app ID')}
+              aria-label="Meta app ID"
+              autoComplete="off"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={inbox.meta.hasAppSecret}>App secret</SxLabel>
+            <input
+              type="password"
+              value={meta.appSecret}
+              onChange={(e) => setMeta((c) => ({ ...c, appSecret: e.target.value }))}
+              placeholder={savedPlaceholder(inbox.meta.hasAppSecret, 'Paste the Meta app secret')}
+              aria-label="Meta app secret"
+              autoComplete="new-password"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={inbox.meta.hasConfigId}>Login configuration ID</SxLabel>
+            <input
+              value={meta.configId}
+              onChange={(e) => setMeta((c) => ({ ...c, configId: e.target.value }))}
+              placeholder={savedPlaceholder(inbox.meta.hasConfigId, 'Paste the Facebook Login configuration ID')}
+              aria-label="Meta login configuration ID"
+              autoComplete="off"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={inbox.meta.hasVerifyToken}>Webhook verify token</SxLabel>
+            <input
+              type="password"
+              value={meta.verifyToken}
+              onChange={(e) => setMeta((c) => ({ ...c, verifyToken: e.target.value }))}
+              placeholder={savedPlaceholder(inbox.meta.hasVerifyToken, 'Paste the webhook verify token')}
+              aria-label="Meta webhook verify token"
+              autoComplete="new-password"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={Boolean(inbox.meta.graphVersion)}>Graph API version</SxLabel>
+            <input
+              value={meta.graphVersion}
+              onChange={(e) => setMeta((c) => ({ ...c, graphVersion: e.target.value }))}
+              placeholder="v21.0"
+              aria-label="Meta Graph API version"
+              autoComplete="off"
+              disabled={!isSuperadmin}
+            />
+          </label>
         </div>
-      ) : null}
+        {inbox.meta.hasAppId || inbox.meta.hasAppSecret ? (
+          <div className="progress-actions">
+            <button type="button" className="button" onClick={() => clearChannel('meta')} disabled={busy || !isSuperadmin}>
+              Clear Meta credentials
+            </button>
+          </div>
+        ) : null}
+      </SxPanel>
 
-      <div className="section-divider" aria-hidden="true" />
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">WhatsApp</h3>
-        </div>
-        <span
-          className={`badge badge--${inbox.whatsapp.configured ? 'accent' : 'neutral'}`}
-        >
-          {inbox.whatsapp.configured ? 'Configured' : 'Not configured'}
-        </span>
-      </div>
-      <p className="muted-note">
-        Embedded Signup runs on the Meta app above; only its
-        configuration ID is separate.
-      </p>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
+      <SxPanel
+        glyph="W"
+        title="WhatsApp"
+        subtitle="Embedded Signup on the Meta app"
+        tone={toneOf(inbox.whatsapp.configured, whatsapp.enabled)}
+        statusLabel={inbox.whatsapp.configured ? 'Configured' : undefined}
+        segments={{ done: whatsappDone ? 1 : 0, total: 1 }}
+        toggle={
+          <SxToggle
             checked={whatsapp.enabled}
-            onChange={(event) =>
-              setWhatsapp((c) => ({ ...c, enabled: event.target.checked }))
-            }
+            onChange={(enabled) => setWhatsapp((c) => ({ ...c, enabled }))}
+            label="Enable WhatsApp channel connect"
             disabled={!isSuperadmin}
           />
-          Enable WhatsApp channel connect
-        </label>
-      </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Embedded Signup configuration ID</span>
-          <input
-            value={whatsapp.configId}
-            onChange={(e) =>
-              setWhatsapp((c) => ({ ...c, configId: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              inbox.whatsapp.hasConfigId,
-              'Paste the WhatsApp configuration ID',
-            )}
-            aria-label="WhatsApp configuration ID"
-            autoComplete="off"
-            disabled={!isSuperadmin}
-          />
-        </label>
-      </div>
-      {inbox.whatsapp.hasConfigId ? (
-        <div className="progress-actions">
-          <button
-            type="button"
-            className="button"
-            onClick={() => clearChannel('whatsapp')}
-            disabled={busy || !isSuperadmin}
-          >
-            Clear WhatsApp credentials
-          </button>
+        }
+      >
+        {whatsapp.enabled && !whatsappDone ? (
+          <SxMissing items={['Embedded Signup configuration ID']} />
+        ) : null}
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <SxLabel saved={inbox.whatsapp.hasConfigId}>Embedded Signup configuration ID</SxLabel>
+            <input
+              value={whatsapp.configId}
+              onChange={(e) => setWhatsapp((c) => ({ ...c, configId: e.target.value }))}
+              placeholder={savedPlaceholder(inbox.whatsapp.hasConfigId, 'Paste the WhatsApp configuration ID')}
+              aria-label="WhatsApp configuration ID"
+              autoComplete="off"
+              disabled={!isSuperadmin}
+            />
+          </label>
         </div>
-      ) : null}
+        {inbox.whatsapp.hasConfigId ? (
+          <div className="progress-actions">
+            <button type="button" className="button" onClick={() => clearChannel('whatsapp')} disabled={busy || !isSuperadmin}>
+              Clear WhatsApp credentials
+            </button>
+          </div>
+        ) : null}
+      </SxPanel>
 
-      <div className="section-divider" aria-hidden="true" />
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">TikTok</h3>
-        </div>
-        <span
-          className={`badge badge--${inbox.tiktok.configured ? 'accent' : 'neutral'}`}
-        >
-          {inbox.tiktok.configured ? 'Configured' : 'Not configured'}
-        </span>
-      </div>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
+      <SxPanel
+        glyph="T"
+        title="TikTok"
+        subtitle="Direct messages"
+        tone={toneOf(inbox.tiktok.configured, tiktok.enabled)}
+        statusLabel={inbox.tiktok.configured ? 'Configured' : undefined}
+        segments={{ done: tiktokPieces.filter((p) => p.done).length, total: tiktokPieces.length }}
+        toggle={
+          <SxToggle
             checked={tiktok.enabled}
-            onChange={(event) =>
-              setTiktok((c) => ({ ...c, enabled: event.target.checked }))
-            }
+            onChange={(enabled) => setTiktok((c) => ({ ...c, enabled }))}
+            label="Enable TikTok channel connect"
             disabled={!isSuperadmin}
           />
-          Enable TikTok channel connect
-        </label>
-      </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Client ID</span>
-          <input
-            value={tiktok.clientId}
-            onChange={(e) =>
-              setTiktok((c) => ({ ...c, clientId: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              inbox.tiktok.hasClientId,
-              'Paste the TikTok client ID',
-            )}
-            aria-label="TikTok client ID"
-            autoComplete="off"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Client secret</span>
-          <input
-            type="password"
-            value={tiktok.clientSecret}
-            onChange={(e) =>
-              setTiktok((c) => ({ ...c, clientSecret: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              inbox.tiktok.hasClientSecret,
-              'Paste the TikTok client secret',
-            )}
-            aria-label="TikTok client secret"
-            autoComplete="new-password"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Authorization URL</span>
-          <input
-            value={tiktok.authUrl}
-            onChange={(e) =>
-              setTiktok((c) => ({ ...c, authUrl: e.target.value }))
-            }
-            placeholder="https://…"
-            aria-label="TikTok authorization URL"
-            autoComplete="off"
-            disabled={!isSuperadmin}
-          />
-        </label>
-      </div>
-      {inbox.tiktok.hasClientId || inbox.tiktok.hasClientSecret ? (
-        <div className="progress-actions">
-          <button
-            type="button"
-            className="button"
-            onClick={() => clearChannel('tiktok')}
-            disabled={busy || !isSuperadmin}
-          >
-            Clear TikTok credentials
-          </button>
+        }
+      >
+        {tiktok.enabled && !inbox.tiktok.configured ? (
+          <SxMissing items={missingOf(tiktokPieces)} />
+        ) : null}
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <SxLabel saved={inbox.tiktok.hasClientId}>Client ID</SxLabel>
+            <input
+              value={tiktok.clientId}
+              onChange={(e) => setTiktok((c) => ({ ...c, clientId: e.target.value }))}
+              placeholder={savedPlaceholder(inbox.tiktok.hasClientId, 'Paste the TikTok client ID')}
+              aria-label="TikTok client ID"
+              autoComplete="off"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={inbox.tiktok.hasClientSecret}>Client secret</SxLabel>
+            <input
+              type="password"
+              value={tiktok.clientSecret}
+              onChange={(e) => setTiktok((c) => ({ ...c, clientSecret: e.target.value }))}
+              placeholder={savedPlaceholder(inbox.tiktok.hasClientSecret, 'Paste the TikTok client secret')}
+              aria-label="TikTok client secret"
+              autoComplete="new-password"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={Boolean(inbox.tiktok.authUrl)}>Authorization URL</SxLabel>
+            <input
+              value={tiktok.authUrl}
+              onChange={(e) => setTiktok((c) => ({ ...c, authUrl: e.target.value }))}
+              placeholder="https://…"
+              aria-label="TikTok authorization URL"
+              autoComplete="off"
+              disabled={!isSuperadmin}
+            />
+          </label>
         </div>
-      ) : null}
+        {inbox.tiktok.hasClientId || inbox.tiktok.hasClientSecret ? (
+          <div className="progress-actions">
+            <button type="button" className="button" onClick={() => clearChannel('tiktok')} disabled={busy || !isSuperadmin}>
+              Clear TikTok credentials
+            </button>
+          </div>
+        ) : null}
+      </SxPanel>
 
-      {!isSuperadmin ? (
-        <p className="muted-note">
-          Only a superadmin can change inbox channel settings.
-        </p>
-      ) : null}
+      {!isSuperadmin ? <SxNote tone="off">Superadmin only.</SxNote> : null}
       <div className="progress-actions">
         <button
           type="button"

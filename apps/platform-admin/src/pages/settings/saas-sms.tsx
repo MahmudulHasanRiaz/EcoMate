@@ -2,6 +2,15 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
+import {
+  SxChip,
+  SxDisclosure,
+  SxLabel,
+  SxMissing,
+  SxNote,
+  SxPanel,
+  SxSteps,
+} from './settings-ui';
 
 type ExpiryMode = 'NONE' | 'FIXED_DAYS' | 'END_OF_PERIOD';
 
@@ -70,6 +79,15 @@ export function SaasSmsSection({
       ? priceNumber / (unit === 'PER_1000' ? 1000 : 1)
       : null;
 
+  // Saved-state signal: price is the one piece that gates top-ups;
+  // free starter + low-balance threshold complete the picture.
+  const priced = saasSms.pricePerUnit !== null && saasSms.pricePerUnit > 0;
+  const savedPieces = [
+    priced,
+    saasSms.freeAllowance > 0,
+    saasSms.lowBalanceThreshold > 0,
+  ];
+
   async function save() {
     if (!isSuperadmin) return;
     const allowance = Number(freeAllowance);
@@ -122,155 +140,164 @@ export function SaasSmsSection({
       <div className="card-head">
         <div>
           <h2>SaaS SMS</h2>
-          <p>
-            The shared SMS service tenants use when they have no gateway of
-            their own: the rate, the free starter SMS, and when topped-up
-            SMS expire. Tenants pay per this rate and receive an SMS
-            balance — a count of sendable SMS segments, never a money
-            balance. One unit is one segment: an OTP-length message is 1
-            segment; long or Bengali-Unicode messages use more.
-          </p>
+          <p>Shared SMS for tenants without their own gateway.</p>
         </div>
-        <span
-          className={`badge badge--${saasSms.pricePerUnit !== null && saasSms.pricePerUnit > 0 ? 'accent' : 'neutral'}`}
-        >
-          {saasSms.pricePerUnit !== null && saasSms.pricePerUnit > 0
-            ? 'Priced'
-            : 'Not priced'}
+        <span className="sx-chips">
+          <SxChip tone={priced ? 'ready' : 'incomplete'}>
+            {priced ? 'Priced' : 'Not priced'}
+          </SxChip>
+          <SxChip tone="info">{saasSms.freeAllowance} free starter SMS</SxChip>
         </span>
       </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Rate unit</span>
-          <select
-            value={unit}
-            onChange={(event) =>
-              setUnit(event.target.value as 'PER_SMS' | 'PER_1000')
-            }
-            aria-label="Rate unit"
-            disabled={!isSuperadmin}
-          >
-            <option value="PER_SMS">Per SMS</option>
-            <option value="PER_1000">Per 1,000 SMS</option>
-          </select>
-        </label>
-        <label className="inline-field">
-          <span>
-            Price per {unit === 'PER_1000' ? '1,000 SMS' : 'SMS'} (৳)
-          </span>
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            value={price}
-            onChange={(event) => setPrice(event.target.value)}
-            placeholder="Empty = not priced (top-ups disabled)"
-            aria-label="Price per unit"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Free starter SMS (0–20)</span>
-          <input
-            type="number"
-            min="0"
-            max="20"
-            step="1"
-            value={freeAllowance}
-            onChange={(event) => setFreeAllowance(event.target.value)}
-            aria-label="Free starter SMS"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Low-balance threshold (SMS)</span>
-          <input
-            type="number"
-            min="0"
-            step="1"
-            value={threshold}
-            onChange={(event) => setThreshold(event.target.value)}
-            aria-label="Low-balance threshold"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>SMS expiry</span>
-          <select
-            value={expiryMode}
-            onChange={(event) =>
-              setExpiryMode(event.target.value as ExpiryMode)
-            }
-            aria-label="SMS expiry mode"
-            disabled={!isSuperadmin}
-          >
-            <option value="NONE">Never expires</option>
-            <option value="FIXED_DAYS">Fixed days after grant</option>
-            <option value="END_OF_PERIOD">End of billing period</option>
-          </select>
-        </label>
-        {expiryMode === 'FIXED_DAYS' ? (
+
+      <SxPanel
+        glyph="৳"
+        title="Rate & balance rules"
+        subtitle="Tenants hold an SMS segment count, never a money balance"
+        tone={priced ? 'ready' : 'incomplete'}
+        statusLabel={priced ? 'Priced' : 'Not priced'}
+        segments={{
+          done: savedPieces.filter(Boolean).length,
+          total: savedPieces.length,
+        }}
+      >
+        <SxMissing items={priced ? [] : ['Price']} />
+        <div className="domain-config-grid">
           <label className="inline-field">
-            <span>Expiry days</span>
+            <SxLabel>Rate unit</SxLabel>
+            <select
+              value={unit}
+              onChange={(event) =>
+                setUnit(event.target.value as 'PER_SMS' | 'PER_1000')
+              }
+              aria-label="Rate unit"
+              disabled={!isSuperadmin}
+            >
+              <option value="PER_SMS">Per SMS</option>
+              <option value="PER_1000">Per 1,000 SMS</option>
+            </select>
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={saasSms.pricePerUnit !== null}>
+              Price per {unit === 'PER_1000' ? '1,000 SMS' : 'SMS'} (৳)
+            </SxLabel>
             <input
               type="number"
-              min="1"
-              step="1"
-              value={expiryDays}
-              onChange={(event) => setExpiryDays(event.target.value)}
-              aria-label="Expiry days"
+              min="0"
+              step="0.01"
+              value={price}
+              onChange={(event) => setPrice(event.target.value)}
+              placeholder="Empty = not priced (top-ups disabled)"
+              aria-label="Price per unit"
               disabled={!isSuperadmin}
             />
           </label>
-        ) : null}
-        <label className="inline-field">
-          <span>Warn before expiry (days)</span>
-          <input
-            type="number"
-            min="0"
-            step="1"
-            value={warnDays}
-            onChange={(event) => setWarnDays(event.target.value)}
-            aria-label="Warning days before expiry"
-            disabled={!isSuperadmin}
+          <label className="inline-field">
+            <SxLabel>Free starter SMS (0–20)</SxLabel>
+            <input
+              type="number"
+              min="0"
+              max="20"
+              step="1"
+              value={freeAllowance}
+              onChange={(event) => setFreeAllowance(event.target.value)}
+              aria-label="Free starter SMS"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel>Low-balance threshold (SMS)</SxLabel>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={threshold}
+              onChange={(event) => setThreshold(event.target.value)}
+              aria-label="Low-balance threshold"
+              disabled={!isSuperadmin}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel>SMS expiry</SxLabel>
+            <select
+              value={expiryMode}
+              onChange={(event) =>
+                setExpiryMode(event.target.value as ExpiryMode)
+              }
+              aria-label="SMS expiry mode"
+              disabled={!isSuperadmin}
+            >
+              <option value="NONE">Never expires</option>
+              <option value="FIXED_DAYS">Fixed days after grant</option>
+              <option value="END_OF_PERIOD">End of billing period</option>
+            </select>
+          </label>
+          {expiryMode === 'FIXED_DAYS' ? (
+            <label className="inline-field">
+              <SxLabel>Expiry days</SxLabel>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                value={expiryDays}
+                onChange={(event) => setExpiryDays(event.target.value)}
+                aria-label="Expiry days"
+                disabled={!isSuperadmin}
+              />
+            </label>
+          ) : null}
+          <label className="inline-field">
+            <SxLabel>Warn before expiry (days)</SxLabel>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={warnDays}
+              onChange={(event) => setWarnDays(event.target.value)}
+              aria-label="Warning days before expiry"
+              disabled={!isSuperadmin}
+            />
+          </label>
+        </div>
+        {priceNumber !== null && priceNumber > 0 ? (
+          <SxNote tone="ready">
+            ৳500 buys {previewSms.toLocaleString('en-US')} SMS segments
+            {minimumTopUp !== null
+              ? ` · smallest top-up ৳${minimumTopUp.toFixed(2)} (1 segment)`
+              : ''}
+            .
+          </SxNote>
+        ) : (
+          <SxNote tone="incomplete">
+            No rate set — top-ups are off; free starter SMS still work.
+          </SxNote>
+        )}
+        <SxDisclosure title="How tenant SMS balance works" count={4}>
+          <SxSteps
+            steps={[
+              'Tenants with no gateway of their own send through this shared service.',
+              'They pay at this rate and receive a count of sendable SMS segments — never a money balance.',
+              'One unit is one segment: an OTP-length message is 1 segment; long or Bengali-Unicode messages use more.',
+              'Changing the expiry never rewrites SMS already granted — only lots granted after the change use the new rule.',
+            ]}
           />
-        </label>
-      </div>
-      {priceNumber !== null && priceNumber > 0 ? (
-        <p className="muted-note">
-          At this rate, ৳500 buys {previewSms.toLocaleString('en-US')} SMS
-          segments — one segment is an OTP-length message; long or
-          Bengali-Unicode messages use more than one segment
-          {minimumTopUp !== null
-            ? ` — the smallest top-up is ৳${minimumTopUp.toFixed(2)} (the price of 1 SMS segment)`
-            : ''}
-          .
-        </p>
-      ) : (
-        <p className="muted-note">
-          No rate is set: tenants cannot buy top-ups yet (their free starter
-          SMS still work).
-        </p>
-      )}
-      <p className="muted-note">
-        Changing the expiry never rewrites SMS already granted — only lots
-        granted after the change use the new rule.
-      </p>
-      {!isSuperadmin ? (
-        <p className="muted-note">
-          Only a superadmin can change SaaS SMS settings.
-        </p>
-      ) : null}
-      <div className="progress-actions">
-        <button
-          type="button"
-          className="button button--accent"
-          onClick={() => void save()}
-          disabled={busy || !isSuperadmin}
-        >
-          {busy ? 'Saving…' : 'Save SaaS SMS settings'}
-        </button>
-      </div>
+        </SxDisclosure>
+        {!isSuperadmin ? (
+          <SxNote tone="off">
+            Only a superadmin can change SaaS SMS settings.
+          </SxNote>
+        ) : null}
+        <div className="progress-actions">
+          <button
+            type="button"
+            className="button button--accent"
+            onClick={() => void save()}
+            disabled={busy || !isSuperadmin}
+          >
+            {busy ? 'Saving…' : 'Save SaaS SMS settings'}
+          </button>
+        </div>
+      </SxPanel>
     </section>
   );
 }

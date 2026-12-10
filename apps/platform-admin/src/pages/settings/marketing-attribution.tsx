@@ -2,6 +2,18 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
+import {
+  SxChip,
+  SxCopyRow,
+  SxDisclosure,
+  SxLabel,
+  SxMissing,
+  SxNote,
+  SxPanel,
+  SxSteps,
+  SxToggle,
+  type SxTone,
+} from './settings-ui';
 
 interface MetaForm {
   enabled: boolean;
@@ -21,31 +33,6 @@ interface TikTokForm {
   enabled: boolean;
   appId: string;
   appSecret: string;
-}
-
-function CopyUrl({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="inline-field">
-      <span>{label}</span>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-        <code style={{ wordBreak: 'break-all', flex: 1 }}>{value}</code>
-        <button
-          type="button"
-          className="button"
-          aria-label={`Copy ${label}`}
-          onClick={() => {
-            void navigator.clipboard?.writeText(value).then(() => {
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1500);
-            });
-          }}
-        >
-          {copied ? 'Copied' : 'Copy'}
-        </button>
-      </div>
-    </div>
-  );
 }
 
 /**
@@ -105,10 +92,9 @@ export function MarketingAttributionSection({
         <div className="card-head">
           <div>
             <h2>Marketing attribution</h2>
-            <p className="muted-note">
-              The platform API has not reported the marketing attribution
-              apps yet.
-            </p>
+            <SxNote tone="incomplete">
+              The platform API has not reported the marketing attribution apps yet.
+            </SxNote>
           </div>
         </div>
       </section>
@@ -229,352 +215,312 @@ export function MarketingAttributionSection({
   const savedPlaceholder = (saved: boolean, paste: string) =>
     saved ? 'Saved — leave blank to keep it' : paste;
 
-  const providers = [
-    { label: 'Meta', view: apps.meta },
-    { label: 'Google', view: apps.google },
-    { label: 'TikTok', view: apps.tiktok },
-  ] as const;
+  const metaPieces = [
+    { label: 'App ID', done: Boolean(meta.appId.trim() || apps.meta.hasAppId) },
+    { label: 'App secret', done: Boolean(meta.appSecret.trim() || apps.meta.hasAppSecret) },
+  ];
+  const googlePieces = [
+    { label: 'Client ID', done: Boolean(google.clientId.trim() || apps.google.hasClientId) },
+    { label: 'Client secret', done: Boolean(google.clientSecret.trim() || apps.google.hasClientSecret) },
+    { label: 'Ads developer token', done: Boolean(google.developerToken.trim() || apps.google.hasDeveloperToken) },
+  ];
+  const tiktokPieces = [
+    { label: 'App ID', done: Boolean(tiktok.appId.trim() || apps.tiktok.hasAppId) },
+    { label: 'App secret', done: Boolean(tiktok.appSecret.trim() || apps.tiktok.hasAppSecret) },
+  ];
+  const toneOf = (configured: boolean, enabled: boolean): SxTone =>
+    configured ? 'ready' : enabled ? 'incomplete' : 'off';
+  const missingOf = (pieces: { label: string; done: boolean }[]) =>
+    pieces.filter((piece) => !piece.done).map((piece) => piece.label);
+  const doneOf = (pieces: { label: string; done: boolean }[]) =>
+    pieces.filter((piece) => piece.done).length;
 
   return (
     <section className="card">
       <div className="card-head">
         <div>
           <h2>Marketing attribution</h2>
-          <p>
-            The shared apps tenants connect Meta, Google and TikTok ad
-            accounts through. Each provider is independent — enable any
-            subset; a disabled or incomplete provider does not appear in
-            the tenant UI. Tenants only approve on the provider; they
-            never enter these credentials. Separate from Inbox channels:
-            ad-account access needs its own provider app review.
-          </p>
+          <p>One shared app per provider — tenants just approve their ad account.</p>
         </div>
+        <span className="sx-chips">
+          <SxChip tone="info">Separate from Inbox channels</SxChip>
+          <SxChip>Write access required</SxChip>
+        </span>
       </div>
+      <SxNote>
+        Each provider is independent — disabled or incomplete stays hidden in the tenant UI.
+      </SxNote>
 
-      <div className="domain-config-grid" aria-label="Provider readiness">
-        {providers.map(({ label, view }) => (
-          <div key={label} className="inline-field">
-            <span>
-              {label}: {view.configured ? 'Configured' : 'Not configured'}
-            </span>
-            <p className="muted-note">
-              {view.configured
-                ? 'Available for tenant ad-account connect. Provider app review/approval is still external.'
-                : `Missing: ${view.missing.join(', ')}`}
-            </p>
-          </div>
-        ))}
-      </div>
-
-      <div>
-        <h3 className="subsection-title">Redirect URIs to register</h3>
+      <SxDisclosure
+        title="Redirect URIs to register"
+        count={3}
+        tone={apps.urls.publicApiBaseUrlConfigured ? undefined : 'incomplete'}
+      >
         {!apps.urls.publicApiBaseUrlConfigured ? (
-          <p className="muted-note">
-            PUBLIC_API_BASE_URL is not configured as an https URL on
-            platform-api, so only paths are shown. Set it (same value as
-            the backend) to get exact copyable URIs.
-          </p>
+          <SxNote tone="incomplete">
+            PUBLIC_API_BASE_URL is not an https URL on platform-api — paths only until it is set (same value as the backend).
+          </SxNote>
         ) : null}
-        <div className="domain-config-grid">
-          <CopyUrl
-            label="Meta redirect URI"
-            value={apps.urls.oauthCallbacks.meta}
-          />
-          <CopyUrl
-            label="Google redirect URI"
-            value={apps.urls.oauthCallbacks.google}
-          />
-          <CopyUrl
-            label="TikTok redirect URI"
-            value={apps.urls.oauthCallbacks.tiktok}
-          />
-        </div>
-        <p className="muted-note">
-          Register the exact URI in each provider console (Meta app →
-          Facebook Login → Valid OAuth Redirect URIs; Google Cloud →
-          OAuth client → Authorized redirect URIs; TikTok Marketing API
-          app → redirect URL), complete that provider&apos;s app
-          review/approval, then save and enable here. Campaign
-          management needs WRITE access, not read-only: request Meta{' '}
-          <code>ads_management</code> + <code>ads_read</code> (the scopes
-          the connect flow asks for), the Google Ads scope{' '}
-          <code>https://www.googleapis.com/auth/adwords</code> (one scope
-          covers reporting and mutate), and TikTok Marketing API campaign
-          create/edit permissions. Write scopes mean stricter app review
-          on every provider — a read-only approval is not enough. This
-          page reports configuration readiness only; it does not fake a
-          provider test or approval.
-        </p>
-      </div>
+        <SxCopyRow label="Meta redirect URI" value={apps.urls.oauthCallbacks.meta} />
+        <SxCopyRow label="Google redirect URI" value={apps.urls.oauthCallbacks.google} />
+        <SxCopyRow label="TikTok redirect URI" value={apps.urls.oauthCallbacks.tiktok} />
+        <SxSteps
+          steps={[
+            'Register the exact URI — Meta app → Facebook Login → Valid OAuth Redirect URIs; Google Cloud → OAuth client → Authorized redirect URIs; TikTok Marketing API app → redirect URL.',
+            <>
+              Request write access, not read-only — Meta <code>ads_management</code> +{' '}
+              <code>ads_read</code>, Google{' '}
+              <code>https://www.googleapis.com/auth/adwords</code> (reporting + mutate),
+              TikTok campaign create/edit permissions.
+            </>,
+            'Complete each provider app review / approval — write scopes mean stricter review; a read-only approval is not enough.',
+            'Save and enable the provider below.',
+          ]}
+        />
+        <SxNote>Readiness here is configuration only — provider approval stays external, no fake test.</SxNote>
+      </SxDisclosure>
 
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">Meta</h3>
-        </div>
-        <span
-          className={`badge badge--${apps.meta.configured ? 'accent' : 'neutral'}`}
+      <div aria-label="Provider readiness">
+        <SxPanel
+          glyph="M"
+          title="Meta"
+          subtitle="Ad accounts · write access"
+          tone={toneOf(apps.meta.configured, meta.enabled)}
+          statusLabel={apps.meta.configured ? 'Configured' : undefined}
+          segments={{ done: doneOf(metaPieces), total: metaPieces.length }}
+          toggle={
+            <SxToggle
+              checked={meta.enabled}
+              onChange={(enabled) => setMeta((c) => ({ ...c, enabled }))}
+              label="Enable Meta ad-account connect"
+              disabled={!isSuperadmin}
+            />
+          }
         >
-          {apps.meta.configured ? 'Configured' : 'Not configured'}
-        </span>
-      </div>
-      <p className="muted-note">
-        App review must approve <code>ads_management</code> (write) and{' '}
-        <code>ads_read</code> — those are the scopes the connect flow
-        requests. Advanced Access is required before tenants outside
-        the app&apos;s own roles can connect.
-      </p>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
-            checked={meta.enabled}
-            onChange={(event) =>
-              setMeta((c) => ({ ...c, enabled: event.target.checked }))
-            }
-            disabled={!isSuperadmin}
-          />
-          Enable Meta ad-account connect
-        </label>
-      </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>App ID</span>
-          <input
-            value={meta.appId}
-            onChange={(e) => setMeta((c) => ({ ...c, appId: e.target.value }))}
-            placeholder={savedPlaceholder(apps.meta.hasAppId, 'Paste the Meta app ID')}
-            aria-label="Meta app ID"
-            autoComplete="off"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>App secret</span>
-          <input
-            type="password"
-            value={meta.appSecret}
-            onChange={(e) =>
-              setMeta((c) => ({ ...c, appSecret: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              apps.meta.hasAppSecret,
-              'Paste the Meta app secret',
-            )}
-            aria-label="Meta app secret"
-            autoComplete="new-password"
-            disabled={!isSuperadmin}
-          />
-        </label>
-      </div>
-      {apps.meta.hasAppId || apps.meta.hasAppSecret ? (
-        <div className="progress-actions">
-          <button
-            type="button"
-            className="button"
-            onClick={() => clearProvider('meta')}
-            disabled={busy || !isSuperadmin}
-          >
-            Clear Meta credentials
-          </button>
-        </div>
-      ) : null}
+          {meta.enabled && !apps.meta.configured ? (
+            <SxMissing items={missingOf(metaPieces)} />
+          ) : null}
+          <span className="sx-chips">
+            <SxChip tone="info">
+              <code>ads_management</code> · write
+            </SxChip>
+            <SxChip tone="info">
+              <code>ads_read</code>
+            </SxChip>
+          </span>
+          <div className="domain-config-grid">
+            <label className="inline-field">
+              <SxLabel saved={apps.meta.hasAppId}>App ID</SxLabel>
+              <input
+                value={meta.appId}
+                onChange={(e) => setMeta((c) => ({ ...c, appId: e.target.value }))}
+                placeholder={savedPlaceholder(apps.meta.hasAppId, 'Paste the Meta app ID')}
+                aria-label="Meta app ID"
+                autoComplete="off"
+                disabled={!isSuperadmin}
+              />
+            </label>
+            <label className="inline-field">
+              <SxLabel saved={apps.meta.hasAppSecret}>App secret</SxLabel>
+              <input
+                type="password"
+                value={meta.appSecret}
+                onChange={(e) => setMeta((c) => ({ ...c, appSecret: e.target.value }))}
+                placeholder={savedPlaceholder(apps.meta.hasAppSecret, 'Paste the Meta app secret')}
+                aria-label="Meta app secret"
+                autoComplete="new-password"
+                disabled={!isSuperadmin}
+              />
+            </label>
+          </div>
+          <SxNote>
+            Advanced Access required before tenants outside the app&apos;s own roles can connect.
+          </SxNote>
+          {apps.meta.hasAppId || apps.meta.hasAppSecret ? (
+            <div className="progress-actions">
+              <button
+                type="button"
+                className="button"
+                onClick={() => clearProvider('meta')}
+                disabled={busy || !isSuperadmin}
+              >
+                Clear Meta credentials
+              </button>
+            </div>
+          ) : null}
+        </SxPanel>
 
-      <div className="section-divider" aria-hidden="true" />
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">Google</h3>
-        </div>
-        <span
-          className={`badge badge--${apps.google.configured ? 'accent' : 'neutral'}`}
+        <SxPanel
+          glyph="G"
+          title="Google"
+          subtitle="Google Ads · developer token required"
+          tone={toneOf(apps.google.configured, google.enabled)}
+          statusLabel={apps.google.configured ? 'Configured' : undefined}
+          segments={{ done: doneOf(googlePieces), total: googlePieces.length }}
+          toggle={
+            <SxToggle
+              checked={google.enabled}
+              onChange={(enabled) => setGoogle((c) => ({ ...c, enabled }))}
+              label="Enable Google ad-account connect"
+              disabled={!isSuperadmin}
+            />
+          }
         >
-          {apps.google.configured ? 'Configured' : 'Not configured'}
-        </span>
-      </div>
-      <p className="muted-note">
-        The Google Ads API needs the developer token on every request, so
-        Google counts as configured only with it. The login customer ID
-        is optional — set it only when tenant ad accounts are accessed
-        through your manager (MCC) account. The{' '}
-        <code>adwords</code> scope is a sensitive scope (OAuth consent
-        verification), and the developer token&apos;s access level
-        (test / basic / standard) limits production mutate volume —
-        campaign management at scale needs standard access approval.
-      </p>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
-            checked={google.enabled}
-            onChange={(event) =>
-              setGoogle((c) => ({ ...c, enabled: event.target.checked }))
-            }
-            disabled={!isSuperadmin}
-          />
-          Enable Google ad-account connect
-        </label>
-      </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Client ID</span>
-          <input
-            value={google.clientId}
-            onChange={(e) =>
-              setGoogle((c) => ({ ...c, clientId: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              apps.google.hasClientId,
-              'Paste the Google OAuth client ID',
-            )}
-            aria-label="Google client ID"
-            autoComplete="off"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Client secret</span>
-          <input
-            type="password"
-            value={google.clientSecret}
-            onChange={(e) =>
-              setGoogle((c) => ({ ...c, clientSecret: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              apps.google.hasClientSecret,
-              'Paste the Google OAuth client secret',
-            )}
-            aria-label="Google client secret"
-            autoComplete="new-password"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Ads developer token</span>
-          <input
-            type="password"
-            value={google.developerToken}
-            onChange={(e) =>
-              setGoogle((c) => ({ ...c, developerToken: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              apps.google.hasDeveloperToken,
-              'Paste the Google Ads developer token',
-            )}
-            aria-label="Google Ads developer token"
-            autoComplete="new-password"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>Login customer ID (optional)</span>
-          <input
-            value={google.loginCustomerId}
-            onChange={(e) =>
-              setGoogle((c) => ({ ...c, loginCustomerId: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              apps.google.hasLoginCustomerId,
-              '123-456-7890',
-            )}
-            aria-label="Google login customer ID"
-            autoComplete="off"
-            disabled={!isSuperadmin}
-          />
-        </label>
-      </div>
-      {apps.google.hasClientId || apps.google.hasClientSecret ? (
-        <div className="progress-actions">
-          <button
-            type="button"
-            className="button"
-            onClick={() => clearProvider('google')}
-            disabled={busy || !isSuperadmin}
-          >
-            Clear Google credentials
-          </button>
-        </div>
-      ) : null}
+          {google.enabled && !apps.google.configured ? (
+            <SxMissing items={missingOf(googlePieces)} />
+          ) : null}
+          <span className="sx-chips">
+            <SxChip tone="info">
+              <code>adwords</code> scope · sensitive
+            </SxChip>
+            <SxChip>Standard access for scale</SxChip>
+          </span>
+          <div className="domain-config-grid">
+            <label className="inline-field">
+              <SxLabel saved={apps.google.hasClientId}>Client ID</SxLabel>
+              <input
+                value={google.clientId}
+                onChange={(e) => setGoogle((c) => ({ ...c, clientId: e.target.value }))}
+                placeholder={savedPlaceholder(apps.google.hasClientId, 'Paste the Google OAuth client ID')}
+                aria-label="Google client ID"
+                autoComplete="off"
+                disabled={!isSuperadmin}
+              />
+            </label>
+            <label className="inline-field">
+              <SxLabel saved={apps.google.hasClientSecret}>Client secret</SxLabel>
+              <input
+                type="password"
+                value={google.clientSecret}
+                onChange={(e) => setGoogle((c) => ({ ...c, clientSecret: e.target.value }))}
+                placeholder={savedPlaceholder(apps.google.hasClientSecret, 'Paste the Google OAuth client secret')}
+                aria-label="Google client secret"
+                autoComplete="new-password"
+                disabled={!isSuperadmin}
+              />
+            </label>
+            <label className="inline-field">
+              <SxLabel saved={apps.google.hasDeveloperToken}>Ads developer token</SxLabel>
+              <input
+                type="password"
+                value={google.developerToken}
+                onChange={(e) => setGoogle((c) => ({ ...c, developerToken: e.target.value }))}
+                placeholder={savedPlaceholder(apps.google.hasDeveloperToken, 'Paste the Google Ads developer token')}
+                aria-label="Google Ads developer token"
+                autoComplete="new-password"
+                disabled={!isSuperadmin}
+              />
+            </label>
+            <label className="inline-field">
+              <SxLabel saved={apps.google.hasLoginCustomerId}>Login customer ID (optional)</SxLabel>
+              <input
+                value={google.loginCustomerId}
+                onChange={(e) => setGoogle((c) => ({ ...c, loginCustomerId: e.target.value }))}
+                placeholder={savedPlaceholder(apps.google.hasLoginCustomerId, '123-456-7890')}
+                aria-label="Google login customer ID"
+                autoComplete="off"
+                disabled={!isSuperadmin}
+              />
+            </label>
+          </div>
+          <SxNote>
+            Login customer ID only when tenant ad accounts are accessed through your manager (MCC) account.
+          </SxNote>
+          <SxDisclosure title="Google review & access levels">
+            <SxSteps
+              steps={[
+                <>
+                  The <code>adwords</code> scope is sensitive — OAuth consent verification applies.
+                </>,
+                'The developer token goes on every Google Ads API request, so Google counts as configured only with it.',
+                'Token access level (test / basic / standard) limits production mutate volume — campaign management at scale needs standard access approval.',
+              ]}
+            />
+          </SxDisclosure>
+          {apps.google.hasClientId || apps.google.hasClientSecret ? (
+            <div className="progress-actions">
+              <button
+                type="button"
+                className="button"
+                onClick={() => clearProvider('google')}
+                disabled={busy || !isSuperadmin}
+              >
+                Clear Google credentials
+              </button>
+            </div>
+          ) : null}
+        </SxPanel>
 
-      <div className="section-divider" aria-hidden="true" />
-      <div className="card-head">
-        <div>
-          <h3 className="subsection-title">TikTok</h3>
-        </div>
-        <span
-          className={`badge badge--${apps.tiktok.configured ? 'accent' : 'neutral'}`}
+        <SxPanel
+          glyph="T"
+          title="TikTok"
+          subtitle="Marketing API · write access"
+          tone={toneOf(apps.tiktok.configured, tiktok.enabled)}
+          statusLabel={apps.tiktok.configured ? 'Configured' : undefined}
+          segments={{ done: doneOf(tiktokPieces), total: tiktokPieces.length }}
+          toggle={
+            <SxToggle
+              checked={tiktok.enabled}
+              onChange={(enabled) => setTiktok((c) => ({ ...c, enabled }))}
+              label="Enable TikTok ad-account connect"
+              disabled={!isSuperadmin}
+            />
+          }
         >
-          {apps.tiktok.configured ? 'Configured' : 'Not configured'}
-        </span>
+          {tiktok.enabled && !apps.tiktok.configured ? (
+            <SxMissing items={missingOf(tiktokPieces)} />
+          ) : null}
+          <span className="sx-chips">
+            <SxChip tone="info">Campaign / ad-group / ad · write</SxChip>
+            <SxChip tone="info">Reporting</SxChip>
+          </span>
+          <div className="domain-config-grid">
+            <label className="inline-field">
+              <SxLabel saved={apps.tiktok.hasAppId}>App ID</SxLabel>
+              <input
+                value={tiktok.appId}
+                onChange={(e) => setTiktok((c) => ({ ...c, appId: e.target.value }))}
+                placeholder={savedPlaceholder(apps.tiktok.hasAppId, 'Paste the TikTok Marketing API app ID')}
+                aria-label="TikTok app ID"
+                autoComplete="off"
+                disabled={!isSuperadmin}
+              />
+            </label>
+            <label className="inline-field">
+              <SxLabel saved={apps.tiktok.hasAppSecret}>App secret</SxLabel>
+              <input
+                type="password"
+                value={tiktok.appSecret}
+                onChange={(e) => setTiktok((c) => ({ ...c, appSecret: e.target.value }))}
+                placeholder={savedPlaceholder(apps.tiktok.hasAppSecret, 'Paste the TikTok Marketing API secret')}
+                aria-label="TikTok app secret"
+                autoComplete="new-password"
+                disabled={!isSuperadmin}
+              />
+            </label>
+          </div>
+          <SxNote>
+            Must pass TikTok app review for production advertiser access — reporting alone is not enough.
+          </SxNote>
+          {apps.tiktok.hasAppId || apps.tiktok.hasAppSecret ? (
+            <div className="progress-actions">
+              <button
+                type="button"
+                className="button"
+                onClick={() => clearProvider('tiktok')}
+                disabled={busy || !isSuperadmin}
+              >
+                Clear TikTok credentials
+              </button>
+            </div>
+          ) : null}
+        </SxPanel>
       </div>
-      <p className="muted-note">
-        The Marketing API app needs campaign/ad-group/ad create-and-edit
-        (write) permissions plus reporting — not reporting alone — and
-        must pass TikTok app review for production advertiser access.
-      </p>
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
-            checked={tiktok.enabled}
-            onChange={(event) =>
-              setTiktok((c) => ({ ...c, enabled: event.target.checked }))
-            }
-            disabled={!isSuperadmin}
-          />
-          Enable TikTok ad-account connect
-        </label>
-      </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>App ID</span>
-          <input
-            value={tiktok.appId}
-            onChange={(e) =>
-              setTiktok((c) => ({ ...c, appId: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              apps.tiktok.hasAppId,
-              'Paste the TikTok Marketing API app ID',
-            )}
-            aria-label="TikTok app ID"
-            autoComplete="off"
-            disabled={!isSuperadmin}
-          />
-        </label>
-        <label className="inline-field">
-          <span>App secret</span>
-          <input
-            type="password"
-            value={tiktok.appSecret}
-            onChange={(e) =>
-              setTiktok((c) => ({ ...c, appSecret: e.target.value }))
-            }
-            placeholder={savedPlaceholder(
-              apps.tiktok.hasAppSecret,
-              'Paste the TikTok Marketing API secret',
-            )}
-            aria-label="TikTok app secret"
-            autoComplete="new-password"
-            disabled={!isSuperadmin}
-          />
-        </label>
-      </div>
-      {apps.tiktok.hasAppId || apps.tiktok.hasAppSecret ? (
-        <div className="progress-actions">
-          <button
-            type="button"
-            className="button"
-            onClick={() => clearProvider('tiktok')}
-            disabled={busy || !isSuperadmin}
-          >
-            Clear TikTok credentials
-          </button>
-        </div>
-      ) : null}
 
       {!isSuperadmin ? (
-        <p className="muted-note">
+        <SxNote tone="off">
           Only a superadmin can change marketing attribution settings.
-        </p>
+        </SxNote>
       ) : null}
       <div className="progress-actions">
         <button

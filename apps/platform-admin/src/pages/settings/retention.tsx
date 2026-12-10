@@ -8,6 +8,7 @@ import {
   parsePlatformRetentionInput,
 } from '../../lib/retention';
 import type { SettingsSectionProps } from './sections';
+import { SxChip, SxDisclosure, SxNote, SxPanel, SxSteps } from './settings-ui';
 
 /**
  * Media retention (Slice 3): how long the platform's own media is kept.
@@ -76,42 +77,64 @@ export function RetentionSection({
       <div className="card-head">
         <div>
           <h2>Media retention</h2>
-          <p>
-            How long platform media (the media library) is kept before the
-            cleanup job deletes it. Tenant inbox media is kept 30 days by
-            default and is extended per tenant or per plan — it is not set
-            here.
-          </p>
+          <p>Platform media library lifetime.</p>
         </div>
+        <span className="sx-chips">
+          <SxChip tone="info">{months || '—'} months</SxChip>
+          <SxChip tone={stored ? 'ready' : 'off'}>
+            {stored
+              ? 'Stored value'
+              : `Default ${PLATFORM_MEDIA_RETENTION_DEFAULT_MONTHS} months`}
+          </SxChip>
+          <SxChip>Tenant media set elsewhere</SxChip>
+        </span>
       </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Platform media retention (months)</span>
-          <input
-            type="number"
-            min={PLATFORM_MEDIA_RETENTION_MIN_MONTHS}
-            max={PLATFORM_MEDIA_RETENTION_MAX_MONTHS}
-            value={months}
-            onChange={(event) => setMonths(event.target.value)}
-            aria-label="Platform media retention in months"
+
+      <SxPanel
+        glyph="R"
+        title="Platform media"
+        subtitle="Hourly cleanup after cutoff"
+        tone={stored ? 'ready' : 'info'}
+        statusLabel={stored ? 'Stored' : 'Default'}
+      >
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <span>Platform media retention (months)</span>
+            <input
+              type="number"
+              min={PLATFORM_MEDIA_RETENTION_MIN_MONTHS}
+              max={PLATFORM_MEDIA_RETENTION_MAX_MONTHS}
+              value={months}
+              onChange={(event) => setMonths(event.target.value)}
+              aria-label="Platform media retention in months"
+            />
+          </label>
+        </div>
+        <SxNote tone={stored ? 'ready' : 'off'}>
+          {stored
+            ? 'Stored value in effect — referenced files are never deleted.'
+            : `No stored value — platform default of ${PLATFORM_MEDIA_RETENTION_DEFAULT_MONTHS} months applies.`}
+        </SxNote>
+        <SxDisclosure title="What gets deleted, what does not">
+          <SxSteps
+            steps={[
+              'The hourly cleanup job deletes unreferenced library files older than the cutoff.',
+              'Files the live site still uses are never deleted.',
+              'Tenant inbox media is not set here: 30 days by default, extended per tenant or per plan.',
+            ]}
           />
-        </label>
-      </div>
-      <p className="muted-note">
-        {stored
-          ? 'A stored value is in effect. The hourly cleanup job deletes unreferenced library files older than this; files the live site still uses are never deleted.'
-          : `No stored value yet — the platform default of ${PLATFORM_MEDIA_RETENTION_DEFAULT_MONTHS} months applies.`}
-      </p>
-      <div className="progress-actions">
-        <button
-          type="button"
-          className="button button--accent"
-          onClick={() => void save()}
-          disabled={busy}
-        >
-          {busy ? 'Saving…' : 'Save media retention'}
-        </button>
-      </div>
+        </SxDisclosure>
+        <div className="progress-actions">
+          <button
+            type="button"
+            className="button button--accent"
+            onClick={() => void save()}
+            disabled={busy}
+          >
+            {busy ? 'Saving…' : 'Save media retention'}
+          </button>
+        </div>
+      </SxPanel>
     </section>
   );
 }

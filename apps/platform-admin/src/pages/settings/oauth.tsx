@@ -3,28 +3,60 @@ import { useAuth } from '../../auth';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
 import type { OAuthSettingsPublic } from '../../types';
+import {
+  SxChip,
+  SxCopyRow,
+  SxDisclosure,
+  SxLabel,
+  SxMissing,
+  SxNote,
+  SxPanel,
+  SxSteps,
+  SxToggle,
+  type SxTone,
+} from './settings-ui';
 
 type OAuthProviderId = 'google' | 'github' | 'facebook';
 
 const PROVIDERS: {
   id: OAuthProviderId;
   label: string;
-  hint: string;
+  glyph: string;
+  subtitle: string;
+  setupSteps: string[];
 }[] = [
   {
     id: 'google',
     label: 'Google',
-    hint: 'Register the redirect URI below in Google Cloud Console → APIs & Services → Credentials, under the OAuth client’s Authorized redirect URIs.',
+    glyph: 'G',
+    subtitle: 'Google Cloud Console',
+    setupSteps: [
+      'In Google Cloud Console → APIs & Services → Credentials, open the OAuth client.',
+      'Add the redirect URI above under Authorized redirect URIs — exactly as shown.',
+      'Paste the client ID and secret here, enable, and save.',
+    ],
   },
   {
     id: 'github',
     label: 'GitHub',
-    hint: 'Register the redirect URI below in the GitHub App settings (or OAuth App settings) as the Authorization callback URL.',
+    glyph: 'GH',
+    subtitle: 'GitHub App settings',
+    setupSteps: [
+      'Open the GitHub App settings (or OAuth App settings).',
+      'Set the Authorization callback URL to the redirect URI above — exactly as shown.',
+      'Paste the client ID and secret here, enable, and save.',
+    ],
   },
   {
     id: 'facebook',
     label: 'Facebook',
-    hint: 'Register the redirect URI below in the Facebook App settings → Facebook Login → Valid OAuth Redirect URIs.',
+    glyph: 'f',
+    subtitle: 'Facebook Login settings',
+    setupSteps: [
+      'In the Facebook App settings, open Facebook Login.',
+      'Add the redirect URI above under Valid OAuth Redirect URIs — exactly as shown.',
+      'Paste the client ID and secret here, enable, and save.',
+    ],
   },
 ];
 
@@ -43,6 +75,9 @@ function emptyForm(): OAuthForm {
     facebook: { enabled: false, clientId: '', clientSecret: '' },
   };
 }
+
+const toneOf = (configured: boolean, enabled: boolean): SxTone =>
+  configured ? 'ready' : enabled ? 'incomplete' : 'off';
 
 export function OAuthSection({
   settings,
@@ -191,68 +226,93 @@ export function OAuthSection({
     }
   }
 
+  const shopifyPieces = shopify
+    ? [
+        {
+          label: 'Client ID',
+          done: Boolean(shopifyForm.clientId.trim() || shopify.hasClientId),
+        },
+        {
+          label: 'Client secret',
+          done: Boolean(
+            shopifyForm.clientSecret.trim() || shopify.hasClientSecret,
+          ),
+        },
+      ]
+    : [];
+
   return (
     <section className="card">
       <div className="card-head">
         <div>
           <h2>OAuth</h2>
           <p>
-            The shared social sign-in providers tenants use on the login
-            pages — one platform configuration, like SMTP and the SMS
-            gateway. A provider shows on a login page only when it is
-            enabled here and has both a client ID and a client secret.
+            One shared config per provider — shows on login pages when
+            enabled and configured.
           </p>
         </div>
       </div>
-      {PROVIDERS.map((provider, index) => {
+
+      {PROVIDERS.map((provider) => {
         const stored = oauth.providers[provider.id];
         const fields = form[provider.id];
         const redirectUri = oauth.redirectUris[provider.id];
+        const pieces = [
+          {
+            label: 'Client ID',
+            done: Boolean(fields.clientId.trim() || stored.hasClientId),
+          },
+          {
+            label: 'Client secret',
+            done: Boolean(
+              fields.clientSecret.trim() || stored.hasClientSecret,
+            ),
+          },
+        ];
         return (
-          <div key={provider.id}>
-            {index > 0 ? (
-              <div className="section-divider" aria-hidden="true" />
+          <SxPanel
+            key={provider.id}
+            glyph={provider.glyph}
+            title={provider.label}
+            subtitle={provider.subtitle}
+            tone={toneOf(stored.configured, fields.enabled)}
+            statusLabel={stored.configured ? 'Configured' : undefined}
+            segments={{
+              done: pieces.filter((piece) => piece.done).length,
+              total: pieces.length,
+            }}
+            toggle={
+              <SxToggle
+                checked={fields.enabled}
+                onChange={(enabled) =>
+                  updateProvider(provider.id, { enabled })
+                }
+                label={`Enable ${provider.label} sign-in`}
+                disabled={!isSuperadmin}
+              />
+            }
+          >
+            {fields.enabled && !stored.configured ? (
+              <SxMissing
+                items={pieces
+                  .filter((piece) => !piece.done)
+                  .map((piece) => piece.label)}
+              />
             ) : null}
-            <div className="card-head">
-              <div>
-                <h3 className="subsection-title">{provider.label}</h3>
-              </div>
-              <span
-                className={`badge badge--${stored.configured ? 'accent' : 'neutral'}`}
-              >
-                {stored.configured ? 'Configured' : 'Not configured'}
-              </span>
-              {stored.envOverride ? (
-                <span className="badge badge--neutral">
-                  Env override active
-                </span>
-              ) : null}
-            </div>
-            <p className="muted-note">{provider.hint}</p>
             {stored.envOverride ? (
-              <p className="muted-note">
-                Environment variables on the auth service currently
-                override the credentials saved here for {provider.label}.
-              </p>
+              <span className="sx-chips">
+                <SxChip tone="info">Env override active</SxChip>
+              </span>
             ) : null}
-            <div className="domain-flags">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={fields.enabled}
-                  onChange={(event) =>
-                    updateProvider(provider.id, {
-                      enabled: event.target.checked,
-                    })
-                  }
-                  disabled={!isSuperadmin}
-                />
-                {`Enable ${provider.label} sign-in`}
-              </label>
-            </div>
+            {stored.envOverride ? (
+              <SxNote tone="incomplete">
+                Env vars on the auth service override the credentials
+                saved here.
+              </SxNote>
+            ) : null}
             <div className="domain-config-grid">
               <label className="inline-field">
-                <span>Client ID</span>
+                <SxLabel saved={stored.hasClientId}>Client ID</SxLabel>
                 <input
                   value={fields.clientId}
                   onChange={(event) =>
@@ -271,7 +331,9 @@ export function OAuthSection({
                 />
               </label>
               <label className="inline-field">
-                <span>Client secret</span>
+                <SxLabel saved={stored.hasClientSecret}>
+                  Client secret
+                </SxLabel>
                 <input
                   type="password"
                   value={fields.clientSecret}
@@ -290,23 +352,21 @@ export function OAuthSection({
                   disabled={!isSuperadmin}
                 />
               </label>
-              {redirectUri ? (
-                <label className="inline-field">
-                  <span>Redirect URI (register exactly this)</span>
-                  <input
-                    value={redirectUri}
-                    readOnly
-                    aria-label={`${provider.label} redirect URI`}
-                    onFocus={(event) => event.target.select()}
-                  />
-                </label>
-              ) : (
-                <p className="muted-note">
-                  The redirect URI will show here once the platform API
-                  can derive the central auth host.
-                </p>
-              )}
             </div>
+            {redirectUri ? (
+              <SxCopyRow
+                label={`${provider.label} redirect URI`}
+                value={redirectUri}
+              />
+            ) : (
+              <SxNote tone="incomplete">
+                Redirect URI appears once the central auth host is
+                derivable.
+              </SxNote>
+            )}
+            <SxDisclosure title={`${provider.label} setup`} count={3}>
+              <SxSteps steps={provider.setupSteps} />
+            </SxDisclosure>
             {stored.hasClientId || stored.hasClientSecret ? (
               <div className="progress-actions">
                 <button
@@ -321,46 +381,42 @@ export function OAuthSection({
                 </button>
               </div>
             ) : null}
-          </div>
+          </SxPanel>
         );
       })}
+
       {shopify ? (
-        <div>
-          <div className="section-divider" aria-hidden="true" />
-          <div className="card-head">
-            <div>
-              <h3 className="subsection-title">Shopify</h3>
-            </div>
-            <span
-              className={`badge badge--${shopify.configured ? 'accent' : 'neutral'}`}
-            >
-              {shopify.configured ? 'Configured' : 'Not configured'}
-            </span>
-          </div>
-          <p className="muted-note">
-            The shared Shopify app tenants connect their stores with —
-            one platform configuration. Tenants only approve on Shopify;
-            they never enter these credentials.
-          </p>
-          <div className="domain-flags">
-            <label>
-              <input
-                type="checkbox"
-                checked={shopifyForm.enabled}
-                onChange={(event) =>
-                  setShopifyForm((current) => ({
-                    ...current,
-                    enabled: event.target.checked,
-                  }))
-                }
-                disabled={!isSuperadmin}
-              />
-              Enable Shopify one-click connect
-            </label>
-          </div>
+        <SxPanel
+          glyph="S"
+          title="Shopify"
+          subtitle="One-click store connect"
+          tone={toneOf(shopify.configured, shopifyForm.enabled)}
+          statusLabel={shopify.configured ? 'Configured' : undefined}
+          segments={{
+            done: shopifyPieces.filter((piece) => piece.done).length,
+            total: shopifyPieces.length,
+          }}
+          toggle={
+            <SxToggle
+              checked={shopifyForm.enabled}
+              onChange={(enabled) =>
+                setShopifyForm((current) => ({ ...current, enabled }))
+              }
+              label="Enable Shopify one-click connect"
+              disabled={!isSuperadmin}
+            />
+          }
+        >
+          {shopifyForm.enabled && !shopify.configured ? (
+            <SxMissing
+              items={shopifyPieces
+                .filter((piece) => !piece.done)
+                .map((piece) => piece.label)}
+            />
+          ) : null}
           <div className="domain-config-grid">
             <label className="inline-field">
-              <span>Client ID</span>
+              <SxLabel saved={shopify.hasClientId}>Client ID</SxLabel>
               <input
                 value={shopifyForm.clientId}
                 onChange={(event) =>
@@ -380,7 +436,9 @@ export function OAuthSection({
               />
             </label>
             <label className="inline-field">
-              <span>Client secret</span>
+              <SxLabel saved={shopify.hasClientSecret}>
+                Client secret
+              </SxLabel>
               <input
                 type="password"
                 value={shopifyForm.clientSecret}
@@ -401,6 +459,15 @@ export function OAuthSection({
               />
             </label>
           </div>
+          <SxDisclosure title="Shopify setup" count={3}>
+            <SxSteps
+              steps={[
+                'Paste the shared Shopify app client ID and secret here.',
+                'Enable and save.',
+                'Tenants only approve on Shopify — they never enter these credentials.',
+              ]}
+            />
+          </SxDisclosure>
           <div className="progress-actions">
             <button
               type="button"
@@ -421,20 +488,11 @@ export function OAuthSection({
               </button>
             ) : null}
           </div>
-        </div>
+        </SxPanel>
       ) : null}
-      <p className="muted-note">
-        If the same provider is also configured by environment variables
-        on the auth service, those values take precedence over the ones
-        saved here (badged “Env override active” above). Saved changes
-        apply automatically — the auth service refreshes its provider
-        configuration in the background, no restart needed.
-      </p>
-      {!isSuperadmin ? (
-        <p className="muted-note">
-          Only a superadmin can change OAuth settings.
-        </p>
-      ) : null}
+
+      <SxNote>Saved changes apply automatically — no restart needed.</SxNote>
+      {!isSuperadmin ? <SxNote tone="off">Superadmin only.</SxNote> : null}
       <div className="progress-actions">
         <button
           type="button"

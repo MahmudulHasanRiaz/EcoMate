@@ -72,7 +72,6 @@ export function SettingsPage() {
       <PageHeader
         eyebrow="Settings"
         title="Platform settings"
-        description="Payment methods, mail, trial defaults, tax, branding and maintenance."
       />
 
       {error ? <ErrorNote message={error} /> : null}

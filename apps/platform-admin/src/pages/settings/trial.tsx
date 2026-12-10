@@ -4,6 +4,7 @@ import { errorMessage, readJson } from '../../lib/api';
 import { formatMoney } from '../../lib/format';
 import type { AddOn, TrialEndPolicy } from '../../types';
 import type { SettingsSectionProps } from './sections';
+import { SxChip, SxDisclosure, SxNote, SxPanel, SxSteps } from './settings-ui';
 
 /** Custom Domain is never part of a trial (Boss 2026-11-19) — it is not
  * offered in the picker at all. */
@@ -147,17 +148,28 @@ export function TrialSection({
   }
 
   return (
-    <>
-      <section className="card">
-        <div className="card-head">
-          <div>
-            <h2>Trial and grace defaults</h2>
-            <p>
-              Applied to new plans and tenants that do not set their own
-              values. A plan version&apos;s own values always win.
-            </p>
-          </div>
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2>Trial</h2>
+          <p>Defaults, add-ons and trial-end policy.</p>
         </div>
+        <span className="sx-chips">
+          <SxChip tone="info">{trialDays || '0'}d trial</SxChip>
+          <SxChip tone="info">{graceDays || '0'}d grace</SxChip>
+          <SxChip tone={addOnMode === 'default' ? 'ready' : 'info'}>
+            Add-ons: {addOnMode === 'default' ? 'all active' : `${checkedSlugs.size} picked`}
+          </SxChip>
+        </span>
+      </div>
+
+      <SxPanel
+        glyph="T"
+        title="Trial and grace defaults"
+        subtitle="New plans and tenants"
+        tone="info"
+        statusLabel={`${trialDays || '0'} + ${graceDays || '0'} days`}
+      >
         <div className="domain-config-grid">
           <label className="inline-field">
             <span>Default trial days</span>
@@ -182,6 +194,14 @@ export function TrialSection({
             />
           </label>
         </div>
+        <SxDisclosure title="How defaults apply">
+          <SxSteps
+            steps={[
+              'Applied to new plans and tenants without their own values.',
+              "A plan version's own trial and grace values always win.",
+            ]}
+          />
+        </SxDisclosure>
         <div className="progress-actions">
           <button
             type="button"
@@ -192,19 +212,20 @@ export function TrialSection({
             {busy ? 'Saving…' : 'Save trial defaults'}
           </button>
         </div>
-      </section>
+      </SxPanel>
 
-      <section className="card">
-        <div className="card-head">
-          <div>
-            <h2>Trial add-ons</h2>
-            <p>
-              Which add-ons a new trial includes, free for the trial period.
-              Changes affect new signups only — existing trials keep what
-              they started with. Custom Domain is never part of a trial.
-            </p>
-          </div>
-        </div>
+      <SxPanel
+        glyph="A"
+        title="Trial add-ons"
+        subtitle="Free in trial, new signups only"
+        tone={addOnMode === 'default' ? 'ready' : 'info'}
+        statusLabel={addOnMode === 'default' ? 'Default' : 'Custom'}
+        segments={
+          addOnMode === 'custom' && trialEligible.length > 0
+            ? { done: checkedSlugs.size, total: trialEligible.length }
+            : undefined
+        }
+      >
         <div className="domain-config-grid">
           <label className="inline-field">
             <span>Trial add-on list</span>
@@ -227,11 +248,9 @@ export function TrialSection({
         {addOnMode === 'custom' && (
           <>
             {addOnsLoading ? (
-              <p className="muted-note">Loading add-ons…</p>
+              <SxNote tone="off">Loading add-ons…</SxNote>
             ) : trialEligible.length === 0 ? (
-              <p className="muted-note">
-                No active add-ons to choose from.
-              </p>
+              <SxNote tone="incomplete">No active add-ons to choose from.</SxNote>
             ) : (
               <div className="table-wrap">
                 <table>
@@ -284,21 +303,28 @@ export function TrialSection({
                 </table>
               </div>
             )}
-            <p className="muted-note">
-              {checkedSlugs.size} add-on
-              {checkedSlugs.size === 1 ? '' : 's'} selected
-              {checkedSlugs.size > 0 && (
-                <>
-                  {' '}
-                  — {formatMoney(selectedTotal)} a month if the tenant kept
-                  them all after the trial.
-                </>
-              )}{' '}
-              Trial add-ons are never billed until the tenant confirms them
-              at conversion.
-            </p>
+            <span className="sx-chips">
+              <SxChip tone={checkedSlugs.size > 0 ? 'ready' : 'off'}>
+                {checkedSlugs.size} add-on{checkedSlugs.size === 1 ? '' : 's'} selected
+              </SxChip>
+              {checkedSlugs.size > 0 ? (
+                <SxChip tone="info">
+                  {formatMoney(selectedTotal)}/month if kept after trial
+                </SxChip>
+              ) : null}
+            </span>
           </>
         )}
+        <SxDisclosure title="Trial add-on rules">
+          <SxSteps
+            steps={[
+              'Included free for the trial period, for new signups only.',
+              'Existing trials keep what they started with.',
+              'Custom Domain is never part of a trial.',
+              'Never billed until the tenant confirms them at conversion.',
+            ]}
+          />
+        </SxDisclosure>
         <div className="progress-actions">
           <button
             type="button"
@@ -309,19 +335,19 @@ export function TrialSection({
             {addOnsBusy ? 'Saving…' : 'Save trial add-ons'}
           </button>
         </div>
-      </section>
+      </SxPanel>
 
-      <section className="card">
-        <div className="card-head">
-          <div>
-            <h2>When a trial ends</h2>
-            <p>
-              Trial-plan tenants are never invoiced at trial end — they
-              choose a plan and confirm their add-ons first. This setting
-              decides what happens to their workspace while they choose.
-            </p>
-          </div>
-        </div>
+      <SxPanel
+        glyph="E"
+        title="When a trial ends"
+        subtitle="Workspace access while tenant chooses"
+        tone={trialEndPolicy === 'grace_then_suspend' ? 'info' : 'incomplete'}
+        statusLabel={
+          trialEndPolicy === 'grace_then_suspend'
+            ? 'Grace, then suspend'
+            : 'Suspend immediately'
+        }
+      >
         <div className="domain-config-grid">
           <label className="inline-field">
             <span>Trial-end policy</span>
@@ -341,11 +367,22 @@ export function TrialSection({
             </select>
           </label>
         </div>
-        <p className="muted-note">
+        <SxNote tone={trialEndPolicy === 'grace_then_suspend' ? 'info' : 'incomplete'}>
           {trialEndPolicy === 'grace_then_suspend'
-            ? 'The tenant keeps full access for the grace period (the plan version\u2019s grace days, or the default above), then the workspace is suspended until they choose a plan. Their shop stays up during grace.'
-            : 'The workspace is suspended at trial end, with no grace period. The tenant can still open the subscription page and choose a plan to restore it.'}
-        </p>
+            ? 'Full access and shop stay up during grace, then suspended.'
+            : 'Suspended at trial end — subscription page stays open.'}
+        </SxNote>
+        <SxDisclosure title="How trial end works">
+          <SxSteps
+            steps={[
+              'Trial tenants are never invoiced at trial end.',
+              'They choose a plan and confirm add-ons first.',
+              trialEndPolicy === 'grace_then_suspend'
+                ? "Grace uses the plan version's grace days, or the default above; then the workspace is suspended until they choose a plan."
+                : 'No grace period; choosing a plan on the subscription page restores the workspace.',
+            ]}
+          />
+        </SxDisclosure>
         <div className="progress-actions">
           <button
             type="button"
@@ -356,7 +393,7 @@ export function TrialSection({
             {policyBusy ? 'Saving…' : 'Save trial-end policy'}
           </button>
         </div>
-      </section>
-    </>
+      </SxPanel>
+    </section>
   );
 }

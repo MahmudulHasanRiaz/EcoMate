@@ -5,6 +5,15 @@ import { resolveAbsoluteMediaUrl, type MediaAsset } from '../../lib/media';
 import { MediaPicker } from '../../components/media-picker';
 import { useAuth } from '../../auth';
 import type { SettingsSectionProps } from './sections';
+import {
+  SxChip,
+  SxDisclosure,
+  SxLabel,
+  SxMissing,
+  SxNote,
+  SxPanel,
+  SxSteps,
+} from './settings-ui';
 
 const MAX_LOGO_BYTES = 200 * 1024;
 const MAX_FAVICON_BYTES = 100 * 1024;
@@ -68,6 +77,23 @@ export function BrandingSection({
 
   if (!settings) return null;
 
+  // Saved-state signal. Favicon falls back to the logo, so it counts
+  // toward the segments but never raises a missing chip.
+  const savedPieces = [
+    Boolean(settings.branding.platformName),
+    Boolean(settings.branding.supportEmail),
+    Boolean(settings.branding.logoUrl),
+    Boolean(settings.branding.faviconUrl),
+  ];
+  const missing = [
+    settings.branding.platformName ? null : 'Platform name',
+    settings.branding.supportEmail ? null : 'Support email',
+    settings.branding.logoUrl ? null : 'Logo',
+  ].filter((item): item is string => item !== null);
+  const identityReady = Boolean(
+    settings.branding.platformName && settings.branding.logoUrl,
+  );
+
   async function saveBranding() {
     setBusy(true);
     onError('');
@@ -128,161 +154,200 @@ export function BrandingSection({
       <div className="card-head">
         <div>
           <h2>Branding</h2>
-          <p>
-            The platform name, logo and favicon appear in this console —
-            sidebar, tab title, login page — and in outgoing platform
-            emails. Changes apply as soon as you save.
-          </p>
+          <p>Console, login page and platform emails.</p>
         </div>
+        <span className="sx-chips">
+          <SxChip tone={settings.branding.logoUrl ? 'ready' : 'incomplete'}>
+            {settings.branding.logoUrl ? 'Logo set' : 'No logo'}
+          </SxChip>
+          <SxChip
+            tone={settings.branding.faviconUrl ? 'ready' : 'off'}
+          >
+            {settings.branding.faviconUrl
+              ? 'Favicon set'
+              : 'Favicon falls back to logo'}
+          </SxChip>
+        </span>
       </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>Platform name</span>
-          <input
-            value={platformName}
-            onChange={(event) => setPlatformName(event.target.value)}
-            aria-label="Platform name"
-          />
-        </label>
-        <label className="inline-field">
-          <span>Support email</span>
-          <input
-            type="email"
-            value={supportEmail}
-            onChange={(event) => setSupportEmail(event.target.value)}
-            placeholder="support@ecomate.bd"
-            aria-label="Support email"
-          />
-        </label>
-        <label className="inline-field">
-          <span>Logo URL</span>
-          <input
-            value={logoUrl.startsWith('data:') ? '' : logoUrl}
-            onChange={(event) => setLogoUrl(event.target.value)}
-            placeholder={
-              logoUrl.startsWith('data:')
-                ? 'Uploaded image — see the preview below'
-                : 'https://… (optional)'
-            }
-            aria-label="Logo URL"
-            disabled={logoUrl.startsWith('data:')}
-          />
-          {logoUrl.startsWith('data:') ? (
-            <span className="muted-note">
-              Clear it below to use a URL again.
-            </span>
-          ) : null}
-        </label>
-        <label className="inline-field">
-          <span>Favicon URL</span>
-          <input
-            value={faviconUrl.startsWith('data:') ? '' : faviconUrl}
-            onChange={(event) => setFaviconUrl(event.target.value)}
-            placeholder={
-              faviconUrl.startsWith('data:')
-                ? 'Uploaded image — see the preview below'
-                : 'https://… (optional, falls back to the logo)'
-            }
-            aria-label="Favicon URL"
-            disabled={faviconUrl.startsWith('data:')}
-          />
-          {faviconUrl.startsWith('data:') ? (
-            <span className="muted-note">
-              Clear it below to use a URL again.
-            </span>
-          ) : null}
-        </label>
-      </div>
-      <div className="domain-config-grid domain-config-grid--gap-top">
-        <div>
-          <p className="muted-note">Logo file (max 200 KB)</p>
-          <div className="upload-box">
-            {logoUrl ? (
-              <img
-                className="logo-preview"
-                src={logoUrl}
-                alt="Logo preview"
-              />
-            ) : null}
+
+      <SxPanel
+        glyph="B"
+        title="Platform identity"
+        subtitle={settings.branding.platformName || undefined}
+        tone={identityReady ? 'ready' : 'incomplete'}
+        statusLabel={identityReady ? 'Complete' : 'Incomplete'}
+        segments={{
+          done: savedPieces.filter(Boolean).length,
+          total: savedPieces.length,
+        }}
+      >
+        <SxMissing items={missing} />
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <SxLabel saved={Boolean(settings.branding.platformName)}>
+              Platform name
+            </SxLabel>
             <input
-              type="file"
-              accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
-              aria-label="Upload a logo file"
-              onChange={(event) => {
-                void uploadLogo(event.target.files?.[0]);
-                event.target.value = '';
-              }}
+              value={platformName}
+              onChange={(event) => setPlatformName(event.target.value)}
+              aria-label="Platform name"
             />
-            <button
-              type="button"
-              className="button button--sm"
-              onClick={() => setPickerFor('logo')}
-            >
-              Choose from library
-            </button>
-            {logoUrl ? (
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={Boolean(settings.branding.supportEmail)}>
+              Support email
+            </SxLabel>
+            <input
+              type="email"
+              value={supportEmail}
+              onChange={(event) => setSupportEmail(event.target.value)}
+              placeholder="support@ecomate.bd"
+              aria-label="Support email"
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={Boolean(settings.branding.logoUrl)}>
+              Logo URL
+            </SxLabel>
+            <input
+              value={logoUrl.startsWith('data:') ? '' : logoUrl}
+              onChange={(event) => setLogoUrl(event.target.value)}
+              placeholder={
+                logoUrl.startsWith('data:')
+                  ? 'Uploaded image — see the preview below'
+                  : 'https://… (optional)'
+              }
+              aria-label="Logo URL"
+              disabled={logoUrl.startsWith('data:')}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={Boolean(settings.branding.faviconUrl)}>
+              Favicon URL
+            </SxLabel>
+            <input
+              value={faviconUrl.startsWith('data:') ? '' : faviconUrl}
+              onChange={(event) => setFaviconUrl(event.target.value)}
+              placeholder={
+                faviconUrl.startsWith('data:')
+                  ? 'Uploaded image — see the preview below'
+                  : 'https://… (optional, falls back to the logo)'
+              }
+              aria-label="Favicon URL"
+              disabled={faviconUrl.startsWith('data:')}
+            />
+          </label>
+        </div>
+        {logoUrl.startsWith('data:') ? (
+          <SxNote tone="info">
+            Logo is an uploaded image — Clear it below to use a URL again.
+          </SxNote>
+        ) : null}
+        {faviconUrl.startsWith('data:') ? (
+          <SxNote tone="info">
+            Favicon is an uploaded image — Clear it below to use a URL again.
+          </SxNote>
+        ) : null}
+        <div className="domain-config-grid">
+          <div style={{ display: 'grid', gap: 8, alignContent: 'start' }}>
+            <span className="sx-chips">
+              <SxChip tone="info">Logo file · max 200 KB</SxChip>
+            </span>
+            <div className="upload-box">
+              {logoUrl ? (
+                <img
+                  className="logo-preview"
+                  src={logoUrl}
+                  alt="Logo preview"
+                />
+              ) : null}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
+                aria-label="Upload a logo file"
+                onChange={(event) => {
+                  void uploadLogo(event.target.files?.[0]);
+                  event.target.value = '';
+                }}
+              />
               <button
                 type="button"
                 className="button button--sm"
-                onClick={() => setLogoUrl('')}
+                onClick={() => setPickerFor('logo')}
               >
-                Clear
+                Choose from library
               </button>
-            ) : null}
+              {logoUrl ? (
+                <button
+                  type="button"
+                  className="button button--sm"
+                  onClick={() => setLogoUrl('')}
+                >
+                  Clear
+                </button>
+              ) : null}
+            </div>
           </div>
-        </div>
-        <div>
-          <p className="muted-note">Favicon file (max 100 KB)</p>
-          <div className="upload-box">
-            {faviconUrl ? (
-              <img
-                className="logo-preview logo-preview--favicon"
-                src={faviconUrl}
-                alt="Favicon preview"
+          <div style={{ display: 'grid', gap: 8, alignContent: 'start' }}>
+            <span className="sx-chips">
+              <SxChip tone="info">Favicon file · max 100 KB</SxChip>
+            </span>
+            <div className="upload-box">
+              {faviconUrl ? (
+                <img
+                  className="logo-preview logo-preview--favicon"
+                  src={faviconUrl}
+                  alt="Favicon preview"
+                />
+              ) : null}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
+                aria-label="Upload a favicon file"
+                onChange={(event) => {
+                  void uploadFavicon(event.target.files?.[0]);
+                  event.target.value = '';
+                }}
               />
-            ) : null}
-            <input
-              type="file"
-              accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
-              aria-label="Upload a favicon file"
-              onChange={(event) => {
-                void uploadFavicon(event.target.files?.[0]);
-                event.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              className="button button--sm"
-              onClick={() => setPickerFor('favicon')}
-            >
-              Choose from library
-            </button>
-            {faviconUrl ? (
               <button
                 type="button"
                 className="button button--sm"
-                onClick={() => setFaviconUrl('')}
+                onClick={() => setPickerFor('favicon')}
               >
-                Clear
+                Choose from library
               </button>
-            ) : null}
+              {faviconUrl ? (
+                <button
+                  type="button"
+                  className="button button--sm"
+                  onClick={() => setFaviconUrl('')}
+                >
+                  Clear
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
-      </div>
-      <p className="muted-note">
-        Files picked from the media library are served from the platform
-        API, so the size caps above do not apply to them.
-      </p>
-      <div className="progress-actions">
-        <button
-          type="button"
-          className="button button--accent"
-          onClick={() => void saveBranding()}
-          disabled={busy}
-        >
-          {busy ? 'Saving…' : 'Save branding'}
-        </button>
-      </div>
+        <SxDisclosure title="Where branding shows & upload rules" count={3}>
+          <SxSteps
+            steps={[
+              'Name, logo and favicon appear in this console — sidebar, tab title, login page — and in outgoing platform emails; changes apply as soon as you save.',
+              'Uploaded files are capped: logo 200 KB, favicon 100 KB.',
+              'Files picked from the media library are served from the platform API, so the size caps do not apply to them.',
+            ]}
+          />
+        </SxDisclosure>
+        <div className="progress-actions">
+          <button
+            type="button"
+            className="button button--accent"
+            onClick={() => void saveBranding()}
+            disabled={busy}
+          >
+            {busy ? 'Saving…' : 'Save branding'}
+          </button>
+        </div>
+      </SxPanel>
       <MediaPicker
         open={pickerFor !== null}
         onClose={() => setPickerFor(null)}

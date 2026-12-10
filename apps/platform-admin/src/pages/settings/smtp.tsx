@@ -4,6 +4,14 @@ import { ErrorNote } from '../../components/ui';
 import { errorMessage, readJson } from '../../lib/api';
 import { smtpSourceLabel } from '../../lib/settings';
 import type { SettingsSectionProps } from './sections';
+import {
+  SxChip,
+  SxLabel,
+  SxMissing,
+  SxNote,
+  SxPanel,
+  SxToggle,
+} from './settings-ui';
 
 export function SmtpSection({
   settings,
@@ -35,6 +43,17 @@ export function SmtpSection({
   }, [settings]);
 
   if (!settings) return null;
+
+  // Saved-state pieces for the panel signal: host + from address are
+  // what make outgoing mail possible; username/sender name are
+  // optional, so they get saved ticks but no missing chips.
+  const savedPieces = [
+    { label: 'SMTP host', done: Boolean(settings.smtp.host) },
+    { label: 'From address', done: Boolean(settings.smtp.from) },
+  ];
+  const missing = settings.smtp.configured
+    ? []
+    : savedPieces.filter((piece) => !piece.done).map((piece) => piece.label);
 
   async function saveSmtp() {
     // F8: password managers autofill this form with the CONSOLE login
@@ -105,145 +124,171 @@ export function SmtpSection({
       <div className="card-head">
         <div>
           <h2>SMTP and email</h2>
-          <p>
-            Outgoing mail for verification, welcome and billing messages.{' '}
-            {smtpSourceLabel(settings.smtp.source)}
-            {settings.smtp.source === 'env'
-              ? ' — stored settings apply only when SMTP_HOST is unset.'
-              : ''}
-          </p>
+          <p>Verification, welcome and billing mail.</p>
         </div>
-        <span
-          className={`badge badge--${settings.smtp.configured ? 'accent' : 'neutral'}`}
-        >
-          {settings.smtp.configured ? 'Configured' : 'Not configured'}
+        <span className="sx-chips">
+          <SxChip tone={settings.smtp.configured ? 'ready' : 'incomplete'}>
+            {settings.smtp.configured ? 'Configured' : 'Not configured'}
+          </SxChip>
         </span>
       </div>
-      <div className="domain-config-grid">
-        <label className="inline-field">
-          <span>SMTP host</span>
-          <input
-            value={smtpHost}
-            onChange={(event) => setSmtpHost(event.target.value)}
-            placeholder="smtp.example.com"
-            aria-label="SMTP host"
-          />
-        </label>
-        <label className="inline-field">
-          <span>SMTP port</span>
-          <input
-            type="number"
-            min="1"
-            max="65535"
-            value={smtpPort}
-            onChange={(event) => setSmtpPort(event.target.value)}
-            aria-label="SMTP port"
-          />
-        </label>
-        <label className="inline-field">
-          <span>SMTP username</span>
-          <input
-            value={smtpUser}
-            onChange={(event) => setSmtpUser(event.target.value)}
-            placeholder="Optional"
-            aria-label="SMTP username"
-            name="smtp-username"
-            autoComplete="off"
-          />
-        </label>
-        <label className="inline-field">
-          <span>SMTP password</span>
-          <input
-            type="password"
-            value={smtpPass}
-            onChange={(event) => setSmtpPass(event.target.value)}
-            placeholder="Leave blank to keep the current password"
-            aria-label="SMTP password"
-            name="smtp-password"
-            autoComplete="new-password"
-          />
-        </label>
-        <label className="inline-field">
-          <span>Sender name</span>
-          <input
-            value={smtpFromName}
-            onChange={(event) => setSmtpFromName(event.target.value)}
-            placeholder="EcoMate"
-            aria-label="Sender name"
-            maxLength={100}
-          />
-        </label>
-        <label className="inline-field">
-          <span>From address</span>
-          <input
-            type="email"
-            value={smtpFrom}
-            onChange={(event) => setSmtpFrom(event.target.value)}
-            placeholder="no-reply@ecomate.bd"
-            aria-label="From address"
-          />
-        </label>
-      </div>
-      {/* The TLS flag is not a grid field — it sits below the grid, like
-          the flags in the Tax and Landing sections. */}
-      <div className="domain-flags">
-        <label>
-          <input
-            type="checkbox"
-            checked={smtpSecure}
-            onChange={(event) => setSmtpSecure(event.target.checked)}
-          />
-          Use TLS (port 465)
-        </label>
-      </div>
-      <div className="progress-actions">
-        <button
-          type="button"
-          className="button button--accent"
-          onClick={() => void saveSmtp()}
-          disabled={!!busy}
-        >
-          {busy === 'smtp' ? 'Saving…' : 'Save SMTP settings'}
-        </button>
-      </div>
-      {/* Test email is its own sub-section: divider + heading, one
-          aligned input+button row, note below (SM1 — the old layout
-          scattered the Save button, test input, Send button and note
-          across two grids with no separation). */}
-      <div className="section-divider" aria-hidden="true" />
-      <h3 className="subsection-title">Test email</h3>
-      <div className="test-row">
-        <label className="inline-field">
-          <span>Send a test email to</span>
-          <input
-            type="email"
-            value={testEmail}
-            onChange={(event) => setTestEmail(event.target.value)}
-            placeholder="you@example.com"
-            aria-label="Test email address"
-          />
-        </label>
-        <button
-          type="button"
-          className="button"
-          onClick={() => void sendTestEmail()}
-          disabled={!!busy || !testEmail.trim()}
-        >
-          {busy === 'smtp-test' ? 'Sending…' : 'Send test email'}
-        </button>
-      </div>
-      {!settings.smtp.configured ? (
-        <p className="muted-note">
-          SMTP is not configured yet — sending will show the setup error
-          until it is.
-        </p>
-      ) : null}
-      {testResult ? (
-        <p className="muted-note" role="status">
-          {testResult}
-        </p>
-      ) : null}
-      {testError ? <ErrorNote message={testError} /> : null}
+
+      <SxPanel
+        glyph="@"
+        title="Outgoing mail server"
+        subtitle={smtpSourceLabel(settings.smtp.source)}
+        tone={settings.smtp.configured ? 'ready' : 'incomplete'}
+        statusLabel={settings.smtp.configured ? 'Configured' : 'Not configured'}
+        segments={{
+          done: savedPieces.filter((piece) => piece.done).length,
+          total: savedPieces.length,
+        }}
+      >
+        <SxMissing items={missing} />
+        {settings.smtp.source === 'env' ? (
+          <SxNote tone="incomplete">
+            SMTP_HOST is set in the environment — stored settings apply only
+            when it is unset.
+          </SxNote>
+        ) : null}
+        <div className="domain-config-grid">
+          <label className="inline-field">
+            <SxLabel saved={Boolean(settings.smtp.host)}>SMTP host</SxLabel>
+            <input
+              value={smtpHost}
+              onChange={(event) => setSmtpHost(event.target.value)}
+              placeholder="smtp.example.com"
+              aria-label="SMTP host"
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel>SMTP port</SxLabel>
+            <input
+              type="number"
+              min="1"
+              max="65535"
+              value={smtpPort}
+              onChange={(event) => setSmtpPort(event.target.value)}
+              aria-label="SMTP port"
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={Boolean(settings.smtp.user)}>
+              SMTP username
+            </SxLabel>
+            <input
+              value={smtpUser}
+              onChange={(event) => setSmtpUser(event.target.value)}
+              placeholder="Optional"
+              aria-label="SMTP username"
+              name="smtp-username"
+              autoComplete="off"
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel>SMTP password</SxLabel>
+            <input
+              type="password"
+              value={smtpPass}
+              onChange={(event) => setSmtpPass(event.target.value)}
+              placeholder="Leave blank to keep the current password"
+              aria-label="SMTP password"
+              name="smtp-password"
+              autoComplete="new-password"
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={Boolean(settings.smtp.fromName)}>
+              Sender name
+            </SxLabel>
+            <input
+              value={smtpFromName}
+              onChange={(event) => setSmtpFromName(event.target.value)}
+              placeholder="EcoMate"
+              aria-label="Sender name"
+              maxLength={100}
+            />
+          </label>
+          <label className="inline-field">
+            <SxLabel saved={Boolean(settings.smtp.from)}>
+              From address
+            </SxLabel>
+            <input
+              type="email"
+              value={smtpFrom}
+              onChange={(event) => setSmtpFrom(event.target.value)}
+              placeholder="no-reply@ecomate.bd"
+              aria-label="From address"
+            />
+          </label>
+        </div>
+        {/* The TLS flag is not a grid field — it sits below the grid, like
+            the flags in the Tax and Landing sections. */}
+        <div className="domain-flags">
+          <label>
+            <SxToggle
+              checked={smtpSecure}
+              onChange={setSmtpSecure}
+              label="Use TLS (port 465)"
+            />
+            Use TLS (port 465)
+          </label>
+        </div>
+        <div className="progress-actions">
+          <button
+            type="button"
+            className="button button--accent"
+            onClick={() => void saveSmtp()}
+            disabled={!!busy}
+          >
+            {busy === 'smtp' ? 'Saving…' : 'Save SMTP settings'}
+          </button>
+        </div>
+      </SxPanel>
+
+      {/* Test email is its own panel (SM1 — the old layout scattered the
+          Save button, test input, Send button and note across two grids
+          with no separation). */}
+      <SxPanel
+        glyph="→"
+        title="Test email"
+        subtitle="Prove the saved settings can send"
+        tone={settings.smtp.configured ? 'ready' : 'incomplete'}
+        statusLabel={settings.smtp.configured ? 'Ready to test' : 'Not configured'}
+      >
+        <div className="test-row">
+          <label className="inline-field">
+            <SxLabel>Send a test email to</SxLabel>
+            <input
+              type="email"
+              value={testEmail}
+              onChange={(event) => setTestEmail(event.target.value)}
+              placeholder="you@example.com"
+              aria-label="Test email address"
+            />
+          </label>
+          <button
+            type="button"
+            className="button"
+            onClick={() => void sendTestEmail()}
+            disabled={!!busy || !testEmail.trim()}
+          >
+            {busy === 'smtp-test' ? 'Sending…' : 'Send test email'}
+          </button>
+        </div>
+        {!settings.smtp.configured ? (
+          <SxNote tone="incomplete">
+            SMTP is not configured yet — sending will show the setup error
+            until it is.
+          </SxNote>
+        ) : null}
+        {testResult ? (
+          <div role="status">
+            <SxNote tone="ready">{testResult}</SxNote>
+          </div>
+        ) : null}
+        {testError ? <ErrorNote message={testError} /> : null}
+      </SxPanel>
     </section>
   );
 }
