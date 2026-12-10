@@ -3,21 +3,55 @@ import { runWithTenant } from '../tenancy/tenant-context';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
 
-function build(opts: {
-  canUse?: boolean;
-  setting?: unknown;
-  order?: unknown;
-  createImpl?: jest.Mock;
-} = {}) {
+function build(
+  opts: {
+    canUse?: boolean;
+    setting?: unknown;
+    settings?: unknown[];
+    order?: unknown;
+    createImpl?: jest.Mock;
+  } = {},
+) {
   const prisma = {
     notificationSetting: {
-      findFirst: jest.fn().mockResolvedValue(
-        opts.setting === undefined
-          ? { enabled: true, config: {} }
-          : opts.setting,
+      findFirst: jest
+        .fn()
+        .mockResolvedValue(
+          opts.setting === undefined
+            ? { enabled: true, config: {} }
+            : opts.setting,
+        ),
+      findMany: jest.fn().mockImplementation(() =>
+        Promise.resolve(
+          opts.settings ??
+            (opts.setting === null
+              ? []
+              : [
+                  {
+                    type: 'order_confirmed',
+                    ...((opts.setting as object) ?? {
+                      enabled: true,
+                      config: {},
+                    }),
+                  },
+                  {
+                    type: 'order_status',
+                    ...((opts.setting as object) ?? {
+                      enabled: true,
+                      config: {},
+                    }),
+                  },
+                ]),
+        ),
       ),
-      findMany: jest.fn().mockResolvedValue([]),
-      upsert: jest.fn(),
+      upsert: jest
+        .fn()
+        .mockImplementation(({ create, update }) =>
+          Promise.resolve({ ...create, ...update }),
+        ),
+    },
+    orderStatus: {
+      findMany: jest.fn().mockResolvedValue([{ name: 'VIP Review' }]),
     },
     order: {
       findFirst: jest.fn().mockResolvedValue(
@@ -46,9 +80,11 @@ function build(opts: {
     orderSmsLog: {
       create:
         opts.createImpl ??
-        jest.fn().mockImplementation(({ data }) =>
-          Promise.resolve({ id: 'log-1', ...data }),
-        ),
+        jest
+          .fn()
+          .mockImplementation(({ data }) =>
+            Promise.resolve({ id: 'log-1', ...data }),
+          ),
       update: jest.fn().mockResolvedValue({}),
       findMany: jest.fn(),
       count: jest.fn(),
@@ -56,7 +92,11 @@ function build(opts: {
   };
   const flags = { canUse: jest.fn().mockReturnValue(opts.canUse ?? true) };
   const queue = { add: jest.fn().mockResolvedValue({}) };
-  const svc = new OrderSmsService(prisma as never, flags as never, queue as never);
+  const svc = new OrderSmsService(
+    prisma as never,
+    flags as never,
+    queue as never,
+  );
   return { svc, prisma, flags, queue };
 }
 
@@ -149,6 +189,9 @@ describe('OrderSmsService.enqueueForTransition', () => {
 
   it('logs an honest failed row for an invalid recipient', async () => {
     const { svc, prisma, queue } = build({
+      orderStatus: {
+        findMany: jest.fn().mockResolvedValue([{ name: 'VIP Review' }]),
+      },
       order: {
         id: 'order-1',
         displayId: '#1001',
@@ -191,6 +234,90 @@ describe('OrderSmsService.enqueueForTransition', () => {
         template: 'Hi {{nope}}',
       }),
     ).rejects.toThrow(/unknown/);
+  });
+});
+
+describe('OrderSmsService per-status settings', () => {
+  it('lists every canonical status with a ready template + custom statuses', async () => {
+    const { svc } = build({ settings: [] });
+    const rows = await svc.getStatusSettings();
+    expect(rows.map((r) => r.status)).toContain('Payment Verifying');
+    expect(rows.map((r) => r.status)).toContain('Damaged');
+    expect(rows.map((r) => r.status)).toContain('VIP Review');
+    expect(rows).toHaveLength(17);
+    for (const row of rows) {
+      expect(row.template.length).toBeGreaterThan(10);
+      expect(row.isDefaultTemplate).toBe(true);
+    }
+    // Recommended pre-selected, internal statuses off, before first save.
+    expect(rows.find((r) => r.status === 'Shipping')?.enabled).toBe(true);
+    expect(rows.find((r) => r.status === 'Recall')?.enabled).toBe(false);
+  });
+
+  it('per-status map wins: custom Packed template fires, Shipping off stays silent', async () => {
+    const settings = [
+      {
+        type: 'order_status',
+        enabled: true,
+        config: {
+          perStatus: {
+            Packed: { enabled: true, template: 'Packed! {{order_id}}' },
+            Shipping: { enabled: false, template: 'Shipped {{order_id}}' },
+          },
+        },
+      },
+    ];
+    const a = build({ settings });
+    await inTenant(() =>
+      a.svc.enqueueForTransition({
+        orderId: 'order-1',
+        fromStatus: 'Confirmed',
+        toStatus: 'Packed',
+        transitionId: 'tp',
+      }),
+    );
+    expect(a.prisma.orderSmsLog.create.mock.calls[0][0].data.message).toBe(
+      'Packed! #1001',
+    );
+    const b = build({ settings });
+    await inTenant(() =>
+      b.svc.enqueueForTransition({
+        orderId: 'order-1',
+        fromStatus: 'Packed',
+        toStatus: 'Shipping',
+        transitionId: 'ts',
+      }),
+    );
+    expect(b.prisma.orderSmsLog.create).not.toHaveBeenCalled();
+  });
+
+  it('saving per-status settings mirrors legacy rows and validates templates', async () => {
+    const { svc, prisma } = build({ settings: [] });
+    await svc.updateStatusSettings([
+      { status: 'Confirmed', enabled: true, template: 'C {{order_id}}' },
+      { status: 'Shipping', enabled: true },
+      { status: 'Delivered', enabled: false },
+    ]);
+    const upserts = prisma.notificationSetting.upsert.mock.calls.map(
+      (c: any[]) => c[0],
+    );
+    const statusUpsert = upserts.find(
+      (u: any) => u.create.type === 'order_status',
+    );
+    expect(statusUpsert.create.config.perStatus.Shipping.enabled).toBe(true);
+    expect(statusUpsert.create.config.statuses).toEqual(['Shipping']);
+    const confirmedUpsert = upserts.find(
+      (u: any) => u.create.type === 'order_confirmed',
+    );
+    expect(confirmedUpsert.create).toMatchObject({
+      enabled: true,
+      config: { template: 'C {{order_id}}' },
+    });
+    await expect(
+      svc.updateStatusSettings([
+        { status: 'Shipping', enabled: true, template: 'Hi {{nope}}' },
+      ]),
+    ).rejects.toThrow(/Shipping: unknown/);
   });
 });
 

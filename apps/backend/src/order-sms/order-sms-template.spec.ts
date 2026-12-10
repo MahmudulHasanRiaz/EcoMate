@@ -1,5 +1,9 @@
 import {
+  DEFAULT_ORDER_SMS_STATUS_TEMPLATES,
+  defaultOrderSmsStatusTemplate,
   normalizeBdMobile,
+  ORDER_SMS_STATUSES,
+  RECOMMENDED_ORDER_SMS_STATUSES,
   renderOrderSmsTemplate,
   smsSegments,
   validateOrderSmsTemplate,
@@ -8,10 +12,13 @@ import {
 describe('order-sms-template', () => {
   it('renders known variables and collapses whitespace', () => {
     expect(
-      renderOrderSmsTemplate('Order {{order_id}}  {{status}} {{tracking_code}}', {
-        order_id: '#1001',
-        status: 'Shipping',
-      }),
+      renderOrderSmsTemplate(
+        'Order {{order_id}}  {{status}} {{tracking_code}}',
+        {
+          order_id: '#1001',
+          status: 'Shipping',
+        },
+      ),
     ).toBe('Order #1001 Shipping');
   });
 
@@ -30,6 +37,23 @@ describe('order-sms-template', () => {
     expect(smsSegments('অ'.repeat(70))).toBe(1);
     expect(smsSegments('অ'.repeat(71))).toBe(2);
     expect(smsSegments('')).toBe(0);
+  });
+
+  it('has a ready valid template for every canonical status', () => {
+    expect(ORDER_SMS_STATUSES).toHaveLength(16);
+    for (const status of ORDER_SMS_STATUSES) {
+      const template = DEFAULT_ORDER_SMS_STATUS_TEMPLATES[status];
+      expect(template).toBeTruthy();
+      expect(validateOrderSmsTemplate(template)).toBeNull();
+    }
+    expect(RECOMMENDED_ORDER_SMS_STATUSES).toEqual([
+      'Confirmed',
+      'Shipping',
+      'Delivered',
+      'Cancelled',
+    ]);
+    // Custom tenant status falls back to the generic template.
+    expect(defaultOrderSmsStatusTemplate('VIP Review')).toContain('{{status}}');
   });
 
   it('normalizes BD mobiles and rejects non-BD numbers', () => {

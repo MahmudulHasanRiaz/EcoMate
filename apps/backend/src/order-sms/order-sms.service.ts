@@ -15,6 +15,9 @@ import { correlationHeaders } from '../common/middleware/correlation-id.middlewa
 import {
   DEFAULT_ORDER_SMS_TEMPLATES,
   DEFAULT_ORDER_STATUS_SMS_STATUSES,
+  defaultOrderSmsStatusTemplate,
+  ORDER_SMS_STATUSES,
+  RECOMMENDED_ORDER_SMS_STATUSES,
   normalizeBdMobile,
   ORDER_SMS_CHANNEL,
   ORDER_SMS_MAX_MESSAGE_LENGTH,
@@ -67,6 +70,30 @@ export interface OrderSmsSettingView {
 interface StoredConfig {
   template?: unknown;
   statuses?: unknown;
+  /**
+   * Per-status settings (Boss 2026-12-10): every status has its own
+   * on/off + message, stored on the order_status row. When present
+   * (non-empty) this map is authoritative for ALL statuses including
+   * Confirmed; when absent the legacy order_confirmed/order_status
+   * rows apply, so tenants configured before per-status settings keep
+   * sending exactly as before.
+   */
+  perStatus?: unknown;
+}
+
+export interface OrderSmsStatusSettingView {
+  status: string;
+  enabled: boolean;
+  template: string;
+  defaultTemplate: string;
+  isDefaultTemplate: boolean;
+  /** Pre-selected in the UI before first save; never auto-sends. */
+  recommended: boolean;
+}
+
+interface ResolvedStatusSetting {
+  enabled: boolean;
+  template: string;
 }
 
 /**
@@ -129,7 +156,9 @@ export class OrderSmsService {
     }
     let statuses: string[] | undefined;
     if (eventType === 'order_status' && input.statuses !== undefined) {
-      statuses = [...new Set(input.statuses.map((s) => s.trim()).filter(Boolean))];
+      statuses = [
+        ...new Set(input.statuses.map((s) => s.trim()).filter(Boolean)),
+      ];
       if (statuses.length === 0) {
         throw new BadRequestException(
           'statuses must name at least one order status (or disable the setting)',
@@ -147,6 +176,9 @@ export class OrderSmsService {
     });
     const prevConfig = (existing?.config ?? {}) as StoredConfig;
     const config: Record<string, unknown> = { ...prevConfig };
+    // A legacy-shape save supersedes per-status settings; keeping a
+    // stale perStatus map would silently override what was just saved.
+    delete config.perStatus;
     if (template !== undefined) config.template = template;
     if (statuses !== undefined) config.statuses = statuses;
 
@@ -170,9 +202,7 @@ export class OrderSmsService {
 
   private toView(
     eventType: OrderSmsEventType,
-    row:
-      | { enabled: boolean; config: unknown }
-      | undefined,
+    row: { enabled: boolean; config: unknown } | undefined,
   ): OrderSmsSettingView {
     const config = (row?.config ?? {}) as StoredConfig;
     const storedTemplate =
@@ -193,6 +223,180 @@ export class OrderSmsService {
           ? (storedStatuses ?? [...DEFAULT_ORDER_STATUS_SMS_STATUSES])
           : null,
       isDefaultTemplate: storedTemplate === null,
+    };
+  }
+
+  // ── Per-status settings ──────────────────────────────────────────────
+
+  /**
+   * One row per status: all canonical statuses (ready template each)
+   * plus any tenant-defined custom statuses. Before the tenant first
+   * saves, recommended statuses show enabled as a starting point, but
+   * nothing sends until they save (opt-in, SMS costs balance).
+   */
+  async getStatusSettings(): Promise<OrderSmsStatusSettingView[]> {
+    const [rows, custom] = await Promise.all([
+      this.prisma.notificationSetting.findMany({
+        where: { channel: ORDER_SMS_CHANNEL },
+      }),
+      this.prisma.orderStatus
+        .findMany({ select: { name: true }, orderBy: { sortOrder: 'asc' } })
+        .catch(() => [] as { name: string }[]),
+    ]);
+    const statuses: string[] = [...ORDER_SMS_STATUSES];
+    for (const row of custom) {
+      if (row.name && !statuses.includes(row.name)) statuses.push(row.name);
+    }
+    const configured = rows.length > 0;
+    return statuses.map((status) => {
+      const resolved = this.resolveStatusSetting(status, rows);
+      const defaultTemplate = defaultOrderSmsStatusTemplate(status);
+      return {
+        status,
+        enabled: configured
+          ? resolved.enabled
+          : RECOMMENDED_ORDER_SMS_STATUSES.includes(status),
+        template: resolved.template,
+        defaultTemplate,
+        isDefaultTemplate: resolved.template === defaultTemplate,
+        recommended: RECOMMENDED_ORDER_SMS_STATUSES.includes(status),
+      };
+    });
+  }
+
+  /**
+   * Save the full per-status list (one call from the settings UI).
+   * Stores the authoritative perStatus map and mirrors the legacy
+   * rows (order_confirmed enabled/template, order_status
+   * enabled/statuses) so older clients and the legacy fallback stay
+   * consistent with what the tenant just chose.
+   */
+  async updateStatusSettings(
+    items: { status: string; enabled: boolean; template?: string }[],
+  ): Promise<OrderSmsStatusSettingView[]> {
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new BadRequestException('settings must name at least one status');
+    }
+    const perStatus: Record<string, { enabled: boolean; template: string }> =
+      {};
+    for (const item of items) {
+      const status = typeof item?.status === 'string' ? item.status.trim() : '';
+      if (!status || status.length > 100) {
+        throw new BadRequestException('each setting needs a valid status');
+      }
+      if (perStatus[status]) {
+        throw new BadRequestException(`duplicate status: ${status}`);
+      }
+      let template = defaultOrderSmsStatusTemplate(status);
+      if (item.template !== undefined) {
+        const error = validateOrderSmsTemplate(item.template);
+        if (error) throw new BadRequestException(`${status}: ${error}`);
+        template = item.template.trim();
+      }
+      perStatus[status] = { enabled: item.enabled === true, template };
+    }
+
+    const existing = await this.prisma.notificationSetting.findFirst({
+      where: { channel: ORDER_SMS_CHANNEL, type: 'order_status' },
+    });
+    const prevConfig = (existing?.config ?? {}) as StoredConfig;
+    const enabledStatuses = Object.entries(perStatus)
+      .filter(([status, v]) => status !== 'Confirmed' && v.enabled)
+      .map(([status]) => status);
+    await this.prisma.notificationSetting.upsert({
+      where: {
+        tenantId_channel_type: tenantCompound({
+          channel: ORDER_SMS_CHANNEL,
+          type: 'order_status',
+        }),
+      },
+      create: {
+        channel: ORDER_SMS_CHANNEL,
+        type: 'order_status',
+        enabled: enabledStatuses.length > 0,
+        config: {
+          ...prevConfig,
+          perStatus,
+          statuses: enabledStatuses,
+        } as never,
+      },
+      update: {
+        enabled: enabledStatuses.length > 0,
+        config: {
+          ...prevConfig,
+          perStatus,
+          statuses: enabledStatuses,
+        } as never,
+      },
+    });
+    const confirmed = perStatus['Confirmed'];
+    if (confirmed) {
+      await this.prisma.notificationSetting.upsert({
+        where: {
+          tenantId_channel_type: tenantCompound({
+            channel: ORDER_SMS_CHANNEL,
+            type: 'order_confirmed',
+          }),
+        },
+        create: {
+          channel: ORDER_SMS_CHANNEL,
+          type: 'order_confirmed',
+          enabled: confirmed.enabled,
+          config: { template: confirmed.template } as never,
+        },
+        update: {
+          enabled: confirmed.enabled,
+          config: { template: confirmed.template } as never,
+        },
+      });
+    }
+    return this.getStatusSettings();
+  }
+
+  /**
+   * Resolve one status from stored rows. Per-status map wins when the
+   * tenant has saved it; otherwise the legacy two-template shape
+   * applies unchanged (Confirmed → order_confirmed row, other
+   * statuses → order_status row + its status list).
+   */
+  private resolveStatusSetting(
+    status: string,
+    rows: { type: string; enabled: boolean; config: unknown }[],
+  ): ResolvedStatusSetting {
+    const statusRow = rows.find((r) => r.type === 'order_status');
+    const perStatus = (statusRow?.config as StoredConfig | undefined)
+      ?.perStatus;
+    if (
+      perStatus &&
+      typeof perStatus === 'object' &&
+      !Array.isArray(perStatus) &&
+      Object.keys(perStatus).length > 0
+    ) {
+      const entry = (perStatus as Record<string, unknown>)[status] as
+        { enabled?: unknown; template?: unknown } | undefined;
+      return {
+        enabled: entry?.enabled === true,
+        template:
+          typeof entry?.template === 'string' && entry.template.trim()
+            ? entry.template
+            : defaultOrderSmsStatusTemplate(status),
+      };
+    }
+    if (status === 'Confirmed') {
+      const view = this.toView(
+        'order_confirmed',
+        rows.find((r) => r.type === 'order_confirmed'),
+      );
+      return { enabled: view.enabled, template: view.template };
+    }
+    const view = this.toView('order_status', statusRow);
+    return {
+      enabled: view.enabled && (view.statuses ?? []).includes(status),
+      // Legacy tenants customised one shared template; keep using it
+      // until they save per-status settings.
+      template: view.isDefaultTemplate
+        ? defaultOrderSmsStatusTemplate(status)
+        : view.template,
     };
   }
 
@@ -258,17 +462,13 @@ export class OrderSmsService {
 
     if (!this.featureFlags.canUse(ORDER_SMS_FEATURE)) return;
 
-    const settingRow = await this.prisma.notificationSetting.findFirst({
-      where: { channel: ORDER_SMS_CHANNEL, type: eventType },
+    const settingRows = await this.prisma.notificationSetting.findMany({
+      where: { channel: ORDER_SMS_CHANNEL },
     });
-    if (!settingRow?.enabled) return; // opt-in: no row / disabled = no SMS
-    const setting = this.toView(eventType, settingRow);
-    if (
-      eventType === 'order_status' &&
-      !(setting.statuses ?? []).includes(input.toStatus)
-    ) {
-      return;
-    }
+    // Opt-in: no rows / status switched off = no SMS. Per-status
+    // settings win; legacy rows resolve exactly as before.
+    const setting = this.resolveStatusSetting(input.toStatus, settingRows);
+    if (!setting.enabled) return;
 
     const order = await this.prisma.order.findFirst({
       where: { id: input.orderId },
@@ -287,7 +487,9 @@ export class OrderSmsService {
     });
     if (!order || order.trashedAt) return;
 
-    const recipient = normalizeBdMobile(order.customerPhone || order.guestPhone);
+    const recipient = normalizeBdMobile(
+      order.customerPhone || order.guestPhone,
+    );
     const storeName = await this.storeName();
     const customerName =
       [order.customerFirstName, order.customerLastName]
@@ -339,7 +541,8 @@ export class OrderSmsService {
           fromStatus: input.fromStatus,
           toStatus: input.toStatus,
           transitionId,
-          recipient: recipient ?? (order.customerPhone || order.guestPhone || ''),
+          recipient:
+            recipient ?? (order.customerPhone || order.guestPhone || ''),
           message,
           status: preflightError ? 'failed' : 'queued',
           segments,
@@ -398,7 +601,11 @@ export class OrderSmsService {
     try {
       const row = await this.prisma.orderStatusTransition.findFirst({
         where: { orderId, toStatus },
-        orderBy: [{ occurredAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: [
+          { occurredAt: 'desc' },
+          { createdAt: 'desc' },
+          { id: 'desc' },
+        ],
         select: { id: true },
       });
       return row?.id ?? null;

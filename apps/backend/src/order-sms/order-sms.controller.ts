@@ -2,7 +2,10 @@ import { Body, Controller, Get, Put, Query } from '@nestjs/common';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../common/decorators/roles.decorator';
 import { OrderSmsService, ORDER_SMS_FEATURE } from './order-sms.service';
-import { UpdateOrderSmsSettingDto } from './dto/order-sms.dto';
+import {
+  UpdateOrderSmsSettingDto,
+  UpdateOrderSmsStatusSettingsDto,
+} from './dto/order-sms.dto';
 
 /**
  * Tenant order-SMS settings + send log. Same entitlement gate as the
@@ -30,6 +33,19 @@ export class OrderSmsController {
       template: dto.template,
       statuses: dto.statuses,
     });
+  }
+
+  /** Per-status on/off + message for every order status. */
+  @Roles('superadmin', 'admin', 'employee')
+  @Get('settings/statuses')
+  getStatusSettings() {
+    return this.svc.getStatusSettings();
+  }
+
+  @Roles('superadmin', 'admin')
+  @Put('settings/statuses')
+  updateStatusSettings(@Body() dto: UpdateOrderSmsStatusSettingsDto) {
+    return this.svc.updateStatusSettings(dto.settings);
   }
 
   @Roles('superadmin', 'admin', 'employee')

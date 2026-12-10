@@ -4,7 +4,9 @@ import {
   normalizeBalance,
   normalizeLogs,
   normalizeSettings,
+  normalizeStatusSettings,
   settingsPayloads,
+  statusSettingsPayload,
   smsSegments,
 } from './lib'
 
@@ -26,7 +28,10 @@ describe('normalizeSettings', () => {
         isDefaultTemplate: false,
       },
     ])
-    expect(s.confirmation).toMatchObject({ key: 'confirmation', enabled: true })
+    expect(s.confirmation).toMatchObject({
+      key: 'confirmation',
+      enabled: true,
+    })
     expect(s.statusUpdates).toHaveLength(1)
     expect(s.statusUpdates[0]).toMatchObject({
       key: 'order_status',
@@ -52,7 +57,11 @@ describe('normalizeSettings', () => {
 
   it('round-trips through the two PUT payloads', () => {
     const s = normalizeSettings([
-      { eventType: 'order_confirmed', enabled: true, template: 'C {{order_id}}' },
+      {
+        eventType: 'order_confirmed',
+        enabled: true,
+        template: 'C {{order_id}}',
+      },
       {
         eventType: 'order_status',
         enabled: false,
@@ -61,7 +70,11 @@ describe('normalizeSettings', () => {
       },
     ])
     expect(settingsPayloads(s)).toEqual([
-      { eventType: 'order_confirmed', enabled: true, template: 'C {{order_id}}' },
+      {
+        eventType: 'order_confirmed',
+        enabled: true,
+        template: 'C {{order_id}}',
+      },
       {
         eventType: 'order_status',
         enabled: false,
@@ -72,12 +85,74 @@ describe('normalizeSettings', () => {
   })
 })
 
+describe('per-status settings', () => {
+  it('defaults: every status ready, recommended pre-selected', () => {
+    const rows = normalizeStatusSettings(null)
+    expect(rows).toHaveLength(16)
+    expect(rows.find((r) => r.status === 'Shipping')).toMatchObject({
+      enabled: true,
+      recommended: true,
+    })
+    expect(rows.find((r) => r.status === 'Shipping')?.template).toContain(
+      '{{tracking_code}}',
+    )
+    expect(rows.find((r) => r.status === 'Recall')?.enabled).toBe(false)
+    for (const r of rows) expect(r.template.length).toBeGreaterThan(10)
+  })
+
+  it('reads backend rows incl. custom statuses and builds PUT payload', () => {
+    const rows = normalizeStatusSettings([
+      {
+        status: 'Packed',
+        enabled: true,
+        template: 'Packed {{order_id}}',
+        defaultTemplate: 'Default {{order_id}}',
+        isDefaultTemplate: false,
+        recommended: false,
+      },
+      { status: 'VIP Review', enabled: false },
+    ])
+    expect(rows[0]).toMatchObject({ status: 'Packed', enabled: true })
+    expect(rows[1].template).toContain('{{status}}')
+    expect(statusSettingsPayload(rows)).toEqual({
+      settings: [
+        { status: 'Packed', enabled: true, template: 'Packed {{order_id}}' },
+        { status: 'VIP Review', enabled: false, template: rows[1].template },
+      ],
+    })
+  })
+
+  it('legacy settings derive per-status rows', () => {
+    const s = normalizeSettings([
+      {
+        eventType: 'order_confirmed',
+        enabled: true,
+        template: 'C {{order_id}}',
+      },
+      {
+        eventType: 'order_status',
+        enabled: true,
+        template: 'S {{status}}',
+        statuses: ['Shipping'],
+      },
+    ])
+    expect(s.statuses).toHaveLength(16)
+    expect(s.statuses.find((r) => r.status === 'Confirmed')?.enabled).toBe(true)
+    expect(s.statuses.find((r) => r.status === 'Shipping')?.enabled).toBe(true)
+    expect(s.statuses.find((r) => r.status === 'Delivered')?.enabled).toBe(
+      false,
+    )
+  })
+})
+
 describe('normalizeBalance', () => {
   it('reads the platform balance shape and derives low state', () => {
     expect(
       normalizeBalance({ balance: 120, lowBalance: false, threshold: 50 }),
     ).toEqual({ balance: 120, lowBalance: false, threshold: 50 })
-    expect(normalizeBalance({ balance: 5, threshold: 10 }).lowBalance).toBe(true)
+    expect(normalizeBalance({ balance: 5, threshold: 10 }).lowBalance).toBe(
+      true,
+    )
     expect(normalizeBalance(null).balance).toBeNull()
   })
 })
