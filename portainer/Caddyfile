@@ -333,6 +333,22 @@
 			reverse_proxy tenant-api:4000
 		}
 
+		# Realtime fanout SSE (DARK): exact path only, no live client
+		# until the admin switches EventSource and the backend mint
+		# (GET /api/orders/stream/token) is configured — it 503s while
+		# REALTIME_FANOUT_* are unset and the service runs 0 replicas,
+		# so this handle carries no traffic and flipping is env-only.
+		# flush_interval -1: never buffer SSE frames. The signed
+		# tenant+user token is verified by the fanout service itself;
+		# /internal/publish and /healthz get NO public route.
+		@realtime_stream path /api/realtime/stream
+		handle @realtime_stream {
+			uri strip_prefix /api/realtime
+			reverse_proxy realtime-fanout:4100 {
+				flush_interval -1
+			}
+		}
+
 		# /api answers on main AND alias hosts (never redirected).
 		@api path /api/*
 		handle @api {

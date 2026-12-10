@@ -126,8 +126,8 @@ func TestPublishAuthAndStreamTenantBinding(t *testing.T) {
 
 	// Subscribe as tenant-b with a valid tenant-b token.
 	exp := strconv.FormatInt(time.Now().Add(5*time.Minute).Unix(), 10)
-	streamURL := fmt.Sprintf("%s/stream?tenantId=tenant-b&exp=%s&sig=%s",
-		srv.URL, exp, sign(testSecret, "stream.tenant-b."+exp))
+	streamURL := fmt.Sprintf("%s/stream?tenantId=tenant-b&userId=user-1&exp=%s&sig=%s",
+		srv.URL, exp, sign(testSecret, "stream.tenant-b.user-1."+exp))
 	streamResp, err := http.Get(streamURL)
 	if err != nil {
 		t.Fatal(err)
@@ -138,8 +138,8 @@ func TestPublishAuthAndStreamTenantBinding(t *testing.T) {
 	}
 
 	// A tenant-b token cannot be replayed for tenant-a.
-	forged := fmt.Sprintf("%s/stream?tenantId=tenant-a&exp=%s&sig=%s",
-		srv.URL, exp, sign(testSecret, "stream.tenant-b."+exp))
+	forged := fmt.Sprintf("%s/stream?tenantId=tenant-a&userId=user-1&exp=%s&sig=%s",
+		srv.URL, exp, sign(testSecret, "stream.tenant-b.user-1."+exp))
 	forgedResp, err := http.Get(forged)
 	if err != nil {
 		t.Fatal(err)
@@ -162,5 +162,40 @@ func TestPublishAuthAndStreamTenantBinding(t *testing.T) {
 	pubResp.Body.Close()
 	if pubResp.StatusCode != http.StatusOK || !strings.Contains(string(pubBody), `"delivered":0`) {
 		t.Fatalf("publish = %d %s, want 200 delivered:0", pubResp.StatusCode, pubBody)
+	}
+}
+
+func TestStreamTokenExpiryTamperAndUserBinding(t *testing.T) {
+	hub := NewHub(100, 10, 4)
+	srv := httptest.NewServer(NewServer(hub, testSecret, time.Hour).Handler())
+	defer srv.Close()
+	exp := strconv.FormatInt(time.Now().Add(5*time.Minute).Unix(), 10)
+	past := strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10)
+	cases := map[string]string{
+		"expired": fmt.Sprintf("%s/stream?tenantId=t1&userId=u1&exp=%s&sig=%s",
+			srv.URL, past, sign(testSecret, "stream.t1.u1."+past)),
+		"tampered exp": fmt.Sprintf("%s/stream?tenantId=t1&userId=u1&exp=%s&sig=%s",
+			srv.URL, exp, sign(testSecret, "stream.t1.u1."+past)),
+		"other user replay": fmt.Sprintf("%s/stream?tenantId=t1&userId=u2&exp=%s&sig=%s",
+			srv.URL, exp, sign(testSecret, "stream.t1.u1."+exp)),
+		"wrong secret": fmt.Sprintf("%s/stream?tenantId=t1&userId=u1&exp=%s&sig=%s",
+			srv.URL, exp, sign("wrong-secret-wrong-secret-wrong-32", "stream.t1.u1."+exp)),
+		"missing user": fmt.Sprintf("%s/stream?tenantId=t1&exp=%s&sig=%s",
+			srv.URL, exp, sign(testSecret, "stream.t1.."+exp)),
+		"dotted tenant": fmt.Sprintf("%s/stream?tenantId=t1.u1&userId=u1&exp=%s&sig=%s",
+			srv.URL, exp, sign(testSecret, "stream.t1.u1.u1."+exp)),
+	}
+	for name, url := range cases {
+		resp, err := http.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s = %d, want 401", name, resp.StatusCode)
+		}
+	}
+	if hub.Stats().Connections != 0 {
+		t.Fatalf("rejected tokens opened %d connections", hub.Stats().Connections)
 	}
 }

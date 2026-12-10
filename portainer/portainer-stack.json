@@ -812,6 +812,26 @@
       "default": "",
       "label": "Social login (login round 3): Facebook OAuth client secret — both id + secret must be set",
       "name": "AUTH_FACEBOOK_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Realtime fanout shared secret (openssl rand -hex 32; >=32 chars; same value tenant-api + realtime-fanout; empty = dark, mint 503s)",
+      "name": "REALTIME_FANOUT_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Realtime fanout internal URL for tenant-api publish/mint (flip: http://realtime-fanout:4100; empty = dark)",
+      "name": "REALTIME_FANOUT_URL"
+    },
+    {
+      "default": "0",
+      "label": "Realtime fanout replicas (0 = dark, no task runs; flip to 1 only with secret+URL set; never >1, in-memory hub)",
+      "name": "REALTIME_FANOUT_REPLICAS"
+    },
+    {
+      "default": "",
+      "label": "Realtime fanout image tag pin (set by Deploy SaaS; empty = latest)",
+      "name": "REALTIME_FANOUT_IMAGE_TAG"
     }
   ]
 }

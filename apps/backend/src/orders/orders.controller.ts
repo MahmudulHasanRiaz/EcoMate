@@ -485,6 +485,20 @@ export class OrdersController {
   // events (order.created / status_changed / trashed / restored).
   // Previously this broadcast every tenant's events to every staff
   // subscriber (gorust-audit-c P0).
+  // Dark realtime-fanout token mint: same staff/tenant gate as the
+  // SSE stream below. 503 (fail closed) until REALTIME_FANOUT_URL +
+  // REALTIME_FANOUT_SECRET are configured — the admin client then
+  // stays on stream/updates. Tenant is requireTenantId() (request
+  // context), user is the authenticated principal; neither is ever
+  // taken from client input.
+  @Roles('superadmin', 'admin', 'employee')
+  @RequiresFeature('admin_orders')
+  @RateLimitPolicy('api')
+  @Get('stream/token')
+  streamToken(@CurrentUser() user: { userId: string }) {
+    return this.events.mintStreamToken(requireTenantId(), user.userId);
+  }
+
   @Roles('superadmin', 'admin', 'employee')
   @RateLimitPolicy('api')
   @Get('stream/updates')

@@ -17,12 +17,14 @@ import (
 //   - Publish: POST /internal/publish with
 //     X-Fanout-Timestamp + X-Fanout-Signature = hex(HMAC-SHA256(secret,
 //     timestamp + "." + body)). Timestamp must be within 5 minutes.
-//   - Subscribe: GET /stream?tenantId=<id>&exp=<unix>&sig=<hex> where
-//     sig = hex(HMAC-SHA256(secret, "stream." + tenantId + "." + exp)).
-//     The backend mints this only after staff auth + tenant resolution,
-//     so a subscriber can never name another tenant: the tenant is
-//     inside the signed payload. Short exp (backend uses 5 minutes;
-//     EventSource reconnect re-mints via the admin client).
+//   - Subscribe: GET /stream?tenantId=<id>&userId=<id>&exp=<unix>&sig=<hex>
+//     where sig = hex(HMAC-SHA256(secret,
+//     "stream." + tenantId + "." + userId + "." + exp)). The backend
+//     mints this only after staff auth + tenant resolution
+//     (GET /orders/stream/token), so a subscriber can never name
+//     another tenant or user: both are inside the signed payload.
+//     Short exp (backend uses 5 minutes; EventSource reconnect
+//     re-mints via the admin client).
 
 const maxPublishBytes = 256 << 10
 
@@ -92,13 +94,17 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	tenantID, expStr, sig := q.Get("tenantId"), q.Get("exp"), q.Get("sig")
+	tenantID, userID := q.Get("tenantId"), q.Get("userId")
+	expStr, sig := q.Get("exp"), q.Get("sig")
 	exp, err := strconv.ParseInt(expStr, 10, 64)
-	if tenantID == "" || err != nil || exp < s.now().Unix() {
+	// Dots separate signed fields: reject ids containing one (the
+	// backend mint refuses to sign them; defence in depth here).
+	if tenantID == "" || userID == "" || strings.ContainsAny(tenantID+userID, ".") ||
+		err != nil || exp < s.now().Unix() {
 		http.Error(w, "expired or malformed stream token", http.StatusUnauthorized)
 		return
 	}
-	if !hmac.Equal([]byte(sig), []byte(s.sign("stream."+tenantID+"."+expStr))) {
+	if !hmac.Equal([]byte(sig), []byte(s.sign("stream."+tenantID+"."+userID+"."+expStr))) {
 		http.Error(w, "bad signature", http.StatusUnauthorized)
 		return
 	}

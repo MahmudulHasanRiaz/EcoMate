@@ -209,6 +209,12 @@ services:
       # configuration — no tenant registry feed at all.
       PLATFORM_API_URL: ${PLATFORM_API_URL:-http://saas-api:4100/api}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      # Realtime fanout (DARK): empty = in-process tenant-filtered SSE
+      # only, token mint 503s, nothing publishes. Flip = set URL to
+      # http://realtime-fanout:4100 + the SAME secret on both services
+      # (openssl rand -hex 32, >=32 chars) + REALTIME_FANOUT_REPLICAS=1.
+      REALTIME_FANOUT_URL: ${REALTIME_FANOUT_URL:-}
+      REALTIME_FANOUT_SECRET: ${REALTIME_FANOUT_SECRET:-}
       # Tenant registry poll interval (how often the backend re-reads the
       # tenant registry from the platform API).
       TENANT_REGISTRY_REFRESH_MS: ${TENANT_REGISTRY_REFRESH_MS:-60000}
@@ -589,6 +595,45 @@ services:
           memory: 128M
 
   # backend-migrate is removed — migrations run automatically in backend service startup.sh
+
+  # realtime-fanout: Go SSE sidecar (apps/realtime-fanout) holding idle
+  # staff order-stream connections off tenant-api, tenant-isolated by
+  # signed stream tokens (GET /orders/stream/token). DARK BY DEFAULT:
+  # replicas 0 = defined in the stack, no task runs, no image pulled,
+  # Caddy's exact /api/realtime/stream handle has no live client (mint
+  # 503s until configured). NO published host port — Caddy (stream) and
+  # tenant-api/tenant-worker (publish) reach it over ecomate-network.
+  # Flip: REALTIME_FANOUT_SECRET (>=32 chars, same value on tenant-api)
+  # + REALTIME_FANOUT_REPLICAS=1 + REALTIME_FANOUT_URL on tenant-api.
+  # Single replica until load numbers say otherwise: the hub is
+  # in-memory, so >1 replica would split subscribers from publishers
+  # (needs Redis pub/sub first — do not scale blindly).
+  realtime-fanout:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-realtime-fanout:${REALTIME_FANOUT_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - ecomate-network
+    environment:
+      PORT: 4100
+      # Refuses to boot below 32 chars (fail closed, never open).
+      REALTIME_FANOUT_SECRET: ${REALTIME_FANOUT_SECRET:-}
+      FANOUT_MAX_CONNECTIONS: ${FANOUT_MAX_CONNECTIONS:-20000}
+      FANOUT_MAX_PER_TENANT: ${FANOUT_MAX_PER_TENANT:-200}
+    healthcheck:
+      # Runner image is alpine + wget (apps/realtime-fanout/Dockerfile).
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:4100/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    deploy:
+      replicas: ${REALTIME_FANOUT_REPLICAS:-0}
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          memory: 64M
 
   tenant-storefront:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-storefront:${STOREFRONT_IMAGE_TAG:-latest}
