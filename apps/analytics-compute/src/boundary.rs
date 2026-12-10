@@ -36,9 +36,8 @@ fn invalid<T>(what: &str, e: serde_json::Error) -> Result<T, ComputeError> {
 }
 
 fn emit<T: Serialize>(what: &str, value: &T) -> Result<String, ComputeError> {
-    serde_json::to_string(value).map_err(|e| {
-        ComputeError::InvalidInput(format!("failed to serialize {what}: {e}"))
-    })
+    serde_json::to_string(value)
+        .map_err(|e| ComputeError::InvalidInput(format!("failed to serialize {what}: {e}")))
 }
 
 /// `PnlInput` JSON → `PnlResult` JSON. Uses the parallel path (which
@@ -98,8 +97,7 @@ pub fn compute_fulfillment_json(input_json: &str) -> Result<String, ComputeError
         Ok(v) => v,
         Err(e) => return invalid("FulfillmentInput", e),
     };
-    let result: FulfillmentResult =
-        compute_fulfillment(&wire.orders, wire.settlements.as_ref());
+    let result: FulfillmentResult = compute_fulfillment(&wire.orders, wire.settlements.as_ref());
     emit("FulfillmentResult", &result)
 }
 
@@ -320,7 +318,10 @@ mod tests {
         assert_eq!(v["segments"]["returningRevenue"], "700");
         assert_eq!(v["segments"]["newRevenue"], "300");
         assert_eq!(v["unrecognised"]["amount"], "120");
-        assert_eq!(v["unrecognised"]["rows"][0]["calculatedAt"], "2026-09-12T04:00:00.000Z");
+        assert_eq!(
+            v["unrecognised"]["rows"][0]["calculatedAt"],
+            "2026-09-12T04:00:00.000Z"
+        );
     }
 
     #[test]
@@ -331,8 +332,7 @@ mod tests {
         );
         let out = compute_pnl_buckets_json(&buckets).unwrap();
         let results: Vec<PnlResult> = serde_json::from_str(&out).unwrap();
-        let expect: PnlResult =
-            serde_json::from_str(&compute_pnl_json(&single).unwrap()).unwrap();
+        let expect: PnlResult = serde_json::from_str(&compute_pnl_json(&single).unwrap()).unwrap();
         assert_eq!(results.len(), 2);
         assert_eq!(results[0], expect);
         assert_eq!(results[1].recognised_orders, 0);

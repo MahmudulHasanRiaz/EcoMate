@@ -140,7 +140,11 @@ fn json_task(
 /// Fulfillment cohort → `FulfillmentResult` JSON. JS: `computeFulfillmentAsync`.
 #[napi]
 pub fn compute_fulfillment_async(input: String) -> AsyncTask<ComputeJsonTask> {
-    json_task(input, crate::boundary::compute_fulfillment_json, "fulfillment")
+    json_task(
+        input,
+        crate::boundary::compute_fulfillment_json,
+        "fulfillment",
+    )
 }
 
 /// Marketing summary cohort → grouped/segments/unrecognised JSON.
@@ -163,7 +167,9 @@ pub fn compute_pnl_buckets_async(input: String) -> AsyncTask<ComputeJsonTask> {
 
 /// Product/variant P&L (slice D, dark behind ANALYTICS_PRODUCT_PNL_RUST).
 /// JS name: `computeProductPnlAsync`. Same contract as computePnlAsync.
-pub struct ComputeProductPnlTask { input: String }
+pub struct ComputeProductPnlTask {
+    input: String,
+}
 impl Task for ComputeProductPnlTask {
     type Output = String;
     type JsValue = String;
