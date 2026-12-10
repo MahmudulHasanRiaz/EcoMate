@@ -164,6 +164,12 @@
 {$PLATFORM_API_HOST:api.ecomate.bd} {
 	import internal_metrics_block
 	import internal_api_block
+	# TikTok for Developers site verification for the API host root.
+	# Exact path only; answered at the edge, never proxied to an API.
+	handle /tiktokOO5fAx8WJiOKdXCCGfeoAyvCEYvgKR6R.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "tiktok-developers-site-verification=OO5fAx8WJiOKdXCCGfeoAyvCEYvgKR6R" 200
+	}
 	# Platform API + webhooks (master plan §13 item 2: webhooks use api.
 	# unless a dedicated webhooks. host is decided later).
 	#
