@@ -106,9 +106,9 @@ export class StoreOrderReconcileService {
     // SaaS §5.1: a tenant whose plan no longer includes order sync gets
     // no reconcile work at all — no run row, no enqueue (the enqueue
     // check is the second layer, but it cannot un-mint a run row).
-    if (this.entitlements && !this.entitlements.canUse('store_order_sync')) {
+    if (this.entitlements && !this.entitlements.canUse('admin_stores')) {
       this.logger.log(
-        'reconcile tick skipped: tenant plan lacks store_order_sync',
+        'reconcile tick skipped: tenant plan lacks external stores',
       );
       return { enqueued: [], excludedNativeCount: 0 };
     }

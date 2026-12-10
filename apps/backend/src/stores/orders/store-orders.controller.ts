@@ -41,7 +41,7 @@ function gate(): void {
 
 @Roles('superadmin', 'admin', 'employee')
 @Controller('stores')
-@RequiresFeature('store_order_sync')
+@RequiresFeature('admin_stores')
 export class StoreOrdersController {
   constructor(
     private readonly prisma: PrismaService,

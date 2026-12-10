@@ -8,13 +8,13 @@ describe('ReviewsController', () => {
 
   describe('admin methods', () => {
     it.each(adminMethods)(
-      'adds RequiresFeature(admin_reviews) on %s',
+      'adds RequiresFeature(storefront_reviews) on %s',
       (method) => {
         const meta = Reflect.getMetadata(
           REQUIRES_FEATURE_KEY,
           ReviewsController.prototype[method],
         );
-        expect(meta).toBe('admin_reviews');
+        expect(meta).toBe('storefront_reviews');
       },
     );
   });

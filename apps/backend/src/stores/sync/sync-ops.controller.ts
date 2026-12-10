@@ -98,7 +98,7 @@ function gate(): void {
 
 @Roles('superadmin', 'admin', 'employee')
 @Controller()
-@RequiresFeature('admin_sync_center')
+@RequiresFeature('admin_stores')
 export class SyncOpsController {
   private readonly logger = new Logger(SyncOpsController.name);
 
@@ -122,13 +122,12 @@ export class SyncOpsController {
       productName: pm.get(x.productId)?.name ?? null, productSku: pm.get(x.productId)?.sku ?? null }));
   }
 
-  // SaaS §5.1: product-sync triggers are gated by `store_product_sync`
-  // (D11: method-level replaces the class-level `admin_sync_center` on
+  // SaaS §5.1: product-sync triggers are gated by `the provider store feature`
+  // (D11: method-level replaces the class-level `admin_stores` on
   // these routes; the guard ignores catalog dependencies — see the note
   // on StoresController.triggerSync).
   @Post('stores/sync-all')
   @Roles('superadmin', 'admin')
-  @RequiresFeature('store_product_sync')
   async syncAll(@Body() dto: TriggerSyncDto, @CurrentUser() user?: any) {
     gate();
     const scope = (dto.scope ?? 'PRODUCT') as 'PRODUCT' | 'PUBLISH' | 'ORDERS' | 'RECONCILE';
@@ -157,7 +156,6 @@ export class SyncOpsController {
 
   @Post('sync/publish')
   @Roles('superadmin', 'admin')
-  @RequiresFeature('store_product_sync')
   async publish(@Body() dto: TriggerSyncDto, @CurrentUser() user?: any) {
     gate();
     void dto;
@@ -170,7 +168,6 @@ export class SyncOpsController {
   /** Manual per-store stock-only sweep (store detail "Sync stock" button). */
   @Post('sync/stores/:id/stock-sync')
   @Roles('superadmin', 'admin')
-  @RequiresFeature('store_stock_sync')
   async stockSync(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user?: any,

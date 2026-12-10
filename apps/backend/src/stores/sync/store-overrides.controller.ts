@@ -22,7 +22,7 @@ export class OverrideFieldsDto {
 
 @Roles('superadmin', 'admin', 'employee')
 @Controller('stores/:id/products/:productId/overrides')
-@RequiresFeature('admin_sync_center')
+@RequiresFeature('admin_stores')
 export class StoreOverridesController {
   constructor(private readonly sync: ProductSyncService) {}
 

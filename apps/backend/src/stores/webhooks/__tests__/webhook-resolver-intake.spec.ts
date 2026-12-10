@@ -10,7 +10,7 @@
  *     query runs before the resolver answers;
  * (2) an unknown/unbound store fails closed with the generic 401 and
  *     touches no tenant table;
- * (3) a downgraded (plan lacks store_order_sync) or read-only/suspended
+ * (3) a downgraded (plan lacks admin_shopify_stores) or read-only/suspended
  *     tenant is acknowledged 200 WITHOUT ingest — the delivery row is the
  *     audit, nothing is enqueued, and the response body is identical to
  *     the success case (no entitlement oracle).
@@ -149,7 +149,7 @@ describe('resolver-first webhook intake (SaaS §3.3)', () => {
     expect(queues.enqueueOrThrow).not.toHaveBeenCalled();
   });
 
-  it('downgraded tenant (plan lacks store_order_sync): 200 WITHOUT ingest, audited', async () => {
+  it('downgraded tenant (plan lacks admin_shopify_stores): 200 WITHOUT ingest, audited', async () => {
     const { svc, prisma, queues, runs } = buildIntake({ canUseOrderSync: false });
     const d = buildShopifyDelivery(CLIENT_SECRET, payload);
     const res = await svc.intake('shopify', STORE_ID, d.headers, d.rawBody);
@@ -180,7 +180,7 @@ describe('resolver-first webhook intake (SaaS §3.3)', () => {
     const d = buildShopifyDelivery(CLIENT_SECRET, payload);
     const res = await svc.intake('shopify', STORE_ID, d.headers, d.rawBody);
     expect(res).toEqual({ received: true, duplicate: false });
-    expect(entitlements.canUse).toHaveBeenCalledWith('store_order_sync');
+    expect(entitlements.canUse).toHaveBeenCalledWith('admin_shopify_stores');
     expect(runs.begin).toHaveBeenCalledTimes(1);
     expect(queues.enqueueOrThrow).toHaveBeenCalledTimes(1);
   });

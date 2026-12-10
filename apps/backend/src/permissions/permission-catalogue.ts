@@ -56,7 +56,7 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
   { key: 'analytics', label: 'Analytics', group: 'DASHBOARD', feature: 'admin_analytics', crud: true },
 
   // ── Users & access ─────────────────────────────────────────────────────
-  { key: 'users', label: 'Users', group: 'USER_MGMT', feature: 'admin_staff_users', crud: true },
+  { key: 'users', label: 'Users', group: 'USER_MGMT', feature: 'admin_users', crud: true },
   { key: 'access_presets', label: 'Access Presets', group: 'USER_MGMT', feature: 'admin_access_presets', crud: true },
   { key: 'permissions', label: 'Permission Catalogue', group: 'USER_MGMT', crud: false,
     extras: [{ verb: 'view', label: 'View Permission Catalogue' }] },
@@ -64,7 +64,7 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
   // ── Customers ──────────────────────────────────────────────────────────
   { key: 'customers', label: 'Customers', group: 'CUSTOMER', feature: 'admin_customers', crud: true },
   { key: 'customer_addresses', label: 'Customer Addresses', group: 'CUSTOMER', crud: true },
-  { key: 'customer_reviews', label: 'Reviews', group: 'CUSTOMER', feature: 'admin_reviews', crud: true,
+  { key: 'customer_reviews', label: 'Reviews', group: 'CUSTOMER', feature: 'storefront_reviews', crud: true,
     extras: [{ verb: 'approve', label: 'Approve Reviews' }] },
 
   // ── Employees & org ────────────────────────────────────────────────────

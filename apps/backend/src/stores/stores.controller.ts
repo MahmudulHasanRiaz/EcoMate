@@ -226,7 +226,6 @@ export class StoresController {
    */
   @Post(':id/sync')
   @Roles('superadmin', 'admin')
-  @RequiresFeature('store_product_sync')
   async triggerSync(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: { scope?: string },
@@ -251,7 +250,6 @@ export class StoresController {
    */
   @Post(':id/sync-product')
   @Roles('superadmin', 'admin')
-  @RequiresFeature('store_product_sync')
   async syncProduct(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SyncProductDto,
@@ -281,7 +279,6 @@ export class StoresController {
    */
   @Get(':id/remote-product')
   @Roles('superadmin', 'admin')
-  @RequiresFeature('store_product_sync')
   async remoteProduct(
     @Param('id', ParseUUIDPipe) id: string,
     @Query() query: RemoteProductQueryDto,
@@ -296,15 +293,14 @@ export class StoresController {
 
   // ── WooCommerce product import (§7.1) ────────────────────────────────
   //
-  // Guards (R8/D13): `@RequiresFeature('store_product_sync')` (method-level,
-  // same D11 replacement note as triggerSync) + the named grantable
+  // Guards: class-level admin_stores (sync internal to provider add-on)
+  // + the named grantable
   // permission `import_products_external_stores`. Superadmin/admin hold all
   // permissions by default; employees need the grant via an HR preset
   // (PermissionsGuard has no role bypass).
 
   /** Review catalog: remote products + match suggestions + linked/skip/new flags. */
   @Get(':id/import-catalog')
-  @RequiresFeature('store_product_sync')
   @Permissions('import_products_external_stores')
   async importCatalog(
     @Param('id', ParseUUIDPipe) id: string,
@@ -317,7 +313,6 @@ export class StoresController {
 
   /** Confirm the review: returns `{ runId, deduped }` immediately (BR-21). */
   @Post(':id/import')
-  @RequiresFeature('store_product_sync')
   @Permissions('import_products_external_stores')
   async startImport(
     @Param('id', ParseUUIDPipe) id: string,
@@ -331,7 +326,6 @@ export class StoresController {
 
   /** Retry a finished batch's FAILED items only (§10.5). */
   @Post(':id/import/runs/:runId/retry')
-  @RequiresFeature('store_product_sync')
   @Permissions('import_products_external_stores')
   async retryImport(
     @Param('id', ParseUUIDPipe) id: string,
@@ -345,7 +339,6 @@ export class StoresController {
 
   /** Background image progress for a batch (R5). */
   @Get(':id/import/runs/:runId/image-status')
-  @RequiresFeature('store_product_sync')
   @Permissions('import_products_external_stores')
   importImageStatus(
     @Param('id', ParseUUIDPipe) id: string,
@@ -357,7 +350,6 @@ export class StoresController {
 
   /** Skipped remote products for this store (review screen + management). */
   @Get(':id/import-skips')
-  @RequiresFeature('store_product_sync')
   @Permissions('import_products_external_stores')
   listImportSkips(@Param('id', ParseUUIDPipe) id: string) {
     this.assertEnabled();
@@ -365,7 +357,6 @@ export class StoresController {
   }
 
   @Post(':id/import-skips')
-  @RequiresFeature('store_product_sync')
   @Permissions('import_products_external_stores')
   createImportSkip(
     @Param('id', ParseUUIDPipe) id: string,
@@ -378,7 +369,6 @@ export class StoresController {
 
   /** Un-skip one remote product (it reappears as importable). */
   @Delete(':id/import-skips/:remoteId')
-  @RequiresFeature('store_product_sync')
   @Permissions('import_products_external_stores')
   deleteImportSkip(
     @Param('id', ParseUUIDPipe) id: string,
@@ -390,7 +380,6 @@ export class StoresController {
 
   /** Clear all skips for this store. */
   @Delete(':id/import-skips')
-  @RequiresFeature('store_product_sync')
   @Permissions('import_products_external_stores')
   clearImportSkips(@Param('id', ParseUUIDPipe) id: string) {
     this.assertEnabled();

@@ -38,6 +38,7 @@ import { buildStoreDeliveryKey, normalizeOrder } from '../orders/normalize-order
 import { orderSyncSkipReason, productSyncSkipReason } from '../store-sync-scope';
 import { shouldImportWooEvent } from '../orders/webhook-status-gate';
 import { recordWebhookSkip } from './webhook-failure-recorder';
+import { entitlementForProviderSlug } from '@ecomate/shared-types';
 import {
   WebhookFailuresService,
   sanitizeFailurePayload,
@@ -316,10 +317,10 @@ export class StoreWebhookService {
     // enqueue entitlement check is the second layer (defence in depth).
     if (
       this.entitlements &&
-      (!this.entitlements.canUse('store_order_sync') || this.entitlements.isReadOnly())
+      (!this.entitlements.canUse(entitlementForProviderSlug(slug)?.featureKey ?? 'admin_stores') || this.entitlements.isReadOnly())
     ) {
       this.logger.warn(
-        `webhook ${slug}: acknowledged without ingest for store ${store.id} (plan lacks store_order_sync or workspace read-only/suspended)`,
+        `webhook ${slug}: acknowledged without ingest for store ${store.id} (plan lacks this provider or workspace read-only/suspended)`,
       );
       return { received: true, duplicate: false };
     }
@@ -462,10 +463,10 @@ export class StoreWebhookService {
     // the audit.
     if (
       this.entitlements &&
-      (!this.entitlements.canUse('store_product_sync') || this.entitlements.isReadOnly())
+      (!this.entitlements.canUse(entitlementForProviderSlug(slug)?.featureKey ?? 'admin_stores') || this.entitlements.isReadOnly())
     ) {
       this.logger.warn(
-        `webhook ${slug}: product topic acknowledged without sync for store ${store.id} (plan lacks store_product_sync or workspace read-only/suspended)`,
+        `webhook ${slug}: product topic acknowledged without sync for store ${store.id} (plan lacks this provider or workspace read-only/suspended)`,
       );
       return { received: true, duplicate: false };
     }

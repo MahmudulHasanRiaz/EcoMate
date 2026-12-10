@@ -81,12 +81,12 @@ describe('FeaturesController delegation', () => {
     );
 
     await controller.convertToAddOn(
-      'seo_suite',
+      'admin_email_campaigns',
       { price: 99, dryRun: true },
       { id: 'u1' },
     );
     expect(features.convertToAddOn).toHaveBeenCalledWith(
-      'seo_suite',
+      'admin_email_campaigns',
       { price: 99, dryRun: true },
       'u1',
     );

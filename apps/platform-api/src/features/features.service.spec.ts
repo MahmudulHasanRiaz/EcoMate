@@ -312,23 +312,23 @@ describe('FeaturesService.convertToAddOn', () => {
   it('delegates dry-run + execute to AddOnsService.convertFromFeature', async () => {
     const { service, prisma, addOns } = makeService();
     prisma.feature.findUnique.mockResolvedValue({
-      key: 'seo_suite',
+      key: 'admin_email_campaigns',
       addOnId: null,
     });
     addOns.convertFromFeature.mockResolvedValue({
       dryRun: true,
-      featureKey: 'seo_suite',
+      featureKey: 'admin_email_campaigns',
     });
 
     const result = await service.convertToAddOn(
-      'seo_suite',
+      'admin_email_campaigns',
       { price: 99, dryRun: true },
       'actor-1',
     );
 
-    expect(result).toEqual({ dryRun: true, featureKey: 'seo_suite' });
+    expect(result).toEqual({ dryRun: true, featureKey: 'admin_email_campaigns' });
     expect(addOns.convertFromFeature).toHaveBeenCalledWith(
-      { featureKey: 'seo_suite', price: 99, dryRun: true },
+      { featureKey: 'admin_email_campaigns', price: 99, dryRun: true },
       'actor-1',
     );
   });

@@ -44,21 +44,6 @@ export const SYNC_QUEUE_NAMES = [
 
 export type SyncQueueName = (typeof SYNC_QUEUE_NAMES)[number];
 
-/** Queue → feature key for the enqueue entitlement check (null = no check: hygiene queue). */
-const QUEUE_FEATURE_KEY: Record<SyncQueueName, string | null> = {
-  'store-product-sync': 'store_product_sync',
-  'store-stock-sync': 'store_stock_sync',
-  'store-order-ingest': 'store_order_sync',
-  'store-order-push': 'store_order_sync',
-  // Order reconcile is the queue's primary work (the product
-  // re-verification sweep inside is a safety net, not a product sync).
-  'store-reconcile': 'store_order_sync',
-  'store-maintenance': null,
-  // Import is product sync, inbound direction (D2) — same key, and the
-  // image queue inherits it (images are part of the import, never standalone).
-  'store-product-import': 'store_product_sync',
-  'store-product-import-images': 'store_product_sync',
-};
 
 /** How long a job waits for another job on the same store before failing (the engine retry ladder re-enqueues). */
 const STORE_LOCK_WAIT_MS = 120_000;
@@ -207,28 +192,18 @@ export class SyncQueuesService {
     jobId?: string,
     opts?: { delay?: number; fanOut?: boolean; priority?: number },
   ): Promise<unknown | null> {
-    if (!opts?.fanOut) {
-      const key = QUEUE_FEATURE_KEY[name];
-      if (key && this.entitlements && !this.entitlements.canUse(key)) {
+    if (!opts?.fanOut && name !== 'store-maintenance' && this.entitlements) {
+      // Sync is internal to the provider add-on (no separate sync
+      // features): a store-scoped job requires that provider's store
+      // feature; a job with no resolvable provider requires the
+      // external-stores parent. Downgrade stops sync, never throws.
+      const providerKey = await this.providerFeatureKeyForJob(data);
+      const key = providerKey ?? 'admin_stores';
+      if (!this.entitlements.canUse(key)) {
         this.logger.log(
           `enqueue ${name}/${jobName} skipped: tenant lacks feature ${key}`,
         );
         return null;
-      }
-      // Per-provider layer (Boss D1/D10): the shared sync key alone
-      // does not say WHICH provider may sync — a tenant granted Woo
-      // but not Shopify must not sync a Shopify store (and a tenant
-      // whose Shopify grant was revoked must stop syncing it, even
-      // though it still holds the shared sync keys via Woo). The
-      // provider's store feature is required on top of the sync key.
-      if (key && this.entitlements) {
-        const providerKey = await this.providerFeatureKeyForJob(data);
-        if (providerKey && !this.entitlements.canUse(providerKey)) {
-          this.logger.log(
-            `enqueue ${name}/${jobName} skipped: tenant lacks feature ${providerKey}`,
-          );
-          return null;
-        }
       }
     }
     // BullMQ custom ids cannot contain ':' (key separator) — sanitize so a
@@ -256,8 +231,7 @@ export class SyncQueuesService {
    * or the provider cannot be determined. The webhook path already
    * carries `provider` (the URL slug); every other store-scoped job
    * carries `storeId`, resolved with one PK lookup. A lookup failure
-   * fails OPEN (log + proceed): the shared-key check above already
-   * ran, and a failed lookup is a transient error, not a revocation.
+   * fails OPEN (log + proceed): the parent-key check still runs, and a failed lookup is a transient error, not a revocation.
    */
   private async providerFeatureKeyForJob(
     data: Record<string, unknown>,
@@ -284,7 +258,7 @@ export class SyncQueuesService {
       );
     } catch (err) {
       this.logger.warn(
-        `provider lookup for store ${storeId} failed, proceeding on the shared key only: ${err}`,
+        `provider lookup for store ${storeId} failed, proceeding on the parent key only: ${err}`,
       );
       return null;
     }

@@ -9,9 +9,9 @@ describe('feature catalog — HR module registration (P0-I)', () => {
     expect(FEATURES['admin_hr'].enabled).toBe(true);
   });
 
-  it('registers admin_staff_users feature', () => {
-    expect(FEATURES).toHaveProperty('admin_staff_users');
-    expect(FEATURES['admin_staff_users'].enabled).toBe(true);
+  it('registers admin_users feature', () => {
+    expect(FEATURES).toHaveProperty('admin_users');
+    expect(FEATURES['admin_users'].enabled).toBe(true);
   });
 
   it('registers admin_access_presets feature', () => {
@@ -46,10 +46,6 @@ describe('feature catalog — central-commerce P0 keys', () => {
     'admin_woocommerce_stores',
     'admin_shopify_stores',
     'admin_custom_stores',
-    'store_product_sync',
-    'store_order_sync',
-    'store_stock_sync',
-    'admin_sync_center',
   ];
 
   it.each(NEW_KEYS)('registers %s enabled', (key) => {
@@ -71,11 +67,7 @@ describe('feature catalog — central-commerce P0 keys', () => {
       expect(DEPENDENCY_MAP[child]).toEqual(['admin_products', 'admin_orders']);
     }
     for (const child of [
-      'store_product_sync',
-      'store_order_sync',
-      'store_stock_sync',
-      'admin_sync_center',
-    ]) {
+            ]) {
       expect(DEPENDENCY_MAP[child]).toEqual(['admin_stores']);
     }
   });
@@ -86,8 +78,7 @@ describe('feature catalog — @RequiresFeature ↔ catalog consistency (P0)', ()
    * SaaS recomputation (2026-11-22): ZERO mismatches — every
    * @RequiresFeature key used in apps/backend/src is in the catalog
    * (93 keys). The upstream port's six pre-existing mismatches
-   * (admin_campaigns, admin_cms, admin_courier, admin_shipments,
-   * admin_import, admin_checkout_leads) are all registered in the SaaS
+   * (legacy duplicate keys) are merged/removed in the SaaS
    * catalog, so the allowlist is empty. Any NEW missing key fails the
    * build — an unknown key 403s permanently (R-11).
    */
@@ -132,11 +123,7 @@ describe('feature catalog — @RequiresFeature ↔ catalog consistency (P0)', ()
     // must contain them BEFORE first use (R-11: unknown key ⇒ permanent 403).
     for (const k of [
       'admin_stores',
-      'store_product_sync',
-      'store_order_sync',
-      'store_stock_sync',
-      'admin_sync_center',
-    ]) {
+            ]) {
       expect(FEATURES[k]).toBeDefined();
     }
   });

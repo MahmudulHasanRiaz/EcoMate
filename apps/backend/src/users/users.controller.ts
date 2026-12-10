@@ -27,7 +27,7 @@ import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { RequiresLimit } from '../entitlements/requires-limit.decorator';
 
 @Controller('users')
-@RequiresFeature('admin_staff_users')
+@RequiresFeature('admin_users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 

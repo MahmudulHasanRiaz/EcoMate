@@ -13,7 +13,7 @@
  *   Drafted from what each feature actually gates (RequiresFeature
  *   usages in apps/backend, the admin feature-unavailable messages,
  *   and the catalogue). Three catalogue flags have no direct code gate
- *   today (s3_storage, image_resize_proxy, offline_conversion) —
+ *   today (s3_storage, offline_conversion) —
  *   their text follows the flag's name and
  *   purpose; it stays editable from the console.
  *
@@ -91,23 +91,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No referral links or rewards on the storefront; the admin referral screens are hidden too.',
   },
 
-  // ── C: Storefront Enhancements (3) ──
-  pwa_setup: {
-    kind: INITIAL,
-    category: 'C: Storefront Enhancements',
-    scope:
-      'Progressive Web App setup for the storefront: installable app, home-screen icon, and offline shell.',
-    withoutAccess:
-      'The storefront cannot be installed as an app; it only works as a normal website.',
-  },
-  seo_suite: {
-    kind: INITIAL,
-    category: 'C: Storefront Enhancements',
-    scope:
-      'Storefront SEO: meta titles and descriptions, sitemaps, and search-friendly product URLs.',
-    withoutAccess:
-      'No SEO controls; product and category pages use default titles and descriptions.',
-  },
+  // ── C: Storefront Enhancements (1) ──
   offline_conversion: {
     kind: ADD_ON,
     category: 'C: Storefront Enhancements',
@@ -159,7 +143,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No Microsoft Clarity on the storefront; no heatmaps or session recordings.',
   },
 
-  // ── E: Core Admin — Operation (12) ──
+  // ── E: Core Admin — Operation (11) ──
   admin_products: {
     kind: INITIAL,
     category: 'E: Core Admin — Operation',
@@ -215,14 +199,6 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
     withoutAccess:
       'No user management; no new staff accounts can be created and roles cannot be changed.',
   },
-  admin_staff_users: {
-    kind: INITIAL,
-    category: 'E: Core Admin — Operation',
-    scope:
-      'Staff user accounts for the admin panel and POS, separate from the owner account.',
-    withoutAccess:
-      'No staff accounts can be created; only the owner account can sign in.',
-  },
   admin_access_presets: {
     kind: INITIAL,
     category: 'E: Core Admin — Operation',
@@ -230,14 +206,6 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Access presets: reusable permission bundles assigned to staff roles.',
     withoutAccess:
       'No access presets; permissions must be set per user.',
-  },
-  admin_print: {
-    kind: INITIAL,
-    category: 'E: Core Admin — Operation',
-    scope:
-      'Printing in the admin panel: invoices, packing slips, and labels for orders.',
-    withoutAccess:
-      'No print actions on orders; invoices and packing slips cannot be printed.',
   },
   admin_coupons: {
     kind: INITIAL,
@@ -267,7 +235,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No checkout-lead list; abandoned checkouts cannot be followed up or converted into orders.',
   },
 
-  // ── F: Product Enhancement (6) ──
+  // ── F: Product Enhancement (4) ──
   admin_size_charts: {
     kind: INITIAL,
     category: 'F: Product Enhancement',
@@ -284,14 +252,6 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
     withoutAccess:
       'No combo products; products can only be sold individually.',
   },
-  admin_reviews: {
-    kind: INITIAL,
-    category: 'F: Product Enhancement',
-    scope:
-      'Review moderation in the admin panel: approve, reject, and reply to storefront product reviews.',
-    withoutAccess:
-      'No review moderation; submitted reviews cannot be approved or hidden.',
-  },
   admin_import_products: {
     kind: INITIAL,
     category: 'F: Product Enhancement',
@@ -299,14 +259,6 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Bulk product import: create and update products from a spreadsheet file.',
     withoutAccess:
       'No product import; products can only be created one by one.',
-  },
-  admin_import: {
-    kind: INITIAL,
-    category: 'F: Product Enhancement',
-    scope:
-      'Bulk CSV import: create and update products and orders from spreadsheet files, with import-job status.',
-    withoutAccess:
-      'No CSV import; products and orders can only be created one by one.',
   },
   admin_price_tags: {
     kind: INITIAL,
@@ -417,7 +369,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No job-posting or application management in the HR panel; the public careers page stays up but shows no openings.',
   },
 
-  // ── J: Marketing & Content (10) ──
+  // ── J: Marketing & Content (8) ──
   admin_email_campaigns: {
     kind: INITIAL,
     category: 'J: Marketing & Content',
@@ -425,14 +377,6 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       "Email campaigns: compose and send marketing emails to customers. Sending uses the SMTP add-on's email balance.",
     withoutAccess:
       'No email campaign screens; marketing emails cannot be composed or sent.',
-  },
-  admin_campaigns: {
-    kind: INITIAL,
-    category: 'J: Marketing & Content',
-    scope:
-      'Email campaigns: message templates, scheduled campaigns, and sending to recipient lists through the email queue.',
-    withoutAccess:
-      'No campaign screens; email campaigns and templates cannot be created, scheduled, or sent.',
   },
   // Boss 2026-12-06 (recorded, not yet implemented): Landing Pages is
   // part of the Storefront feature family, with a configurable maximum
@@ -460,14 +404,6 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Custom Landing Page: full custom HTML, CSS and JavaScript mode in the landing page builder (sandboxed renderer), on top of the template landing builder.',
     withoutAccess:
       'Template landing pages only; custom HTML/CSS/JS pages cannot be created, edited, published, or served.',
-  },
-  admin_cms_pages: {
-    kind: INITIAL,
-    category: 'J: Marketing & Content',
-    scope:
-      'CMS pages: informational pages (about, policies, custom content) on the storefront.',
-    withoutAccess:
-      'No CMS page builder; informational pages cannot be created or edited.',
   },
   admin_cms: {
     kind: INITIAL,
@@ -507,7 +443,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
   // ['storefront', 'admin_unified_inbox'] (shared-types). Inbox itself
   // stays purchasable without Storefront; acquiring Storefront later
   // auto-enables website chat when Inbox already exists. Not sold
-  // separately, so initial (dependency-gated, like pwa_setup).
+  // separately, so initial (dependency-gated).
   storefront_live_chat: {
     kind: INITIAL,
     category: 'J: Marketing & Content',
@@ -517,7 +453,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No website live chat widget; storefront visitors cannot start a chat, and an Inbox tenant without Storefront cannot activate the website channel.',
   },
 
-  // ── K: Inventory & Fulfillment (10) ──
+  // ── K: Inventory & Fulfillment (9) ──
   admin_inventory: {
     kind: INITIAL,
     category: 'K: Inventory & Fulfillment',
@@ -589,14 +525,6 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Tracking pipeline admin: order-source policies, event monitoring, and tracking-data cleanup.',
     withoutAccess:
       'No tracking admin; order-source policies and event monitoring are hidden.',
-  },
-  admin_shipments: {
-    kind: INITIAL,
-    category: 'K: Inventory & Fulfillment',
-    scope:
-      'Shipments and shipping setup: per-order shipment records plus shipping options and delivery zones.',
-    withoutAccess:
-      'No shipment records and no shipping setup; delivery options and zones cannot be configured.',
   },
 
   // ── L: Courier Services (7) ──
@@ -703,7 +631,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'AamarPay is not offered at checkout; customers cannot pay through AamarPay.',
   },
 
-  // ── N: Admin Tools (5) ──
+  // ── N: Admin Tools (4) ──
   admin_notifications: {
     kind: INITIAL,
     category: 'N: Admin Tools',
@@ -735,24 +663,8 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Activity logs: who changed what in the admin panel, with a searchable history.',
     withoutAccess: 'No activity logs; staff actions cannot be audited.',
   },
-  admin_help_center: {
-    kind: INITIAL,
-    category: 'N: Admin Tools',
-    scope:
-      'Help center management: help articles shown to staff inside the admin panel.',
-    withoutAccess:
-      'No help center management; help articles cannot be created or edited.',
-  },
 
-  // ── O: Infrastructure (6) ──
-  image_resize_proxy: {
-    kind: ADD_ON,
-    category: 'O: Infrastructure',
-    scope:
-      'Image resize proxy: product images are served in resized variants matched to each screen, so pages load faster.',
-    withoutAccess:
-      'Images are served at full original size; no resized variants are generated.',
-  },
+  // ── O: Infrastructure (5) ──
   pos_system: {
     kind: ADD_ON,
     category: 'O: Infrastructure',
@@ -793,7 +705,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No custom domain; the storefront only answers on its EcoMate subdomain.',
   },
 
-  // ── P: External Stores (8) ──
+  // ── P: External Stores (4) ──
   // Central commerce (Phase 9, multi-tenant first). The store keys are
   // PER PROVIDER (Boss D1/D10, 2026-11-30): WooCommerce, Shopify and
   // custom-bridge stores are separate features, each independently
@@ -834,38 +746,6 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Custom stores: connect custom-bridge stores to EcoMate and manage them from Sales Channels — connection, health, and per-store settings.',
     withoutAccess:
       'No custom-bridge store can be connected; products, orders, and stock from custom stores live outside EcoMate.',
-  },
-  store_product_sync: {
-    kind: ADD_ON,
-    category: 'P: External Stores',
-    scope:
-      'Product sync: publish EcoMate products, variants, categories, and media to connected external stores, and keep field ownership and overrides in sync.',
-    withoutAccess:
-      'Products cannot be published or synced to external stores; the store catalogue must be maintained separately on each channel.',
-  },
-  store_order_sync: {
-    kind: ADD_ON,
-    category: 'P: External Stores',
-    scope:
-      'Order sync: pull orders placed on connected external stores into EcoMate, and push EcoMate order status (cancelled, delivered) back to the channel.',
-    withoutAccess:
-      'Orders from external stores are not pulled in and EcoMate order status is not pushed back; each channel must be fulfilled separately.',
-  },
-  store_stock_sync: {
-    kind: ADD_ON,
-    category: 'P: External Stores',
-    scope:
-      'Stock sync: keep stock levels on connected external stores in step with EcoMate inventory — real quantities in the 1–5 band, capped or status-only above it.',
-    withoutAccess:
-      'Stock on external stores is never updated from EcoMate; quantities shown on each channel drift from real inventory.',
-  },
-  admin_sync_center: {
-    kind: ADD_ON,
-    category: 'P: External Stores',
-    scope:
-      'Sync Center: run history, per-item results, sync issues, retries, and retention for every external-store sync job.',
-    withoutAccess:
-      'No Sync Center; sync runs, failures, and issues cannot be inspected or retried from the admin panel.',
   },
 
   // ── Q: Account & Security (1) ──
@@ -1062,16 +942,6 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     sortOrder: 65,
   },
   {
-    slug: 'image-resize-proxy',
-    name: 'Image Resize Proxy',
-    description: 'On-the-fly resized image variants for faster pages.',
-    price: 99,
-    features: ['image_resize_proxy'],
-    sortOrder: 71,
-    // Not enforced in code yet — private until the gate is wired.
-    isPublic: false,
-  },
-  {
     slug: 's3-storage',
     name: 'S3 Media Storage',
     description: 'Media and uploads on S3-compatible object storage.',
@@ -1110,10 +980,6 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     features: [
       'admin_stores',
       'admin_woocommerce_stores',
-      'store_product_sync',
-      'store_order_sync',
-      'store_stock_sync',
-      'admin_sync_center',
     ],
     // D16: this provider's own store cap (per-provider, not a shared pool).
     limits: { woocommerce_stores: 3 },
@@ -1129,10 +995,6 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     features: [
       'admin_stores',
       'admin_shopify_stores',
-      'store_product_sync',
-      'store_order_sync',
-      'store_stock_sync',
-      'admin_sync_center',
     ],
     limits: { shopify_stores: 3 },
     sortOrder: 92,
@@ -1147,10 +1009,6 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     features: [
       'admin_stores',
       'admin_custom_stores',
-      'store_product_sync',
-      'store_order_sync',
-      'store_stock_sync',
-      'admin_sync_center',
     ],
     limits: { custom_stores: 3 },
     sortOrder: 93,

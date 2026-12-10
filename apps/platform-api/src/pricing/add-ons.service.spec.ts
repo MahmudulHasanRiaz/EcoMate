@@ -567,7 +567,7 @@ describe('AddOnsService.convertFromFeature', () => {
   // Fixtures use REAL catalogue keys: convert pre-validates the
   // re-versioned plan features against the catalogue, so a fake key
   // would (correctly) fail the conversion.
-  const FEATURE = { key: 'seo_suite', name: 'SEO Suite' };
+  const FEATURE = { key: 'admin_email_campaigns', name: 'Email Campaigns' };
   const PLANS = [
     {
       id: 'plan-1',
@@ -583,7 +583,7 @@ describe('AddOnsService.convertFromFeature', () => {
           intervalDays: null,
           trialDays: 14,
           graceDays: 3,
-          features: ['seo_suite', 'admin_products'],
+          features: ['admin_email_campaigns', 'admin_products'],
           limits: {},
         },
       ],
@@ -621,9 +621,9 @@ describe('AddOnsService.convertFromFeature', () => {
     mockScope(prisma);
 
     const result = await service.convertFromFeature({
-      featureKey: 'seo_suite',
+      featureKey: 'admin_email_campaigns',
       price: 1000,
-      name: 'SEO Suite',
+      name: 'Email Campaigns',
       dryRun: true,
     });
 
@@ -664,9 +664,9 @@ describe('AddOnsService.convertFromFeature', () => {
     });
 
     const result = await service.convertFromFeature({
-      featureKey: 'seo_suite',
+      featureKey: 'admin_email_campaigns',
       price: 1000,
-      name: 'SEO Suite',
+      name: 'Email Campaigns',
       dryRun: false,
     });
 
@@ -694,13 +694,13 @@ describe('AddOnsService.convertFromFeature', () => {
     expect(prisma.addOn.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         slug: 'seo-suite',
-        features: ['seo_suite'],
+        features: ['admin_email_campaigns'],
         price: 1000,
       }),
     });
     // The Feature row records the conversion for the Features page.
     expect(prisma.feature.update).toHaveBeenCalledWith({
-      where: { key: 'seo_suite' },
+      where: { key: 'admin_email_campaigns' },
       data: { kind: 'ADD_ON', addOnId: 'addon-new' },
     });
   });
@@ -716,7 +716,7 @@ describe('AddOnsService.convertFromFeature', () => {
             ...PLANS[0].versions[0],
             // Legacy key the API would never accept today — only a
             // direct-DB row (or a pre-validation plan version) has it.
-            features: ['seo_suite', 'legacy_key_xyz'],
+            features: ['admin_email_campaigns', 'legacy_key_xyz'],
           },
         ],
       },
@@ -726,7 +726,7 @@ describe('AddOnsService.convertFromFeature', () => {
 
     await expect(
       service.convertFromFeature({
-        featureKey: 'seo_suite',
+        featureKey: 'admin_email_campaigns',
         price: 1000,
         dryRun: false,
       }),
@@ -757,7 +757,7 @@ describe('AddOnsService.convertFromFeature', () => {
 
     await expect(
       service.convertFromFeature({
-        featureKey: 'seo_suite',
+        featureKey: 'admin_email_campaigns',
         price: 1000,
         dryRun: false,
       }),

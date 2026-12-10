@@ -216,24 +216,24 @@ describe('Phase 9 central-commerce routes (channels UI)', () => {
     expect(OpChannelsSyncCenterRoute.options.component).toBe(SyncCenter)
   })
 
-  it('sync-center beforeLoad redirects without admin_sync_center', () => {
+  it('sync-center beforeLoad redirects without admin_stores', () => {
     setEntitlements(['admin_products', 'admin_orders'])
     const options = redirectOptions(OpChannelsSyncCenterRoute.options.beforeLoad)
     expect(options.to).toBe('/feature-unavailable')
-    expect(options.search).toEqual({ feature: 'admin_sync_center' })
+    expect(options.search).toEqual({ feature: 'admin_stores' })
   })
 
   it('sync-center beforeLoad redirects with admin_stores alone (its own key)', () => {
-    // admin_sync_center is a separate key — holding admin_stores does not
+    // admin_stores is a separate key — holding admin_stores does not
     // open the Sync Center.
     setEntitlements(['admin_stores'])
     const options = redirectOptions(OpChannelsSyncCenterRoute.options.beforeLoad)
     expect(options.to).toBe('/feature-unavailable')
-    expect(options.search).toEqual({ feature: 'admin_sync_center' })
+    expect(options.search).toEqual({ feature: 'admin_stores' })
   })
 
-  it('sync-center beforeLoad lets a tenant with admin_sync_center through', () => {
-    setEntitlements(['admin_stores', 'admin_sync_center'])
+  it('sync-center beforeLoad lets a tenant with admin_stores through', () => {
+    setEntitlements(['admin_stores', 'admin_stores'])
     expect(OpChannelsSyncCenterRoute.options.beforeLoad!({} as any)).toBeUndefined()
   })
 })

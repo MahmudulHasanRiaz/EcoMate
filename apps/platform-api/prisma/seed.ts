@@ -42,10 +42,6 @@ const TRIAL_EXCLUDED_FEATURES = new Set([
   'admin_woocommerce_stores',
   'admin_shopify_stores',
   'admin_custom_stores',
-  'store_product_sync',
-  'store_order_sync',
-  'store_stock_sync',
-  'admin_sync_center',
 ]);
 
 function humanize(key: string): string {
@@ -66,10 +62,7 @@ function categoryFor(key: string): string {
   if (
     key.startsWith('mobile') ||
     key.startsWith('pos') ||
-    key === 'pwa_setup' ||
-    key === 'seo_suite' ||
     key === 'offline_conversion' ||
-    key === 'image_resize_proxy' ||
     key === 'smtp_server' ||
     key === 's3_storage' ||
     key === 'db_backup' ||

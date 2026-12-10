@@ -18,7 +18,7 @@ import { UpdateCampaignDto } from './dto/update-campaign.dto';
 
 @Roles('superadmin', 'admin')
 @Controller('campaigns')
-@RequiresFeature('admin_campaigns')
+@RequiresFeature('admin_email_campaigns')
 export class CampaignsController {
   constructor(private readonly campaignsService: CampaignsService) {}
 

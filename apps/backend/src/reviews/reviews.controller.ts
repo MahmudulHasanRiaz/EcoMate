@@ -20,6 +20,7 @@ export class ReviewsController {
   constructor(private readonly svc: ReviewsService) {}
 
   @Public()
+  @RequiresFeature('storefront_reviews')
   @Get('product/:slug')
   async findByProduct(
     @Param('slug') slug: string,
@@ -34,6 +35,7 @@ export class ReviewsController {
   }
 
   @Public()
+  @RequiresFeature('storefront_reviews')
   @RateLimitPolicy('strict_public')
   @Post()
   async create(@Body() dto: CreateReviewDto) {
@@ -41,13 +43,14 @@ export class ReviewsController {
   }
 
   @Public()
+  @RequiresFeature('storefront_reviews')
   @Get('latest')
   async findLatest(@Query('limit') limit?: string) {
     return this.svc.findLatest(limit ? parseInt(limit) : 6);
   }
 
   @Permissions('view_customer_reviews')
-  @RequiresFeature('admin_reviews')
+  @RequiresFeature('storefront_reviews')
   @Get()
   async findAll(
     @Query('page') page?: string,
@@ -64,14 +67,14 @@ export class ReviewsController {
   }
 
   @Permissions('approve_customer_reviews')
-  @RequiresFeature('admin_reviews')
+  @RequiresFeature('storefront_reviews')
   @Patch(':id/approve')
   async approve(@Param('id') id: string) {
     return this.svc.approve(id);
   }
 
   @Permissions('delete_customer_reviews')
-  @RequiresFeature('admin_reviews')
+  @RequiresFeature('storefront_reviews')
   @Delete(':id')
   async remove(@Param('id') id: string) {
     return this.svc.remove(id);

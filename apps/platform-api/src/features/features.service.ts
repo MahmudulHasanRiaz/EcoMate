@@ -99,7 +99,7 @@ export class FeaturesService {
     category?: string;
     search?: string;
   }) {
-    const where: Record<string, unknown> = {};
+    const where: Record<string, unknown> = { isActive: true };
     if (query.kind) where.kind = fromKindLabel(query.kind);
     if (query.category) where.category = query.category;
     const search = query.search?.trim();

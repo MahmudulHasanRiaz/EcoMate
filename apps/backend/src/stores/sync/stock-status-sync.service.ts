@@ -344,7 +344,7 @@ export class StockStatusSyncService implements OnModuleInit {
       // SaaS §5.1: effective gate = kill switch AND tenant entitlement.
       // (SyncQueuesService.enqueue re-checks at enqueue time — this early
       // return skips the assignment/store reads for unentitled tenants.)
-      if (this.entitlements && !this.entitlements.canUse('store_stock_sync')) return;
+      if (this.entitlements && !this.entitlements.canUse('admin_stores')) return;
       if (!productId) return;
       const assignments = await this.prisma.productStoreAssignment.findMany({
         where: { productId },
@@ -935,9 +935,9 @@ export class StockStatusSyncService implements OnModuleInit {
     // no audit at all — no run row, no pushes (the audit pushes directly,
     // bypassing the enqueue entitlement check, so this gate is the only
     // layer here). Same pattern as the reconcile tick gate.
-    if (this.entitlements && !this.entitlements.canUse('store_stock_sync')) {
+    if (this.entitlements && !this.entitlements.canUse('admin_stores')) {
       this.logger.log(
-        'stock audit skipped: tenant plan lacks store_stock_sync',
+        'stock audit skipped: tenant plan lacks external stores',
       );
       return summary;
     }

@@ -4,11 +4,11 @@ import { ClientConfig } from '../client-config';
 
 describe('shared-types', () => {
   describe('FEATURES', () => {
-    it('has 99 features', () => {
+    it('has 84 features', () => {
       // Was 93 in the mirror / 94 on staging (both stale — the catalogue
       // already held 95 before this addition) + two_factor_auth (Account
       // & Security 2FA, Boss 2026-12-07).
-      expect(Object.keys(FEATURES).length).toBe(99);
+      expect(Object.keys(FEATURES).length).toBe(84);
       // Discount Campaigns micro add-on depends on base Coupons.
       expect(FEATURES['admin_discount_campaigns'].dependencies).toEqual([
         'admin_coupons',
@@ -22,36 +22,14 @@ describe('shared-types', () => {
       expect(FEATURES['two_factor_auth'].dependencies).toBeUndefined();
     });
 
-    it('registers the six backend-gated admin keys (fix #3)', () => {
-      for (const key of [
-        'admin_cms',
-        'admin_checkout_leads',
-        'admin_courier',
-        'admin_shipments',
-        'admin_campaigns',
-        'admin_import',
-      ]) {
+    it('registers merged canonical keys, duplicates gone', () => {
+      for (const key of ['admin_cms','admin_checkout_leads','admin_courier','admin_email_campaigns','admin_import_products','admin_order_import','admin_users','storefront_reviews','storefront_referral']) {
         expect(FEATURES).toHaveProperty(key);
-        expect(FEATURES[key].enabled).toBe(true);
       }
-      // Dependencies derived from the gating code, not invented:
-      // checkout leads convert to orders; shipments are per-order;
-      // courier management is order-driven; the import engine injects
-      // both the product and the order import service. Campaigns and
-      // CMS have no dependency (the campaigns service never reads the
-      // customers module; CMS pages + store locations stand alone).
-      expect(FEATURES['admin_checkout_leads'].dependencies).toEqual([
-        'admin_orders',
-      ]);
-      expect(FEATURES['admin_shipments'].dependencies).toEqual([
-        'admin_orders',
-      ]);
-      expect(FEATURES['admin_courier'].dependencies).toEqual(['admin_orders']);
-      expect(FEATURES['admin_import'].dependencies).toEqual([
-        'admin_products',
-        'admin_orders',
-      ]);
-      expect(FEATURES['admin_campaigns'].dependencies).toBeUndefined();
+      for (const key of ['admin_campaigns','admin_cms_pages','admin_import','admin_reviews','admin_staff_users','admin_shipments','admin_print','pwa_setup','seo_suite','admin_help_center','image_resize_proxy','store_product_sync','store_order_sync','store_stock_sync','admin_sync_center']) {
+        expect(FEATURES).not.toHaveProperty(key);
+      }
+      expect(FEATURES['admin_email_campaigns'].dependencies).toBeUndefined();
       expect(FEATURES['admin_cms'].dependencies).toBeUndefined();
     });
 
@@ -65,8 +43,8 @@ describe('shared-types', () => {
       expect(FEATURES).toHaveProperty('admin_hr');
       expect(FEATURES['admin_hr'].enabled).toBe(true);
       expect(FEATURES['admin_hr'].dependencies).toBeUndefined();
-      expect(FEATURES).toHaveProperty('admin_staff_users');
-      expect(FEATURES['admin_staff_users'].enabled).toBe(true);
+      expect(FEATURES).toHaveProperty('admin_users');
+      expect(FEATURES['admin_users'].enabled).toBe(true);
       expect(FEATURES).toHaveProperty('admin_access_presets');
       expect(FEATURES['admin_access_presets'].enabled).toBe(true);
     });
@@ -95,23 +73,16 @@ describe('shared-types', () => {
       expect(f.dependencies).toEqual(['admin_products']);
     });
 
-    it('registers the eight external-stores keys with the exact upstream dependencies (Phase 9, Boss D1)', () => {
+    it('registers the four external-stores keys with the exact upstream dependencies (Phase 9, Boss D1)', () => {
       for (const key of [
         'admin_stores',
         'admin_woocommerce_stores',
         'admin_shopify_stores',
         'admin_custom_stores',
-        'store_product_sync',
-        'store_order_sync',
-        'store_stock_sync',
-        'admin_sync_center',
       ]) {
         expect(FEATURES).toHaveProperty(key);
         expect(FEATURES[key].enabled).toBe(true);
       }
-      // Upstream license-types.ts: admin_stores funnels through the
-      // product + order admin keys; the four sync keys funnel through
-      // admin_stores only (never directly to admin_products/admin_orders).
       expect(FEATURES['admin_stores'].dependencies).toEqual([
         'admin_products',
         'admin_orders',
@@ -126,14 +97,6 @@ describe('shared-types', () => {
           'admin_products',
           'admin_orders',
         ]);
-      }
-      for (const key of [
-        'store_product_sync',
-        'store_order_sync',
-        'store_stock_sync',
-        'admin_sync_center',
-      ]) {
-        expect(FEATURES[key].dependencies).toEqual(['admin_stores']);
       }
     });
   });

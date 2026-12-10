@@ -67,7 +67,7 @@ export const sidebarData: SidebarData = {
             { title: 'Returns', url: '/op/returns' },
             { title: 'Exchanges', url: '/op/exchanges' },
             { title: 'Incomplete Leads', url: '/op/orders/incomplete-leads', feature: 'admin_incomplete_orders' },
-            { title: 'Reviews', url: '/op/reviews', feature: 'admin_reviews' },
+            { title: 'Reviews', url: '/op/reviews', feature: 'storefront_reviews' },
           ],
         }, 'Sell'),
         // Support Enquiries (storefront dynamic-pages round 2026-11-13): no
@@ -271,8 +271,8 @@ export const sidebarData: SidebarData = {
         // NOTE (Phase 8): the Backup & Restore nav entry was removed with the
         // tenant backup UI — backups are a platform/ops-only job now (the
         // tenant-facing backup endpoints dumped the whole shared DB).
-        inSection({ title: 'Pages', url: '/mon/pages', icon: FileText, feature: 'admin_cms_pages' }, 'Content'),
-        inSection({ title: 'Store Locations', url: '/mon/settings/store-locations', icon: MapPin, feature: 'admin_cms_pages' }, 'Content'),
+        inSection({ title: 'Pages', url: '/mon/pages', icon: FileText, feature: 'admin_cms' }, 'Content'),
+        inSection({ title: 'Store Locations', url: '/mon/settings/store-locations', icon: MapPin, feature: 'admin_cms' }, 'Content'),
         inSection({ title: 'Product Catalogs', url: '/mon/marketing/catalog', icon: Upload, feature: 'admin_product_feeds' }, 'Content'),
         // ── System ──
         inSection({ title: 'Notifications', url: '/mon/notifications', icon: Bell, feature: 'admin_notifications' }, 'System'),
@@ -284,8 +284,8 @@ export const sidebarData: SidebarData = {
       title: 'Secondary',
       items: [
         { title: 'Settings', url: '/mon/settings/general', icon: Settings, panel: 'monitoring', feature: 'admin_settings' },
-        { title: 'Help Center', url: '/op/help-center', icon: HelpCircle, panel: 'operational', feature: 'admin_help_center' },
-        { title: 'Help Center', url: '/mon/help-center', icon: HelpCircle, panel: 'monitoring', feature: 'admin_help_center' },
+        { title: 'Help Center', url: '/op/help-center', icon: HelpCircle, panel: 'operational' },
+        { title: 'Help Center', url: '/mon/help-center', icon: HelpCircle, panel: 'monitoring' },
       ],
     },
   ],

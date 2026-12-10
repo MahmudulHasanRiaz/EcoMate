@@ -7,12 +7,9 @@ import type { StoreLimitKey } from './limits';
  *
  * Each connectable store kind maps to exactly one grantable feature
  * key (can this tenant connect a store of this provider at all?) and
- * one limit key (how many such stores may it connect?). The four sync
- * keys (`store_product_sync`, `store_order_sync`, `store_stock_sync`,
- * `admin_sync_center`) are deliberately NOT in this map: they stay
- * shared and provider-agnostic, and are gated per-provider at runtime
- * by checking the provider's store key for the store in question
- * (connect in StoresService, enqueue in SyncQueuesService).
+ * one limit key (how many such stores may it connect?). Sync is
+ * internal to the provider add-on — no separate sync features; the
+ * provider's store feature gates connect and every sync path.
  *
  * Adding a future provider = one entry here + its feature key in
  * feature-catalogue.ts + its limit key in limits.ts + one add-on row
