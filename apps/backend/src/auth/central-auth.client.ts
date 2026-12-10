@@ -16,6 +16,7 @@
 // `http://auth:4200` (the compose service name). INTERNAL_SERVICE_SECRET
 // is the shared service secret, reused for the /internal/* calls.
 import { createHash } from 'node:crypto';
+import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import {
@@ -246,6 +247,9 @@ export class CentralAuthClient {
     if (opts.internal && this.internalSecret()) {
       headers['x-platform-service-token'] = this.internalSecret() as string;
     }
+    // Correlation propagation: auth adopts x-correlation-id as its
+    // request id, so one id traces backend/platform -> auth.
+    Object.assign(headers, correlationHeaders());
     let bodyText: string | undefined;
     if (opts.body !== undefined) {
       bodyText = JSON.stringify(opts.body);

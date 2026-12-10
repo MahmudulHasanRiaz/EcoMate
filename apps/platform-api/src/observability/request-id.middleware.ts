@@ -22,6 +22,7 @@ export class RequestIdMiddleware implements NestMiddleware {
     req.requestId = requestId;
     runWithRequestId(requestId, () => {
       res.setHeader('x-request-id', requestId);
+      res.setHeader('x-correlation-id', requestId);
       next();
     });
   }

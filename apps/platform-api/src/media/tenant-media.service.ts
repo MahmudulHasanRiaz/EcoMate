@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { correlationHeaders } from '../observability/request-context';
 
 const FETCH_TIMEOUT_MS = 10_000;
 const LIST_MAX_PER_PAGE = 100;
@@ -365,6 +366,7 @@ export class TenantMediaService {
         ...init,
         headers: {
           'x-platform-service-token': secret,
+          ...correlationHeaders(),
           ...(init?.headers ?? {}),
         },
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),

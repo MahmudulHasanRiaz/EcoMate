@@ -5,6 +5,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { timingSafeEqual } from 'crypto';
+import { isDirectInternalPeer } from './internal-peer';
 
 function safeEqual(a: string, b: string): boolean {
   const left = Buffer.from(a, 'utf8');
@@ -26,6 +27,13 @@ export class InternalServiceGuard implements CanActivate {
     const token = Array.isArray(provided) ? provided[0] : provided;
 
     if (!token || !safeEqual(String(token), secret)) {
+      throw new UnauthorizedException('Unauthorized');
+    }
+    // Launch-gap audit 2026-12-10: a valid token relayed through a
+    // public host must still fail. Legitimate callers hit saas-api:4100
+    // directly (private peer, no forwarded headers); Caddy-proxied
+    // requests carry x-forwarded-* from Caddy's private peer.
+    if (!isDirectInternalPeer(request)) {
       throw new UnauthorizedException('Unauthorized');
     }
     return true;

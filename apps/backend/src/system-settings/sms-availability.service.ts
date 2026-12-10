@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { getTenantContext } from '../tenancy/tenant-context';
+import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 
 /**
  * SMS availability for the tenant login (phone OTP switch-on path).
@@ -59,7 +60,7 @@ export class SmsAvailabilityService {
       const res = await fetch(
         `${base}/internal/sms-availability?tenantId=${encodeURIComponent(tenantId)}`,
         {
-          headers: { 'x-platform-service-token': secret },
+          headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
           signal: AbortSignal.timeout(5000),
         },
       );

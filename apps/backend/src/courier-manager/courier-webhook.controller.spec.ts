@@ -372,6 +372,25 @@ describe('CourierWebhookController — Diagnostics', () => {
       expect(typeof startCall[2]).toBe('string');
       expect(startCall[2].length).toBeGreaterThan(0);
     });
+
+    it('preserves the inbound x-correlation-id (Go courier forward)', async () => {
+      prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
+      const rawBody = '{"consignment_id":"CG-2"}';
+
+      await controller.steadfast(
+        { consignment_id: 'CG-2' },
+        steadfastReq(
+          {
+            'x-signature': signSteadfast(rawBody),
+            'x-correlation-id': 'go-corr-123',
+          },
+          rawBody,
+        ),
+      );
+
+      const startCall = attemptSvc.startAttempt.mock.calls[0];
+      expect(startCall[2]).toBe('go-corr-123');
+    });
   });
 
   describe('Best-effort diagnostics', () => {

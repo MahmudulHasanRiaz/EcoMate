@@ -15,6 +15,7 @@ import {
 } from './dto/claim-binding.dto';
 import type { SyncReportDto } from './dto/sync-report.dto';
 import type { SettableBindingStatus } from './dto/update-binding-status.dto';
+import { correlationHeaders } from '../observability/request-context';
 
 /** A PENDING binding that never completes expires after 10 minutes (§3.4). */
 export const PENDING_BINDING_TTL_MS = 10 * 60_000;
@@ -322,6 +323,7 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
           headers: {
             'content-type': 'application/json',
             'x-platform-service-token': secret,
+            ...correlationHeaders(),
           },
           body: JSON.stringify({ tenantId, slug: tenant.slug }),
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),

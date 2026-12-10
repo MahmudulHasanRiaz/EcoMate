@@ -9,6 +9,7 @@ import {
   TenantRegistryRecord,
   TenantRegistryService,
 } from './tenant-registry.service';
+import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 
 export interface PlatformRegistryResponse {
   generatedAt?: string;
@@ -91,7 +92,7 @@ export class TenantRegistrySyncService
 
     try {
       const response = await fetch(`${baseUrl}/internal/tenants/registry`, {
-        headers: { 'x-platform-service-token': secret },
+        headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
         signal: AbortSignal.timeout(5_000),
       });
       if (!response.ok) {

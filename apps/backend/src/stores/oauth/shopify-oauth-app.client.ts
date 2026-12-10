@@ -21,6 +21,7 @@
  */
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { ShopifyOAuthApp } from './store-oauth-state';
+import { correlationHeaders } from '../../common/middleware/correlation-id.middleware';
 
 /** Console-stored Shopify OAuth config (platform-api internal view). */
 export interface ConsoleShopifyOAuthConfig {
@@ -88,7 +89,7 @@ export class ShopifyOAuthAppClient {
     if (!base || !secret) return null;
     try {
       const res = await fetch(`${base}/internal/settings/shopify-oauth`, {
-        headers: { 'x-platform-service-token': secret },
+        headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
         signal: AbortSignal.timeout(5000),
       });
       if (!res.ok) return null;

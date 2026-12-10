@@ -68,7 +68,12 @@ describe('InternalRollupController', () => {
       const guard = new PlatformServiceTokenGuard();
       const ctx = (headers: Record<string, unknown>) =>
         ({
-          switchToHttp: () => ({ getRequest: () => ({ headers }) }),
+          switchToHttp: () => ({
+            getRequest: () => ({
+              headers,
+              socket: { remoteAddress: '10.0.1.7' },
+            }),
+          }),
         }) as any;
       // No token header (a tenant session request) and a wrong token
       // are both refused; only the operator token passes.

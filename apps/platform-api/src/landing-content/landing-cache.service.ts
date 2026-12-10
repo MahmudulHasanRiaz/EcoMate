@@ -1,4 +1,5 @@
 import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { correlationHeaders } from '../observability/request-context';
 
 /**
  * Landing cache purge (Batch 1, item 3): the console's "Purge landing
@@ -33,6 +34,7 @@ export class LandingCacheService {
         method: 'POST',
         headers: {
           'x-internal-secret': secret,
+          ...correlationHeaders(),
           'Content-Type': 'application/json',
         },
         // No tag = purge everything (the landing revalidates all tags).

@@ -8,6 +8,7 @@ import {
 import * as nodemailer from 'nodemailer';
 import { EncryptionService } from '../common/utils/encryption';
 import { PrismaService } from '../prisma/prisma.service';
+import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -502,6 +503,7 @@ export class SmtpSettingsService {
       headers: {
         ...(init?.headers ?? {}),
         'x-platform-service-token': secret,
+        ...correlationHeaders(),
       },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });

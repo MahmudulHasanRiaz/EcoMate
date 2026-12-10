@@ -217,10 +217,23 @@ export function createServer(deps: ServerDeps): http.Server {
   const server = http.createServer((req, res) => {
     void (async () => {
       const startedAt = Date.now();
+      // Correlation propagation (launch-gap audit 2026-12-10): honour
+      // the caller's x-correlation-id (backend/platform internal
+      // clients send it) so one id traces a request across services;
+      // x-request-id keeps precedence for existing callers. Only
+      // bounded, header-safe ids are adopted — anything else gets a
+      // fresh UUID (log/header injection defence).
+      const inboundId = (name: string): string | undefined => {
+        const value = req.headers[name];
+        return typeof value === 'string' &&
+          /^[A-Za-z0-9._-]{1,128}$/.test(value)
+          ? value
+          : undefined;
+      };
       const requestId =
-        typeof req.headers['x-request-id'] === 'string'
-          ? req.headers['x-request-id']
-          : randomUUID();
+        inboundId('x-request-id') ??
+        inboundId('x-correlation-id') ??
+        randomUUID();
       const method = (req.method || 'GET').toUpperCase();
       const rawUrl = req.url || '/';
       let pathname = '/';
@@ -240,6 +253,7 @@ export function createServer(deps: ServerDeps): http.Server {
           'content-type': 'application/json',
           'content-length': payload.length,
           'x-request-id': requestId,
+          'x-correlation-id': requestId,
           ...extraHeaders,
         });
         res.end(payload);
@@ -259,6 +273,7 @@ export function createServer(deps: ServerDeps): http.Server {
           'content-type': 'text/html; charset=utf-8',
           'content-length': payload.length,
           'x-request-id': requestId,
+          'x-correlation-id': requestId,
         });
         res.end(payload);
         metrics.observeRequest(route, status);
@@ -291,6 +306,7 @@ export function createServer(deps: ServerDeps): http.Server {
           'content-type': 'text/plain; version=0.0.4',
           'content-length': Buffer.byteLength(body),
           'x-request-id': requestId,
+          'x-correlation-id': requestId,
         });
         res.end(body);
         metrics.observeRequest('/metrics', 200);
@@ -328,10 +344,10 @@ export function createServer(deps: ServerDeps): http.Server {
       const ip = getClientIp(req);
 
       // --- Internal service routes (NOT Better Auth endpoints) -----------
-      // Plain routes handled before BA dispatch. Caddy never routes
-      // /internal/* from any public host; only platform-api and the
-      // tenant backend call these on the internal URL. Each handler
-      // enforces the internal secret itself (503 when unconfigured).
+      // Plain routes handled before BA dispatch. Caddy 404s /internal/*
+      // on the auth host; only platform-api and the tenant backend call
+      // these on the internal URL. Each handler enforces the internal
+      // secret + direct private peer itself (503 when unconfigured).
       // The three original routes are POST-only (as before); the Phase 3
       // /internal/users/* routes take GET/PATCH/DELETE as well, and read
       // query params + the :id path segment (parsed below).
@@ -339,7 +355,8 @@ export function createServer(deps: ServerDeps): http.Server {
         const query = Object.fromEntries(
           new URL(req.url ?? '/', 'http://localhost').searchParams,
         );
-        const internalReq = { body: jsonBody, headers, ip, requestId, query };
+        const peerAddress = req.socket.remoteAddress;
+        const internalReq = { body: jsonBody, headers, ip, requestId, query, peerAddress };
         if (pathname === '/internal/membership' && method === 'GET') {
           const result = await handleGetMembership({ prisma, config }, internalReq);
           sendJson(result.status, result.json);
@@ -457,7 +474,7 @@ export function createServer(deps: ServerDeps): http.Server {
           sendJson(404, { error: 'not_found' });
           return;
         }
-        const internalReqPost = { body: jsonBody, headers, ip, requestId };
+        const internalReqPost = { body: jsonBody, headers, ip, requestId, peerAddress };
         if (pathname === '/internal/impersonation/issue') {
           const result = await handleImpersonationIssue(
             { auth, prisma, config, registry: deps.registry },
@@ -469,7 +486,7 @@ export function createServer(deps: ServerDeps): http.Server {
         if (pathname === '/internal/users/role-sync') {
           const result = await handleRoleSync(
             { prisma, config },
-            { body: jsonBody, headers, requestId },
+            { body: jsonBody, headers, requestId, peerAddress },
           );
           sendJson(result.status, result.json);
           return;
@@ -486,6 +503,7 @@ export function createServer(deps: ServerDeps): http.Server {
               body: jsonBody,
               headers,
               requestId,
+              peerAddress,
               params: { userId: decodeURIComponent(mfaResetMatch[1]) },
             },
           );
@@ -502,6 +520,7 @@ export function createServer(deps: ServerDeps): http.Server {
               body: jsonBody,
               headers,
               requestId,
+              peerAddress,
               params: { userId: decodeURIComponent(revokeAllMatch[1]) },
             },
           );
@@ -511,7 +530,7 @@ export function createServer(deps: ServerDeps): http.Server {
         if (pathname === '/internal/organizations/provision') {
           const result = await handleProvisionOrganization(
             { prisma, config },
-            { body: jsonBody, headers, requestId },
+            { body: jsonBody, headers, requestId, peerAddress },
           );
           sendJson(result.status, result.json);
           return;
@@ -584,6 +603,7 @@ export function createServer(deps: ServerDeps): http.Server {
         res.writeHead(302, {
           Location: 'ecomate://auth/social?error=cancelled',
           'x-request-id': requestId,
+          'x-correlation-id': requestId,
         });
         res.end();
         metrics.observeRequest('/auth/social/app-return', 302);
@@ -622,6 +642,7 @@ export function createServer(deps: ServerDeps): http.Server {
             'content-type': 'application/json',
             'retry-after': String(retryAfter),
             'x-request-id': requestId,
+            'x-correlation-id': requestId,
           });
           res.end(JSON.stringify({ code: 'ACCOUNT_LOCKED', message: LOCKED_MESSAGE }));
           metrics.observeRequest(route, 429);
@@ -1013,6 +1034,7 @@ export function createServer(deps: ServerDeps): http.Server {
       // Copy the response back to Node.
       const outHeaders: Record<string, string | string[]> = {
         'x-request-id': requestId,
+        'x-correlation-id': requestId,
       };
       response.headers.forEach((value, name) => {
         if (name.toLowerCase() === 'set-cookie') return; // handled below

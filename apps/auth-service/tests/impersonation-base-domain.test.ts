@@ -83,6 +83,7 @@ function issueRequest() {
     body: { organizationId: ORG_ID },
     headers,
     ip: '127.0.0.1',
+    peerAddress: '127.0.0.1',
     requestId: 'req-unit-1',
   };
 }

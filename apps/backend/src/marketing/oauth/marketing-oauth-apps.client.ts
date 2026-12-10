@@ -23,6 +23,7 @@
  */
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { MarketingOAuthProvider } from './marketing-oauth-state';
+import { correlationHeaders } from '../../common/middleware/correlation-id.middleware';
 
 export interface MetaMarketingAppConfig {
   enabled: boolean;
@@ -239,7 +240,7 @@ export class MarketingOAuthAppsClient {
     if (!base || !secret) return { value: EMPTY, fetched: false };
     try {
       const res = await fetch(`${base}/internal/settings/marketing-attribution-apps`, {
-        headers: { 'x-platform-service-token': secret },
+        headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
         signal: AbortSignal.timeout(5000),
       });
       if (!res.ok) return { value: EMPTY, fetched: false };

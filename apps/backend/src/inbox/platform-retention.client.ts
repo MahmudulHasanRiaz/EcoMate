@@ -9,6 +9,7 @@
  * tenant is never expired early on a guessed default.
  */
 import { Injectable, Logger } from '@nestjs/common';
+import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 
 export interface TenantMediaRetention {
   tenantId: string;
@@ -68,7 +69,7 @@ export class PlatformRetentionClient {
       const res = await fetch(
         `${base}/internal/tenants/${tenantId}/media-retention`,
         {
-          headers: { 'x-platform-service-token': secret },
+          headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         },
       );

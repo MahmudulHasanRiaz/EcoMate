@@ -29,7 +29,7 @@ export function isPrivateIp(ip: string | null | undefined): boolean {
   if (v.startsWith('::ffff:')) v = v.slice(7);
   if (v === '::1' || v === 'localhost') return true;
   // IPv6 link-local fe80::/10 and unique-local fc00::/7.
-  if (v.startsWith('fe80:') || v.startsWith('fc') || v.startsWith('fd')) return true;
+  if (/^fe[89ab][0-9a-f]:/.test(v) || /^f[cd][0-9a-f]{2}:/.test(v)) return true;
   const m = v.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (!m) return false;
   const a = Number(m[1]);
@@ -91,5 +91,57 @@ export function isPlatformServiceRequest(request: FastifyRequest): boolean {
     request,
     PLATFORM_SERVICE_TOKEN_HEADER,
     process.env.INTERNAL_SERVICE_SECRET,
+  );
+}
+
+/**
+ * Headers a reverse proxy (Caddy) stamps on every proxied request.
+ * Direct overlay callers (fetch/http.request to a service name) never
+ * send them; a public request relayed by Caddy always carries at
+ * least x-forwarded-for/-proto/-host (Caddy appends/sets them and a
+ * client cannot strip what Caddy adds downstream of itself).
+ */
+const FORWARDED_HEADERS = [
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'forwarded',
+] as const;
+
+export function hasForwardedHeaders(request: {
+  headers?: Record<string, unknown>;
+}): boolean {
+  const headers = request.headers ?? {};
+  return FORWARDED_HEADERS.some((name) => {
+    const value = headers[name];
+    return Array.isArray(value) ? value.length > 0 : Boolean(value);
+  });
+}
+
+/**
+ * Guard-grade platform-service check (launch-gap audit 2026-12-10):
+ * valid token AND private TCP peer AND NOT proxy-forwarded.
+ *
+ * The private-peer factor alone cannot distinguish a direct overlay
+ * caller from Caddy relaying a public request — Caddy itself is a
+ * private peer. The forwarded-header factor closes that hole: even a
+ * leaked token replayed through a public host (where Caddy stamps
+ * x-forwarded-*) is refused, while legitimate platform/auth/Go
+ * callers address tenant-api:4000 directly and send no forwarded
+ * headers. The Caddyfile also 404s /api/internal/* at the edge; this
+ * is the in-app second layer (and covers non-/internal guarded paths
+ * such as POST /api/entitlements/refresh).
+ *
+ * Deliberately NOT folded into isInternalRequest/isPlatformServiceRequest:
+ * the storefront proxy legitimately forwards browser requests with
+ * x-internal-secret (rate-limit exemption), and those carry forwarded
+ * headers by design.
+ */
+export function isDirectPlatformServiceRequest(
+  request: FastifyRequest,
+): boolean {
+  return (
+    !hasForwardedHeaders(request as { headers?: Record<string, unknown> }) &&
+    isPlatformServiceRequest(request)
   );
 }

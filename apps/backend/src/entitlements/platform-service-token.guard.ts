@@ -4,7 +4,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { timingSafeEqual } from 'crypto';
+import { isDirectPlatformServiceRequest } from '../common/rate-limit/internal-request';
 
 /**
  * Authenticates the platform control plane when it pushes an entitlement
@@ -14,22 +14,21 @@ import { timingSafeEqual } from 'crypto';
  *
  * Env unset = refused, always: an unauthenticated refresh endpoint would let
  * anyone trigger unbounded platform API calls.
+ *
+ * Launch-gap audit 2026-12-10: token alone is not enough. The caller must
+ * also be a DIRECT private-network peer with no proxy-forwarded headers
+ * (isDirectPlatformServiceRequest) — legitimate callers address
+ * tenant-api:4000 on the overlay, while a public request relayed by Caddy
+ * arrives from Caddy's private IP but stamped x-forwarded-*, and must fail
+ * even with a valid (leaked) token. The Caddyfile 404s /api/internal/* at
+ * the edge as the first layer; this guard also covers guarded paths
+ * outside /internal (e.g. POST /api/entitlements/refresh).
  */
 @Injectable()
 export class PlatformServiceTokenGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
-    const expected = process.env.INTERNAL_SERVICE_SECRET;
-    const provided = context
-      .switchToHttp()
-      .getRequest()?.headers?.['x-platform-service-token'];
-
-    if (!expected || typeof provided !== 'string' || !provided) {
-      throw new UnauthorizedException('Invalid platform service token');
-    }
-
-    const a = Buffer.from(provided);
-    const b = Buffer.from(expected);
-    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    const request = context.switchToHttp().getRequest();
+    if (!request || !isDirectPlatformServiceRequest(request)) {
       throw new UnauthorizedException('Invalid platform service token');
     }
     return true;

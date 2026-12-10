@@ -39,6 +39,7 @@ import type { AuthServiceConfig } from './config.js';
 import type { AuthInstance } from './server.js';
 import type { TenantRegistry } from './tenant-registry.js';
 import { logger } from './logger.js';
+import { isDirectInternalPeer } from './internal-peer.js';
 import {
   encryptAdminSessionToken,
   generateHandoffToken,
@@ -55,6 +56,8 @@ export interface IssueRequest {
   headers: Headers;
   ip: string;
   requestId: string;
+  /** TCP peer (socket.remoteAddress) for the direct-internal check. */
+  peerAddress?: string;
 }
 
 /**
@@ -151,6 +154,11 @@ export async function handleImpersonationIssue(
   }
   const presented = req.headers.get('x-platform-service-token');
   if (!presented || !secretsEqual(presented, config.internalServiceSecret)) {
+    return { status: 401, json: { error: 'unauthorized' } };
+  }
+  // Launch-gap audit 2026-12-10: same direct-peer requirement as
+  // checkInternalSecret — a valid token relayed via Caddy fails.
+  if (!isDirectInternalPeer(req.headers, req.peerAddress)) {
     return { status: 401, json: { error: 'unauthorized' } };
   }
 

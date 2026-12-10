@@ -17,3 +17,14 @@ export function getRequestId(): string | undefined {
 export function runWithRequestId<T>(requestId: string, fn: () => T): T {
   return requestIdStorage.run(requestId, fn);
 }
+
+/**
+ * Outbound propagation (launch-gap audit 2026-12-10): internal HTTP
+ * clients spread this into their headers so the ambient request id
+ * traces across platform-api -> tenant-api / auth. Empty outside a
+ * request context (background jobs) — no fabricated id.
+ */
+export function correlationHeaders(): Record<string, string> {
+  const id = requestIdStorage.getStore();
+  return id ? { 'x-correlation-id': id } : {};
+}

@@ -40,6 +40,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/correlation"
 )
 
 // ChannelApps mirrors InboxChannelApps (subset intake needs).
@@ -162,6 +164,9 @@ func (c *Client) fetchApps(ctx context.Context) (ChannelApps, error) {
 		return ChannelApps{}, fmt.Errorf("channel-app config request: %w", err)
 	}
 	req.Header.Set("x-platform-service-token", c.secret)
+	if id := correlation.FromContext(ctx); id != "" {
+		req.Header.Set(correlation.Header, id)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		c.log.Warn("inbox channel-app config fetch failed (fail closed, webhook 5xx)", "error", err)
@@ -253,6 +258,9 @@ func (c *Client) ResolveBinding(ctx context.Context, channel, externalAccountID 
 		return nil, err
 	}
 	req.Header.Set("x-platform-service-token", c.secret)
+	if id := correlation.FromContext(ctx); id != "" {
+		req.Header.Set(correlation.Header, id)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		c.log.Warn("inbox binding resolve failed", "channel", channel, "error", err)
@@ -356,6 +364,9 @@ func (c *Client) fetchHost(ctx context.Context, host string) (*HostTenant, error
 		return nil, err
 	}
 	req.Header.Set("x-platform-service-token", c.secret)
+	if id := correlation.FromContext(ctx); id != "" {
+		req.Header.Set(correlation.Header, id)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		c.log.Warn("tenant host resolve failed", "host", host, "error", err)

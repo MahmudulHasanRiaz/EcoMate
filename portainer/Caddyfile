@@ -80,12 +80,27 @@
 # Prometheus /metrics on tenant-api/saas-api is private-network only
 # (scraper has no auth; controllers rely on the edge never proxying
 # it). Stage 0 proof found the api host catch-all serving saas-api's
-# /metrics publicly — block it on every public host. Internal
-# /api/internal/* stays routed: those controllers are token-guarded
-# (PlatformServiceTokenGuard / InternalServiceGuard) by design.
+# /metrics publicly — block it on every public host.
 (internal_metrics_block) {
 	@internal_metrics path /metrics /metrics/*
 	handle @internal_metrics {
+		respond 404
+	}
+}
+
+# Service-to-service /api/internal/* (platform-api + tenant-api) is
+# private-network only: legitimate callers address the overlay service
+# names directly (saas-api:4100 / tenant-api:4000), never a public host.
+# Block it at the edge on every public host that proxies /api/* —
+# token guards are the second layer, not the only one (launch-gap
+# audit 2026-12-10: landing/console/api/tenant hosts all proxied it).
+# The domain-probe rewrite (/.well-known/ecomate-domain-probe ->
+# /api/internal/domain-probe) is unaffected: its public path does not
+# match this matcher, and Caddy's own ask/forward_auth calls go
+# directly to saas-api:4100, not through a public host.
+(internal_api_block) {
+	@internal_api path /api/internal /api/internal/*
+	handle @internal_api {
 		respond 404
 	}
 }
@@ -94,6 +109,7 @@
 
 {$PLATFORM_LANDING_HOST:www.ecomate.bd} {
 	import internal_metrics_block
+	import internal_api_block
 	# App downloads served from OUR domain (downloads-data volume via
 	# media-static); GitHub is only the CI publish target, never the
 	# public download source (Boss rule 2026-12-03).
@@ -119,6 +135,7 @@
 
 {$PLATFORM_ADMIN_HOST:console.em.commercians.com} {
 	import internal_metrics_block
+	import internal_api_block
 	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
 	# auth service, BEFORE the catch-all /api/* below (first-match-wins).
 	# Host is forwarded unchanged; X-Forwarded-For is Caddy's default
@@ -146,6 +163,7 @@
 
 {$PLATFORM_API_HOST:api.ecomate.bd} {
 	import internal_metrics_block
+	import internal_api_block
 	# Platform API + webhooks (master plan §13 item 2: webhooks use api.
 	# unless a dedicated webhooks. host is decided later).
 	#
@@ -239,6 +257,14 @@
 # env in compose (staging: auth.staging.em.commercians.com).
 {$AUTH_HOST:auth.em.commercians.com} {
 	import internal_metrics_block
+	# Auth /internal/* (user CRUD, membership, impersonation issue) is
+	# service-to-service only — platform-api/tenant-api call auth:4200
+	# directly. The catch-all below would otherwise proxy it publicly
+	# (launch-gap audit 2026-12-10). /health stays public for checks.
+	@auth_internal path /internal /internal/*
+	handle @auth_internal {
+		respond 404
+	}
 	handle {
 		reverse_proxy auth:4200
 	}
@@ -264,6 +290,7 @@
 
 	route {
 		import internal_metrics_block
+		import internal_api_block
 		# Domain-verification probe (proxied Cloudflare): must answer on
 		# the tenant host itself, before redirect/auth handling.
 		@domain_probe path /.well-known/ecomate-domain-probe

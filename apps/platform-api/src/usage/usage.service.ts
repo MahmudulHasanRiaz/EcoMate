@@ -25,6 +25,7 @@ import {
   formatDhakaDate,
   usagePercent,
 } from './usage.limits';
+import { correlationHeaders } from '../observability/request-context';
 
 const FETCH_TIMEOUT_MS = 10_000;
 const REFRESH_TIMEOUT_MS = 5_000;
@@ -264,7 +265,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     let response: Response;
     try {
       response = await fetch(url, {
-        headers: { 'x-platform-service-token': secret },
+        headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
     } catch (error) {
@@ -776,7 +777,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     try {
       const response = await fetch(`${apiBase()}/entitlements/refresh`, {
         method: 'POST',
-        headers: { 'x-platform-service-token': secret },
+        headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
         signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
       });
       if (!response.ok) {

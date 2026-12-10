@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/correlation"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/courier"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/metrics"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/platform"
@@ -82,7 +83,12 @@ func (s *Server) courierWebhook(name courier.Name) http.HandlerFunc {
 func (s *Server) handleCourier(w http.ResponseWriter, r *http.Request, name courier.Name) {
 	c := s.courier
 	startedAt := time.Now()
-	correlationID := uuid.NewString()
+	// Preserve the inbound correlation id (middleware-adopted or
+	// minted) so attempt/event rows and the Node forward share it.
+	correlationID := correlation.FromContext(r.Context())
+	if correlationID == "" {
+		correlationID = uuid.NewString()
+	}
 	sourceIP := s.clientIP(r)
 	path := "/api/webhooks/courier/" + string(name) // never the query string
 
@@ -312,6 +318,9 @@ func (s *Server) forwardCourier(w http.ResponseWriter, r *http.Request, name cou
 			req.Header.Add(key, v)
 		}
 	}
+	// Stamp the correlation id explicitly (overwrites any copied
+	// inbound value) so Node attempt rows carry the same id.
+	req.Header.Set(correlation.Header, correlationID)
 	req.Host = r.Host // tenant resolution in Node is Host-based
 	req.ContentLength = int64(len(raw))
 

@@ -2,6 +2,7 @@ import { Injectable, Logger, NestMiddleware } from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { inboundCorrelationId } from '../common/middleware/correlation-id.middleware';
 import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
 
 // Middie may present the full original URL or the mount-stripped path.
@@ -40,7 +41,8 @@ export class WebhookRateLimitCaptureMiddleware implements NestMiddleware {
     }
 
     const courier = match[1];
-    const correlationId = randomUUID();
+    const correlationId =
+      inboundCorrelationId(req.headers) ?? randomUUID();
 
     try {
       res.on('finish', () => {

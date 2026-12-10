@@ -28,6 +28,7 @@ import {
 } from './pricing-engine';
 import { SetBlockingOverrideDto } from './dto/blocking-override.dto';
 import { SetPricingOverrideDto } from './dto/pricing-override.dto';
+import { correlationHeaders } from '../observability/request-context';
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -261,7 +262,7 @@ export class PricingService {
     let response: Response;
     try {
       response = await fetch(url, {
-        headers: { 'x-platform-service-token': secret },
+        headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
     } catch (error) {

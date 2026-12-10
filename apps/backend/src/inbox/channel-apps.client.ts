@@ -8,6 +8,7 @@
  * an honest "not configured" state, never a fabricated connect URL.
  */
 import { Injectable, Logger } from '@nestjs/common';
+import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 
 export interface MetaAppConfig {
   enabled: boolean;
@@ -155,7 +156,7 @@ export class ChannelAppsClient {
     if (!base || !secret) return null;
     try {
       const res = await fetch(`${base}/internal/settings/inbox-channel-apps`, {
-        headers: { 'x-platform-service-token': secret },
+        headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
         signal: AbortSignal.timeout(5000),
       });
       if (!res.ok) return null;
@@ -197,7 +198,7 @@ export class ChannelAppsClient {
     try {
       const qs = new URLSearchParams({ channel, externalAccountId });
       const res = await fetch(`${base}/internal/inbox-bindings/resolve?${qs}`, {
-        headers: { 'x-platform-service-token': secret },
+        headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
         signal: AbortSignal.timeout(5000),
       });
       if (!res.ok) return null;
@@ -223,6 +224,7 @@ export class ChannelAppsClient {
         method,
         headers: {
           'x-platform-service-token': secret,
+          ...correlationHeaders(),
           'content-type': 'application/json',
         },
         body: JSON.stringify(input),

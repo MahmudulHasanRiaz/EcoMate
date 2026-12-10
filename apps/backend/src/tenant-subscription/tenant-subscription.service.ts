@@ -3,6 +3,7 @@ import {
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -38,6 +39,7 @@ export class TenantSubscriptionService {
       headers: {
         ...(init?.headers ?? {}),
         'x-platform-service-token': secret,
+        ...correlationHeaders(),
       },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });

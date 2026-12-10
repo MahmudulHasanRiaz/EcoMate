@@ -13,6 +13,7 @@ import { SmsBalanceService } from '../sms-balance/sms-balance.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { parsePricingDocument } from '../pricing/pricing-document';
 import { SettingsService } from '../settings/settings.service';
+import { correlationHeaders } from '../observability/request-context';
 
 /** Slug of the seeded trial plan (prisma/seed.ts) — the only plan whose
  * trial period gets the full-product add-on attach (Boss 2026-11-21).
@@ -200,6 +201,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         headers: {
           'content-type': 'application/json',
           'x-platform-service-token': secret,
+          ...correlationHeaders(),
         },
         body: JSON.stringify({
           tenantId: job.tenant.id,
@@ -325,7 +327,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         `${apiBase()}/internal/tenants/registry/refresh`,
         {
           method: 'POST',
-          headers: { 'x-platform-service-token': secret },
+          headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
           signal: AbortSignal.timeout(5_000),
         },
       );
@@ -351,6 +353,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         headers: {
           'content-type': 'application/json',
           'x-platform-service-token': secret,
+          ...correlationHeaders(),
         },
         body: JSON.stringify({ tenantId: tenant.id, slug: tenant.slug }),
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),

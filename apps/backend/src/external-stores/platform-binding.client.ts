@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 
 /**
  * Platform binding client — Phase 9 §3.4. The tenant backend's only
@@ -152,6 +153,7 @@ export class PlatformBindingClient {
           method: init?.method ?? 'GET',
           headers: {
             'x-platform-service-token': secret,
+            ...correlationHeaders(),
             ...(init?.body ? { 'content-type': 'application/json' } : {}),
           },
           body: init?.body,

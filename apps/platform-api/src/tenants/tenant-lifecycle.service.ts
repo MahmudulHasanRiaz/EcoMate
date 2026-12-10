@@ -20,6 +20,7 @@ import {
   ExportProgressRegistry,
   ExportResult,
 } from './export-progress.registry';
+import { correlationHeaders } from '../observability/request-context';
 
 const DEFAULT_RETENTION_DAYS = 30;
 const DEFAULT_PURGE_INTERVAL_MS = 6 * 60 * 60_000;
@@ -172,6 +173,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
           headers: {
             'content-type': 'application/json',
             'x-platform-service-token': secret,
+            ...correlationHeaders(),
           },
           body: JSON.stringify({
             tenantId: tenant.id,
@@ -340,6 +342,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     const headers = {
       'content-type': 'application/json',
       'x-platform-service-token': secret,
+      ...correlationHeaders(),
     };
     const body = { tenantId: tenant.id, slug: tenant.slug };
 
@@ -487,7 +490,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
         `${apiBase()}/internal/tenants/registry/refresh`,
         {
           method: 'POST',
-          headers: { 'x-platform-service-token': secret },
+          headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
           signal: AbortSignal.timeout(5_000),
         },
       );
@@ -673,6 +676,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
         headers: {
           'content-type': 'application/json',
           'x-platform-service-token': secret,
+          ...correlationHeaders(),
         },
         body: JSON.stringify({ tenantId: tenant.id, slug: tenant.slug }),
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS * 4),

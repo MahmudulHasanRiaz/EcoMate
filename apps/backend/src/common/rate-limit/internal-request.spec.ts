@@ -1,5 +1,6 @@
 import {
   isInternalRequest,
+  isDirectPlatformServiceRequest,
   isPlatformServiceRequest,
   isPrivateIp,
 } from './internal-request';
@@ -132,5 +133,58 @@ describe('isPlatformServiceRequest', () => {
   it('is OFF entirely when the env secret is not configured', () => {
     delete process.env.INTERNAL_SERVICE_SECRET;
     expect(isPlatformServiceRequest(makeReq('127.0.0.1', SECRET))).toBe(false);
+  });
+});
+
+describe('isDirectPlatformServiceRequest (guard-grade)', () => {
+  const SECRET = 'test-platform-service-secret';
+  const makeReq = (peer: string, headers: Record<string, unknown> = {}) =>
+    ({
+      headers: { 'x-platform-service-token': SECRET, ...headers },
+      socket: { remoteAddress: peer },
+    }) as any;
+
+  beforeEach(() => {
+    process.env.INTERNAL_SERVICE_SECRET = SECRET;
+  });
+  afterEach(() => {
+    delete process.env.INTERNAL_SERVICE_SECRET;
+  });
+
+  it('accepts a direct overlay caller (private peer, no forwarded headers)', () => {
+    expect(isDirectPlatformServiceRequest(makeReq('10.0.1.7'))).toBe(true);
+    expect(isDirectPlatformServiceRequest(makeReq('127.0.0.1'))).toBe(true);
+  });
+
+  it('rejects a Caddy-proxied public request even with a valid token (private Caddy peer + forwarded headers)', () => {
+    expect(
+      isDirectPlatformServiceRequest(
+        makeReq('172.18.0.2', { 'x-forwarded-for': '203.0.113.9' }),
+      ),
+    ).toBe(false);
+    expect(
+      isDirectPlatformServiceRequest(
+        makeReq('172.18.0.2', { 'x-forwarded-proto': 'https' }),
+      ),
+    ).toBe(false);
+    expect(
+      isDirectPlatformServiceRequest(
+        makeReq('172.18.0.2', { 'x-forwarded-host': 'tenant.example.com' }),
+      ),
+    ).toBe(false);
+    expect(
+      isDirectPlatformServiceRequest(
+        makeReq('172.18.0.2', { forwarded: 'for=203.0.113.9;proto=https' }),
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects a valid token from a public peer and a wrong token from a private peer', () => {
+    expect(isDirectPlatformServiceRequest(makeReq('203.0.113.9'))).toBe(false);
+    const wrong = {
+      headers: { 'x-platform-service-token': 'wrong-token-value-here' },
+      socket: { remoteAddress: '10.0.0.2' },
+    } as any;
+    expect(isDirectPlatformServiceRequest(wrong)).toBe(false);
   });
 });

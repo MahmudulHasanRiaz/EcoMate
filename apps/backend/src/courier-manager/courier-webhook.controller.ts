@@ -26,6 +26,7 @@ import {
   verifyRawHmacSha256Hex,
 } from './webhook-verifier';
 import { redactSecrets } from './courier-manager.service';
+import { inboundCorrelationId } from '../common/middleware/correlation-id.middleware';
 
 /**
  * Pathao's published, merchant-independent webhook integration token that every
@@ -620,7 +621,10 @@ export class CourierWebhookController {
 
   private baseContext(req: FastifyRequest) {
     return {
-      correlationId: randomUUID(),
+      // Preserve the inbound correlation id (Go courier forward stamps
+      // x-correlation-id; direct courier deliveries usually carry
+      // none) so attempt/event rows trace back to the Go intake log.
+      correlationId: inboundCorrelationId(req.headers) ?? randomUUID(),
       sourceIp: this.extractSourceIp(req),
       path: this.cleanPath(req),
       idempotencyKey: this.idempotencyKeyOf(req),

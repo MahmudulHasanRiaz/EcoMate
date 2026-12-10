@@ -5,6 +5,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { SubmitProofDto } from './dto/submit-proof.dto';
+import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -35,6 +36,7 @@ export class TenantBillingService {
       headers: {
         ...(init?.headers ?? {}),
         'x-platform-service-token': secret,
+        ...correlationHeaders(),
       },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
@@ -87,7 +89,7 @@ export class TenantBillingService {
     const response = await fetch(
       `${base}/internal/tenants/${encodeURIComponent(tenantId)}/invoices/${encodeURIComponent(invoiceId)}/pdf`,
       {
-        headers: { 'x-platform-service-token': secret },
+        headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       },
     );

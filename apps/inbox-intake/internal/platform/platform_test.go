@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/correlation"
 )
 
 // ResolveBinding must distinguish unbound (404 → drop) from
@@ -210,5 +212,23 @@ func TestNormaliseHost(t *testing.T) {
 		if got := NormaliseHost(in); got != want {
 			t.Errorf("NormaliseHost(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Correlation propagation: the context id rides platform fetches.
+func TestPlatformFetchCarriesCorrelationID(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("X-Correlation-Id")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tenantId":"tenant-1","connectionId":"conn-1"}`))
+	}))
+	defer srv.Close()
+	ctx := correlation.WithID(context.Background(), "corr-platform-7")
+	if _, err := NewClient(srv.URL, "secret").ResolveBinding(ctx, "MESSENGER", "page-1"); err != nil {
+		t.Fatalf("ResolveBinding: %v", err)
+	}
+	if got != "corr-platform-7" {
+		t.Errorf("platform fetch correlation id = %q, want corr-platform-7", got)
 	}
 }

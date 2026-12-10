@@ -15,14 +15,16 @@
 //   GET /internal/users/:id/sessions (Phase 4)
 //   DELETE /internal/users/:id/sessions/:sessionId (Phase 4)
 // All require `x-platform-service-token` == INTERNAL_SERVICE_SECRET
-// (503 when the secret is unconfigured). Caddy never routes /internal/*
-// from any public host; only platform-api and the tenant backend call
-// these on the internal URL.
+// (503 when the secret is unconfigured) AND a direct private-network
+// peer with no proxy-forwarded headers (launch-gap audit 2026-12-10).
+// Caddy 404s /internal/* on the auth host; only platform-api and the
+// tenant backend call these on the internal URL (auth:4200).
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { hashPassword } from 'better-auth/crypto';
 import type { PrismaClient } from './generated/prisma/index.js';
 import type { AuthServiceConfig } from './config.js';
 import { logger } from './logger.js';
+import { isDirectInternalPeer } from './internal-peer.js';
 import {
   ORG_LIMIT_ERROR_CODE,
   provisionOrganization,
@@ -55,6 +57,8 @@ export interface InternalRouteRequest {
   body: Record<string, unknown> | null;
   headers: Headers;
   requestId: string;
+  /** TCP peer (socket.remoteAddress) for the direct-internal check. */
+  peerAddress?: string;
   /** URL query params (GET routes). */
   query?: Record<string, string>;
   /** Path params (e.g. { userId } for /internal/users/:id). */
@@ -68,15 +72,21 @@ export interface InternalRouteResult {
 
 function checkInternalSecret(
   config: AuthServiceConfig,
-  headers: Headers,
+  req: Pick<InternalRouteRequest, 'headers' | 'peerAddress'>,
 ): InternalRouteResult | null {
   if (!config.internalServiceSecret) {
     return { status: 503, json: { error: 'internal_service_unavailable' } };
   }
-  const presented = headers.get('x-platform-service-token');
+  const presented = req.headers.get('x-platform-service-token');
   const a = presented ? Buffer.from(presented) : Buffer.alloc(0);
   const b = Buffer.from(config.internalServiceSecret);
   if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    return { status: 401, json: { error: 'unauthorized' } };
+  }
+  // Launch-gap audit 2026-12-10: valid token is not enough — the caller
+  // must be a direct private-network peer (no proxy-forwarded headers),
+  // so a token replayed through the public auth host via Caddy fails.
+  if (!isDirectInternalPeer(req.headers, req.peerAddress)) {
     return { status: 401, json: { error: 'unauthorized' } };
   }
   return null;
@@ -93,7 +103,7 @@ export async function handleRoleSync(
   deps: { prisma: PrismaClient; config: AuthServiceConfig },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const userId = req.body?.['userId'];
   const platformRole = req.body?.['platformRole'];
@@ -134,7 +144,7 @@ export async function handleProvisionOrganization(
   deps: { prisma: PrismaClient; config: AuthServiceConfig },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const userId = req.body?.['userId'];
   const name = req.body?.['name'];
@@ -273,7 +283,7 @@ export async function handleCreateInternalUser(
   deps: InternalUserDeps,
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const email = normalizeEmail(req.body?.['email']);
   const name = req.body?.['name'];
@@ -395,7 +405,7 @@ export async function handleGetInternalUserById(
   deps: InternalUserDeps,
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const userId = req.params?.['userId'];
   if (!userId) {
@@ -417,7 +427,7 @@ export async function handleGetInternalUserByEmail(
   deps: InternalUserDeps,
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const email = normalizeEmail(req.query?.['email']);
   if (!email) {
@@ -442,7 +452,7 @@ export async function handleSearchInternalUsers(
   deps: InternalUserDeps,
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const q = (req.query?.['q'] ?? '').trim();
   if (!q) {
@@ -480,7 +490,7 @@ export async function handleUpdateInternalUser(
   deps: InternalUserDeps,
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const userId = req.params?.['userId'];
   if (!userId) {
@@ -653,7 +663,7 @@ export async function handleDeleteInternalUser(
   deps: InternalUserDeps,
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const userId = req.params?.['userId'];
   if (!userId) {
@@ -697,7 +707,7 @@ export async function handleResetUserMfa(
   deps: InternalUserDeps,
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const userId = req.params?.['userId'];
   if (!userId) {
@@ -734,7 +744,7 @@ export async function handleRevokeAllUserSessions(
   deps: InternalUserDeps,
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const userId = req.params?.['userId'];
   if (!userId) {
@@ -774,7 +784,7 @@ export async function handleListUserSessions(
   deps: InternalUserDeps,
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const userId = req.params?.['userId'];
   if (!userId) {
@@ -827,7 +837,7 @@ export async function handleRevokeUserSession(
   deps: InternalUserDeps,
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const userId = req.params?.['userId'];
   const sessionId = req.params?.['sessionId'];
@@ -872,7 +882,7 @@ export async function handleGetMembership(
   deps: { prisma: PrismaClient; config: AuthServiceConfig },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const organizationId = req.query?.['organizationId'];
   const userId = req.query?.['userId'];
@@ -898,7 +908,7 @@ export async function handleListMemberships(
   deps: { prisma: PrismaClient; config: AuthServiceConfig },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const organizationId = req.query?.['organizationId'];
   if (!organizationId) {
@@ -924,7 +934,7 @@ export async function handleGetUserAccount(
   deps: { prisma: PrismaClient; config: AuthServiceConfig },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
-  const denied = checkInternalSecret(deps.config, req.headers);
+  const denied = checkInternalSecret(deps.config, req);
   if (denied) return denied;
   const userId = req.params?.['userId'];
   const providerId = req.query?.['providerId'];
