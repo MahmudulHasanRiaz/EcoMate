@@ -482,7 +482,7 @@ describe('sidebar restructure (sections, nothing lost)', () => {
     expect(sectionOf('operational', 'Purchase Orders')).toBe('Stock & Purchasing')
   })
 
-  it('every leaf route survives exactly once (99 internal + POS Terminal external)', () => {
+  it('every leaf route survives exactly once (100 internal + POS Terminal external)', () => {
     const urls: string[] = []
     for (const g of sidebarData.navGroups) {
       for (const item of g.items) {
@@ -493,12 +493,14 @@ describe('sidebar restructure (sections, nothing lost)', () => {
       }
     }
     const internal = urls.filter(u => u.startsWith('/'))
-    // 98 pre-Inbox leaves + the single Unified Inbox sidebar route.
+    // 98 pre-Inbox leaves + the single Unified Inbox sidebar route
+    // + the Activity Logs leaf (monitoring, Access & Security).
     // Channels/saved/auto/analytics moved under the settings gear;
     // their routes stay deep-linkable but are not sidebar leaves.
-    expect(internal).toHaveLength(99)
-    expect(new Set(internal).size).toBe(99)
+    expect(internal).toHaveLength(100)
+    expect(new Set(internal).size).toBe(100)
     expect(internal.filter(u => u === '/inbox')).toHaveLength(1)
+    expect(internal.filter(u => u === '/mon/activity-logs')).toHaveLength(1)
     for (const url of [
       '/inbox/channels',
       '/inbox/saved-replies',
