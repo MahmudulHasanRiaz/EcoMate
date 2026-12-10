@@ -4,11 +4,15 @@ import { ClientConfig } from '../client-config';
 
 describe('shared-types', () => {
   describe('FEATURES', () => {
-    it('has 96 features', () => {
+    it('has 98 features', () => {
       // Was 93 in the mirror / 94 on staging (both stale — the catalogue
       // already held 95 before this addition) + two_factor_auth (Account
       // & Security 2FA, Boss 2026-12-07).
-      expect(Object.keys(FEATURES).length).toBe(96);
+      expect(Object.keys(FEATURES).length).toBe(98);
+      // Custom Landing Page micro add-on depends on the main builder.
+      expect(FEATURES['admin_landing_custom_code'].dependencies).toEqual([
+        'admin_landing_pages',
+      ]);
       expect(FEATURES).toHaveProperty('two_factor_auth');
       expect(FEATURES['two_factor_auth'].enabled).toBe(true);
       expect(FEATURES['two_factor_auth'].dependencies).toBeUndefined();

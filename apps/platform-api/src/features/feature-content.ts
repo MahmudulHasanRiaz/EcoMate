@@ -406,7 +406,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No job-posting or application management in the HR panel; the public careers page stays up but shows no openings.',
   },
 
-  // ── J: Marketing & Content (9) ──
+  // ── J: Marketing & Content (10) ──
   admin_email_campaigns: {
     kind: INITIAL,
     category: 'J: Marketing & Content',
@@ -434,9 +434,21 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
     kind: INITIAL,
     category: 'J: Marketing & Content',
     scope:
-      'Landing page builder: promotional pages with custom sections on the storefront.',
+      'Landing page builder (template / ready-made mode): promotional pages built from pre-built sections with editable content and settings on the storefront.',
     withoutAccess:
       'No landing page builder; promotional pages cannot be created.',
+  },
+  // Custom Landing Page: separate micro add-on on top of Landing Pages.
+  // Template mode stays in admin_landing_pages; only the full custom
+  // HTML/CSS/JS mode is locked behind this flag (UI hidden + backend
+  // block, including serving already-published custom pages).
+  admin_landing_custom_code: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'Custom Landing Page: full custom HTML, CSS and JavaScript mode in the landing page builder (sandboxed renderer), on top of the template landing builder.',
+    withoutAccess:
+      'Template landing pages only; custom HTML/CSS/JS pages cannot be created, edited, published, or served.',
   },
   admin_cms_pages: {
     kind: INITIAL,
@@ -1176,6 +1188,21 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     price: 149,
     features: ['admin_activity_logs'],
     sortOrder: 96,
+    isPublic: false,
+  },
+  // Custom Landing Page: micro add-on, console-configurable. Price is
+  // a PLACEHOLDER (149 BDT/month, price HOLD until Boss sets real
+  // prices). Private until the gate is live-verified on staging.
+  // Requires the main Landing Pages feature (catalogue dependency
+  // admin_landing_pages); this row grants only the custom-code flag.
+  {
+    slug: 'admin-landing-custom-code',
+    name: 'Custom Landing Page',
+    description:
+      'Full custom HTML, CSS and JavaScript landing pages in the builder, on top of template landing pages.',
+    price: 149,
+    features: ['admin_landing_custom_code'],
+    sortOrder: 97,
     isPublic: false,
   },
 ];

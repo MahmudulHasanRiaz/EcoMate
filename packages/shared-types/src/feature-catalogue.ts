@@ -83,7 +83,7 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // (see careers-feature.ts in the backend job-postings module).
   admin_hr_careers: { key: 'admin_hr_careers', enabled: true, dependencies: ['admin_hr'] },
 
-  // ── J: Marketing & Content (9) ──
+  // ── J: Marketing & Content (10) ──
   admin_email_campaigns: { key: 'admin_email_campaigns', enabled: true, dependencies: ['admin_customers'] },
   // Email campaigns API (campaigns.controller, class-level): email
   // templates + campaigns + send via the email queue. Different key
@@ -97,6 +97,11 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // without full Storefront is allowed, so NO storefront dependency.
   // Resource/pricing measured like Storefront. Polish post-production.
   admin_landing_pages: { key: 'admin_landing_pages', enabled: true },
+  // Custom Landing Page (micro add-on): full custom HTML/CSS/JS mode of
+  // the landing builder. Template/ready-made mode stays in the main
+  // admin_landing_pages feature; custom code needs this flag on top.
+  // Depends on admin_landing_pages — no builder, no custom mode.
+  admin_landing_custom_code: { key: 'admin_landing_custom_code', enabled: true, dependencies: ['admin_landing_pages'] },
   admin_cms_pages: { key: 'admin_cms_pages', enabled: true },
   // CMS pages + store locations (cms-pages.controller + store-locations.
   // controller — 5 gated routes each). Different key from

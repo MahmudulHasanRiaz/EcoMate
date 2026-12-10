@@ -3,6 +3,8 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -11,6 +13,19 @@ import {
   UpdateLandingPageDto,
 } from './dto/landing-page.dto';
 import { assertValidCustomCode } from './custom-code-validation';
+import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
+
+/**
+ * Custom Landing Page micro add-on: template/ready-made mode is part
+ * of the main Landing Pages feature (admin_landing_pages, enforced on
+ * the controller); the full custom HTML/CSS/JS mode additionally
+ * requires this flag. Without it the backend blocks creating, saving,
+ * publishing AND serving custom pages — the admin UI hides the mode,
+ * but the API must not trust that. Stored custom code is never wiped:
+ * switching a page to template mode stays allowed, and the code is
+ * still there if the tenant upgrades later.
+ */
+export const LANDING_CUSTOM_CODE_FEATURE = 'admin_landing_custom_code';
 
 /**
  * Fields served to unauthenticated / storefront-server callers
@@ -40,7 +55,26 @@ const PUBLIC_PAGE_SELECT = {
 
 @Injectable()
 export class LandingPagesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    private readonly entitlements?: TenantEntitlementsService,
+  ) {}
+
+  private canUseCustomCode(): boolean {
+    // Fail closed when entitlements are unavailable in a real request;
+    // unit constructions without the service keep template behaviour
+    // testable but must pass an explicit stub to exercise custom mode.
+    return this.entitlements?.canUse(LANDING_CUSTOM_CODE_FEATURE) ?? false;
+  }
+
+  private assertCustomCodeAllowed(pageType?: string | null): void {
+    if (pageType === 'custom' && !this.canUseCustomCode()) {
+      throw new ForbiddenException(
+        'Custom Landing Page is not included in your plan. Template landing pages remain available; upgrade to use custom HTML/CSS/JS.',
+      );
+    }
+  }
 
   private handlePrismaError(e: unknown, slug?: string): never {
     if (e instanceof Prisma.PrismaClientKnownRequestError) {
@@ -95,7 +129,15 @@ export class LandingPagesService {
       select: PUBLIC_PAGE_SELECT,
     });
     if (!page) throw new NotFoundException('Landing page not found');
+    this.assertCustomServingAllowed(page.pageType);
     return page;
+  }
+
+  /** A custom page stops serving when the micro add-on is not held. */
+  private assertCustomServingAllowed(pageType?: string | null): void {
+    if (pageType === 'custom' && !this.canUseCustomCode()) {
+      throw new NotFoundException('Landing page not found');
+    }
   }
 
   async findPublishedBySlug(slug: string) {
@@ -104,10 +146,12 @@ export class LandingPagesService {
       select: PUBLIC_PAGE_SELECT,
     });
     if (!page) throw new NotFoundException('Landing page not found');
+    this.assertCustomServingAllowed(page.pageType);
     return page;
   }
 
   async create(dto: CreateLandingPageDto) {
+    this.assertCustomCodeAllowed(dto.pageType || 'template');
     // Fail fast on oversize/misshapen payloads before any other check or write.
     assertValidCustomCode(dto);
     if (!dto.title?.trim() || !dto.slug) {
@@ -140,7 +184,10 @@ export class LandingPagesService {
   async update(id: string, dto: UpdateLandingPageDto) {
     // Fail fast on oversize/misshapen payloads before any DB read or write.
     assertValidCustomCode(dto);
-    await this.findById(id);
+    const existing = await this.findById(id);
+    // Resulting type decides: saving a custom page needs the micro
+    // flag; switching it to template mode is always allowed.
+    this.assertCustomCodeAllowed(dto.pageType ?? existing.pageType);
     if (dto.title !== undefined && !dto.title.trim()) {
       throw new BadRequestException('Page title must not be empty');
     }
@@ -174,7 +221,8 @@ export class LandingPagesService {
   }
 
   async publish(id: string) {
-    await this.findById(id);
+    const page = await this.findById(id);
+    this.assertCustomCodeAllowed(page.pageType);
     return this.prisma.landingPage.update({
       where: { id },
       data: { isActive: true, isDraft: false, publishedAt: new Date() },

@@ -25,6 +25,10 @@ import { landingPagesApi, type LandingPage } from './api'
 import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
 import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, CUSTOM_PREVIEW_SANDBOX, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty } from './helpers'
 import { apiClient } from '@/lib/api-client'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
+
+/** Custom Landing Page micro add-on flag (template mode is main feature). */
+export const LANDING_CUSTOM_CODE_FEATURE = 'admin_landing_custom_code'
 import { PageInfo } from '@/components/page-info'
 /** Asia/Dhaka, en-GB — same format as the rest of admin; kept local so this
  *  feature does not depend on the channels feature files. */
@@ -174,6 +178,8 @@ const codeStats = (v: string) =>
   `${v ? v.split('\n').length : 0} lines · ${(new TextEncoder().encode(v).length / 1024).toFixed(1)} KB`
 
 export function LandingPages() {
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature)
+  const canUseCustomCode = hasFeature(LANDING_CUSTOM_CODE_FEATURE)
   const queryClient = useQueryClient()
   const [formOpen, setFormOpen] = useState(false)
   const [editRow, setEditRow] = useState<LandingPage | null>(null)
@@ -312,6 +318,10 @@ export function LandingPages() {
   const validatedPayload = (): Record<string, any> | null => {
     if (!title || !slug) { toast.error('Title and slug are required'); return null }
     if (!/^[a-z0-9-]+$/.test(slug)) { toast.error('Slug must be lowercase alphanumeric with dashes only'); return null }
+    if (pageType === 'custom' && !canUseCustomCode) {
+      toast.error('Custom Landing Page is not included in your plan. Switch to Template mode or upgrade to use custom code.')
+      return null
+    }
     if (pageType === 'custom' && isCustomCodeEmpty(customHtml, customCss, customJs)) {
       toast.error('Custom code is empty. Add HTML, CSS or JavaScript, or switch to Template mode.')
       return null
@@ -919,19 +929,27 @@ export function LandingPages() {
                         <p className='text-xs text-muted-foreground'>Pre-built sections, edit content</p>
                       </div>
                     </button>
+                    {(canUseCustomCode || pageType === 'custom') && (
                     <button
-                      onClick={() => { setPageType('custom'); markDirty() }}
+                      disabled={!canUseCustomCode}
+                      onClick={() => { if (canUseCustomCode) { setPageType('custom'); markDirty() } }}
                       className={`flex-1 flex items-center gap-2 rounded-lg border-2 p-3 text-sm transition-colors ${
                         pageType === 'custom' ? 'border-primary bg-primary/5' : 'border-border hover:border-muted-foreground'
                       }`}
                     >
                       <Code className='h-5 w-5' />
                       <div className='text-left'>
-                        <p className='font-medium'>Custom Code</p>
+                        <p className='font-medium'>Custom Code{!canUseCustomCode ? ' (locked)' : ''}</p>
                         <p className='text-xs text-muted-foreground'>Full HTML, CSS &amp; JavaScript</p>
                       </div>
                     </button>
+                    )}
                   </div>
+                  {!canUseCustomCode && (
+                    <p className='text-xs text-muted-foreground'>
+                      Custom HTML/CSS/JS is the Custom Landing Page add-on and is not included in your plan. Template pages work as normal{pageType === 'custom' ? '; switch to Template to save this page — your stored code is kept' : ''}.
+                    </p>
+                  )}
                 </div>
 
                 {pageType === 'template' && (
@@ -1026,6 +1044,11 @@ export function LandingPages() {
                         ))}
                       </div>
                     )}
+                  </div>
+                ) : !canUseCustomCode ? (
+                  <div className='rounded-[4px] border border-dashed p-6 text-center space-y-1'>
+                    <p className='text-sm font-medium'>Custom code is locked</p>
+                    <p className='text-xs text-muted-foreground'>Custom HTML/CSS/JS needs the Custom Landing Page add-on. Switch to Template mode in General to edit and save this page; your stored code is kept.</p>
                   </div>
                 ) : (
                   <div className='space-y-2'>

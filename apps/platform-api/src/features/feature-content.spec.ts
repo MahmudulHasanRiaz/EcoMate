@@ -6,11 +6,11 @@ import {
 } from './feature-content';
 
 describe('feature-content', () => {
-  it('covers every catalogue key exactly once (97 features)', () => {
+  it('covers every catalogue key exactly once (98 features)', () => {
     const catalogueKeys = Object.keys(FEATURES).sort();
     const contentKeys = Object.keys(FEATURE_CONTENT).sort();
     expect(contentKeys).toEqual(catalogueKeys);
-    expect(contentKeys).toHaveLength(97);
+    expect(contentKeys).toHaveLength(98);
   });
 
   // 68/28 (2026-12-09): integration_clarity added as a Tracking add-on
@@ -18,10 +18,11 @@ describe('feature-content', () => {
   // storefront_referral flag (-1 initial); net catalogue stayed 96.
   // 68/29: multiple_courier_accounts added as a Courier add-on (+1).
   // 67/30: admin_activity_logs reclassified initial -> micro add-on.
-  it('classifies 67 initial / 30 add-on', () => {
+  // 67/31: admin_landing_custom_code added as a micro add-on.
+  it('classifies 67 initial / 31 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
     expect(kinds.filter((k) => k === 'initial')).toHaveLength(67);
-    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(30);
+    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(31);
   });
 
   it('classifies the six backend-gated admin keys as initial (fix #3)', () => {
@@ -111,6 +112,7 @@ describe('feature-content', () => {
         'admin_unified_inbox',
         'multiple_courier_accounts',
         'admin_activity_logs',
+        'admin_landing_custom_code',
       ].sort(),
     );
   });
@@ -194,6 +196,7 @@ describe('feature-content', () => {
       'admin-unified-inbox',
       'multiple-courier-accounts',
       'admin-activity-logs',
+      'admin-landing-custom-code',
     ]) {
       expect(bySlug.get(slug)?.isPublic).toBe(false);
     }
@@ -203,13 +206,30 @@ describe('feature-content', () => {
     }
     expect(
       ADD_ON_SEED_ROWS.filter((row) => row.isPublic === false),
-    ).toHaveLength(9);
+    ).toHaveLength(10);
     // db-backup flipped public 2026-12-10: backup/restore enforcement
     // is wired. Price stays the 199 placeholder (console-editable).
     expect(bySlug.get('db-backup')).toMatchObject({
       price: 199,
       features: ['db_backup'],
       isPublic: true,
+    });
+  });
+
+  it('seeds Custom Landing Page as a private micro add-on granting only the custom-code flag (template stays in Landing Pages)', () => {
+    expect(FEATURE_CONTENT.admin_landing_pages.kind).toBe('initial');
+    expect(FEATURE_CONTENT.admin_landing_custom_code.kind).toBe('add-on');
+    expect(FEATURES.admin_landing_custom_code.dependencies).toEqual([
+      'admin_landing_pages',
+    ]);
+    const row = ADD_ON_SEED_ROWS.find(
+      (r) => r.slug === 'admin-landing-custom-code',
+    );
+    expect(row).toMatchObject({
+      name: 'Custom Landing Page',
+      price: 149,
+      features: ['admin_landing_custom_code'],
+      isPublic: false,
     });
   });
 

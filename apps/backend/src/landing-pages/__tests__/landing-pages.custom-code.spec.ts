@@ -196,7 +196,13 @@ describe('LandingPagesService — custom code on save', () => {
         count: jest.fn().mockResolvedValue(0),
       },
     };
-    return { svc: new LandingPagesService(prisma as any), prisma };
+    // Custom mode is a micro add-on now: this suite exercises the code
+    // path WITH the flag held.
+    const entitlements = { canUse: () => true };
+    return {
+      svc: new LandingPagesService(prisma as any, entitlements as any),
+      prisma,
+    };
   }
 
   it('create: stores full HTML/CSS/JS verbatim (inert text, no server execution)', async () => {
