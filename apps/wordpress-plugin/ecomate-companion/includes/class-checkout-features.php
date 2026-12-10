@@ -124,6 +124,7 @@ final class EcoMate_Companion_Checkout_Features {
 				),
 				'items'       => $items,
 				'url'         => esc_url_raw( $get( 'url' ) ),
+				'attribution' => EcoMate_Companion_Tracking::attribution(),
 			)
 		);
 		// phpcs:enable

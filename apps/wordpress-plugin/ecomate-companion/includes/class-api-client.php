@@ -10,7 +10,6 @@
  *   GET  contact-check     sig over "{phone}.{ip}.{timestamp}"
  *   GET  config            sig over "config.{storeId}.{timestamp}"
  *   GET  restriction-check sig over "restriction.{storeId}.{phone}.{ip}.{timestamp}"
- *   POST tracking/events   sig over "{storeId}.{timestamp}." + rawBody
  *   POST incomplete-orders sig over "incomplete.{storeId}.{timestamp}." + rawBody
  *
  * The secret never reaches the browser: shopper-side events relay
@@ -165,23 +164,6 @@ final class EcoMate_Companion_Api_Client {
 		);
 	}
 
-	/**
-	 * One server tracking event. $payload must carry the deterministic
-	 * eventId shared with the browser pixel (dedup), eventName in
-	 * snake_case, and externalOrderId for purchase/refund. Ack may carry
-	 * the canonical eventId (purchase_{ecomateOrderId}) to adopt.
-	 *
-	 * @param array<string,mixed> $payload
-	 * @return array<string,mixed>|null
-	 */
-	public static function tracking_event( array $payload ): ?array {
-		$s = EcoMate_Companion_Settings::get();
-		return self::post_signed(
-			'tracking/events',
-			$s['store_id'] . '.{timestamp}.',
-			$payload
-		);
-	}
 
 	/**
 	 * Incomplete-checkout capture ('capture') / self-purchase close

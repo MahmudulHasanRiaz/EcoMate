@@ -2,8 +2,8 @@
 /**
  * Plugin Name:       EcoMate Companion
  * Plugin URI:        https://ecomate.bd
- * Description:       Connects a WordPress/WooCommerce site to EcoMate: entitled browser + server tracking, checkout phone validation, Global/Site-only order restriction, incomplete-checkout capture, COD ceiling.
- * Version:           0.2.0
+ * Description:       Connects a WordPress/WooCommerce site to EcoMate: direct pre-purchase browser + server tracking (Purchase sent by EcoMate only), checkout phone validation/block, Global/Site-only order restriction, incomplete-checkout capture, COD ceiling.
+ * Version:           0.3.0
  * Author:            EcoMate
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
@@ -21,7 +21,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'ECOMATE_COMPANION_VERSION', '0.2.0' );
+define( 'ECOMATE_COMPANION_VERSION', '0.3.0' );
 define( 'ECOMATE_COMPANION_FILE', __FILE__ );
 define( 'ECOMATE_COMPANION_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ECOMATE_COMPANION_URL', plugin_dir_url( __FILE__ ) );
@@ -64,8 +64,8 @@ add_action(
 
 /**
  * Admin notice while the bridge connection is not configured.
- * The plugin is inert in that state: no checkout checks, no API calls.
- * (Tracking pixels entered locally still work — they need no connection.)
+ * The plugin is inert in that state: no tracking (auth gate — pixels
+ * come only from authenticated EcoMate config), no API calls.
  */
 add_action(
 	'admin_notices',
@@ -82,6 +82,35 @@ add_action(
 			esc_html__( 'EcoMate Companion is not connected yet, so checkout block checks are inactive.', 'ecomate-companion' ),
 			esc_url( $url ),
 			esc_html__( 'Open EcoMate Companion settings', 'ecomate-companion' )
+		);
+	}
+);
+
+/**
+ * Duplicate-pixel warning: another tracking plugin active alongside
+ * this one double-counts pre-purchase events and may fire Purchase
+ * outside EcoMate's control (external-site model onboarding rule).
+ */
+add_action(
+	'admin_notices',
+	static function () {
+		if ( ! current_user_can( 'manage_options' )
+			|| ! EcoMate_Companion_Settings::is_connected_configured() ) {
+			return;
+		}
+		$dupes = EcoMate_Companion_Tracking::duplicate_pixel_plugins();
+		if ( array() === $dupes ) {
+			return;
+		}
+		printf(
+			'<div class="notice notice-warning"><p>%s</p></div>',
+			esc_html(
+				sprintf(
+					/* translators: %s: comma-separated plugin names */
+					__( 'EcoMate Companion: another tracking plugin is active (%s). Duplicate pixels double-count events and may fire Purchase outside EcoMate. Deactivate the other pixel source so EcoMate tracking is the only one.', 'ecomate-companion' ),
+					implode( ', ', $dupes )
+				)
+			)
 		);
 	}
 );

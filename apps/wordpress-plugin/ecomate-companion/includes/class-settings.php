@@ -30,10 +30,6 @@ final class EcoMate_Companion_Settings {
 			'cod_max_amount'        => 0, // 0 = no COD limit. Store currency.
 			'repeat_max_orders'     => 0, // 0 = off. Orders per phone in window.
 			'repeat_window_minutes' => 60,
-			'meta_pixel_id'         => '',
-			'tiktok_pixel_id'       => '',
-			'ga4_measurement_id'    => '',
-			'clarity_project_id'    => '',
 			'phone_validation_enabled' => 1, // Local default; EcoMate config wins when connected.
 			'incomplete_enabled'    => 1,
 			'server_tracking_enabled' => 1,
@@ -72,7 +68,7 @@ final class EcoMate_Companion_Settings {
 		);
 		add_settings_section( 'connection', __( 'EcoMate connection', 'ecomate-companion' ), '__return_false', self::PAGE );
 		add_settings_section( 'guard', __( 'Checkout guard & order restrictions', 'ecomate-companion' ), '__return_false', self::PAGE );
-		add_settings_section( 'tracking', __( 'Tracking pixels (browser)', 'ecomate-companion' ), '__return_false', self::PAGE );
+		add_settings_section( 'tracking', __( 'Tracking (from EcoMate)', 'ecomate-companion' ), array( __CLASS__, 'render_tracking_section' ), self::PAGE );
 
 		$fields = array(
 			'connection' => array(
@@ -89,13 +85,7 @@ final class EcoMate_Companion_Settings {
 				'repeat_window_minutes' => array( __( 'Repeat-order window (minutes)', 'ecomate-companion' ), 'number', __( 'Local fallback only. When connected, order restriction (Global vs Site-only) is set in EcoMate → Blocking Settings → WordPress Companion.', 'ecomate-companion' ) ),
 				'phone_validation_enabled' => array( __( 'BD phone validation at checkout', 'ecomate-companion' ), 'checkbox', '' ),
 				'incomplete_enabled'    => array( __( 'Capture incomplete checkouts to EcoMate', 'ecomate-companion' ), 'checkbox', '' ),
-				'server_tracking_enabled' => array( __( 'Server-side tracking events (Meta CAPI / TikTok / GA4 via EcoMate)', 'ecomate-companion' ), 'checkbox', __( 'Platforms follow your EcoMate tracking entitlement when connected.', 'ecomate-companion' ) ),
-			),
-			'tracking'   => array(
-				'meta_pixel_id'     => array( __( 'Meta Pixel ID', 'ecomate-companion' ), 'text', '' ),
-				'tiktok_pixel_id'   => array( __( 'TikTok Pixel ID', 'ecomate-companion' ), 'text', '' ),
-				'ga4_measurement_id' => array( __( 'GA4 Measurement ID (G-…)', 'ecomate-companion' ), 'text', '' ),
-				'clarity_project_id' => array( __( 'Microsoft Clarity Project ID', 'ecomate-companion' ), 'text', '' ),
+				'server_tracking_enabled' => array( __( 'Server-side pre-purchase events direct to Meta / TikTok / GA4', 'ecomate-companion' ), 'checkbox', __( 'Sent direct from this site with your EcoMate-configured tokens, sharing the browser event_id. Purchase is sent by EcoMate only, never by this site.', 'ecomate-companion' ) ),
 			),
 		);
 		foreach ( $fields as $section => $section_fields ) {
@@ -113,6 +103,59 @@ final class EcoMate_Companion_Settings {
 					)
 				);
 			}
+		}
+	}
+
+	/**
+	 * Tracking section intro: config comes from EcoMate, never typed here.
+	 * Shows synced platforms + server-token presence (booleans only —
+	 * token values are never rendered) and duplicate-pixel warning.
+	 */
+	public static function render_tracking_section(): void {
+		echo '<p>' . esc_html__( 'Pixel IDs and server tokens are configured once in EcoMate and pulled here after authentication. There are no manual pixel fields in WordPress. Pre-purchase events go direct from this site to Meta/TikTok/Google/GA4; Purchase is sent by EcoMate only.', 'ecomate-companion' ) . '</p>';
+		if ( ! self::is_connected_configured() ) {
+			echo '<p><strong>' . esc_html__( 'Not connected: tracking is off until this site authenticates against EcoMate.', 'ecomate-companion' ) . '</strong></p>';
+			return;
+		}
+		if ( ! EcoMate_Companion_Config::is_authenticated() ) {
+			echo '<p><strong>' . esc_html__( 'Connected settings saved, but EcoMate has not authenticated this site yet (config fetch failed). Tracking stays off. Run “Test connection”.', 'ecomate-companion' ) . '</strong></p>';
+			return;
+		}
+		$p     = EcoMate_Companion_Config::platforms();
+		$lines = array();
+		foreach ( $p['meta'] as $d ) {
+			$lines[] = sprintf( 'Meta %s (browser%s)', $d['pixelId'], '' !== $d['accessToken'] ? ' + server' : ', server token not in EcoMate config yet' );
+		}
+		if ( '' !== $p['tiktok']['pixelCode'] ) {
+			$lines[] = sprintf( 'TikTok %s (browser%s)', $p['tiktok']['pixelCode'], '' !== $p['tiktok']['accessToken'] ? ' + server' : ', server token not in EcoMate config yet' );
+		}
+		if ( '' !== $p['ga4']['measurementId'] ) {
+			$lines[] = sprintf( 'GA4 %s (browser%s)', $p['ga4']['measurementId'], '' !== $p['ga4']['apiSecret'] ? ' + server' : ', server secret not in EcoMate config yet' );
+		}
+		if ( '' !== $p['google_ads']['conversionId'] ) {
+			$lines[] = sprintf( 'Google Ads %s (browser conversions)', $p['google_ads']['conversionId'] );
+		}
+		if ( '' !== $p['clarity'] ) {
+			$lines[] = sprintf( 'Microsoft Clarity %s (browser)', $p['clarity'] );
+		}
+		echo '<p>' . esc_html(
+			array() === $lines
+				? __( 'Synced from EcoMate: no tracking platforms entitled/enabled for this tenant.', 'ecomate-companion' )
+				: sprintf(
+					/* translators: %s: platform list */
+					__( 'Synced from EcoMate: %s.', 'ecomate-companion' ),
+					implode( '; ', $lines )
+				)
+		) . '</p>';
+		$dupes = EcoMate_Companion_Tracking::duplicate_pixel_plugins();
+		if ( array() !== $dupes ) {
+			echo '<p><strong>' . esc_html(
+				sprintf(
+					/* translators: %s: comma-separated plugin names */
+					__( 'Warning: another tracking plugin is active (%s). Duplicate pixels double-count events and may fire Purchase outside EcoMate. Deactivate the other pixel source.', 'ecomate-companion' ),
+					implode( ', ', $dupes )
+				)
+			) . '</strong></p>';
 		}
 	}
 
@@ -195,26 +238,17 @@ final class EcoMate_Companion_Settings {
 		$out['repeat_max_orders']     = isset( $input['repeat_max_orders'] ) ? absint( $input['repeat_max_orders'] ) : 0;
 		$out['repeat_window_minutes'] = isset( $input['repeat_window_minutes'] ) ? max( 1, absint( $input['repeat_window_minutes'] ) ) : 60;
 
-		// Pixel IDs are public identifiers, but keep them to their real shapes
-		// so nothing arbitrary is ever injected into a page.
-		$patterns = array(
-			'meta_pixel_id'      => '/^\d{5,20}$/',
-			'tiktok_pixel_id'    => '/^[A-Za-z0-9]{10,32}$/',
-			'ga4_measurement_id' => '/^G-[A-Z0-9]{6,16}$/',
-			'clarity_project_id' => '/^[a-z0-9]{6,20}$/',
-		);
-		foreach ( $patterns as $key => $pattern ) {
-			$val         = isset( $input[ $key ] ) ? trim( (string) wp_unslash( $input[ $key ] ) ) : '';
-			$out[ $key ] = ( '' === $val || 1 === preg_match( $pattern, $val ) ) ? $val : '';
-			if ( '' !== $val && '' === $out[ $key ] ) {
-				add_settings_error( self::OPTION, $key, sprintf( /* translators: %s: field name */ __( '%s does not look like a valid ID and was not saved.', 'ecomate-companion' ), $key ) );
-			}
-		}
+		// No manual pixel/token fields: tracking config comes only from
+		// authenticated EcoMate config. Legacy local pixel ids are dropped.
 
 		// Connection identity changed → previous verification no longer applies.
 		$identity_changed = $out['api_url'] !== $old['api_url'] || $out['store_id'] !== $old['store_id'] || $out['bridge_secret'] !== $old['bridge_secret'];
 		$out['last_test_status'] = $identity_changed ? '' : $old['last_test_status'];
 		$out['last_test_at']     = $identity_changed ? 0 : (int) $old['last_test_at'];
+
+		if ( $identity_changed && class_exists( 'EcoMate_Companion_Config' ) ) {
+			EcoMate_Companion_Config::clear();
+		}
 
 		return $out;
 	}

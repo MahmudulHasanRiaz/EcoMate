@@ -1,20 +1,33 @@
 <?php
 /**
- * EcoMate bridge config sync (Phase 2 endpoint, now wired).
+ * EcoMate bridge config sync — authenticated pull, config is truth.
  *
- * GET /api/store-bridge/v1/config returns non-secret tenant config:
- * entitled/enabled platforms with public pixel ids, BR-24 server-event
- * policy, consent flag, block messages and wordpressCompanion feature
- * settings (order-restriction mode global/site_only, incomplete capture,
- * phone validation, COD ceiling). The merchant configures once in
- * EcoMate; this plugin mirrors. Locally entered pixel ids are only a
- * fallback for unconnected sites — once connected, entitlement in the
- * config decides what may fire, so local ids cannot bypass a platform
- * the tenant has not taken.
+ * External-site tracking model (FINAL, Boss 2026-12-10,
+ * docs/external-site-tracking-model.md): pixel/dataset IDs and server
+ * tokens are configured ONCE in EcoMate; this plugin pulls them over the
+ * HMAC-signed bridge after authenticating as a real tenant store. There
+ * are NO manual pixel/token fields in WP admin — a site that has not
+ * authenticated against EcoMate gets no tracking at all (auth gate).
  *
- * Cached in a transient (15 min) with the last good copy kept in an
- * option: an EcoMate outage must not strip pixels/restrictions from
- * every page, and checkout never waits on a config fetch per request.
+ * Expected config shape (GET /api/store-bridge/v1/config). Public ids
+ * are required; server tokens are optional fields the EcoMate config
+ * API adds for direct site-side sending — absent token = that platform
+ * sends browser-only and the settings page says so, nothing is invented:
+ *   platforms.meta.destinations[] {pixelId, accessToken?, testEventCode?}
+ *     (legacy platforms.meta.pixelIds[] still read, browser-only)
+ *   platforms.tiktok {pixelCode, accessToken?}
+ *   platforms.ga4 {measurementId, apiSecret?, serverEvents?}
+ *   platforms.googleAds {conversionId?, labels?{event:label}}
+ *   platforms.clarity {projectId}
+ *   consent {required}
+ *   wordpressCompanion {orderRestriction, incompleteCapture,
+ *     phoneValidation, codCeiling}
+ *
+ * Tokens from config are server-side only: never enqueued to the
+ * browser, never rendered in admin, cache option non-autoloaded.
+ * Cached 15 min transient + last-good option; stale copy honoured at
+ * most STALE_MAX_SECONDS so a downgraded tenant cannot run tracking
+ * forever on an old config (downgrade rule in the model doc).
  *
  * @package EcoMateCompanion
  */
@@ -23,22 +36,22 @@ defined( 'ABSPATH' ) || exit;
 
 final class EcoMate_Companion_Config {
 
-	private const TRANSIENT = 'ecomate_companion_config';
-	private const OPTION    = 'ecomate_companion_config_cache';
-	private const TTL       = 15 * MINUTE_IN_SECONDS;
+	private const TRANSIENT         = 'ecomate_companion_config';
+	private const OPTION            = 'ecomate_companion_config_cache';
+	private const FETCHED_AT_OPTION = 'ecomate_companion_config_fetched_at';
+	private const TTL               = 15 * MINUTE_IN_SECONDS;
+	private const STALE_MAX_SECONDS = 7 * DAY_IN_SECONDS;
 
 	/** @var array<string,mixed>|null Per-request memo. */
 	private static ?array $memo = null;
+	private static bool $memo_loaded = false;
 
-	/**
-	 * Synced config, or null when unconnected / never fetched.
-	 *
-	 * @return array<string,mixed>|null
-	 */
+	/** @return array<string,mixed>|null */
 	public static function get(): ?array {
-		if ( null !== self::$memo ) {
+		if ( self::$memo_loaded ) {
 			return self::$memo;
 		}
+		self::$memo_loaded = true;
 		if ( ! EcoMate_Companion_Settings::is_connected_configured() ) {
 			return null;
 		}
@@ -51,13 +64,14 @@ final class EcoMate_Companion_Config {
 		if ( is_array( $fresh ) ) {
 			set_transient( self::TRANSIENT, $fresh, self::TTL );
 			update_option( self::OPTION, $fresh, false );
+			update_option( self::FETCHED_AT_OPTION, time(), false );
 			self::$memo = $fresh;
 			return $fresh;
 		}
-		// EcoMate unreachable: serve last good copy, retry next request
-		// after a short negative-cache so checkout is not stalled.
-		$stale = get_option( self::OPTION, null );
-		if ( is_array( $stale ) ) {
+		$stale      = get_option( self::OPTION, null );
+		$fetched_at = (int) get_option( self::FETCHED_AT_OPTION, 0 );
+		if ( is_array( $stale ) && $fetched_at > 0
+			&& ( time() - $fetched_at ) <= self::STALE_MAX_SECONDS ) {
 			set_transient( self::TRANSIENT, $stale, MINUTE_IN_SECONDS );
 			self::$memo = $stale;
 			return $stale;
@@ -65,20 +79,30 @@ final class EcoMate_Companion_Config {
 		return null;
 	}
 
-	/** Force a refetch (connection test / settings save). */
 	public static function refresh(): ?array {
 		delete_transient( self::TRANSIENT );
-		self::$memo = null;
+		self::$memo        = null;
+		self::$memo_loaded = false;
 		return self::get();
 	}
 
 	public static function clear(): void {
 		delete_transient( self::TRANSIENT );
 		delete_option( self::OPTION );
-		self::$memo = null;
+		delete_option( self::FETCHED_AT_OPTION );
+		self::$memo        = null;
+		self::$memo_loaded = false;
 	}
 
-	/** @return array<string,mixed> wordpressCompanion section (may be empty). */
+	/**
+	 * Auth gate: true only when this site has authenticated against
+	 * EcoMate (signed config fetch succeeded, not stale past window).
+	 */
+	public static function is_authenticated(): bool {
+		return null !== self::get();
+	}
+
+	/** @return array<string,mixed> */
 	public static function companion(): array {
 		$c = self::get();
 		return isset( $c['wordpressCompanion'] ) && is_array( $c['wordpressCompanion'] )
@@ -86,7 +110,7 @@ final class EcoMate_Companion_Config {
 			: array();
 	}
 
-	/** @return array<string,mixed> Order-restriction settings. */
+	/** @return array<string,mixed> */
 	public static function order_restriction(): array {
 		$wc = self::companion();
 		return isset( $wc['orderRestriction'] ) && is_array( $wc['orderRestriction'] )
@@ -94,10 +118,6 @@ final class EcoMate_Companion_Config {
 			: array();
 	}
 
-	/**
-	 * Feature toggle from synced config when connected, else the local
-	 * setting default. $key: incompleteCapture|phoneValidation.
-	 */
 	public static function feature_enabled( string $key, string $local_setting ): bool {
 		$wc = self::companion();
 		if ( isset( $wc[ $key ] ) && is_array( $wc[ $key ] ) && array_key_exists( 'enabled', $wc[ $key ] ) ) {
@@ -107,45 +127,90 @@ final class EcoMate_Companion_Config {
 		return ! empty( $s[ $local_setting ] );
 	}
 
+	public static function consent_required(): bool {
+		$c = self::get();
+		return ! empty( $c['consent']['required'] );
+	}
+
 	/**
-	 * Public platform ids to inject. Connected: config entitlement wins.
-	 * Unconnected: locally entered ids (Phase 1 behaviour).
+	 * Entitled platforms from EcoMate config ONLY. Unauthenticated =
+	 * everything empty (auth gate; no local pixel fallback exists).
+	 * Server tokens included for PHP direct sending; enqueue code must
+	 * pick public ids only — never pass this array to the browser.
 	 *
-	 * @return array{meta:string[],tiktok:string,ga4:string,clarity:string,server_events:bool,external_store_orders:bool}
+	 * @return array<string,mixed>
 	 */
 	public static function platforms(): array {
 		$out = array(
-			'meta'                  => array(),
-			'tiktok'                => '',
-			'ga4'                   => '',
-			'clarity'               => '',
-			'server_events'         => false,
-			'external_store_orders' => false,
+			'meta'       => array(),
+			'tiktok'     => array( 'pixelCode' => '', 'accessToken' => '' ),
+			'ga4'        => array( 'measurementId' => '', 'apiSecret' => '', 'serverEvents' => false ),
+			'google_ads' => array( 'conversionId' => '', 'labels' => array() ),
+			'clarity'    => '',
 		);
 		$c = self::get();
 		if ( null === $c ) {
-			$s             = EcoMate_Companion_Settings::get();
-			$out['meta']   = '' !== $s['meta_pixel_id'] ? array( (string) $s['meta_pixel_id'] ) : array();
-			$out['tiktok'] = (string) $s['tiktok_pixel_id'];
-			$out['ga4']    = (string) $s['ga4_measurement_id'];
-			$out['clarity'] = (string) $s['clarity_project_id'];
 			return $out;
 		}
 		$p = isset( $c['platforms'] ) && is_array( $c['platforms'] ) ? $c['platforms'] : array();
-		if ( ! empty( $p['meta']['enabled'] ) && ! empty( $p['meta']['pixelIds'] ) && is_array( $p['meta']['pixelIds'] ) ) {
-			$out['meta'] = array_values( array_filter( array_map( 'strval', $p['meta']['pixelIds'] ) ) );
+
+		if ( ! empty( $p['meta']['enabled'] ) ) {
+			$seen = array();
+			if ( ! empty( $p['meta']['destinations'] ) && is_array( $p['meta']['destinations'] ) ) {
+				foreach ( $p['meta']['destinations'] as $d ) {
+					if ( ! is_array( $d ) || empty( $d['pixelId'] ) ) {
+						continue;
+					}
+					$id = (string) $d['pixelId'];
+					if ( isset( $seen[ $id ] ) ) {
+						continue;
+					}
+					$seen[ $id ]   = true;
+					$out['meta'][] = array(
+						'pixelId'       => $id,
+						'accessToken'   => isset( $d['accessToken'] ) ? (string) $d['accessToken'] : '',
+						'testEventCode' => isset( $d['testEventCode'] ) ? (string) $d['testEventCode'] : '',
+					);
+				}
+			} elseif ( ! empty( $p['meta']['pixelIds'] ) && is_array( $p['meta']['pixelIds'] ) ) {
+				foreach ( $p['meta']['pixelIds'] as $id ) {
+					$id = (string) $id;
+					if ( '' === $id || isset( $seen[ $id ] ) ) {
+						continue;
+					}
+					$seen[ $id ]   = true;
+					$out['meta'][] = array( 'pixelId' => $id, 'accessToken' => '', 'testEventCode' => '' );
+				}
+			}
 		}
 		if ( ! empty( $p['tiktok']['enabled'] ) && ! empty( $p['tiktok']['pixelCode'] ) ) {
-			$out['tiktok'] = (string) $p['tiktok']['pixelCode'];
+			$out['tiktok'] = array(
+				'pixelCode'   => (string) $p['tiktok']['pixelCode'],
+				'accessToken' => isset( $p['tiktok']['accessToken'] ) ? (string) $p['tiktok']['accessToken'] : '',
+			);
 		}
 		if ( ! empty( $p['ga4']['enabled'] ) && ! empty( $p['ga4']['measurementId'] ) ) {
-			$out['ga4'] = (string) $p['ga4']['measurementId'];
+			$out['ga4'] = array(
+				'measurementId' => (string) $p['ga4']['measurementId'],
+				'apiSecret'     => isset( $p['ga4']['apiSecret'] ) ? (string) $p['ga4']['apiSecret'] : '',
+				'serverEvents'  => ! empty( $p['ga4']['serverEvents'] ),
+			);
+		}
+		if ( ! empty( $p['googleAds']['enabled'] ) && ! empty( $p['googleAds']['conversionId'] ) ) {
+			$labels = array();
+			if ( isset( $p['googleAds']['labels'] ) && is_array( $p['googleAds']['labels'] ) ) {
+				foreach ( $p['googleAds']['labels'] as $event => $label ) {
+					$labels[ sanitize_key( (string) $event ) ] = sanitize_text_field( (string) $label );
+				}
+			}
+			$out['google_ads'] = array(
+				'conversionId' => (string) $p['googleAds']['conversionId'],
+				'labels'       => $labels,
+			);
 		}
 		if ( ! empty( $p['clarity']['enabled'] ) && ! empty( $p['clarity']['projectId'] ) ) {
 			$out['clarity'] = (string) $p['clarity']['projectId'];
 		}
-		$out['server_events']         = EcoMate_Companion_Settings::is_connected_configured();
-		$out['external_store_orders'] = ! empty( $c['serverEvents']['externalStoreOrders'] );
 		return $out;
 	}
 }

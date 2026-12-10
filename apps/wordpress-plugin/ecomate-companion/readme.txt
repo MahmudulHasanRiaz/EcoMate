@@ -4,7 +4,7 @@ Tags: woocommerce, fraud prevention, order blocking, meta pixel, tracking
 Requires at least: 6.5
 Tested up to: 6.8
 Requires PHP: 8.0
-Stable tag: 0.2.0
+Stable tag: 0.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,13 +24,32 @@ then enter them under Settings → EcoMate Companion and run "Test connection".
   unreachable you choose fail-open (allow) or fail-closed (block).
 * Order restrictions: optional cash-on-delivery maximum and a repeat-order
   limit per phone number within a time window.
-* Tracking: enter Meta / TikTok / GA4 / Clarity IDs to inject the browser
-  pixels, including InitiateCheckout and Purchase (with a deterministic
-  event ID). Respects the `ecomate_tracking_optout` cookie and the
-  `ecomate_companion_tracking_allowed` filter for consent tools.
+* Tracking (external-site model): pixel IDs and server tokens are
+  configured once in EcoMate and pulled by this plugin after it
+  authenticates as your store — there are no manual pixel fields in
+  WordPress, and tracking stays off until authentication succeeds.
+  Pre-purchase events (PageView, ViewContent, AddToCart,
+  InitiateCheckout, Search) go direct from this site to Meta / TikTok /
+  Google Ads / GA4, browser and server side sharing one event_id, with
+  SKU as content_id. This site NEVER fires Purchase: EcoMate alone
+  sends Purchase (instant/confirmed/delivered per your EcoMate
+  settings). At checkout the plugin captures attribution
+  (fbp/fbc/ttclid/gclid/UTM) onto the order sent to EcoMate so that
+  Purchase keeps full match quality. Consent-aware: respects the
+  `ecomate_tracking_optout` cookie, the WP Consent API, the
+  `ecomate_companion_tracking_allowed` filter, and EcoMate's
+  consent-required setting. The plugin warns in wp-admin when another
+  tracking plugin is active (duplicate pixels double-count and may
+  fire Purchase outside EcoMate).
+* Incomplete-checkout capture to EcoMate and BD phone validation with
+  canonical +880 storage; order restriction Global (all EcoMate
+  orders) vs Site-only (this site), selected in EcoMate.
 
-The bridge secret is the only credential stored, is never shown back in the
-admin or sent to the browser, and all API traffic is HTTPS.
+Credentials: the bridge secret plus your own platform server tokens
+(pulled from EcoMate config) are stored server-side only, never shown
+in admin or sent to the browser, and all API traffic is HTTPS. Note:
+GA4 has no browser/server event deduplication; the shared event_id is
+carried as an event parameter for reporting joins.
 
 HPOS (High-Performance Order Storage) and Cart/Checkout Blocks compatible.
 
@@ -45,16 +64,31 @@ HPOS (High-Performance Order Storage) and Cart/Checkout Blocks compatible.
 == External services ==
 
 This plugin connects to the merchant's own EcoMate account (the API URL the
-merchant enters in settings) to verify checkout phone/IP block status, fetch
-entitled tracking configuration, mirror server-side tracking events, and
-capture incomplete checkouts. Requests are HMAC-signed with the merchant's
-bridge secret over HTTPS. No data is sent until the merchant configures the
-connection. When the merchant enables them, browser pixels load from Meta
-(connect.facebook.net), TikTok (analytics.tiktok.com), Google Analytics
-(www.googletagmanager.com) and Microsoft Clarity (www.clarity.ms) under those
-providers' terms and privacy policies.
+merchant enters in settings) to verify checkout phone/IP block status, pull
+entitled tracking configuration (pixel IDs and the merchant's own server
+tokens), and capture incomplete checkouts. Requests are HMAC-signed with
+the merchant's bridge secret over HTTPS. No data is sent until the merchant
+configures the connection and EcoMate authenticates the site. Pre-purchase
+tracking events are sent direct from this site to the merchant's own
+Meta (connect.facebook.net / graph.facebook.com), TikTok
+(analytics.tiktok.com / business-api.tiktok.com), Google
+(www.googletagmanager.com / www.google-analytics.com) and Microsoft
+Clarity (www.clarity.ms) accounts under those providers' terms and
+privacy policies. Purchase events are sent by EcoMate, not by this plugin.
 
 == Changelog ==
+
+= 0.3.0 =
+* External-site tracking model: pre-purchase browser + server events go
+  direct from this site to Meta/TikTok/Google Ads/GA4 with shared
+  event_id and SKU content_id; this site never fires Purchase (EcoMate
+  sends it alone). Attribution (fbp/fbc/ttclid/gclid/UTM) captured at
+  checkout and attached to the order sent to EcoMate.
+* Auth gate: tracking config (IDs + tokens) pulled only from
+  authenticated EcoMate config; manual pixel fields removed; stale
+  config expires after 7 days.
+* Duplicate-pixel plugin detection warning in wp-admin; consent-aware
+  sending (opt-out cookie, WP Consent API, consent-required config).
 
 = 0.2.0 =
 * EcoMate config sync: entitled platforms + feature settings from EcoMate.
