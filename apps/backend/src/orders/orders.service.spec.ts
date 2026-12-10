@@ -138,6 +138,9 @@ describe('OrdersService', () => {
               create: jest.fn(),
               delete: jest.fn(),
               update: jest.fn().mockResolvedValue({}),
+              // SKU freeze in create(): tx.orderItem.updateMany stamps
+              // skuSnapshot (variant SKU first, parent SKU next).
+              updateMany: jest.fn().mockResolvedValue({ count: 1 }),
               findMany: jest.fn().mockResolvedValue([]),
             },
             physicalReservation: {
@@ -3102,6 +3105,13 @@ describe('OrdersService', () => {
         trackingSessionId: 'ctx-123',
       });
       (prisma.productVariant.update as jest.Mock).mockResolvedValue({});
+      // Explicit instant mode: absent settings default to validated on
+      // Confirmed, so no Purchase capture would run inside create() and
+      // nothing would roll back.
+      (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
+        { key: 'tracking_meta_purchase_mode', value: 'instant' },
+        { key: 'tracking_tiktok_purchase_mode', value: 'instant' },
+      ]);
 
       await expect(
         service.create(
@@ -4325,6 +4335,10 @@ describe('OrdersService', () => {
       (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
         { key: 'tracking_meta_purchase_mode', value: 'validated' },
         { key: 'tracking_meta_validated_status', value: 'Confirmed' },
+        // TikTok mirrored: absent settings now default to validated/
+        // Confirmed, so an unconfigured TikTok would fire on its own.
+        { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
+        { key: 'tracking_tiktok_validated_status', value: 'Confirmed' },
       ]);
       (prisma.orderItem as any).findMany = jest.fn().mockResolvedValue([]);
       (prisma.orderItem as any).update = jest.fn().mockResolvedValue({});
@@ -4408,6 +4422,10 @@ describe('OrdersService', () => {
       (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
         { key: 'tracking_meta_purchase_mode', value: 'validated' },
         { key: 'tracking_meta_validated_status', value: 'Confirmed' },
+        // TikTok mirrored: absent settings now default to validated/
+        // Confirmed, so an unconfigured TikTok would fire on its own.
+        { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
+        { key: 'tracking_tiktok_validated_status', value: 'Confirmed' },
       ]);
       (prisma.orderItem as any).findMany = jest.fn().mockResolvedValue([]);
       (prisma.orderItem as any).update = jest.fn().mockResolvedValue({});
@@ -4459,6 +4477,10 @@ describe('OrdersService', () => {
       (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
         { key: 'tracking_meta_purchase_mode', value: 'validated' },
         { key: 'tracking_meta_validated_status', value: 'Delivered' },
+        // TikTok mirrored: absent settings now default to validated/
+        // Confirmed, so an unconfigured TikTok would fire on its own.
+        { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
+        { key: 'tracking_tiktok_validated_status', value: 'Delivered' },
       ]);
       (prisma.orderItem as any).findMany = jest.fn().mockResolvedValue([]);
       (prisma.orderItem as any).update = jest.fn().mockResolvedValue({});
@@ -4489,6 +4511,10 @@ describe('OrdersService', () => {
       (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
         { key: 'tracking_meta_purchase_mode', value: 'validated' },
         { key: 'tracking_meta_validated_status', value: 'Confirmed' },
+        // TikTok mirrored: absent settings now default to validated/
+        // Confirmed, so an unconfigured TikTok would fire on its own.
+        { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
+        { key: 'tracking_tiktok_validated_status', value: 'Confirmed' },
       ]);
       (prisma.orderItem as any).findMany = jest.fn().mockResolvedValue([]);
       (prisma.orderItem as any).update = jest.fn().mockResolvedValue({});
@@ -4528,6 +4554,10 @@ describe('OrdersService', () => {
       (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
         { key: 'tracking_meta_purchase_mode', value: 'instant' },
         { key: 'tracking_meta_validated_status', value: 'Confirmed' },
+        // TikTok mirrored: absent settings now default to validated/
+        // Confirmed, so an unconfigured TikTok would fire on its own.
+        { key: 'tracking_tiktok_purchase_mode', value: 'instant' },
+        { key: 'tracking_tiktok_validated_status', value: 'Confirmed' },
       ]);
       (prisma.orderItem as any).findMany = jest.fn().mockResolvedValue([]);
       (prisma.orderItem as any).update = jest.fn().mockResolvedValue({});
@@ -4627,6 +4657,10 @@ describe('OrdersService', () => {
       (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
         { key: 'tracking_meta_purchase_mode', value: 'validated' },
         { key: 'tracking_meta_validated_status', value: 'Delivered' },
+        // TikTok mirrored: absent settings now default to validated/
+        // Confirmed, so an unconfigured TikTok would fire on its own.
+        { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
+        { key: 'tracking_tiktok_validated_status', value: 'Delivered' },
       ]);
       (prisma.orderItem as any).findMany = jest.fn().mockResolvedValue([]);
       (prisma.orderItem as any).update = jest.fn().mockResolvedValue({});
@@ -4658,6 +4692,10 @@ describe('OrdersService', () => {
       (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
         { key: 'tracking_meta_purchase_mode', value: 'validated' },
         { key: 'tracking_meta_validated_status', value: 'Delivered' },
+        // TikTok mirrored: absent settings now default to validated/
+        // Confirmed, so an unconfigured TikTok would fire on its own.
+        { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
+        { key: 'tracking_tiktok_validated_status', value: 'Delivered' },
       ]);
       (prisma.orderItem as any).findMany = jest.fn().mockResolvedValue([]);
       (prisma.orderItem as any).update = jest.fn().mockResolvedValue({});
@@ -4694,6 +4732,10 @@ describe('OrdersService', () => {
       (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
         { key: 'tracking_meta_purchase_mode', value: 'validated' },
         { key: 'tracking_meta_validated_status', value: 'Processing' },
+        // TikTok mirrored: absent settings now default to validated/
+        // Confirmed, so an unconfigured TikTok would fire on its own.
+        { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
+        { key: 'tracking_tiktok_validated_status', value: 'Processing' },
       ]);
       (prisma.orderItem as any).findMany = jest.fn().mockResolvedValue([]);
       (prisma.orderItem as any).update = jest.fn().mockResolvedValue({});
@@ -6334,6 +6376,10 @@ describe('OrdersService', () => {
       (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
         { key: 'tracking_meta_purchase_mode', value: 'validated' },
         { key: 'tracking_meta_validated_status', value: 'Confirmed' },
+        // TikTok mirrored: absent settings now default to validated/
+        // Confirmed, so an unconfigured TikTok would fire on its own.
+        { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
+        { key: 'tracking_tiktok_validated_status', value: 'Confirmed' },
       ]);
       (prisma.order.findFirst as jest.Mock).mockResolvedValue(mockOrder);
 
@@ -6364,6 +6410,10 @@ describe('OrdersService', () => {
       (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
         { key: 'tracking_meta_purchase_mode', value: 'validated' },
         { key: 'tracking_meta_validated_status', value: 'Delivered' },
+        // TikTok mirrored: absent settings now default to validated/
+        // Confirmed, so an unconfigured TikTok would fire on its own.
+        { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
+        { key: 'tracking_tiktok_validated_status', value: 'Delivered' },
       ]);
       (prisma.order.findFirst as jest.Mock).mockResolvedValue(mockOrder);
 
@@ -7835,6 +7885,11 @@ describe('order lifecycle custom events (OrderPlaced/OrderConfirmed/OrderCancell
     expect(callsOf('OrderPlaced')).toHaveLength(1);
     expect(callsOf('OrderPlaced')[0].eventId).toBe('order_placed_order-lc-1');
     expect(callsOf('Purchase')).toHaveLength(0);
+    // SKU freeze: variant SKU wins over parent SKU, stamped once.
+    expect(prisma.orderItem.updateMany).toHaveBeenCalledWith({
+      where: { id: 'item-lc-1', skuSnapshot: null },
+      data: { skuSnapshot: 'LC-VAR' },
+    });
   });
 
   it('Case A creation (instant mode): Purchase fires, OrderPlaced does not', async () => {
@@ -7893,6 +7948,10 @@ describe('order lifecycle custom events (OrderPlaced/OrderConfirmed/OrderCancell
     await driveUpdateStatus('Pending', 'Confirmed', [
       { key: 'tracking_meta_purchase_mode', value: 'validated' },
       { key: 'tracking_meta_validated_status', value: 'Delivered' },
+      // TikTok mirrored: absent settings now default to validated/
+      // Confirmed, so an unconfigured TikTok would fire on its own.
+      { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
+      { key: 'tracking_tiktok_validated_status', value: 'Delivered' },
     ]);
     expect(callsOf('OrderConfirmed')).toHaveLength(1);
     expect(callsOf('Purchase')).toHaveLength(0);
@@ -7902,6 +7961,10 @@ describe('order lifecycle custom events (OrderPlaced/OrderConfirmed/OrderCancell
     await driveUpdateStatus('Shipping', 'Delivered', [
       { key: 'tracking_meta_purchase_mode', value: 'validated' },
       { key: 'tracking_meta_validated_status', value: 'Delivered' },
+      // TikTok mirrored: absent settings now default to validated/
+      // Confirmed, so an unconfigured TikTok would fire on its own.
+      { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
+      { key: 'tracking_tiktok_validated_status', value: 'Delivered' },
     ]);
     const delivered = callsOf('OrderDelivered');
     expect(delivered).toHaveLength(1);
