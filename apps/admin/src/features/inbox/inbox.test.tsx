@@ -501,16 +501,18 @@ describe('InboxWorkspace', () => {
       ],
       { readThrough: 'm1' },
     )
-    await expect.element(screen.getByText('Seen', { exact: true })).toBeInTheDocument()
-    await expect.element(screen.getByText('Delivered', { exact: true })).toBeInTheDocument()
-    await expect.element(screen.getByText('Sent', { exact: true })).toBeInTheDocument()
+    // Meta line is "<time> · <label>" on the last message of a run and
+    // bare "<label>" on the rest, so anchor at end instead of exact.
+    await expect.element(screen.getByText(/Seen$/)).toBeInTheDocument()
+    await expect.element(screen.getByText(/Delivered$/)).toBeInTheDocument()
+    await expect.element(screen.getByText(/· Sent$/)).toBeInTheDocument()
     // A live inbox.read advances the watermark over every message.
     mockSocket.listeners.get('inbox.read')?.({
       id: 'evt-read-thread', type: 'inbox.read', conversationId: 'c1',
       actor: 'visitor', readThrough: 'm3',
     })
     await vi.waitFor(async () =>
-      expect(await screen.getByText('Seen', { exact: true }).all()).toHaveLength(3),
+      expect(await screen.getByText(/Seen$/).all()).toHaveLength(3),
     )
     expect(window.localStorage.getItem('inbox-read-through:c1')).toBe('m3')
   })
