@@ -129,7 +129,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
             {
               jobId: `${row.id}-${row.attemptCount}`,
               removeOnComplete: 100,
-              removeOnFail: 50,
+              removeOnFail: 1000,
               attempts: 3,
               backoff: { type: 'exponential', delay: 2000 },
             },

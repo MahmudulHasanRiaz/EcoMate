@@ -40,7 +40,7 @@ describe('OutboxRelayService', () => {
       {
         jobId: 'outbox-1-0',
         removeOnComplete: 100,
-        removeOnFail: 50,
+        removeOnFail: 1000,
         attempts: 3,
         backoff: { type: 'exponential', delay: 2000 },
       },

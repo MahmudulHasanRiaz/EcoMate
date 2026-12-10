@@ -7,8 +7,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/correlation"
 )
 
 // ResolveBinding must distinguish unbound (404 → drop) from
@@ -215,20 +213,74 @@ func TestNormaliseHost(t *testing.T) {
 	}
 }
 
-// Correlation propagation: the context id rides platform fetches.
-func TestPlatformFetchCarriesCorrelationID(t *testing.T) {
-	var got string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r.Header.Get("X-Correlation-Id")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tenantId":"tenant-1","connectionId":"conn-1"}`))
+// Cross-request binding cache: positive 60s, unknown/failure 2s,
+// concurrent misses share one fetch (singleflight).
+func TestResolveBindingCacheTTLAndSingleflight(t *testing.T) {
+	ctx := context.Background()
+	var calls atomic.Int32
+	mode := atomic.Int32{} // 0 bound, 1 unknown, 2 down
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		time.Sleep(20 * time.Millisecond) // widen the singleflight window
+		switch mode.Load() {
+		case 1:
+			w.WriteHeader(http.StatusNotFound)
+		case 2:
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			_, _ = w.Write([]byte(`{"tenantId":"tenant-1","connectionId":"conn-1"}`))
+		}
 	}))
 	defer srv.Close()
-	ctx := correlation.WithID(context.Background(), "corr-platform-7")
-	if _, err := NewClient(srv.URL, "secret").ResolveBinding(ctx, "MESSENGER", "page-1"); err != nil {
-		t.Fatalf("ResolveBinding: %v", err)
+
+	client := NewClient(srv.URL, "secret")
+	now := time.Now()
+	client.now = func() time.Time { return now }
+
+	// 8 concurrent resolves of one account = 1 platform call.
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		go func() {
+			b, err := client.ResolveBinding(ctx, "MESSENGER", "page-1")
+			if err == nil && (b == nil || b.TenantID != "tenant-1") {
+				err = errTestBinding
+			}
+			errs <- err
+		}()
 	}
-	if got != "corr-platform-7" {
-		t.Errorf("platform fetch correlation id = %q, want corr-platform-7", got)
+	for i := 0; i < 8; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent resolve: %v", err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("singleflight calls = %d, want 1", calls.Load())
+	}
+	// Positive cache within 60s; a different account still fetches.
+	if _, err := client.ResolveBinding(ctx, "MESSENGER", "page-1"); err != nil || calls.Load() != 1 {
+		t.Fatalf("cached resolve calls = %d, err %v", calls.Load(), err)
+	}
+	if _, err := client.ResolveBinding(ctx, "MESSENGER", "page-2"); err != nil || calls.Load() != 2 {
+		t.Fatalf("other account calls = %d, err %v", calls.Load(), err)
+	}
+	// Past TTL: refetch; now unknown (negative-cached 2s only).
+	now = now.Add(61 * time.Second)
+	mode.Store(1)
+	if b, err := client.ResolveBinding(ctx, "MESSENGER", "page-1"); b != nil || err != nil {
+		t.Fatalf("unknown = %+v, %v; want nil, nil", b, err)
+	}
+	mode.Store(2)
+	if b, err := client.ResolveBinding(ctx, "MESSENGER", "page-1"); b != nil || err != nil {
+		t.Fatalf("negative-cached unknown = %+v, %v; want nil, nil", b, err)
+	}
+	now = now.Add(3 * time.Second)
+	if _, err := client.ResolveBinding(ctx, "MESSENGER", "page-1"); err == nil {
+		t.Fatal("platform 502 past negative TTL = nil error, want failure")
 	}
 }
+
+var errTestBinding = &testBindingError{}
+
+type testBindingError struct{}
+
+func (*testBindingError) Error() string { return "unexpected binding" }

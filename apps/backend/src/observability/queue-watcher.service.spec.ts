@@ -1,8 +1,7 @@
 import { QueueWatcherService } from './queue-watcher.service';
+import { OBSERVED_QUEUES } from './queues';
 
-function fakeModuleRef(
-  queues: Record<string, Record<string, number> | Error>,
-) {
+function fakeModuleRef(queues: Record<string, Record<string, number> | Error>) {
   return {
     get: (token: string) => {
       const name = String(token).replace('BullQueue_', '');
@@ -34,7 +33,11 @@ describe('QueueWatcherService', () => {
       email: { ...IDLE, waiting: 5, completed: 10 },
     });
     const metrics = { setQueueCounts: jest.fn() };
-    const watcher = new QueueWatcherService(moduleRef, undefined, metrics as any);
+    const watcher = new QueueWatcherService(
+      moduleRef,
+      undefined,
+      metrics as any,
+    );
     const result = await watcher.check();
     expect(result.get('email')).toEqual({ ...IDLE, waiting: 5, completed: 10 });
     expect(metrics.setQueueCounts).toHaveBeenCalledWith('email', {
@@ -107,6 +110,29 @@ describe('QueueWatcherService', () => {
         subject: expect.stringContaining('email'),
       }),
     );
+  });
+
+  it('watches all 20 registered queues (incl. store-sync, metering, inbox-send)', async () => {
+    expect(OBSERVED_QUEUES).toHaveLength(20);
+    expect(new Set(OBSERVED_QUEUES).size).toBe(20);
+    for (const name of [
+      'store-product-sync',
+      'store-stock-sync',
+      'store-order-ingest',
+      'store-order-push',
+      'store-reconcile',
+      'store-maintenance',
+      'store-product-import',
+      'store-product-import-images',
+      'metering',
+      'inbox-send',
+    ]) {
+      expect(OBSERVED_QUEUES).toContain(name);
+    }
+    const all = Object.fromEntries(OBSERVED_QUEUES.map((n) => [n, IDLE]));
+    const watcher = new QueueWatcherService(fakeModuleRef(all));
+    const result = await watcher.check();
+    expect([...result.keys()].sort()).toEqual([...OBSERVED_QUEUES].sort());
   });
 
   it('skips quietly when no queue resolves', async () => {

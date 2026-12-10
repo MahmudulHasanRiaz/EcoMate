@@ -210,6 +210,7 @@ func run(log *slog.Logger) error {
 
 	api := httpapi.New(svc, signer, cfg.InternalServiceSecret, cfg.MaxWebhookBodyBytes, gw, log)
 	api.SetWebhookConcurrency(cfg.WebhookConcurrency)
+	api.SetGlobalWebhookConcurrency(cfg.WebhookGlobalConcurrency)
 	api.SetTrustedProxyCount(cfg.TrustedProxyCount)
 	if redisConn != nil {
 		api.SetReadiness(httpapi.ReadinessCheck{

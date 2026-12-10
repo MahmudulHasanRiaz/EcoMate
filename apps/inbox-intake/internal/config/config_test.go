@@ -20,8 +20,8 @@ func TestLoadDefaultsAndFailClosed(t *testing.T) {
 	if cfg.MaxWebhookBodyBytes != 3<<20 {
 		t.Errorf("body cap default = %d, want 3MiB", cfg.MaxWebhookBodyBytes)
 	}
-	if cfg.WebhookConcurrency != 12 || cfg.DBMaxConns != 16 {
-		t.Errorf("concurrency/pool defaults = %d/%d, want 12/16", cfg.WebhookConcurrency, cfg.DBMaxConns)
+	if cfg.WebhookConcurrency != 12 || cfg.WebhookGlobalConcurrency != 32 || cfg.DBMaxConns != 16 {
+		t.Errorf("concurrency/pool defaults = %d/%d/%d, want 12/32/16", cfg.WebhookConcurrency, cfg.WebhookGlobalConcurrency, cfg.DBMaxConns)
 	}
 
 	t.Setenv("INBOX_ALLOW_MEMORY_STORE", "")

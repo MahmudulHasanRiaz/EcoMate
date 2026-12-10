@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -282,5 +283,50 @@ func TestVerifyTicketEndpoint(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	if out["valid"] != false {
 		t.Errorf("garbage ticket body = %v, want valid:false", out)
+	}
+}
+
+// Global ingest semaphore: jobs from concurrent POSTs (separate
+// runJobs calls) share one bound, however large each batch is.
+func TestGlobalIngestSemaphoreBoundsAcrossRequests(t *testing.T) {
+	srv, _, _ := testServer()
+	srv.SetWebhookConcurrency(12)
+	srv.SetGlobalWebhookConcurrency(3)
+
+	var inFlight, maxInFlight atomic.Int32
+	job := func(key string) webhookJob {
+		return webhookJob{key: key, run: func(context.Context) error {
+			cur := inFlight.Add(1)
+			for {
+				old := maxInFlight.Load()
+				if cur <= old || maxInFlight.CompareAndSwap(old, cur) {
+					break
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+			inFlight.Add(-1)
+			return nil
+		}}
+	}
+	done := make(chan error, 3)
+	for r := 0; r < 3; r++ {
+		go func(r int) {
+			jobs := make([]webhookJob, 6)
+			for i := range jobs {
+				jobs[i] = job(strconv.Itoa(r) + "-" + strconv.Itoa(i))
+			}
+			done <- srv.runJobs(context.Background(), jobs)
+		}(r)
+	}
+	for r := 0; r < 3; r++ {
+		if err := <-done; err != nil {
+			t.Fatalf("runJobs: %v", err)
+		}
+	}
+	if maxInFlight.Load() > 3 {
+		t.Fatalf("max in-flight = %d, want <= global bound 3", maxInFlight.Load())
+	}
+	if maxInFlight.Load() < 2 {
+		t.Fatalf("max in-flight = %d, want parallelism up to the bound", maxInFlight.Load())
 	}
 }

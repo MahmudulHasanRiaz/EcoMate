@@ -76,7 +76,7 @@ export class WebhookHealthScheduler implements OnModuleInit {
         {
           name: WEBHOOK_HEALTH_TICK,
           data: { fanOut: true },
-          opts: { removeOnComplete: 20, removeOnFail: 20 },
+          opts: { removeOnComplete: 20, removeOnFail: 1000 },
         },
       );
       this.logger.log('registered hourly webhook-health-tick (Asia/Dhaka)');

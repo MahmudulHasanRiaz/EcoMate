@@ -6,7 +6,11 @@
 //     from GET /internal/settings/inbox-channel-apps, 60s cache.
 //     No env fallback: an unconfigured channel fails closed.
 //   - Tenant binding for an external account from
-//     GET /internal/inbox-bindings/resolve?channel=&externalAccountId=.
+//     GET /internal/inbox-bindings/resolve?channel=&externalAccountId=,
+//     cross-request cache: 60s positive / 2s unknown-or-failure
+//     (launch gaps slice B — previously one platform-api call per
+//     POST per account; a binding change takes effect within one
+//     TTL, same contract as host resolution below).
 //   - Tenant for a request Host (courier webhooks carry no account
 //     id, only a Host) from GET /internal/tenants/resolve-host?host=,
 //     60s positive / 2s negative cache.
@@ -40,8 +44,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/correlation"
 )
 
 // ChannelApps mirrors InboxChannelApps (subset intake needs).
@@ -104,6 +106,25 @@ type Client struct {
 	// slow resolve-host call never blocks channel-app fetches.
 	hostMu    sync.Mutex
 	hostCache map[string]hostCacheEntry
+
+	// Binding resolution cache (cross-request), separate mutex +
+	// per-key singleflight so concurrent misses for one account
+	// share one platform-api call without serialising other keys.
+	bindingMu       sync.Mutex
+	bindingCache    map[string]bindingCacheEntry
+	bindingInFlight map[string]*bindingCall
+}
+
+type bindingCacheEntry struct {
+	binding *Binding // nil = unbound (404) or fetch failure (err set)
+	err     error
+	at      time.Time
+}
+
+type bindingCall struct {
+	done    chan struct{}
+	binding *Binding
+	err     error
 }
 
 type hostCacheEntry struct {
@@ -164,9 +185,6 @@ func (c *Client) fetchApps(ctx context.Context) (ChannelApps, error) {
 		return ChannelApps{}, fmt.Errorf("channel-app config request: %w", err)
 	}
 	req.Header.Set("x-platform-service-token", c.secret)
-	if id := correlation.FromContext(ctx); id != "" {
-		req.Header.Set(correlation.Header, id)
-	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		c.log.Warn("inbox channel-app config fetch failed (fail closed, webhook 5xx)", "error", err)
@@ -251,6 +269,67 @@ func (c *Client) ResolveBinding(ctx context.Context, channel, externalAccountID 
 	if c.baseURL == "" || c.secret == "" {
 		return nil, errors.New("platform-api binding resolution is not configured")
 	}
+	key := channel + "|" + externalAccountID
+	c.bindingMu.Lock()
+	now := c.now()
+	if entry, ok := c.bindingCache[key]; ok {
+		ttl := failureBackoff
+		if entry.binding != nil {
+			ttl = cacheTTL
+		}
+		if now.Sub(entry.at) < ttl {
+			c.bindingMu.Unlock()
+			return copyBinding(entry.binding), entry.err
+		}
+	}
+	if call, ok := c.bindingInFlight[key]; ok {
+		c.bindingMu.Unlock()
+		select {
+		case <-call.done:
+			return copyBinding(call.binding), call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &bindingCall{done: make(chan struct{})}
+	if c.bindingInFlight == nil {
+		c.bindingInFlight = map[string]*bindingCall{}
+	}
+	c.bindingInFlight[key] = call
+	c.bindingMu.Unlock()
+
+	binding, err := c.fetchBinding(ctx, channel, externalAccountID)
+
+	c.bindingMu.Lock()
+	if c.bindingCache == nil {
+		c.bindingCache = map[string]bindingCacheEntry{}
+	}
+	// Bound the cache under account churn (probe traffic): expired
+	// entries are dropped opportunistically past a size threshold.
+	if len(c.bindingCache) > 4096 {
+		for k, entry := range c.bindingCache {
+			if now.Sub(entry.at) >= cacheTTL {
+				delete(c.bindingCache, k)
+			}
+		}
+	}
+	c.bindingCache[key] = bindingCacheEntry{binding: binding, err: err, at: c.now()}
+	delete(c.bindingInFlight, key)
+	call.binding, call.err = binding, err
+	close(call.done)
+	c.bindingMu.Unlock()
+	return copyBinding(binding), err
+}
+
+func copyBinding(b *Binding) *Binding {
+	if b == nil {
+		return nil
+	}
+	cp := *b
+	return &cp
+}
+
+func (c *Client) fetchBinding(ctx context.Context, channel, externalAccountID string) (*Binding, error) {
 	qs := url.Values{"channel": {channel}, "externalAccountId": {externalAccountID}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		c.baseURL+"/internal/inbox-bindings/resolve?"+qs.Encode(), nil)
@@ -258,9 +337,6 @@ func (c *Client) ResolveBinding(ctx context.Context, channel, externalAccountID 
 		return nil, err
 	}
 	req.Header.Set("x-platform-service-token", c.secret)
-	if id := correlation.FromContext(ctx); id != "" {
-		req.Header.Set(correlation.Header, id)
-	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		c.log.Warn("inbox binding resolve failed", "channel", channel, "error", err)
@@ -364,9 +440,6 @@ func (c *Client) fetchHost(ctx context.Context, host string) (*HostTenant, error
 		return nil, err
 	}
 	req.Header.Set("x-platform-service-token", c.secret)
-	if id := correlation.FromContext(ctx); id != "" {
-		req.Header.Set(correlation.Header, id)
-	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		c.log.Warn("tenant host resolve failed", "host", host, "error", err)

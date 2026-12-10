@@ -27,9 +27,11 @@
 // {received:true} (duplicates included). ANY ingest/binding failure
 // → 5xx so the provider retries — a verified webhook is never acked
 // after a failed ingest (no silent message loss; Node acks 200).
-// Bindings resolve once per (channel, accountId) per POST, and
-// events process with bounded concurrency, serial within one
-// conversation. Rate limiting is the Redis Lua token bucket at
+// Bindings resolve once per (channel, accountId) per POST (and are
+// cached cross-request in the platform client, 60s/2s TTL), and
+// events process with bounded concurrency — per POST AND globally
+// across all in-flight POSTs (global ingest semaphore) — serial
+// within one conversation. Rate limiting is the Redis Lua token bucket at
 // Node store_webhook parity (200 burst / 600-per-min refill; see
 // internal/ratelimit), consulted ONLY after signature verification
 // fails: verified webhooks never consume a token and are never
@@ -53,14 +55,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/correlation"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/courier"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/domain"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/ingest"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/platform"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/ratelimit"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/token"
-	"github.com/google/uuid"
 )
 
 // DefaultMaxWebhookBodyBytes is the Boss-decided 3MiB webhook cap.
@@ -69,6 +69,13 @@ const DefaultMaxWebhookBodyBytes = 3 << 20
 // DefaultWebhookConcurrency bounds in-flight ingest jobs per POST.
 const DefaultWebhookConcurrency = 12
 
+// DefaultGlobalWebhookConcurrency bounds in-flight ingest jobs
+// across ALL concurrent webhook POSTs (launch gaps slice B): the
+// per-POST bound alone let N simultaneous provider deliveries run
+// N*12 ingest jobs against a 16-conn pgxpool. 32 keeps DB work
+// bounded while leaving headroom over one full batch.
+const DefaultGlobalWebhookConcurrency = 32
+
 // Server is the HTTP API server.
 type Server struct {
 	ingest        *ingest.Service
@@ -76,9 +83,12 @@ type Server struct {
 	serviceSecret string
 	maxBody       int64
 	concurrency   int
-	realtime      http.Handler // nil when the realtime gateway is disabled
-	log           *slog.Logger
-	limiter       ratelimit.Limiter
+	// ingestSem is the global ingest semaphore: one slot per
+	// in-flight ingest job across every POST (runJobs + TikTok).
+	ingestSem chan struct{}
+	realtime  http.Handler // nil when the realtime gateway is disabled
+	log       *slog.Logger
+	limiter   ratelimit.Limiter
 	// trustedProxies is how many appending proxies sit in front of
 	// this service (1 = Caddy only; 2 = Cloudflare + Caddy). See
 	// clientIP for the X-Forwarded-For trust model.
@@ -108,7 +118,8 @@ func New(svc *ingest.Service, signer *token.Signer, serviceSecret string, maxBod
 	return &Server{
 		ingest: svc, signer: signer, serviceSecret: serviceSecret,
 		maxBody: maxBody, concurrency: DefaultWebhookConcurrency,
-		realtime: realtime, log: log,
+		ingestSem: make(chan struct{}, DefaultGlobalWebhookConcurrency),
+		realtime:  realtime, log: log,
 		// Default: in-memory bucket at Node policy numbers. Main
 		// replaces it with the Redis bucket when Redis is configured.
 		limiter:        ratelimit.NewMemoryLimiter(ratelimit.DefaultPolicy()),
@@ -126,6 +137,34 @@ func (s *Server) SetWebhookConcurrency(n int) {
 		n = 64
 	}
 	s.concurrency = n
+}
+
+// SetGlobalWebhookConcurrency bounds in-flight ingest jobs across
+// all POSTs (clamped to 1..256; main wires
+// INBOX_WEBHOOK_GLOBAL_CONCURRENCY). Call before serving.
+func (s *Server) SetGlobalWebhookConcurrency(n int) {
+	if n < 1 {
+		n = 1
+	}
+	if n > 256 {
+		n = 256
+	}
+	s.ingestSem = make(chan struct{}, n)
+}
+
+// acquireIngest takes one global ingest slot, or fails when ctx
+// dies while waiting (the handler then answers 5xx and the
+// provider retries — a verified webhook is never acked unstored).
+func (s *Server) acquireIngest(ctx context.Context) (func(), error) {
+	if s.ingestSem == nil {
+		return func() {}, nil
+	}
+	select {
+	case s.ingestSem <- struct{}{}:
+		return func() { <-s.ingestSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // SetLimiter installs the webhook rate limiter (main wires the Redis
@@ -242,25 +281,7 @@ func (s *Server) Handler() http.Handler {
 	if s.realtime != nil {
 		mux.Handle("/api/socket.io/", s.realtime)
 	}
-	return correlationMiddleware(mux)
-}
-
-// correlationMiddleware adopts a valid inbound x-correlation-id (then
-// x-request-id), else mints a UUID; echoes it on the response and
-// carries it in the request context for outbound platform fetches and
-// the courier forward (launch-gap audit 2026-12-10).
-func correlationMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.Header.Get(correlation.Header)
-		if !correlation.Valid(id) {
-			id = r.Header.Get("X-Request-Id")
-		}
-		if !correlation.Valid(id) {
-			id = uuid.NewString()
-		}
-		w.Header().Set(correlation.Header, id)
-		next.ServeHTTP(w, r.WithContext(correlation.WithID(r.Context(), id)))
-	})
+	return mux
 }
 
 // health is liveness only: the process is up and serving. It must
@@ -335,8 +356,9 @@ func (s *Server) verifyHub(w http.ResponseWriter, r *http.Request) {
 
 // bindingCache dedupes binding resolution within one POST: each
 // (channel, accountId) resolves at most once, however many events
-// the batch carries. No cross-request caching (a stale binding
-// would misroute a tenant's messages).
+// the batch carries. Cross-request caching lives in the platform
+// client (60s positive / 2s negative TTL), so a binding change
+// takes effect within one TTL.
 type bindingCache struct {
 	svc   *ingest.Service
 	cache map[string]bindingEntry
@@ -407,7 +429,12 @@ func (s *Server) runJobs(ctx context.Context, jobs []webhookJob) error {
 			defer wg.Done()
 			for group := range groupCh {
 				for _, job := range group {
-					if err := job.run(ctx); err != nil {
+					release, err := s.acquireIngest(ctx)
+					if err == nil {
+						err = job.run(ctx)
+						release()
+					}
+					if err != nil {
 						mu.Lock()
 						errs = append(errs, err)
 						mu.Unlock()
@@ -650,6 +677,12 @@ func (s *Server) tiktokEvents(w http.ResponseWriter, r *http.Request) {
 	if body == "" {
 		body = "[message]"
 	}
+	release, err := s.acquireIngest(ctx)
+	if err != nil {
+		s.finishWebhook(w, "tiktok", err)
+		return
+	}
+	defer release()
 	_, err = s.ingest.IngestInbound(ctx, ingest.IngestInboundInput{
 		Channel:           domain.ChannelTikTok,
 		ConnectionID:      binding.ConnectionID,

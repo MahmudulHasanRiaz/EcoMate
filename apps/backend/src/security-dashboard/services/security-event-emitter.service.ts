@@ -73,7 +73,7 @@ export class SecurityEventEmitterService {
         attempts: 3,
         backoff: { type: 'exponential', delay: 2000 },
           removeOnComplete: 500,
-          removeOnFail: 100,
+          removeOnFail: 1000,
         },
       );
       return { id: eventId, dedupKey, enqueued: true };
@@ -97,7 +97,7 @@ export class SecurityEventEmitterService {
           attempts: 2,
           backoff: { type: 'fixed', delay: 10_000 },
           removeOnComplete: true,
-          removeOnFail: true,
+          removeOnFail: 1000,
         },
       );
     } catch (err: unknown) {

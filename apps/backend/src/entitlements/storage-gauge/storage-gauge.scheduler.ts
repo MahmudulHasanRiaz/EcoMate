@@ -46,7 +46,7 @@ export class StorageGaugeScheduler implements OnModuleInit {
         {
           name: STORAGE_GAUGE_JOB,
           data: { fanOut: true },
-          opts: { removeOnComplete: 20, removeOnFail: 20 },
+          opts: { removeOnComplete: 20, removeOnFail: 1000 },
         },
       );
       this.logger.log(

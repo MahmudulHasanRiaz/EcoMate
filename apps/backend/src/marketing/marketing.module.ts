@@ -130,7 +130,7 @@ export class MarketingModule implements OnApplicationBootstrap {
         {
           jobId: 'marketing-sync-immediate',
           removeOnComplete: 1,
-          removeOnFail: 200,
+          removeOnFail: 1000,
         },
       );
       // BullMQ 6 Job Scheduler (repeat removed in v6): the scheduler id
@@ -142,7 +142,7 @@ export class MarketingModule implements OnApplicationBootstrap {
         {
           name: 'sync-all',
           data: { type: 'sync-all' } as any,
-          opts: { removeOnComplete: 1, removeOnFail: 200 },
+          opts: { removeOnComplete: 1, removeOnFail: 1000 },
         },
       );
       this.logger.log(`Marketing sync repeat job scheduled every ${intervalMs / 3600 / 1000}h`);

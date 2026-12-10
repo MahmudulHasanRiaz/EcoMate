@@ -20,8 +20,8 @@ const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_DEPTH_THRESHOLD = 1000;
 
 /**
- * Phase 8 Stage 2 item 20 — queue-depth / failed-job alerting. Polls the 10
- * BullMQ queues every QUEUE_WATCHER_INTERVAL_MS (default 5 min) and emails
+ * Phase 8 Stage 2 item 20 — queue-depth / failed-job alerting. Polls all 20
+ * BullMQ queues (OBSERVED_QUEUES in ./queues — every registered queue) every QUEUE_WATCHER_INTERVAL_MS (default 5 min) and emails
  * ops when:
  *  - waiting + delayed depth passes QUEUE_DEPTH_ALERT_THRESHOLD (default
  *    1000 jobs) on any queue, or

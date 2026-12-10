@@ -246,7 +246,7 @@ export class SyncQueuesService {
       // Omitted → BullMQ applies defaultJobOptions.priority.
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
       removeOnComplete: 100,
-      removeOnFail: 50,
+      removeOnFail: 1000,
     });
   }
 

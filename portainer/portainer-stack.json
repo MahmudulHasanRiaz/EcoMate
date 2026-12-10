@@ -119,6 +119,16 @@
       "default": ""
     },
     {
+      "name": "REDIS_MAXMEMORY",
+      "label": "Redis maxmemory cap with noeviction (below the 256M container limit; alert at >80% used/maxmemory)",
+      "default": "192mb"
+    },
+    {
+      "name": "INBOX_WEBHOOK_GLOBAL_CONCURRENCY",
+      "label": "Go go-api global ingest semaphore across all webhook POSTs (per-POST bound stays 12)",
+      "default": "32"
+    },
+    {
       "default": "",
       "label": "⭐ Internal service secret — backend↔platform auth + TLS ask fallback (openssl rand -hex 64; same value everywhere)",
       "name": "INTERNAL_SERVICE_SECRET"

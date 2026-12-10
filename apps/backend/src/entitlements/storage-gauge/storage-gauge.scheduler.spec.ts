@@ -34,7 +34,7 @@ describe('StorageGaugeScheduler', () => {
       {
         name: STORAGE_GAUGE_JOB,
         data: { fanOut: true },
-        opts: { removeOnComplete: 20, removeOnFail: 20 },
+        opts: { removeOnComplete: 20, removeOnFail: 1000 },
       },
     );
     expect(STORAGE_GAUGE_CRON).toBe('5 0 * * *');

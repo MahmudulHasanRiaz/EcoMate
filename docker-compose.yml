@@ -123,7 +123,16 @@ services:
     # deploys from this compose file; a LIVE Redis needs
     # `CONFIG SET maxmemory-policy noeviction` (+ persist to config)
     # applied at deploy — see docs/central-commerce/PORT-RECORD.md.
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory-policy", "noeviction"]
+    # maxmemory (launch gaps slice B): explicit cap BELOW the 256M
+    # container limit so Redis OOMs its own writes (noeviction error,
+    # queue-watcher unreadable-queue alert) instead of the kernel
+    # OOM-killing the process and losing AOF-buffered state. 192mb
+    # leaves ~64M for fragmentation/AOF fork. ALERT: page ops when
+    # used_memory/maxmemory > 80% sustained or evicted_keys/
+    # rejected_connections rise — with noeviction the next stage is
+    # enqueue failures, not graceful degradation. Raise
+    # REDIS_MAXMEMORY and the deploy memory limit together.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory", "${REDIS_MAXMEMORY:-192mb}", "--maxmemory-policy", "noeviction"]
     networks:
       - ecomate-network
     volumes:
@@ -562,6 +571,11 @@ services:
       COURIER_WEBHOOK_MAX_BODY_BYTES: ${COURIER_WEBHOOK_MAX_BODY_BYTES:-1048576}
       COURIER_WEBHOOK_RATE_BURST: ${COURIER_WEBHOOK_RATE_BURST:-20}
       COURIER_WEBHOOK_RATE_LIMIT_PER_MIN: ${COURIER_WEBHOOK_RATE_LIMIT_PER_MIN:-60}
+      # Global ingest semaphore across ALL webhook POSTs (per-POST
+      # bound is INBOX_WEBHOOK_CONCURRENCY=12): caps total in-flight
+      # ingest jobs so a provider burst cannot spawn unbounded
+      # goroutines/DB work. Default 32 in code.
+      INBOX_WEBHOOK_GLOBAL_CONCURRENCY: ${INBOX_WEBHOOK_GLOBAL_CONCURRENCY:-32}
       # RedX env-secret fallback (same stack value tenant-api reads;
       # a stored per-tenant secret wins).
       REDX_WEBHOOK_SECRET: ${REDX_WEBHOOK_SECRET:-}

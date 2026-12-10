@@ -97,12 +97,12 @@ import { TrackingModule } from '../tracking/tracking.module';
 import { StoreWebhookRawBodyProvider } from './webhooks/store-webhook-rawbody.provider';
 import { WEBHOOK_PRIORITY } from './sync/webhook-priority';
 
-const SYNC_QUEUE_DEFAULTS = { removeOnComplete: 100, removeOnFail: 50, attempts: 1 };
+const SYNC_QUEUE_DEFAULTS = { removeOnComplete: 100, removeOnFail: 1000, attempts: 1 };
 /** Image downloads retry (transient CDN/origin failures are common); the
  *  processor records IMAGE_DOWNLOAD_FAILED only on the final attempt. */
 const IMPORT_IMAGES_QUEUE_DEFAULTS = {
   removeOnComplete: 100,
-  removeOnFail: 50,
+  removeOnFail: 1000,
   attempts: 3,
   backoff: { type: 'exponential' as const, delay: 1000 },
 };
@@ -117,7 +117,7 @@ const IMPORT_IMAGES_QUEUE_DEFAULTS = {
  */
 export const INGEST_QUEUE_DEFAULTS = {
   removeOnComplete: 100,
-  removeOnFail: 50,
+  removeOnFail: 1000,
   attempts: 3,
   backoff: { type: 'exponential' as const, delay: 5000 },
   priority: WEBHOOK_PRIORITY.webhook,
@@ -130,7 +130,7 @@ export const INGEST_QUEUE_DEFAULTS = {
  */
 export const RECONCILE_QUEUE_DEFAULTS = {
   removeOnComplete: 100,
-  removeOnFail: 50,
+  removeOnFail: 1000,
   attempts: 1,
   priority: WEBHOOK_PRIORITY.reconciliation,
 };

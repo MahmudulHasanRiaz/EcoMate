@@ -38,8 +38,10 @@ POST {tenant-host}/api/webhooks/courier/{steadfast,pathao,redx,carrybee}
          ack + duplicate attempt row, no second event
       8. ack Steadfast/RedX 200, Pathao/Carrybee 202
          (+ echo headers, auth-passed only)
-  → async: tenant-api consumer claims PENDING (SKIP LOCKED,
-    per-consignment serial), runs the existing Node handler,
+  → async: tenant-worker consumer claims PENDING (SKIP LOCKED,
+    batch 100 draining, parallel across consignments, serial
+    within one; WORKER_MODE=api does not run it), runs the
+    existing Node handler,
     completes the attempt row, marks PROCESSED / retry / DEAD
 ```
 

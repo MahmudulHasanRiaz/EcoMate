@@ -61,6 +61,6 @@ export async function enqueueMarketingSync(
     attempts: 2,
     backoff: { type: 'exponential', delay: 60_000 },
     removeOnComplete: 200,
-    removeOnFail: 100,
+    removeOnFail: 1000,
   });
 }

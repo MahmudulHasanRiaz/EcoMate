@@ -322,7 +322,7 @@ export class StockStatusSyncService implements OnModuleInit {
         {
           name: 'stock-audit',
           data: { fanOut: true },
-          opts: { removeOnComplete: 20, removeOnFail: 20 },
+          opts: { removeOnComplete: 20, removeOnFail: 1000 },
         },
       );
     } catch (err) {

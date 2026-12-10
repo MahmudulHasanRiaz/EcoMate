@@ -43,7 +43,7 @@ export class StoreOrderScheduler implements OnModuleInit {
         {
           name: 'order-reconcile-tick',
           data: { fanOut: true },
-          opts: { removeOnComplete: 20, removeOnFail: 20 },
+          opts: { removeOnComplete: 20, removeOnFail: 1000 },
         },
       );
       this.logger.log('registered hourly order-reconcile-tick (Asia/Dhaka)');

@@ -60,6 +60,9 @@ type Config struct {
 	// WebhookConcurrency bounds in-flight ingest jobs per POST
 	// (default 12).
 	WebhookConcurrency int
+	// WebhookGlobalConcurrency bounds in-flight ingest jobs across
+	// ALL webhook POSTs (default 32, global ingest semaphore).
+	WebhookGlobalConcurrency int
 	// TrustedProxyCount is how many X-Forwarded-For-appending
 	// proxies front this service: 1 = Caddy only (default),
 	// 2 = Cloudflare + Caddy, 0 = never trust XFF. Infra topology,
@@ -147,6 +150,7 @@ func Load() (Config, error) {
 		AllowMemoryStore:         envBool("INBOX_ALLOW_MEMORY_STORE"),
 		DBMaxConns:               envInt("INBOX_DB_MAX_CONNS", 16),
 		WebhookConcurrency:       envInt("INBOX_WEBHOOK_CONCURRENCY", 12),
+		WebhookGlobalConcurrency: envInt("INBOX_WEBHOOK_GLOBAL_CONCURRENCY", 32),
 		TrustedProxyCount:        envInt("INBOX_TRUSTED_PROXY_COUNT", 1),
 		RateLimitCapacity:        envPositiveInt("STORE_WEBHOOK_RATE_BURST", 200),
 		RateLimitRefillPerMinute: envPositiveInt("STORE_WEBHOOK_RATE_LIMIT_PER_MIN", 600),

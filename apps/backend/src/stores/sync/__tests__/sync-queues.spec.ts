@@ -67,7 +67,7 @@ describe('SyncQueuesService.enqueueOrThrow / enqueue (G-11)', () => {
       storeId: 's1',
       tenantId: '00000000-0000-4000-8000-000000000000',
     });
-    expect(opts).toMatchObject({ removeOnComplete: 100, removeOnFail: 50 });
+    expect(opts).toMatchObject({ removeOnComplete: 100, removeOnFail: 1000 });
   });
 
   it('enqueueOrThrow passes an explicit priority through (manual replay jumps the queue)', async () => {

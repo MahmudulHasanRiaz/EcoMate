@@ -730,7 +730,7 @@ export class BackupService implements OnModuleInit {
       jobId: `restore-${data.backupId}-${randomUUID()}`,
       attempts: 1,
       removeOnComplete: 100,
-      removeOnFail: 100,
+      removeOnFail: 1000,
     });
   }
 
@@ -4133,7 +4133,7 @@ export class BackupService implements OnModuleInit {
           attempts: 100,
           backoff: { type: 'fixed', delay: 60_000 },
           removeOnComplete: true,
-          removeOnFail: true,
+          removeOnFail: 1000,
         },
       );
     }
@@ -4166,7 +4166,7 @@ export class BackupService implements OnModuleInit {
       {
         name: 'lifecycle-recovery',
         data: { operation: 'reconcile' },
-        opts: { attempts: 1, removeOnComplete: true, removeOnFail: true },
+        opts: { attempts: 1, removeOnComplete: true, removeOnFail: 1000 },
       },
     );
     await this.reregisterRepeatableJob().catch((error) => {

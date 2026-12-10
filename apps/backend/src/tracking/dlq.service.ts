@@ -21,7 +21,7 @@ export interface DlqStats {
  * Retention is bounded: each mirror uses a deterministic jobId
  * (`<outboxId>-<attemptCount>-dlq`) so re-mirrors of the same terminal attempt
  * never accumulate, and the job is registered with capped retention
- * (`removeOnComplete: 0`, `removeOnFail: 100` — the queue trims to a bounded
+ * (`removeOnComplete: 0`, `removeOnFail: 1000` — the queue trims to a bounded
  * set instead of growing unboundedly).
  */
 @Injectable()

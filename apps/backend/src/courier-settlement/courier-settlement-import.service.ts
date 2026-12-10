@@ -387,7 +387,7 @@ export class CourierSettlementImportService {
         {
           jobId: `cs-commit-${invoiceId}`,
           removeOnComplete: { age: 60 * 60 },
-          removeOnFail: true,
+          removeOnFail: 1000,
         },
       );
     } catch (e) {

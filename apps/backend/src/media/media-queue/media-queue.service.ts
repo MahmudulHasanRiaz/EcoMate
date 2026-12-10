@@ -177,7 +177,7 @@ export class MediaQueueService implements OnModuleInit {
         attempts: 3,
         backoff: { type: 'exponential', delay: 5000 },
         removeOnComplete: true,
-        removeOnFail: true,
+        removeOnFail: 1000,
         ...options,
       },
     );

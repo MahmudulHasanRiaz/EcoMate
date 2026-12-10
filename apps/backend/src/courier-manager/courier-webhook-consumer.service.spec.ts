@@ -75,9 +75,15 @@ describe('CourierWebhookConsumerService', () => {
       completeAttempt: jest.fn().mockResolvedValue(undefined),
     };
     const registry: any = {
-      list: jest.fn().mockReturnValue([
-        { id: '11111111-1111-4111-8111-111111111111', slug: 'acme', status: 'ACTIVE' },
-      ]),
+      list: jest
+        .fn()
+        .mockReturnValue([
+          {
+            id: '11111111-1111-4111-8111-111111111111',
+            slug: 'acme',
+            status: 'ACTIVE',
+          },
+        ]),
     };
     const consumer = new CourierWebhookConsumerService(
       prisma,
@@ -187,10 +193,12 @@ describe('CourierWebhookConsumerService', () => {
     expect(webhookSvc.handlePathao).toHaveBeenCalledTimes(1);
     expect(webhookSvc.handleCarrybee).toHaveBeenCalledTimes(1);
     expect(webhookSvc.handleRedx).toHaveBeenCalledTimes(1);
-    const statuses = attempts.completeAttempt.mock.calls.map(
-      (c: any[]) => c[1].responseStatus,
-    );
-    expect(statuses).toEqual([202, 202, 200]);
+    // Parallel across consignments/couriers: completion order is not
+    // part of the contract, the ack statuses are.
+    const statuses = attempts.completeAttempt.mock.calls
+      .map((c: any[]) => c[1].responseStatus)
+      .sort();
+    expect(statuses).toEqual([200, 202, 202]);
   });
 
   it('404 -> DEAD + ORDER_NOT_FOUND, no retry reschedule', async () => {
@@ -286,6 +294,79 @@ describe('CourierWebhookConsumerService', () => {
     const { consumer, prisma } = makeConsumer();
     prisma.$queryRaw.mockRejectedValue(new Error('relation does not exist'));
     await expect(consumer.poll()).resolves.toBe(0);
+  });
+
+  it('worker-mode placement: api does not start the consumer, worker/all do', () => {
+    process.env.COURIER_WEBHOOK_CONSUMER_ENABLED = 'true';
+    process.env.WORKER_MODE = 'api';
+    const api = makeConsumer().consumer;
+    api.onModuleInit();
+    expect((api as any).timer).toBeNull();
+    api.onModuleDestroy();
+
+    for (const mode of ['worker', 'all']) {
+      process.env.WORKER_MODE = mode;
+      const consumer = makeConsumer().consumer;
+      consumer.onModuleInit();
+      expect((consumer as any).timer).not.toBeNull();
+      consumer.onModuleDestroy();
+    }
+  });
+
+  it('claims batch 100 and drains full batches within one poll', async () => {
+    const full = Array.from({ length: 100 }, (_, i) =>
+      event({ id: `e-${i}`, consignmentId: `C-${i}`, attemptId: `a-${i}` }),
+    );
+    const { consumer, prisma, webhookSvc } = makeConsumer();
+    prisma.$queryRaw
+      .mockResolvedValueOnce(full)
+      .mockResolvedValueOnce([
+        event({ id: 'e-last', consignmentId: 'C-last' }),
+      ]);
+    const handled = await consumer.poll();
+    expect(handled).toBe(101);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    // LIMIT is a bound parameter: the first claim asks for 100.
+    expect(prisma.$queryRaw.mock.calls[0][0].values).toContain(100);
+    expect(webhookSvc.handleSteadfast).toHaveBeenCalledTimes(101);
+  });
+
+  it('applies in parallel across consignments, sequentially within one', async () => {
+    const { consumer, webhookSvc } = makeConsumer([
+      event({
+        id: 'a-1',
+        consignmentId: 'A',
+        payload: { n: 'a1' },
+        receivedAt: new Date('2026-12-10T00:00:01Z'),
+      }),
+      event({
+        id: 'a-2',
+        consignmentId: 'A',
+        payload: { n: 'a2' },
+        receivedAt: new Date('2026-12-10T00:00:02Z'),
+      }),
+      event({
+        id: 'b-1',
+        consignmentId: 'B',
+        payload: { n: 'b1' },
+        receivedAt: new Date('2026-12-10T00:00:03Z'),
+      }),
+    ]);
+    const order: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    webhookSvc.handleSteadfast.mockImplementation(async (body: any) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      order.push(`start-${body.n}`);
+      await new Promise((r) => setTimeout(r, 20));
+      order.push(`end-${body.n}`);
+      inFlight--;
+      return { status: 'success', message: 'ok' };
+    });
+    await consumer.poll();
+    expect(maxInFlight).toBeGreaterThan(1); // A and B overlapped
+    expect(order.indexOf('end-a1')).toBeLessThan(order.indexOf('start-a2'));
   });
 
   it('applies a claimed batch sequentially in receivedAt order', async () => {

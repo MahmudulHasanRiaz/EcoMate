@@ -7,9 +7,13 @@ import {
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { Prisma, WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
+import {
+  Prisma,
+  WebhookAttemptOutcome,
+  WebhookAttemptStage,
+} from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { schedulersEnabled } from '../common/worker-mode';
+import { processorsEnabled } from '../common/worker-mode';
 import { runPerTenant } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 import { CourierWebhookService } from './courier-webhook.service';
@@ -39,9 +43,15 @@ import { redactSecrets } from './courier-manager.service';
  *   handler locks/idempotency absorb the replay, same assumption as
  *   courier redelivery today).
  * - Ordering: a row is not claimable while an earlier PENDING/PROCESSING
- *   row exists for the same (courier, consignmentId); claimed rows are
- *   then applied sequentially in receivedAt order. Consignment-less rows
- *   are unordered.
+ *   row exists for the same (courier, consignmentId). Claimed rows are
+ *   applied in parallel ACROSS consignments (bounded lane pool) and
+ *   sequentially in receivedAt order WITHIN one consignment, so a burst
+ *   for many consignments no longer serialises behind one slow handler.
+ *   Consignment-less rows are unordered (each its own lane).
+ * - Throughput: batch 100, and pollTenant DRAINS — it keeps claiming
+ *   full batches until a short/empty batch (capped per tick so one
+ *   tenant cannot starve the others in runPerTenant) instead of
+ *   waiting a whole poll interval per batch.
  * - Outcomes: success -> PROCESSED + attempt completed SUCCESS.
  *   HttpException 404 -> DEAD, attempt ORDER_NOT_FOUND, no retry (the
  *   event stays replayable after manual dispatch backfill instead of
@@ -56,12 +66,16 @@ import { redactSecrets } from './courier-manager.service';
 export const COURIER_WEBHOOK_CONSUMER_ENABLED_ENV =
   'COURIER_WEBHOOK_CONSUMER_ENABLED';
 export const COURIER_WEBHOOK_POLL_MS_ENV = 'COURIER_WEBHOOK_POLL_MS';
-export const COURIER_WEBHOOK_MAX_ATTEMPTS_ENV =
-  'COURIER_WEBHOOK_MAX_ATTEMPTS';
+export const COURIER_WEBHOOK_MAX_ATTEMPTS_ENV = 'COURIER_WEBHOOK_MAX_ATTEMPTS';
 
 const DEFAULT_POLL_MS = 1000;
 const DEFAULT_MAX_ATTEMPTS = 8;
-const BATCH_SIZE = 10;
+export const COURIER_WEBHOOK_BATCH_SIZE = 100;
+/** Parallel apply lanes across consignments (per tenant). */
+export const COURIER_WEBHOOK_APPLY_CONCURRENCY = 10;
+/** Drain cap per tenant per tick: 10 x 100 = 1000 events, then the
+ * next tick (1s) continues — bounds tenant monopolisation. */
+export const COURIER_WEBHOOK_MAX_DRAIN_BATCHES = 10;
 const STALE_LOCK_MS = 5 * 60_000;
 const RETENTION_DAYS = 30;
 const SWEEP_INTERVAL_MS = 60 * 60_000;
@@ -156,12 +170,15 @@ export class CourierWebhookConsumerService
       );
       return;
     }
-    // Worker split: poll loops are scheduler work — the api process owns
-    // them (same rule as the outbox relay / attempt cleanup). The claim
-    // itself is SKIP-LOCKED safe across instances either way.
-    if (!schedulersEnabled()) {
+    // Worker split: this is queue-processor work (claim + apply
+    // handlers), NOT scheduling — tenant-worker owns it, so a courier
+    // burst never competes with HTTP on tenant-api. `all` (local/dev)
+    // runs it too. The claim itself is SKIP-LOCKED safe across
+    // instances either way. NOTE: the sweep rides this loop, so it
+    // also runs on the worker — harmless (idempotent deleteMany).
+    if (!processorsEnabled()) {
       this.logger.log(
-        'Courier webhook consumer not started (WORKER_MODE=worker — api owns scheduling)',
+        'Courier webhook consumer not started (WORKER_MODE=api — tenant-worker owns processing)',
       );
       return;
     }
@@ -205,16 +222,60 @@ export class CourierWebhookConsumerService
     return handled;
   }
 
-  /** Claim + apply one batch for the tenant in the current ALS context. */
-  async pollTenant(batchSize = BATCH_SIZE): Promise<number> {
-    const claimed = await this.claim(batchSize);
+  /**
+   * Claim + apply for the tenant in the current ALS context, draining
+   * full batches until a short/empty batch or the per-tick cap.
+   */
+  async pollTenant(batchSize = COURIER_WEBHOOK_BATCH_SIZE): Promise<number> {
     let handled = 0;
-    // Sequential on purpose: preserves per-consignment order inside the
-    // batch and keeps handler concurrency identical to courier redelivery.
-    for (const event of claimed) {
-      await this.apply(event);
-      handled++;
+    for (let batch = 0; batch < COURIER_WEBHOOK_MAX_DRAIN_BATCHES; batch++) {
+      const claimed = await this.claim(batchSize);
+      if (claimed.length === 0) break;
+      handled += await this.applyBatch(claimed);
+      if (claimed.length < batchSize) break;
     }
+    return handled;
+  }
+
+  /**
+   * Apply one claimed batch: parallel across consignments, sequential
+   * in receivedAt order within a consignment. A bounded lane pool
+   * (not one promise per event) caps handler/DB concurrency; lanes
+   * pull whole consignment groups, so ordering inside a group can
+   * never interleave. ALS tenant context is captured by each async
+   * chain from pollTenant's caller, so parallel lanes stay in-tenant.
+   */
+  private async applyBatch(
+    claimed: ClaimedCourierWebhookEvent[],
+  ): Promise<number> {
+    const groups = new Map<string, ClaimedCourierWebhookEvent[]>();
+    for (const event of claimed) {
+      // Consignment-less rows are unordered: unique lane each.
+      const key = event.consignmentId
+        ? `${event.courier}|${event.consignmentId}`
+        : `solo|${event.id}`;
+      const group = groups.get(key);
+      if (group) group.push(event);
+      else groups.set(key, [event]);
+    }
+    const lanes = [...groups.values()];
+    let next = 0;
+    let handled = 0;
+    const lane = async (): Promise<void> => {
+      while (next < lanes.length) {
+        const group = lanes[next++];
+        for (const event of group) {
+          await this.apply(event);
+          handled++;
+        }
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(COURIER_WEBHOOK_APPLY_CONCURRENCY, lanes.length) },
+        () => lane(),
+      ),
+    );
     return handled;
   }
 

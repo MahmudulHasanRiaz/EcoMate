@@ -32,7 +32,7 @@ import { processorsEnabled } from '../common/worker-mode';
     // bounded ops-visibility mirror; the DB DEAD rows are the durable record.
     BullModule.registerQueue({
       name: 'tracking-dlq',
-      defaultJobOptions: { removeOnComplete: 0, removeOnFail: 100 },
+      defaultJobOptions: { removeOnComplete: 0, removeOnFail: 1000 },
     }),
   ],
   controllers: [
