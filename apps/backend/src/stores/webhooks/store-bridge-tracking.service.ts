@@ -4,7 +4,8 @@
  * The signed bridge (store-bridge.controller.ts) gains two capabilities:
  *
  *   POST /store-bridge/v1/tracking/events   server-event ingestion
- *   GET  /store-bridge/v1/config            non-secret tenant config
+ *   GET  /store-bridge/v1/config            authenticated tenant config
+ *     (incl. the tenant's own server tokens for direct pre-purchase sends)
  *
  * Ingestion forwards into the EXISTING tracking pipeline
  * (TrackingCaptureService.capture → outbox → dispatcher → Meta CAPI /
@@ -192,6 +193,18 @@ export class StoreBridgeTrackingService {
       eventTime > nowSeconds + MAX_EVENT_FUTURE_SECONDS
     ) {
       return { accepted: false, status: 'event_time_out_of_window', eventId: suppliedEventId };
+    }
+
+    // Tracking model §2: the site NEVER fires Purchase — EcoMate sends it
+    // (EcoMate order id, tenant timing). A plugin-sent Purchase is
+    // acknowledged and dropped, never captured/metered, so a stale plugin
+    // cannot double-fire against the EcoMate-sent event.
+    if (eventType === 'Purchase') {
+      return {
+        accepted: false,
+        status: 'purchase_sent_by_ecomate_only',
+        eventId: suppliedEventId,
+      };
     }
 
     const externalOrderId =
@@ -390,6 +403,11 @@ export class StoreBridgeTrackingService {
       consentRequired,
       currency,
       blockSettings,
+      tiktokAccessToken,
+      metaPurchaseMode,
+      tiktokPurchaseMode,
+      googleAdsConversionId,
+      googleAdsConversionLabel,
     ] = await Promise.all([
       this.settings.getMetaDestinations(),
       this.settings.isEnabled('tracking_meta_enabled'),
@@ -408,6 +426,11 @@ export class StoreBridgeTrackingService {
         where: { id: 'singleton' },
         select: { data: true },
       }),
+      this.settings.get('tracking_tiktok_access_token', 'TIKTOK_ACCESS_TOKEN'),
+      this.settings.get('tracking_meta_purchase_mode', null),
+      this.settings.get('tracking_tiktok_purchase_mode', null),
+      this.settings.get('tracking_google_ads_conversion_id', 'GA_ADS_CONVERSION_ID'),
+      this.settings.get('tracking_google_ads_conversion_label', 'GA_ADS_CONVERSION_LABEL'),
     ]);
 
     const metaEntitled = this.entitled('integration_meta');
@@ -458,6 +481,53 @@ export class StoreBridgeTrackingService {
         // BR-24: plugin Purchase/Refund server events are accepted only
         // when the tenant opted external-store orders into tracking.
         externalStoreOrders: externalOrders,
+      },
+      // External-site tracking model (docs/external-site-tracking-model.md):
+      // pre-purchase browser+server events go DIRECT from the site to the
+      // platform (not through EcoMate, not metered); Purchase is sent only
+      // by EcoMate per tenant timing — the site must suppress it. Config
+      // TTL bounds how long a downgraded tenant's site keeps sending.
+      externalTracking: {
+        model: 'direct_pre_purchase_ecomate_purchase',
+        purchaseSender: 'ecomate',
+        suppressPurchaseOnSite: true,
+        contentId: 'sku',
+        configTtlSeconds: 3600,
+        purchaseTiming: {
+          meta: metaPurchaseMode || 'instant',
+          tiktok: tiktokPurchaseMode || 'instant',
+        },
+      },
+      // Server credentials for the site's DIRECT pre-purchase sends.
+      // This endpoint is HMAC-authenticated per store inside the tenant
+      // context, so tokens are the tenant's own; they are included only
+      // for entitled + enabled platforms and rotate by re-pull. NEVER
+      // add these to any public/browser config projection.
+      serverCredentials: {
+        meta:
+          metaEntitled && metaEnabled
+            ? metaDestinations
+                .filter((d) => d.enabled && !d.removedAt && d.accessToken)
+                .map((d) => ({ pixelId: d.pixelId, accessToken: d.accessToken }))
+            : [],
+        tiktok:
+          tiktokEntitled && tiktokEnabled && tiktokAccessToken
+            ? { pixelCode: tiktokPixelCode || null, accessToken: tiktokAccessToken }
+            : null,
+        ga4:
+          this.entitled('integration_ga4') && ga4Server.enabled
+            ? {
+                measurementId: ga4Server.measurementId ?? null,
+                apiSecret: ga4Server.apiSecret ?? null,
+              }
+            : null,
+        googleAds:
+          this.entitled('integration_google_ads') && googleAdsConversionId
+            ? {
+                conversionId: googleAdsConversionId,
+                conversionLabel: googleAdsConversionLabel || null,
+              }
+            : null,
       },
       consent: { required: consentRequired },
       blocking: {

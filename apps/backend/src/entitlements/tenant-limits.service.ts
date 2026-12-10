@@ -65,6 +65,8 @@ export interface MeterUsageRow {
   used: number;
   /** No allowance or rate exists yet — counted, not priced. */
   note: string;
+  /** Optional sub-counts inside `used` (visibility; same meter/rate). */
+  breakdown?: Record<string, number>;
 }
 
 /**
@@ -338,8 +340,28 @@ export class TenantLimitsService {
     const createdAt = window
       ? { gte: window.from, lt: window.to }
       : { gte: startOfDhakaMonth() };
-    return this.prisma.trackingDispatch.count({
-      where: { attemptCount: { gte: 1 }, createdAt },
+    const [dispatches, attributionIntake] = await Promise.all([
+      this.prisma.trackingDispatch.count({
+        where: { attemptCount: { gte: 1 }, createdAt },
+      }),
+      this.getAttributionIntakeUsage(window),
+    ]);
+    return dispatches + attributionIntake;
+  }
+
+  /**
+   * Attribution-intake units (external-site tracking model §3, Option C):
+   * one per external order carrying checkout attribution, ledgered as an
+   * AttributionIntake snapshot (UNIQUE per order — replays never recount).
+   * Counted inside tracked_events with its own breakdown label; Purchase
+   * dispatches stay per-platform and never re-charge the intake.
+   */
+  async getAttributionIntakeUsage(window?: UsageWindow): Promise<number> {
+    const createdAt = window
+      ? { gte: window.from, lt: window.to }
+      : { gte: startOfDhakaMonth() };
+    return this.prisma.trackingSnapshot.count({
+      where: { eventType: 'AttributionIntake', createdAt },
     });
   }
 
@@ -386,7 +408,7 @@ export class TenantLimitsService {
   }
 
   async getUsageSnapshot(window?: UsageWindow): Promise<UsageSnapshot> {
-    const [rows, ordersBreakdown, syncOperations, swu, trackedEvents, storage] =
+    const [rows, ordersBreakdown, syncOperations, swu, trackedEvents, storage, attributionIntake] =
       await Promise.all([
         Promise.all(
           LIMIT_KEYS.map(async (key): Promise<LimitUsageRow> => {
@@ -423,6 +445,7 @@ export class TenantLimitsService {
         this.meter.getSwuUsage(window),
         this.getTrackedEventsUsage(window),
         this.storageGauge.getStorageGbMonths(window),
+        this.getAttributionIntakeUsage(window),
       ]);
 
     return {
@@ -450,7 +473,8 @@ export class TenantLimitsService {
           key: 'tracked_events',
           label: 'Tracked events',
           used: trackedEvents,
-          note: 'Defined and counted — not yet priced. No rate or allowance applies. One row = one event × one destination; attempts only (attemptCount ≥ 1).',
+          note: 'Defined and counted — not yet priced. No rate or allowance applies. One row = one event × one destination; attempts only (attemptCount ≥ 1). Includes attribution intake (one unit per external order carrying checkout attribution).',
+          breakdown: { attribution_intake: attributionIntake },
         },
         {
           key: 'storage_gb_months',

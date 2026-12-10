@@ -1251,6 +1251,10 @@ model OrderItem {
   // isManual=false + manualName NULL for every pre-existing/product line.
   isManual  Boolean  @default(false)
   manualName String?
+  /// SKU frozen at order time (external-site tracking model §4): Purchase
+  /// content_ids must match the SKU the site advertised even if the
+  /// product/variant SKU is edited later. Null on pre-existing rows.
+  skuSnapshot String?
   managedStockReserved Boolean  @default(false)
   managedStockDeducted Boolean  @default(false)
   sourceWarehouseId String?

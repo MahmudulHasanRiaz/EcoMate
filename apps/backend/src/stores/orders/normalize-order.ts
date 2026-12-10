@@ -11,6 +11,10 @@
  */
 import { createHash } from 'crypto';
 import {
+  extractExternalAttribution,
+  type ExternalAttribution,
+} from './external-attribution';
+import {
   resolveDistrictFromWooStateCode,
   resolveDivision,
 } from '../../delivery-areas/data/district-division';
@@ -65,6 +69,9 @@ export interface NormalizedIngestOrder {
   billingAddress: Record<string, unknown>;
   shippingAddress: Record<string, unknown>;
   items: NormalizedIngestItem[];
+  /** Checkout attribution from the site (fbp/fbc/ttclid/gclid/UTM/session);
+   * null when the payload carried none (then no intake unit is counted). */
+  attribution: ExternalAttribution | null;
 }
 
 function asString(v: unknown): string {
@@ -353,6 +360,7 @@ export function normalizeOrder(raw: Record<string, unknown>): NormalizedIngestOr
       ...canonicalShipping,
     },
     items,
+    attribution: extractExternalAttribution(r),
   };
 }
 

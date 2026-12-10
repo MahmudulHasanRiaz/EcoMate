@@ -21,6 +21,7 @@ function mockService(
     landingPage: { count: jest.fn().mockResolvedValue(0) },
     syncRunItem: { groupBy: jest.fn().mockResolvedValue([]) },
     trackingDispatch: { count: jest.fn().mockResolvedValue(0) },
+    trackingSnapshot: { count: jest.fn().mockResolvedValue(0) },
   };
   const meter = {
     getSwuUsage: jest.fn().mockResolvedValue({
@@ -686,7 +687,8 @@ describe('TenantLimitsService', () => {
           key: 'tracked_events',
           label: 'Tracked events',
           used: 0,
-          note: 'Defined and counted — not yet priced. No rate or allowance applies. One row = one event × one destination; attempts only (attemptCount ≥ 1).',
+          note: 'Defined and counted — not yet priced. No rate or allowance applies. One row = one event × one destination; attempts only (attemptCount ≥ 1). Includes attribution intake (one unit per external order carrying checkout attribution).',
+          breakdown: { attribution_intake: 0 },
         },
         {
           key: 'storage_gb_months',

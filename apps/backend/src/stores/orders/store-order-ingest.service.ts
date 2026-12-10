@@ -45,6 +45,7 @@ import {
   type NormalizedIngestOrder,
 } from './normalize-order';
 import { isOrderDeleteTopic, shouldImportWooEvent } from './webhook-status-gate';
+import { attributionIdentifierKeys } from './external-attribution';
 
 export type IngestTrigger = 'WEBHOOK' | 'RECONCILE' | 'MANUAL';
 
@@ -658,12 +659,13 @@ export class StoreOrderIngestService {
       variantId?: string;
       quantity: number;
       price: number;
+      skuSnapshot?: string;
     }> = [];
     for (const li of normalized.items) {
       const hit = await this.resolveSku(storeId, li.sku, trigger.skuContext);
       if (!hit.resolved) {
         if (li.sku) unmatchedSkus.push(li.sku);
-        items.push({ quantity: li.quantity, price: li.price });
+        items.push({ quantity: li.quantity, price: li.price, skuSnapshot: li.sku || undefined });
         continue;
       }
       items.push({
@@ -671,6 +673,8 @@ export class StoreOrderIngestService {
         variantId: hit.variantId,
         quantity: li.quantity,
         price: li.price,
+        // Freeze the site-advertised SKU (tracking model §4).
+        skuSnapshot: li.sku || undefined,
       });
     }
     // P13 ZERO_STOCK_REJECT (operator-directed deviation from BR-13/BR-16 —
@@ -756,6 +760,10 @@ export class StoreOrderIngestService {
         // getUnverifiedCustomerPhone), never as a note.
         customerNotes:
           [normalized.customerNote].filter(Boolean).join('\n') || undefined,
+        // Checkout attribution from the site (tracking model §3) — frozen
+        // onto Order.attribution by create(); session id doubles as ctxId.
+        attribution: normalized.attribution ?? undefined,
+        trackingSessionId: normalized.attribution?.sessionId,
         channel: 'WEBSITE',
         channelEntity: storeName,
         sourcePlatform: 'EXTERNAL_STORE',
@@ -805,6 +813,42 @@ export class StoreOrderIngestService {
         externalUpdatedAt: normalized.externalUpdatedAt,
       },
     });
+
+    // Attribution-intake metering (tracking model §3, Option C hybrid):
+    // ONE tracked unit per order carrying attribution, deduped by the
+    // snapshot ledger UNIQUE (tenant, orderId, eventType) + deterministic
+    // eventId — webhook replays/reconcile never re-count, identifiers and
+    // pre-purchase volume never multiply it, and Purchase metering stays
+    // per-platform with no intake double-charge. Ledger row only: no
+    // outbox/dispatch (nothing is sent to a platform for intake itself).
+    if (normalized.attribution) {
+      try {
+        await this.prisma.trackingSnapshot.create({
+          data: {
+            eventId: `attribution_intake_${(order as any).id}`,
+            eventType: 'AttributionIntake',
+            orderId: (order as any).id,
+            eventTime: BigInt(Math.floor(Date.now() / 1000)),
+            actionSource: 'website',
+            payload: {
+              source: 'external_store',
+              storeId,
+              externalOrderId: normalized.externalId,
+              identifiers: attributionIdentifierKeys(normalized.attribution),
+            } as any,
+          },
+        });
+      } catch (err: any) {
+        if (err?.code !== 'P2002') {
+          this.logger.warn(`attribution intake ledger failed for ${objectKey}: ${err?.message ?? err}`);
+        }
+      }
+    }
+    // EcoMate-sent Purchase (tracking model §2), post-commit so the
+    // BR-24 eligibility gate sees the committed order. No-op unless the
+    // tenant enabled external-store tracking + a platform is instant;
+    // validated mode fires at the configured status transition.
+    await this.ordersSvc().fireExternalStorePurchase((order as any).id);
 
     for (const sku of new Set(unmatchedSkus)) {
       await this.runs.upsertIssue({

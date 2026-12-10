@@ -15,7 +15,7 @@ import { dhakaDateParts } from '../common/utils/dhaka-time';
 import { TrackingCaptureService } from '../tracking/tracking-capture.service';
 import { TrackingSettingsService } from '../tracking/tracking-settings.service';
 import { TrackingContextService } from '../tracking/tracking-context.service';
-import { StoredIdentifiers } from '../tracking/context-merge';
+import { StoredIdentifiers, synthesizeFbc } from '../tracking/context-merge';
 import { CustomersService } from '../customers/customers.service';
 import { CustomerAddressService } from '../customers/customer-address.service';
 import { SalesChannelService } from '../sales-channel/sales-channel.service';
@@ -3406,6 +3406,9 @@ export class OrdersService {
                 comboSelection: i.comboSelection || undefined,
                 quantity: i.quantity,
                 price: i.price,
+                // External ingest passes the site SKU verbatim; native
+                // creates are backfilled from variant/product below.
+                skuSnapshot: (i as any).skuSnapshot || undefined,
                 customization: (resolved?.snapshot ?? undefined) as Prisma.InputJsonValue | undefined,
                 addonAmount: resolved?.addonAmount ?? undefined,
                 addonCostAmount: resolved?.addonCostAmount ?? undefined,
@@ -3855,6 +3858,18 @@ export class OrdersService {
         },
       });
       if (orderWithItems) {
+        // Freeze SKU per item (tracking model §4) when the caller did not
+        // supply one: variant SKU first, parent SKU next.
+        for (const item of orderWithItems.items as any[]) {
+          const sku = item.skuSnapshot || item.variant?.sku || item.product?.sku;
+          if (sku && !item.skuSnapshot) {
+            item.skuSnapshot = sku;
+            await tx.orderItem.updateMany({
+              where: { id: item.id, skuSnapshot: null },
+              data: { skuSnapshot: sku },
+            });
+          }
+        }
         // P6 §8.5.3 (BR-24): external-store orders never dispatch tracking
         // from the create path. Defense in depth: the explicit skip flag AND
         // the EXTERNAL_STORE source-policy gate inside each fire* method
@@ -8448,7 +8463,7 @@ export class OrdersService {
    */
   private async firePurchaseInstant(
     order: any,
-    tx: Prisma.TransactionClient,
+    tx?: Prisma.TransactionClient,
     preloadedSettings: Record<string, string> = {},
   ) {
     const settingMap = preloadedSettings;
@@ -8467,6 +8482,56 @@ export class OrdersService {
     }
 
     await this.buildAndSendPurchaseEvent(order, 'instant', tx);
+  }
+
+  /**
+   * External-store Purchase (tracking model §2): EcoMate is the only
+   * Purchase sender. Called by ingest AFTER the order commits (the
+   * eligibility gate must see the committed row to apply the BR-24
+   * external-store policy — inside create()'s tx it cannot). Instant
+   * mode captures now; validated mode captures at the configured status
+   * transition via firePurchaseValidated. Exactly-once is the canonical
+   * purchase_{orderId} snapshot ledger. Never throws into ingest.
+   */
+  async fireExternalStorePurchase(orderId: string): Promise<void> {
+    try {
+      const settings = await this.prisma.systemSetting.findMany({
+        where: {
+          key: {
+            in: [
+              'tracking_meta_purchase_mode',
+              'tracking_tiktok_purchase_mode',
+            ],
+          },
+        },
+      });
+      const map = Object.fromEntries(settings.map((s: any) => [s.key, s.value]));
+      const order = await this.prisma.order.findFirst({
+        where: { id: orderId },
+        include: {
+          items: {
+            include: {
+              product: {
+                select: {
+                  id: true, name: true, sku: true,
+                  category: { select: { name: true } },
+                },
+              },
+              combo: { select: { id: true, name: true } },
+              variant: { select: { id: true, sku: true } },
+            },
+          },
+          payments: true,
+        },
+      });
+      if (!order) return;
+      await this.firePurchaseInstant(order as any, undefined, map);
+    } catch (err) {
+      this.logger.error(
+        `Failed to fire external-store Purchase for order ${orderId}:`,
+        err,
+      );
+    }
   }
 
   private async firePurchaseValidated(
@@ -8610,7 +8675,7 @@ export class OrdersService {
       // content row survives on every provider.
       const price = Number(i.price);
       return {
-        id: i.variant?.sku || i.product?.sku || i.productId || i.comboId || '',
+        id: i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '',
         quantity: i.quantity,
         ...(Number.isFinite(price) ? { item_price: price } : {}),
       };
@@ -8648,21 +8713,43 @@ export class OrdersService {
     // The dispatcher reads this snapshot field instead of dereferencing ctxId
     // against the mutable TrackingContext table.
     let trackingIdentity: import('../tracking/tracking-snapshot.types').FrozenTrackingIdentity | undefined;
+    // External-site orders carry checkout attribution on the order itself
+    // (no EcoMate journey context exists) — seed identity from it; a live
+    // context below still wins field-by-field via the merge after.
+    const storedClickIds =
+      (order.attribution as any)?.clickIds ?? {};
+    if (Object.keys(storedClickIds).length) {
+      trackingIdentity = {
+        ip: (order.attribution as any)?.ip || undefined,
+        userAgent: (order.attribution as any)?.userAgent || undefined,
+        referrer: (order.attribution as any)?.referrer || undefined,
+        url: (order.attribution as any)?.landingUrl || undefined,
+        fbp: storedClickIds.fbp,
+        fbc:
+          storedClickIds.fbc ||
+          (storedClickIds.fbclid
+            ? synthesizeFbc(storedClickIds.fbclid)
+            : undefined),
+        gclid: storedClickIds.gclid,
+        ttclid: storedClickIds.ttclid,
+      };
+    }
     if (order.trackingSessionId) {
       try {
         const ctx = await this.trackingContext.getByCtxId(order.trackingSessionId);
         if (ctx) {
           const identifiers = (ctx.identifiers ?? {}) as unknown as StoredIdentifiers;
           trackingIdentity = {
-            ip: ctx.ip || undefined,
-            userAgent: ctx.userAgent || undefined,
-            url: ctx.url || undefined,
-            referrer: ctx.referrer || undefined,
+            ...trackingIdentity,
+            ip: ctx.ip || trackingIdentity?.ip,
+            userAgent: ctx.userAgent || (trackingIdentity as any)?.userAgent,
+            url: ctx.url || (trackingIdentity as any)?.url,
+            referrer: ctx.referrer || (trackingIdentity as any)?.referrer,
             externalId: ctx.externalId || undefined,
-            fbp: identifiers.meta?.fbp?.value,
-            fbc: identifiers.meta?.fbc?.value,
-            gclid: identifiers.google?.gclid?.value,
-            ttclid: identifiers.tiktok?.ttclid?.value,
+            fbp: identifiers.meta?.fbp?.value || trackingIdentity?.fbp,
+            fbc: identifiers.meta?.fbc?.value || trackingIdentity?.fbc,
+            gclid: identifiers.google?.gclid?.value || trackingIdentity?.gclid,
+            ttclid: identifiers.tiktok?.ttclid?.value || trackingIdentity?.ttclid,
           };
         }
       } catch {
@@ -8681,7 +8768,7 @@ export class OrdersService {
           value: totalValue,
           currency: (configSnapshot as any).currency || 'BDT',
           content_ids: itemsList
-            .map((i: any) => i.variant?.sku || i.product?.sku || i.productId || i.comboId || '')
+            .map((i: any) => i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '')
             .filter(Boolean),
           content_type: 'product',
           content_name: contentName,
@@ -8933,13 +9020,13 @@ export class OrdersService {
             value: -totalValue,
             currency: (configSnapshot as any).currency || 'BDT',
             content_ids: itemsList
-              .map((i: any) => i.variant?.sku || i.product?.sku || i.productId || i.comboId || '')
+              .map((i: any) => i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '')
               .filter(Boolean),
             content_type: 'product',
             contents: itemsList.map((i: any) => {
               const price = Number(i.price);
               return {
-                id: i.variant?.sku || i.product?.sku || i.productId || i.comboId || '',
+                id: i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '',
                 quantity: i.quantity,
                 ...(Number.isFinite(price) ? { item_price: price } : {}),
               };
