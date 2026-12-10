@@ -1,7 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import type { NextFunction } from 'express';
 import { PrismaService } from '../prisma/prisma.service';
 import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
 
@@ -22,7 +21,7 @@ export class WebhookRateLimitCaptureMiddleware {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  use(req: FastifyRequest, reply: FastifyReply, next: NextFunction): void {
+  use(req: FastifyRequest, reply: FastifyReply, next: () => void): void {
     // Security (LOW): strip the query string (?token=) before matching and
     // storing — RedX authenticates via `?token=`, and persisting req.url
     // verbatim would write the secret into WebhookAttempt rows.

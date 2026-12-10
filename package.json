@@ -38,9 +38,6 @@
   "overrides": {
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "@nestjs/platform-express": {
-      "multer": "2.5.0"
-    },
     "@fastify/static": {
       ".": "^10.1.2",
       "glob": "14.0.6"
@@ -57,7 +54,6 @@
     "dompurify": "3.5.1",
     "effect": "^3.22.1",
     "deepmerge-ts": "^8.0.0",
-    "multer": "2.5.0",
     "minimatch": "11.0.10",
     "fastify": "5.12.8",
     "@nestjs/common": "^12.6.3",
