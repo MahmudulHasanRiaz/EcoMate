@@ -326,9 +326,9 @@ export class TrackingDispatcherService {
       : [];
     const providerPurchaseMode = (provider: string): string =>
       provider === 'meta'
-        ? config.purchaseModes?.meta || 'instant'
+        ? config.purchaseModes?.meta || 'validated'
         : provider === 'tiktok'
-          ? config.purchaseModes?.tiktok || 'instant'
+          ? config.purchaseModes?.tiktok || 'validated'
           : 'instant';
 
     // Build the work set as (provider, destination) TARGETS. Provider isolation is
@@ -804,7 +804,7 @@ export class TrackingDispatcherService {
     if (payload.eventType !== 'Purchase') return true;
     const trigger = payload.triggerMode;
     if (!trigger || trigger === 'offline') return true;
-    const mode = target.purchaseMode || 'instant';
+    const mode = target.purchaseMode || 'validated';
     if (mode === 'validated') return trigger === 'validated';
     return trigger === 'instant' || trigger === 'browser';
   }

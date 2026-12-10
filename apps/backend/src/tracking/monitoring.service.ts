@@ -940,8 +940,8 @@ export class MonitoringService {
 
     const settingMap = Object.fromEntries(settings.map((s: any) => [s.key, s.value]));
     const sourceSettingMap = Object.fromEntries(sourceSettings.map((s: any) => [s.key, s.value]));
-    const metaMode = settingMap['tracking_meta_purchase_mode'] || 'instant';
-    const metaStatus = settingMap['tracking_meta_validated_status'] || '';
+    const metaMode = settingMap['tracking_meta_purchase_mode'] || 'validated';
+    const metaStatus = settingMap['tracking_meta_validated_status'] || 'Confirmed';
 
     // Source eligibility defaults (BR-24: external-store dispatch off by default).
     const sourceEligibility: Record<string, boolean> = {

@@ -286,7 +286,7 @@ export class TrackingSettingsService {
       ]);
     const map = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
 
-    const metaPurchaseMode = map['tracking_meta_purchase_mode'] || 'instant';
+    const metaPurchaseMode = map['tracking_meta_purchase_mode'] || 'validated';
     const metaDestinationsAtCapture = capturedDestinationRefs(
       metaDestinations,
       metaPurchaseMode,
@@ -347,11 +347,11 @@ export class TrackingSettingsService {
       currency: map['currency'] || 'BDT',
       purchaseModes: {
         meta: metaPurchaseMode,
-        tiktok: map['tracking_tiktok_purchase_mode'] || 'instant',
+        tiktok: map['tracking_tiktok_purchase_mode'] || 'validated',
       },
       validatedStatuses: {
-        meta: map['tracking_meta_validated_status'] || '',
-        tiktok: map['tracking_tiktok_validated_status'] || '',
+        meta: map['tracking_meta_validated_status'] || 'Confirmed',
+        tiktok: map['tracking_tiktok_validated_status'] || 'Confirmed',
       },
       // Capture-time GA4 server-events opt-in (no credentials): the
       // dispatcher uses it to allow server Purchase/Refund dispatch with

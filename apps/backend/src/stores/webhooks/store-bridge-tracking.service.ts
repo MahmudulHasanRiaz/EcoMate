@@ -550,8 +550,8 @@ export class StoreBridgeTrackingService {
         contentId: 'sku',
         configTtlSeconds: 3600,
         purchaseTiming: {
-          meta: metaPurchaseMode || 'instant',
-          tiktok: tiktokPurchaseMode || 'instant',
+          meta: metaPurchaseMode || 'validated',
+          tiktok: tiktokPurchaseMode || 'validated',
         },
       },
       // Server credentials for the site's DIRECT pre-purchase sends.

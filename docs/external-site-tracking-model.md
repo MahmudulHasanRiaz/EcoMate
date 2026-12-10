@@ -20,7 +20,10 @@ in-house tracking; this model is for external sites only.
    The site never fires Purchase — not even in instant mode — because the
    order ID must be the EcoMate order ID generated after the order lands in
    EcoMate. EcoMate sends the server Purchase per tenant settings:
-   **instant / confirmed / delivered**. Each Purchase EcoMate triggers is
+   **instant / confirmed / delivered** — **default is confirmed**
+   (validated mode, Confirmed trigger; Boss decision 2026-12-10). The
+   default applies only when the tenant has no explicit setting saved;
+   an explicitly saved instant/delivered choice is never overridden. Each Purchase EcoMate triggers is
    metered/billed (per platform); retries of the same send are not
    double-billed. No tracking feature = EcoMate sends no Purchase.
    Purchase metering may also carry the attribution-intake cost (point 3)
@@ -156,8 +159,10 @@ in-house tracking; this model is for external sites only.
 - **Attribution window vs delayed Purchase:** Meta/TikTok/Google attribute
   within limited click windows; "delivered" mode on slow COD delivery can
   fall outside the window and lose attribution entirely. Mitigation: UI
-  warning + recommend confirmed as default. Event time must be honest
-  (send time), not backdated to order time.
+  warning; confirmed is the default (above). Delayed-Purchase
+  `event_time` stays as currently implemented (capture time) — Boss
+  decided 2026-12-10 not to switch it to send time for now; revisit
+  only on a future explicit decision.
 - **No browser Purchase = slightly lower match quality** than redundant
   browser+server, especially in delayed modes. Accepted trade-off: fake/
   cancelled COD orders never teach the platform. Instant mode could

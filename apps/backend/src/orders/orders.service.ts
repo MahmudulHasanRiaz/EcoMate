@@ -2340,7 +2340,7 @@ export class OrdersService {
     // Pre-fetch tracking purchase-mode settings OUTSIDE the transaction so a
     // settings-table failure never rolls back the order. Passed to
     // firePurchaseInstant to avoid a non-transactional read inside the tx.
-    // Absent keys default to 'instant' on BOTH consumers below
+    // Absent keys default to 'validated' (Confirmed trigger) on BOTH consumers below
     // (firePurchaseInstant and the OrderPlaced gate), so they always agree.
     let preloadedPurchaseSettings: Record<string, string> = {};
     try {
@@ -2359,7 +2359,7 @@ export class OrdersService {
       );
     } catch {
       // Best-effort: unreachable settings table → preloaded stays {} → both
-      // consumers fall back to 'instant' (Purchase fires, OrderPlaced silent).
+      // consumers fall back to 'validated' (Purchase waits for Confirmed).
     }
 
     // Canonical sales-attribution dimensions, resolved once before the write.
@@ -3894,9 +3894,9 @@ export class OrdersService {
         // can never roll back the created order.
         const instantFired =
           (preloadedPurchaseSettings['tracking_meta_purchase_mode'] ||
-            'instant') === 'instant' ||
+            'validated') === 'instant' ||
           (preloadedPurchaseSettings['tracking_tiktok_purchase_mode'] ||
-            'instant') === 'instant';
+            'validated') === 'instant';
         if (!instantFired && !skipExternalTracking) {
           try {
             await this.fireOrderPlacedEvent(orderWithItems as any, tx);
@@ -8468,9 +8468,9 @@ export class OrdersService {
   ) {
     const settingMap = preloadedSettings;
     const metaInstant =
-      (settingMap['tracking_meta_purchase_mode'] || 'instant') === 'instant';
+      (settingMap['tracking_meta_purchase_mode'] || 'validated') === 'instant';
     const tiktokInstant =
-      (settingMap['tracking_tiktok_purchase_mode'] || 'instant') === 'instant';
+      (settingMap['tracking_tiktok_purchase_mode'] || 'validated') === 'instant';
 
     if (!metaInstant && !tiktokInstant) return;
 
@@ -8555,10 +8555,10 @@ export class OrdersService {
       const settingMap = Object.fromEntries(
         settings.map((s: any) => [s.key, s.value]),
       );
-      const metaMode = settingMap['tracking_meta_purchase_mode'] || 'instant';
-      const tiktokMode = settingMap['tracking_tiktok_purchase_mode'] || 'instant';
-      const metaStatus = settingMap['tracking_meta_validated_status'] || '';
-      const tiktokStatus = settingMap['tracking_tiktok_validated_status'] || '';
+      const metaMode = settingMap['tracking_meta_purchase_mode'] || 'validated';
+      const tiktokMode = settingMap['tracking_tiktok_purchase_mode'] || 'validated';
+      const metaStatus = settingMap['tracking_meta_validated_status'] || 'Confirmed';
+      const tiktokStatus = settingMap['tracking_tiktok_validated_status'] || 'Confirmed';
 
       // Canonical trigger: a validated Purchase fires only when the order
       // reaches the configured validated status AND the provider is in

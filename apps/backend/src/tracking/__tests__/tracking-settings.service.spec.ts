@@ -221,8 +221,8 @@ describe('TrackingSettingsService', () => {
     expect(snap.normalizerVersion).toBe(new TrackingNormalizer().version);
     expect(snap.capturedAt).toEqual(expect.any(String));
     // absent settings fall back to defaults
-    expect(snap.purchaseModes).toEqual({ meta: 'instant', tiktok: 'instant' });
-    expect(snap.validatedStatuses).toEqual({ meta: '', tiktok: '' });
+    expect(snap.purchaseModes).toEqual({ meta: 'validated', tiktok: 'validated' });
+    expect(snap.validatedStatuses).toEqual({ meta: 'Confirmed', tiktok: 'Confirmed' });
   });
 
   it('buildConfigSnapshot: GA4 server events need the settings toggle (env alone no longer dispatches)', async () => {

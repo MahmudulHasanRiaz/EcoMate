@@ -1359,8 +1359,8 @@ export class SystemSettingsController {
             ),
               ).map((d) => d.pixelId)
             : [],
-          purchaseMode: map['tracking_meta_purchase_mode'] || 'instant',
-          validatedStatus: map['tracking_meta_validated_status'] || '',
+          purchaseMode: map['tracking_meta_purchase_mode'] || 'validated',
+          validatedStatus: map['tracking_meta_validated_status'] || 'Confirmed',
         },
         tiktok: {
           pixelEnabled:
@@ -1372,8 +1372,8 @@ export class SystemSettingsController {
               process.env.TIKTOK_PIXEL_CODE ||
               ''
             : '',
-          purchaseMode: map['tracking_tiktok_purchase_mode'] || 'instant',
-          validatedStatus: map['tracking_tiktok_validated_status'] || '',
+          purchaseMode: map['tracking_tiktok_purchase_mode'] || 'validated',
+          validatedStatus: map['tracking_tiktok_validated_status'] || 'Confirmed',
         },
         menu: (() => {
           const menuConfig = parseJson<{
