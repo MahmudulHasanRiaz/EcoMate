@@ -11,8 +11,11 @@ in-house tracking; this model is for external sites only.
    server side — are sent by the site's own component straight to the ad
    platform: WooCommerce companion plugin, EcoMate Shopify app (web pixel
    extension), or built-in code in the custom starter/bridge. EcoMate bears
-   no server cost for these, so they are **not metered and not billed**
-   (Boss decision 2026-12-10).
+   no server cost for these direct sends, so the sends themselves are
+   **not metered and not billed** (Boss decision 2026-12-10). This does
+   not make the whole pre-purchase flow free — see point 3: the
+   attribution data those events produce still has to reach EcoMate,
+   and that intake is an EcoMate request/cost.
 2. **Purchase is sent only by EcoMate, and only that is billed.**
    The site never fires Purchase — not even in instant mode — because the
    order ID must be the EcoMate order ID generated after the order lands in
@@ -20,10 +23,49 @@ in-house tracking; this model is for external sites only.
    **instant / confirmed / delivered**. Each Purchase EcoMate triggers is
    metered/billed (per platform); retries of the same send are not
    double-billed. No tracking feature = EcoMate sends no Purchase.
-3. **Attribution travels with the order.** At checkout the site captures
-   `fbp`/`fbc` (Meta), `ttclid` (TikTok), `gclid` (Google), UTM/session ids
-   and sends them with the order to EcoMate, so the EcoMate-sent Purchase
-   keeps full match quality even though the site never fired it.
+   Purchase metering may also carry the attribution-intake cost (point 3)
+   if the bundled option below is chosen — never both for the same order.
+3. **Attribution travels with the order — and that intake is billed
+   smartly.** At checkout the site captures `fbp`/`fbc` (Meta), `ttclid`
+   (TikTok), `gclid` (Google), UTM/session ids and sends them with the
+   order to EcoMate, so the EcoMate-sent Purchase keeps full match
+   quality even though the site never fired it. Unlike the direct
+   pre-purchase sends, this attribution intake lands on EcoMate's
+   servers: it is a real EcoMate request/storage cost, so it is counted
+   and billed — smartly, not per identifier and not per pre-purchase
+   event (Boss clarification 2026-12-10). Design options:
+
+   - **Option A — one tracked unit per attribution intake:** each order
+     (or checkout session that reaches EcoMate) carrying attribution
+     counts as 1 tracked event/unit, regardless of how many identifiers
+     (fbp/fbc/ttclid/gclid/UTM) or platforms it contains. Simple and
+     cost-true: EcoMate cost is per intake request, not per platform.
+   - **Option B — bundled into Purchase metering:** no separate intake
+     line; the per-platform Purchase price is set to also cover the
+     intake. Simplest bill for the tenant, but intake cost for orders
+     that never reach Purchase (cancelled/fake, delayed modes) is then
+     carried by EcoMate or averaged into the Purchase price.
+   - **Option C — hybrid (recommended):** count 1 attribution-intake
+     unit per order under Option A, and if/when that order's Purchase is
+     sent, do not charge intake again per platform — Purchase metering
+     stays per platform, intake stays once per order. This matches
+     actual cost on both sides with no double charge.
+
+   Whichever option pricing finalises, these rules hold:
+   - Intake is counted **once per order/checkout session**, deduped by
+     order/session id — retries, webhook replays and attribution
+     updates for the same order never re-count.
+   - Never counted per identifier and never per pre-purchase event;
+     PageView/ViewContent/AddToCart volume on the site creates no
+     EcoMate bill by itself.
+   - No double charge: an order is never billed both a separate intake
+     unit and an intake-inclusive Purchase bundle for the same intake.
+   - Orders with no attribution payload create no intake unit (nothing
+     extra reached EcoMate); their Purchase, if sent, is metered as
+     Purchase only.
+   - The intake unit is shown in usage/billing with its own label
+     (e.g. "attribution intake") so tenants can see why an external
+     order costs anything before Purchase.
 4. **`content_id` = SKU everywhere.** Pre-purchase events, EcoMate Purchase,
    EcoMate storefront and product feeds all use SKU as the content/product
    id — SKU is the one identifier kept identical across all connected sites,
@@ -59,9 +101,11 @@ in-house tracking; this model is for external sites only.
       phone (+880-normalised)/email, stored attribution, `content_ids` = SKU
       (fallback mapping), idempotent — exactly one Purchase per order per
       platform across webhook retries/status replays.
-- [ ] Metering/billing only on EcoMate-sent Purchase (per platform);
-      pre-purchase external events never counted. Failed send retry does
-      not double-bill.
+- [ ] Metering/billing: EcoMate-sent Purchase per platform, plus
+      attribution intake counted smartly per point 3 (once per
+      order/session, deduped, own usage label; final option A/B/C set
+      with pricing). Direct pre-purchase sends from the site are never
+      counted. Failed send retry / intake replay never double-bills.
 - [ ] Config API for plugin/app/starter: authenticated pull of pixel IDs,
       tokens, enabled platforms, consent settings; token rotation without
       touching the site.
@@ -139,7 +183,9 @@ in-house tracking; this model is for external sites only.
 - **GA4 / Clarity:** this billing model is for ad-platform server events
   (Meta/TikTok/Google Ads). GA4 stays flat with optional server toggle and
   Clarity flat, per earlier packaging decisions — keep the distinction
-  clear in pricing/UI so tenants are not double-charged.
+  clear in pricing/UI so tenants are not double-charged. Same for
+  attribution intake: if GA4/Clarity identifiers ride in the same intake
+  payload, the intake unit is still counted once, not once per product.
 - **Downgrade behaviour:** if the tracking feature is removed, EcoMate
   stops Purchase immediately; site-side pre-purchase sending stops at next
   config refresh/auth check — define the refresh TTL so it cannot run
