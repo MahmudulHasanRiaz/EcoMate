@@ -6,6 +6,7 @@ import {
   clampSandboxHeight,
   slimLandingProducts,
   validateCheckoutPayload,
+  validateLeadPayload,
   validateNavigateUrl,
 } from '@/lib/landing-sandbox';
 
@@ -96,7 +97,7 @@ describe('validateCheckoutPayload — parent rebuilds the order', () => {
     items: [{ productId: 'p1', quantity: 2 }],
   };
 
-  it('accepts COD and sets parent-known shipping, dropping tenant money fields', () => {
+  it('accepts COD, drops tenant money fields, sends no hardcoded shipping charge', () => {
     const r = validateCheckoutPayload(
       { ...base, deliveryZone: 'outside_dhaka', price: 1, shippingCharge: 0,
         discount: 9999, customerId: 'victim', gatewayCode: 'bkash' },
@@ -106,11 +107,11 @@ describe('validateCheckoutPayload — parent rebuilds the order', () => {
     if (!r.ok) return;
     expect(r.payload).toMatchObject({
       guestName: 'Buyer',
-      shippingCharge: 120,
       paymentOptionType: 'CASH_ON_DELIVERY',
       gatewayCode: 'cash',
       items: [{ productId: 'p1', quantity: 2 }],
     });
+    expect(r.payload).not.toHaveProperty('shippingCharge');
     expect(r.payload).not.toHaveProperty('discount');
     expect(r.payload).not.toHaveProperty('customerId');
     expect(JSON.stringify(r.payload)).not.toContain('"price"');
@@ -124,6 +125,46 @@ describe('validateCheckoutPayload — parent rebuilds the order', () => {
     expect(validateCheckoutPayload({ ...base, phone: '123' }, allowed).ok).toBe(false);
     expect(validateCheckoutPayload({ ...base, payment: 'bkash' }, allowed).ok).toBe(false);
     expect(validateCheckoutPayload({ ...base, items: [] }, allowed).ok).toBe(false);
+  });
+});
+
+describe('checkout config parity', () => {
+  const allowed = new Set(['p1']);
+  const base = {
+    name: 'Buyer', phone: '01712345678', address: 'Dhaka',
+    items: [{ productId: 'p1', quantity: 1 }],
+  };
+
+  it('options-mode shipping uses a validated configured option id', () => {
+    const config = {
+      shippingMode: 'options',
+      shippingOptions: [{ id: 'opt-1', amount: 60 }, { id: 'opt-2', amount: 120 }],
+    };
+    const r = validateCheckoutPayload({ ...base, shippingOptionId: 'opt-2' }, allowed, config);
+    expect(r.ok && r.payload.selectedShippingOptionId).toBe('opt-2');
+    const fallback = validateCheckoutPayload({ ...base, shippingOptionId: 'forged' }, allowed, config);
+    expect(fallback.ok && fallback.payload.selectedShippingOptionId).toBe('opt-1');
+  });
+
+  it('enforces tenant-required district/thana/email and COD availability', () => {
+    const config = { districtRequired: true, thanaRequired: true, emailRequired: true };
+    expect(validateCheckoutPayload(base, allowed, config).ok).toBe(false);
+    const ok = validateCheckoutPayload(
+      { ...base, district: 'Dhaka', thana: 'Mirpur', email: 'a@b.com' }, allowed, config);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.payload).toMatchObject({ district: 'Dhaka', thana: 'Mirpur', guestEmail: 'a@b.com' });
+    expect(validateCheckoutPayload(base, allowed, { codEnabled: false }).ok).toBe(false);
+  });
+
+  it('lead payload keeps only assigned items and a valid phone', () => {
+    const r = validateLeadPayload(
+      { name: 'Buyer', phone: '01712345678', address: 'Dhaka',
+        items: [{ productId: 'p1', quantity: 2 }, { productId: 'other', quantity: 1 }] },
+      allowed,
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.payload.items).toEqual([{ id: 'p1', quantity: 2 }]);
+    expect(validateLeadPayload({ phone: '123' }, allowed).ok).toBe(false);
   });
 });
 

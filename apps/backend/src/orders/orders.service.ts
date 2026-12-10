@@ -44,6 +44,10 @@ import {
   RECEIVED_RETURN_STATUSES,
 } from '../common/finance/return-impact';
 import { buildOrderAttributionSnapshot } from './order-attribution-snapshot';
+import {
+  guestCheckoutFieldError,
+  guestPaymentError,
+} from './guest-checkout-validation';
 import { StockService } from '../stock/stock.service';
 import { StockRouterService } from '../stock/stock-router.service';
 import { CostingLotService } from '../stock/costing-lot.service';
@@ -231,6 +235,9 @@ export function resolveShippingCostFields(dto: {
  */
 export interface OrderCreateInternal {
   ingest?: 'external_store';
+  /** Staff-initiated internal creates (e.g. Unified Inbox catalog
+   *  order) skip guest checkout field/payment config validation. */
+  skipGuestCheckoutValidation?: boolean;
   storeId?: string;
   externalOrderId?: string;
   initialStatusName?: string;
@@ -1896,6 +1903,63 @@ export class OrdersService {
     // `warnings` so the operator UI can surface them.
     const warnings: string[] = [];
     const isStaffCreate = !!userId && !isCustomer;
+
+    // Checkout parity (landing bridge / custom website / storefront):
+    // non-staff, non-ingest creates must satisfy the tenant's checkout
+    // configuration server-side — required fields and enabled payment
+    // option/gateway — not only in whichever form rendered them.
+    if (!isStaffCreate && !isExternalIngest && !internal?.skipGuestCheckoutValidation) {
+      const settingRows = await this.prisma.systemSetting.findMany({
+        where: {
+          key: {
+            in: [
+              'checkout_district_required',
+              'checkout_thana_required',
+              'checkout_email_required',
+            ],
+          },
+        },
+        select: { key: true, value: true },
+      });
+      const settingMap = new Map(settingRows.map((r) => [r.key, r.value]));
+      const fieldError = guestCheckoutFieldError(
+        {
+          guestName: dto.guestName,
+          guestPhone: dto.guestPhone,
+          guestEmail: dto.guestEmail,
+          district: dto.district,
+          thana: dto.thana,
+          shippingAddress:
+            dto.shippingAddress && typeof dto.shippingAddress === 'object'
+              ? (dto.shippingAddress as Record<string, unknown>)
+              : null,
+          isCustomer,
+        },
+        {
+          districtRequired: settingMap.get('checkout_district_required') === 'true',
+          thanaRequired: settingMap.get('checkout_thana_required') === 'true',
+          emailRequired: settingMap.get('checkout_email_required') === 'true',
+        },
+      );
+      if (fieldError) throw new BadRequestException(fieldError);
+
+      const [paymentOptions, paymentGateways] = await Promise.all([
+        this.prisma.paymentOption.findMany({
+          select: { type: true, enabled: true },
+        }),
+        this.prisma.paymentGateway.findMany({
+          select: { code: true, enabled: true, paymentOptionType: true },
+        }),
+      ]);
+      const paymentError = guestPaymentError({
+        paymentOptionType: dto.paymentOptionType,
+        gatewayCode: dto.gatewayCode,
+        options: paymentOptions,
+        gateways: paymentGateways,
+      });
+      if (paymentError) throw new BadRequestException(paymentError);
+      if (!dto.paymentOptionType) dto.paymentOptionType = 'CASH_ON_DELIVERY';
+    }
 
     // Manual order items are Admin-only (owner decision 7, 2026-11-11):
     // a storefront/guest/customer payload carrying one is refused outright

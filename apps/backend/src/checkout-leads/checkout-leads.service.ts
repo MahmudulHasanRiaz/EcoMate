@@ -153,6 +153,8 @@ export class CheckoutLeadsService {
     fbp?: string;
     fbc?: string;
     ctxId?: string;
+    attribution?: Record<string, unknown>;
+    device?: Record<string, unknown>;
   }) {
     if (dto.phone) {
       const normalized = normalizePhone(dto.phone);
@@ -925,8 +927,7 @@ private async resolveCanonicalLead(
         : undefined;
       const contentCategory = firstItem?.product?.category?.name || undefined;
 
-      const configSnapshot =
-        await this.trackingSettings.buildConfigSnapshot('offline');
+      const configSnapshot = await this.trackingSettings.buildConfigSnapshot();
 
       // Same eventId pattern as the main purchase flow so Meta dedups
       // if firePurchaseValidated fires later for the same order

@@ -75,6 +75,8 @@ export class CheckoutLeadsController {
       fbp: dto.fbp,
       fbc: dto.fbc,
       ctxId: dto.ctxId,
+      attribution: dto.attribution,
+      device: dto.device,
     });
   }
 

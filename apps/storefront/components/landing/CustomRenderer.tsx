@@ -11,8 +11,14 @@ import {
   clampSandboxHeight,
   slimLandingProducts,
   validateCheckoutPayload,
+  validateLeadPayload,
   validateNavigateUrl,
 } from "@/lib/landing-sandbox";
+import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
+import {
+  captureIncompleteLead,
+  collectCheckoutSignals,
+} from "@/lib/landing-checkout";
 
 /**
  * Custom-code landing renderer — sandboxed iframe isolation.
@@ -45,6 +51,7 @@ interface MountRect {
 
 const MAX_CHECKOUT_ATTEMPTS = 5;
 const MAX_TRACK_EVENTS = 20;
+const MAX_LEAD_CAPTURES = 20;
 const PRODUCTS_CACHE_MS = 30_000;
 
 export default function LandingCustomRenderer({
@@ -66,6 +73,9 @@ export default function LandingCustomRenderer({
   currency?: string;
   title?: string;
 }) {
+  const { config } = useStorefrontConfig();
+  const configRef = useRef(config);
+  configRef.current = config;
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const checkoutRef = useRef<HTMLDivElement | null>(null);
   const [height, setHeight] = useState<number | null>(null);
@@ -108,6 +118,7 @@ export default function LandingCustomRenderer({
     let checkoutInFlight = false;
     let checkoutAttempts = 0;
     let trackCount = 0;
+    let leadCount = 0;
     let productsCache: { at: number; data: unknown } | null = null;
     let productsInFlight: Promise<unknown> | null = null;
 
@@ -144,16 +155,34 @@ export default function LandingCustomRenderer({
       if (checkoutAttempts >= MAX_CHECKOUT_ATTEMPTS) {
         throw new Error("Too many order attempts; please reload the page");
       }
-      const validated = validateCheckoutPayload(raw, allowedIds);
+      const cfg = configRef.current;
+      const validated = validateCheckoutPayload(raw, allowedIds, {
+        shippingMode: cfg?.shippingMode,
+        shippingOptions: cfg?.shippingOptions,
+        districtRequired: cfg?.checkout?.districtRequired,
+        thanaRequired: cfg?.checkout?.thanaRequired,
+        emailRequired: cfg?.checkout?.emailRequired,
+        codEnabled: cfg?.checkout?.paymentOptions?.CASH_ON_DELIVERY !== false,
+      });
       if (!validated.ok) throw new Error(validated.error);
       checkoutInFlight = true;
       checkoutAttempts += 1;
       try {
+        // Parent first-party signals — the sandbox never supplies
+        // attribution/session/device; the parent collects its own.
+        const signals = collectCheckoutSignals();
         const res = await fetch("/api/orders", {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(validated.payload),
+          body: JSON.stringify({
+            ...validated.payload,
+            ...(signals.attribution ? { attribution: signals.attribution } : {}),
+            device: signals.device,
+            ...(signals.trackingSessionId
+              ? { trackingSessionId: signals.trackingSessionId }
+              : {}),
+          }),
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body?.message || `Order failed (${res.status})`);
@@ -227,6 +256,37 @@ export default function LandingCustomRenderer({
             (err) => reply(msg.id, undefined, err?.message || "Product load failed"),
           );
           break;
+        case "checkout.lead": {
+          // Incomplete-order capture, parent-side: sandbox proposes
+          // fields, parent validates + POSTs /api/checkout-leads with
+          // parent attribution/session (real visitor IP, same-origin).
+          if (leadCount >= MAX_LEAD_CAPTURES) {
+            reply(msg.id, { accepted: false });
+            break;
+          }
+          const validated = validateLeadPayload(data, allowedIds);
+          if (!validated.ok) {
+            reply(msg.id, undefined, validated.error);
+            break;
+          }
+          leadCount += 1;
+          const lead = validated.payload as Record<string, any>;
+          captureIncompleteLead({
+            name: lead.name,
+            phone: lead.phone,
+            email: lead.email,
+            address: lead.address,
+            district: lead.district,
+            thana: lead.thana,
+            items: (lead.items || []).map((i: any) => ({
+              id: i.id,
+              quantity: i.quantity,
+            })),
+            source: "custom_landing",
+          });
+          reply(msg.id, { accepted: true });
+          break;
+        }
         case "checkout.submit":
           submitCheckout(data).then(
             (data) => reply(msg.id, data),

@@ -150,6 +150,15 @@ const order = await EcoMate.checkout.submit({
   items: [{ productId: products[0].id, variantId: null, quantity: 1 }],
 });
 
+// Incomplete-order capture — call as the customer types/blurs in YOUR
+// form (the platform form captures automatically). Without this call
+// there is no incomplete-order follow-up for your form.
+await EcoMate.checkout.captureLead({
+  name: 'Customer name', phone: '01XXXXXXXXX', address: 'Full address',
+  district: 'Dhaka', thana: 'Mirpur',
+  items: [{ productId: products[0].id, quantity: 1 }],
+});
+
 // Marketing events + scroll helper
 EcoMate.track('AddToCart', { contentId: products[0].id, value: products[0].price });
 EcoMate.scrollToCheckout();
@@ -161,6 +170,47 @@ do not add your own copy of the platform pixels.
 
 In the admin preview, \`EcoMate\` exists as an inert stub (empty products,
 checkout disabled), so guard for empty products while designing.
+
+## Mandatory requirements — checkout parity checklist
+
+A custom landing page gets the **same checkout behaviour as the
+storefront** only if you include/call the following. Everything else
+is enforced by the platform automatically.
+
+**You MUST:**
+
+- [ ] Include \`<div id="ecomate-checkout-mount"></div>\` once, **or**
+  submit orders only through \`EcoMate.checkout.submit(...)\`. Never
+  build your own order POST — the sandbox has no network egress and
+  the parent rebuilds the payload.
+- [ ] If you render your own form, call
+  \`EcoMate.checkout.captureLead({...})\` as the customer types/blurs
+  (name/phone/address/items). The platform checkout form captures
+  incomplete orders automatically; your form does not, unless you
+  call this. Leads land in the same incomplete-order queue as
+  storefront checkout.
+- [ ] Collect every field the store requires. Name, valid Bangladeshi
+  mobile (\`01XXXXXXXXX\`) and delivery address are always required;
+  district, thana and email are required when the store enabled
+  "required" for them in checkout settings — the server rejects the
+  order without them, whichever form sent it. Pass them as
+  \`district\`, \`thana\`, \`email\`.
+- [ ] Sell only assigned products (\`EcoMate.products\`), render prices
+  from \`EcoMate.products\` / \`EcoMate.loadProducts()\`, never hardcode
+  prices, delivery charges or totals.
+- [ ] For delivery, pass \`district\` (district-based shipping) or
+  \`shippingOptionId\` from the store's configured shipping options.
+  The charge is always derived by the server from store settings.
+
+**The platform enforces automatically (you cannot bypass or need to
+implement):** server-derived price/stock/discount/coupon/shipping,
+phone validation, IP block, phone block, suspended-account block,
+order-velocity restriction (auto-block after the store's configured
+order limit), incomplete-lead attribution/session/device capture,
+and payment-option/gateway availability. \`checkout.submit\` is Cash
+on Delivery only and only when the store enabled COD; online/partial
+payment goes through the platform checkout mount, which offers only
+the store's enabled gateways.
 
 ## Building with AI
 
@@ -227,6 +277,33 @@ Content-Type: application/json
   totals are never trusted.
 - The response contains the order id and number. Keep the view token from
   the response if you want to show the customer a tracking page.
+- **Mandatory for guest checkout:** \`guestName\`, a valid Bangladeshi
+  \`guestPhone\` (\`01XXXXXXXXX\`) and a delivery address
+  (\`shippingAddress.fullAddress\`). \`district\`, \`thana\` and
+  \`guestEmail\` are additionally required when the store enabled
+  "required" for them in checkout settings — ask the store owner, or
+  read the public storefront config. The server rejects orders
+  missing required fields.
+- \`paymentOptionType\` defaults to \`CASH_ON_DELIVERY\` when omitted.
+  The chosen option and \`gatewayCode\` must be enabled for the store
+  (see \`GET /api/gateways\` on the store address for the enabled
+  list); disabled options/gateways are rejected. Online
+  (\`FULL_PAYMENT\`/\`PARTIAL_PAYMENT\`) orders must name an enabled
+  gateway for that option.
+- Send \`district\` (district-based shipping) or
+  \`selectedShippingOptionId\` (options-mode shipping, from the public
+  storefront config). Never send a delivery charge you computed —
+  the server derives it from store settings.
+- IP block, phone block, suspended-account block, phone validation
+  and the store's order-velocity restriction are enforced by the
+  server on every order, from the real customer IP of your request.
+  If your server proxies orders, forward the customer's real IP
+  (\`X-Forwarded-For\`) — otherwise every order looks like it comes
+  from your proxy and one block/restriction hits all customers.
+  Browser-direct calls from the customer's device need no forwarding.
+- Include \`attribution\` (utm/click ids/referrer), \`device\` and
+  \`trackingSessionId\` when you have them, so the order keeps its
+  marketing source like a storefront order.
 
 ## Incomplete-checkout capture
 
@@ -234,10 +311,15 @@ Content-Type: application/json
 POST /api/checkout-leads
 \`\`\`
 
-All fields are optional — send what you have as the customer types:
-\`phone\`, \`name\`, \`email\`, \`address\`, \`items\`
-(\`[{id, name, price, quantity, image}]\`), \`paymentMethod\`. This powers
-the store's incomplete-order follow-up.
+Send what you have as the customer types — this powers the store's
+incomplete-order follow-up, and **nothing is captured unless you call
+this endpoint** (or the signed bridge endpoint below for connected
+stores). Fields: \`phone\` (valid Bangladeshi mobile — an invalid phone
+rejects the lead, so omit it until it validates), \`name\`, \`email\`,
+\`address\`, \`items\` (\`[{id, name, price, quantity, image}]\`),
+\`paymentMethod\`, plus a stable per-visitor \`fingerprint\` (repeat
+calls update one lead instead of creating duplicates), \`ctxId\`,
+\`attribution\` and \`device\` when available.
 
 ## Order tracking
 
@@ -329,6 +411,84 @@ connection. Capabilities may only narrow the defaults — except
 
 Errors use \`{error: {code, message}}\`; return \`422\` with code
 \`capability_unsupported\` for operations your manifest does not support.
+
+## Mandatory requirements — checkout parity checklist
+
+A connected custom store gets the **same checkout protection as the
+storefront** only if your checkout calls the signed endpoints below.
+Orders you later push through webhooks are always ingested (they
+already exist on your store) and are only *flagged* when blocked —
+prevention must happen in your checkout, before you accept the order.
+
+**You MUST (server-side, with the store's webhook secret — never in
+browser code):**
+
+- [ ] Before accepting an order, call **restriction-check** with the
+  customer's real phone and real IP, and refuse the order when
+  \`allowed\` is false. This covers IP block, phone block,
+  suspended account and the store's order-velocity restriction
+  (global mode counts the store's full EcoMate order list;
+  site-only mode returns \`deferToSite\` and you apply the count
+  against your own orders — manual blocks still apply in both).
+- [ ] Capture incomplete checkouts: call **incomplete-orders**
+  (\`action: "capture"\`) as the customer fills your checkout, and
+  \`action: "complete"\` after a successful order so the lead closes.
+  Without this call there is no incomplete-order follow-up.
+- [ ] Validate the Bangladeshi mobile format
+  (\`01XXXXXXXXX\` / \`+8801XXXXXXXXX\`) in your checkout, and apply the
+  store's COD ceiling / phone-validation settings from **config**.
+- [ ] Send the customer's **real IP**, not your server/proxy IP, in
+  every check — otherwise one customer's block or restriction hits
+  everyone behind your proxy.
+- [ ] Get your credentials from the store owner: store base URL,
+  bridge key, webhook secret and the EcoMate store id. Keep them
+  server-side only.
+
+**EcoMate enforces automatically:** blocked/restricted verdicts from
+the store's live block settings, incomplete leads in the same queue
+as storefront leads, and flagging (never rejecting) blocked external
+orders at ingest.
+
+### Restriction check
+
+\`\`\`
+GET /api/store-bridge/v1/restriction-check?storeId=&phone=&ip=&timestamp=&signature=
+\`\`\`
+
+\`signature\` is the hex HMAC-SHA256 of
+\`restriction.{storeId}.{phone}.{ip}.{timestamp}\` with the webhook
+secret; \`timestamp\` is epoch seconds within 5 minutes. Returns
+\`{allowed, enabled, mode, reason?, message?, supportPhone?,
+deferToSite?, maxOrders, timeWindowMinutes}\`. Reasons:
+\`ip_blocked\`, \`phone_blocked\`, \`account_suspended\`,
+\`order_restriction\`, \`ip_order_restriction\`.
+
+### Incomplete-order capture
+
+\`\`\`
+POST /api/store-bridge/v1/incomplete-orders?storeId=&timestamp=&signature=
+\`\`\`
+
+\`signature\` is the hex HMAC-SHA256 of
+\`incomplete.{storeId}.{timestamp}.\` followed by the raw JSON body.
+Body: \`{action: "capture" | "complete", phone, name, email,
+address: {line1, city, district, postcode}, items: [{id, sku, name,
+price, quantity}], paymentMethod, fingerprint, ctxId, url}\`. A valid
+Bangladeshi phone and a stable per-visitor \`fingerprint\` are
+required for capture updates to dedupe into one lead.
+
+### Store config
+
+\`\`\`
+GET /api/store-bridge/v1/config?storeId=&timestamp=&signature=
+\`\`\`
+
+\`signature\` is the hex HMAC-SHA256 of \`config.{storeId}.{timestamp}\`.
+Returns the store's non-secret settings your checkout must mirror:
+order-restriction mode/limits, incomplete-capture and
+phone-validation toggles, COD ceiling, block messages and public
+tracking ids. Fetch it server-side and cache briefly; never hardcode
+the store's limits.
 
 ## Contact check (optional)
 

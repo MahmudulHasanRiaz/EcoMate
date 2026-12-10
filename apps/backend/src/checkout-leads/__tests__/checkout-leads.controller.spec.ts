@@ -28,6 +28,21 @@ describe('CheckoutLeadsController', () => {
     );
   });
 
+  it('upsert forwards attribution/device to the service (landing parity)', async () => {
+    const svc = { upsert: jest.fn().mockResolvedValue({ id: 'lead-1' }) };
+    const controller = new CheckoutLeadsController(svc as any);
+    const attribution = { utmSource: 'facebook', fbclid: 'abc' };
+    const device = { deviceType: 'mobile', timezone: 'Asia/Dhaka' };
+    await controller.upsert({
+      phone: '01712345678',
+      attribution,
+      device,
+    } as any);
+    expect(svc.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ attribution, device }),
+    );
+  });
+
   describe('public methods', () => {
     it.each(publicMethods)('does not add RequiresFeature on %s', (method) => {
       const meta = Reflect.getMetadata(

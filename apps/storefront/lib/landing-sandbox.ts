@@ -149,9 +149,19 @@ const BD_PHONE = /^(?:\+?880)?01[3-9]\d{8}$/;
  * checkout form (rendered by the parent) remains the online path.
  * Item prices are re-derived by the backend from productId/variantId.
  */
+export interface LandingCheckoutConfig {
+  shippingMode?: string;
+  shippingOptions?: { id: string; name?: string; amount?: number }[];
+  districtRequired?: boolean;
+  thanaRequired?: boolean;
+  emailRequired?: boolean;
+  codEnabled?: boolean;
+}
+
 export function validateCheckoutPayload(
   raw: unknown,
   allowedProductIds: ReadonlySet<string>,
+  config: LandingCheckoutConfig = {},
 ): CheckoutValidation {
   const d = (raw && typeof raw === "object" ? raw : {}) as Record<string, any>;
   const name = str(d.name ?? d.guestName, 100).trim();
@@ -160,6 +170,15 @@ export function validateCheckoutPayload(
   if (!name) return { ok: false, error: "Name is required" };
   if (!BD_PHONE.test(phone)) return { ok: false, error: "Valid BD phone number required: 01XXXXXXXXX" };
   if (!address) return { ok: false, error: "Address is required" };
+  const email = str(d.email ?? d.guestEmail, 200).trim();
+  const district = str(d.district ?? d.shippingAddress?.district, 80).trim();
+  const thana = str(d.thana ?? d.shippingAddress?.thana, 80).trim();
+  if (config.districtRequired && !district) return { ok: false, error: "District is required" };
+  if (config.thanaRequired && !thana) return { ok: false, error: "Thana is required" };
+  if (config.emailRequired && !email) return { ok: false, error: "Email is required" };
+  if (config.codEnabled === false) {
+    return { ok: false, error: "Cash on Delivery is not available for this store; use the platform checkout form" };
+  }
 
   const payment = str(d.payment ?? d.paymentOptionType, 40).toLowerCase();
   if (payment && !["cod", "cash", "cash_on_delivery", "cash on delivery"].includes(payment)) {
@@ -194,17 +213,82 @@ export function validateCheckoutPayload(
   const zone = DELIVERY_ZONES[zoneKey] ?? DELIVERY_ZONES.inside_dhaka;
   const couponCode = str(d.couponCode, 64).trim();
 
+  // Shipping follows tenant config, never a hardcoded charge: in
+  // options mode the proposal may name an option id (validated
+  // against config; default = first configured option, matching the
+  // platform form) and the backend derives the charge. In
+  // auto_district mode the district drives the server derivation.
+  let selectedShippingOptionId: string | undefined;
+  if (config.shippingMode === "options" && (config.shippingOptions?.length ?? 0) > 0) {
+    const wanted = str(d.shippingOptionId ?? d.selectedShippingOptionId, 64);
+    const option =
+      config.shippingOptions!.find((o) => o.id === wanted) ??
+      config.shippingOptions![0];
+    selectedShippingOptionId = option.id;
+  }
+
   return {
     ok: true,
     payload: {
       items,
       guestName: name,
       guestPhone: phone,
-      shippingAddress: { fullAddress: address, deliveryZone: zone.label },
-      shippingCharge: zone.charge,
+      ...(email ? { guestEmail: email } : {}),
+      ...(district ? { district } : {}),
+      ...(thana ? { thana } : {}),
+      shippingAddress: {
+        fullAddress: address,
+        deliveryZone: zone.label,
+        ...(district ? { district } : {}),
+        ...(thana ? { thana } : {}),
+      },
+      ...(selectedShippingOptionId ? { selectedShippingOptionId } : {}),
       paymentOptionType: "CASH_ON_DELIVERY",
       gatewayCode: "cash",
       ...(couponCode ? { couponCode } : {}),
+    },
+  };
+}
+
+/**
+ * Validate an untrusted incomplete-lead proposal from the sandbox.
+ * The parent POSTs it to /api/checkout-leads with its own
+ * attribution/session/device signals; the iframe only proposes the
+ * customer fields it collected. Items are restricted to assigned
+ * products, prices are display-only snapshots.
+ */
+export function validateLeadPayload(
+  raw: unknown,
+  allowedProductIds: ReadonlySet<string>,
+): CheckoutValidation {
+  const d = (raw && typeof raw === "object" ? raw : {}) as Record<string, any>;
+  const name = str(d.name ?? d.guestName, 100).trim();
+  const phone = str(d.phone ?? d.guestPhone, 20).replace(/[\s-]/g, "");
+  if (!name && !BD_PHONE.test(phone)) {
+    return { ok: false, error: "Name or valid phone required" };
+  }
+  const rawItems = Array.isArray(d.items) ? d.items : [];
+  const items = rawItems
+    .slice(0, 20)
+    .filter((it: any) => allowedProductIds.has(str(it?.productId ?? it?.id, 64)))
+    .map((it: any) => ({
+      id: str(it?.productId ?? it?.id, 64),
+      quantity:
+        Number.isInteger(it?.quantity) && it.quantity >= 1 && it.quantity <= 99
+          ? it.quantity
+          : 1,
+    }));
+  return {
+    ok: true,
+    payload: {
+      ...(name ? { name } : {}),
+      ...(BD_PHONE.test(phone) ? { phone } : {}),
+      ...(str(d.email, 200).trim() ? { email: str(d.email, 200).trim() } : {}),
+      ...(str(d.address, 500).trim() ? { address: str(d.address, 500).trim() } : {}),
+      ...(str(d.district, 80).trim() ? { district: str(d.district, 80).trim() } : {}),
+      ...(str(d.thana, 80).trim() ? { thana: str(d.thana, 80).trim() } : {}),
+      items,
+      source: "custom_landing",
     },
   };
 }
@@ -270,7 +354,7 @@ window.EcoMate={
   config:{currency:${stringifyForScript(currency)}},
   products:${stringifyForScript(products)},
   loadProducts:function(){return request('products.load').then(function(r){window.EcoMate.products=r;return r;});},
-  checkout:{submit:function(d){return request('checkout.submit',d||{});}},
+  checkout:{submit:function(d){return request('checkout.submit',d||{});},captureLead:function(d){return request('checkout.lead',d||{});}},
   track:function(event,data){send('track',{event:String(event||''),data:data||{}});},
   scrollToCheckout:function(){send('scroll-checkout');}
 };

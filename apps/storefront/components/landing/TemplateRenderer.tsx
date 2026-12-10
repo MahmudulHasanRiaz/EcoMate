@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { LandingOrderProvider, useOrder, type OrderLineItem } from "./LandingOrderContext";
 import { CountdownTimer, StockIndicator } from "./LandingUtils";
@@ -8,6 +8,13 @@ import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
 import { useAuth } from '@/context/AuthContext';
 import { trackAddToCart } from '@/lib/tracking';
 import { resolveCatalogId } from '@/lib/catalog-id';
+import { resolveDeliveryCharge } from '@/lib/shipping-charge';
+import {
+  availableGateways,
+  captureIncompleteLead,
+  collectCheckoutSignals,
+  type PublicGateway,
+} from '@/lib/landing-checkout';
 
 /**
  * Landing template-mode AddToCart (AddToCart catalog fix). The landing AI SDK
@@ -347,8 +354,72 @@ export function CheckoutFormSection({ section }: SectionProps) {
   const [errorMsg, setErrorMsg] = useState("");
   const [phoneRaw, setPhoneRaw] = useState("");
   const [phoneError, setPhoneError] = useState("");
+  const [district, setDistrict] = useState("");
+  const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
+  const [gateways, setGateways] = useState<PublicGateway[]>([
+    { code: "cash", name: "Cash on Delivery", paymentOptionType: "CASH_ON_DELIVERY" },
+  ]);
+  const [paymentCode, setPaymentCode] = useState("cash");
+  const leadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isValidPhone = phoneRaw.length === 11 && phoneRaw.startsWith("01");
-  const { items, deliveryZone, setDeliveryZone, subtotal, deliveryCharge, total, reset: resetOrder } = useOrder();
+  const { items, subtotal, reset: resetOrder } = useOrder();
+  const { config } = useStorefrontConfig();
+  const checkoutCfg = config?.checkout;
+  const paymentOptions = checkoutCfg?.paymentOptions;
+
+  // Enabled gateways only (tenant config), same source as storefront
+  // checkout. COD fallback until the fetch lands / if it fails.
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/gateways", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => {
+        if (cancelled || !body) return;
+        const list = Array.isArray(body) ? body : body.data;
+        if (Array.isArray(list) && list.length > 0) setGateways(list);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const paymentChoices = availableGateways(gateways, paymentOptions);
+  const selectedGateway =
+    paymentChoices.find((g) => g.code === paymentCode) || paymentChoices[0];
+
+  const shippingOptions =
+    config?.shippingMode === "options" ? config.shippingOptions || [] : [];
+  const activeOptionId =
+    selectedOptionId && shippingOptions.some((o) => o.id === selectedOptionId)
+      ? selectedOptionId
+      : shippingOptions[0]?.id || null;
+
+  // Delivery charge from tenant shipping config (options / district
+  // zones / district charges / free-delivery threshold), mirroring
+  // the backend derivation. Legacy section zones only display when
+  // the tenant has no shipping config at all.
+  const resolved = resolveDeliveryCharge({
+    shippingMode: config?.shippingMode || "auto_district",
+    shippingOptions,
+    selectedShippingOptionId: activeOptionId,
+    district: district || undefined,
+    shippingZones: config?.shippingZones || [],
+    districtCharges: config?.districtCharges || {},
+    defaultCharge: config?.delivery?.charge || 0,
+    freeDeliveryMin: config?.delivery?.freeDeliveryMin || 0,
+    subtotal,
+  });
+  const legacyZones = section.deliveryZones || [
+    { label: "ঢাকার ভিতরে", charge: 60 },
+    { label: "ঢাকার বাইরে", charge: 120 },
+  ];
+  const [legacyZone, setLegacyZone] = useState(legacyZones[0]);
+  const hasShippingConfig =
+    shippingOptions.length > 0 ||
+    (config?.delivery?.charge || 0) > 0 ||
+    Object.keys(config?.districtCharges || {}).length > 0 ||
+    (config?.shippingZones || []).length > 0;
+  const deliveryCharge = hasShippingConfig ? resolved.charge : legacyZone.charge;
+  const total = subtotal + deliveryCharge;
 
   const validatePhone = (phone: string): boolean => {
     const cleaned = phone.replace(/[\s-]/g, '');
@@ -360,21 +431,50 @@ export function CheckoutFormSection({ section }: SectionProps) {
     return true;
   };
 
-  const deliveryZones = section.deliveryZones || [
-    { label: "ঢাকার ভিতরে", charge: 60 },
-    { label: "ঢাকার বাইরে", charge: 120 },
-  ];
+  // Incomplete-order capture: debounced parent-side POST to
+  // /api/checkout-leads as the customer types (same queue as
+  // storefront checkout), with attribution/session/device signals.
+  const scheduleLeadCapture = (form: HTMLFormElement) => {
+    if (leadTimer.current) clearTimeout(leadTimer.current);
+    leadTimer.current = setTimeout(() => {
+      const val = (n: string) =>
+        (form.elements.namedItem(n) as HTMLInputElement | null)?.value || undefined;
+      captureIncompleteLead({
+        name: val("name"),
+        phone: phoneRaw,
+        email: val("email"),
+        address: val("address"),
+        district: district || undefined,
+        thana: val("thana"),
+        paymentMethod: selectedGateway?.code,
+        items: items
+          .filter((i) => i.quantity > 0)
+          .map((i) => ({
+            id: i.productId,
+            name: i.productName,
+            price: i.price,
+            quantity: i.quantity,
+            image: i.productImage,
+          })),
+        source: "landing",
+      });
+    }, 800);
+  };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setErrorMsg("");
 
     const form = e.currentTarget;
-    const name = (form.elements.namedItem("name") as HTMLInputElement).value;
+    const val = (n: string) =>
+      (form.elements.namedItem(n) as HTMLInputElement | null)?.value?.trim() || "";
+    const name = val("name");
     const phone = phoneRaw;
-    const address = (form.elements.namedItem("address") as HTMLTextAreaElement).value;
-    const payment = (form.elements.namedItem("payment") as HTMLInputElement).value;
-    const couponCode = (form.elements.namedItem("couponCode") as HTMLInputElement)?.value || undefined;
+    const address = val("address");
+    const email = val("email");
+    const thana = val("thana");
+    const couponCode = val("couponCode") || undefined;
+    const partialAmount = Number(val("partialAmount")) || undefined;
 
     window.EcoMate?.track?.("Lead", { section: "checkout" });
 
@@ -382,10 +482,39 @@ export function CheckoutFormSection({ section }: SectionProps) {
       setErrorMsg("Name and phone are required");
       return;
     }
-
+    if (!address) {
+      setErrorMsg("Delivery address is required");
+      return;
+    }
+    if (checkoutCfg?.districtRequired && !district) {
+      setErrorMsg("District is required");
+      return;
+    }
+    if (checkoutCfg?.thanaRequired && !thana) {
+      setErrorMsg("Thana is required");
+      return;
+    }
+    if (checkoutCfg?.emailRequired && !email) {
+      setErrorMsg("Email is required");
+      return;
+    }
+    if (resolved.noDeliveryError) {
+      setErrorMsg(resolved.noDeliveryError);
+      return;
+    }
+    if (!selectedGateway) {
+      setErrorMsg("No payment method is available for this store");
+      return;
+    }
+    if (
+      selectedGateway.paymentOptionType === "PARTIAL_PAYMENT" &&
+      (!partialAmount || partialAmount <= 0)
+    ) {
+      setErrorMsg("Enter the advance payment amount");
+      return;
+    }
     if (!validatePhone(phone)) return;
 
-    // Build order items from shared context
     const orderItems = items
       .filter(i => i.quantity > 0)
       .map(i => ({
@@ -403,20 +532,41 @@ export function CheckoutFormSection({ section }: SectionProps) {
 
     setStep("submitting");
 
+    const signals = collectCheckoutSignals();
     const payload: Record<string, any> = {
       items: orderItems,
       guestName: name,
       guestPhone: phone,
-      shippingAddress: { fullAddress: address, deliveryZone: deliveryZone.label },
-      shippingCharge: deliveryZone.charge,
-      paymentOptionType: payment === "cod" ? "CASH_ON_DELIVERY" : "FULL_PAYMENT",
-      gatewayCode: payment === "cod" ? "cash" : payment,
+      ...(email ? { guestEmail: email } : {}),
+      ...(district ? { district } : {}),
+      ...(thana ? { thana } : {}),
+      shippingAddress: {
+        fullAddress: address,
+        ...(district ? { district } : {}),
+        ...(thana ? { thana } : {}),
+        ...(!hasShippingConfig ? { deliveryZone: legacyZone.label } : {}),
+      },
+      // No client shippingCharge: the server derives it from tenant
+      // shipping config (selected option / district), exactly as
+      // storefront checkout.
+      ...(activeOptionId ? { selectedShippingOptionId: activeOptionId } : {}),
+      paymentOptionType: selectedGateway.paymentOptionType,
+      gatewayCode: selectedGateway.code,
+      ...(selectedGateway.paymentOptionType === "PARTIAL_PAYMENT" && partialAmount
+        ? { partialAmount }
+        : {}),
       couponCode,
+      ...(signals.attribution ? { attribution: signals.attribution } : {}),
+      device: signals.device,
+      ...(signals.trackingSessionId
+        ? { trackingSessionId: signals.trackingSessionId }
+        : {}),
     };
 
     try {
       const res = await fetch("/api/orders", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
@@ -449,17 +599,17 @@ export function CheckoutFormSection({ section }: SectionProps) {
     );
   }
 
+  const inputCls = "w-full px-5 py-4 rounded-2xl border border-gray-200 bg-gray-50/50 focus:bg-white focus:border-[var(--brand-primary,#4f46e5)] focus:ring-4 focus:ring-[var(--brand-primary,#4f46e5)]/10 outline-none transition-all text-sm md:text-base font-medium placeholder:font-normal";
+
   return (
     <section id="checkout" className="py-20 md:py-32 bg-gray-50 relative">
       <div className="max-w-xl mx-auto px-6">
         <div className="bg-white rounded-[32px] shadow-[0_20px_60px_rgb(0,0,0,0.06)] border border-gray-100 p-6 md:p-10 relative overflow-hidden">
-          {/* Subtle top gradient glow inside the card */}
           <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-transparent via-[var(--brand-primary,#4f46e5)] to-transparent opacity-50"></div>
-          
+
           <h2 className="text-3xl md:text-4xl font-extrabold text-center text-gray-900 mb-3">{section.title || "Order Now"}</h2>
           <p className="text-gray-500 text-center mb-8 font-medium">Fill in your details to place your order securely</p>
 
-        {/* Order Summary */}
         {items.filter(i => i.quantity > 0).length > 0 && (
           <div className="bg-gray-50 rounded-xl p-4 mb-6 space-y-2">
             <h3 className="text-sm font-semibold text-gray-700 mb-2">Order Summary</h3>
@@ -475,7 +625,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
                 <span>৳{subtotal.toLocaleString()}</span>
               </div>
               <div className="flex justify-between text-sm text-gray-500">
-                <span>Delivery ({deliveryZone.label})</span>
+                <span>Delivery</span>
                 <span>৳{deliveryCharge.toLocaleString()}</span>
               </div>
               <div className="flex justify-between text-sm font-bold text-gray-900 border-t pt-1">
@@ -489,75 +639,114 @@ export function CheckoutFormSection({ section }: SectionProps) {
         {errorMsg && (
           <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl">{errorMsg}</div>
         )}
+        {phoneError && (
+          <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl">{phoneError}</div>
+        )}
 
-        <form onSubmit={handleSubmit} className="space-y-5" onBlur={() => {
-          if (typeof window !== "undefined" && (window as any).EcoMate?.track) {
-            const form = document.querySelector('form');
-            if (form) {
-              const name = (form.elements.namedItem("name") as HTMLInputElement)?.value;
-              const phone = (form.elements.namedItem("phone") as HTMLInputElement)?.value;
-              if (name || phone) {
-                (window as any).EcoMate.track('IncompleteOrder', { name, phone });
-              }
-            }
-          }
-        }}>
+        <form
+          onSubmit={handleSubmit}
+          className="space-y-5"
+          onChange={(e) => scheduleLeadCapture(e.currentTarget)}
+          onBlur={(e) => scheduleLeadCapture(e.currentTarget)}
+        >
           <div className="space-y-4">
-            <input type="text" name="name" placeholder="Your Full Name" required
-              className="w-full px-5 py-4 rounded-2xl border border-gray-200 bg-gray-50/50 focus:bg-white focus:border-[var(--brand-primary,#4f46e5)] focus:ring-4 focus:ring-[var(--brand-primary,#4f46e5)]/10 outline-none transition-all text-sm md:text-base font-medium placeholder:font-normal" />
+            <input type="text" name="name" placeholder="Your Full Name" required className={inputCls} />
             <div className="relative">
               <input type="tel" name="phone" placeholder="Phone Number (11 digits)" required
                 onChange={(e) => setPhoneRaw(e.target.value.replace(/[^0-9]/g, '').slice(0, 11))}
                 value={phoneRaw}
-                className="w-full px-5 py-4 rounded-2xl border border-gray-200 bg-gray-50/50 focus:bg-white focus:border-[var(--brand-primary,#4f46e5)] focus:ring-4 focus:ring-[var(--brand-primary,#4f46e5)]/10 outline-none transition-all text-sm md:text-base font-medium placeholder:font-normal" />
+                className={inputCls} />
               {isValidPhone && (
                 <span className="absolute right-4 top-1/2 -translate-y-1/2 text-green-500 text-xl bg-white rounded-full leading-none shadow-sm">✅</span>
               )}
             </div>
+            {checkoutCfg?.emailEnabled !== false && (
+              <input type="email" name="email"
+                placeholder={checkoutCfg?.emailRequired ? "Email (required)" : "Email (optional)"}
+                required={!!checkoutCfg?.emailRequired} className={inputCls} />
+            )}
             <textarea name="address" placeholder="Full Delivery Address" required rows={3}
-              className="w-full px-5 py-4 rounded-2xl border border-gray-200 bg-gray-50/50 focus:bg-white focus:border-[var(--brand-primary,#4f46e5)] focus:ring-4 focus:ring-[var(--brand-primary,#4f46e5)]/10 outline-none transition-all text-sm md:text-base resize-none font-medium placeholder:font-normal" />
+              className={`${inputCls} resize-none`} />
+            {checkoutCfg?.districtEnabled !== false && (
+              <input type="text" name="district"
+                placeholder={checkoutCfg?.districtRequired ? "District (required)" : "District"}
+                required={!!checkoutCfg?.districtRequired}
+                value={district}
+                onChange={(e) => setDistrict(e.target.value)}
+                className={inputCls} />
+            )}
+            {checkoutCfg?.thanaEnabled !== false && (
+              <input type="text" name="thana"
+                placeholder={checkoutCfg?.thanaRequired ? "Thana (required)" : "Thana"}
+                required={!!checkoutCfg?.thanaRequired} className={inputCls} />
+            )}
           </div>
 
-          {/* Delivery Zone */}
-          <div className="space-y-1.5">
-            <p className="text-xs text-gray-500 font-medium">Delivery Area</p>
-            <div className="grid grid-cols-2 gap-2">
-              {deliveryZones.map((z: any) => (
-                <button
-                  key={z.label}
-                  type="button"
-                  onClick={() => setDeliveryZone(z)}
-                  className={`px-3 py-2.5 rounded-xl border text-sm transition-colors ${
-                    deliveryZone.label === z.label
-                      ? 'bg-[var(--brand-primary,#4f46e5)] text-white border-[var(--brand-primary,#4f46e5)]'
-                      : 'bg-white text-gray-700 border-gray-300 hover:border-indigo-400'
-                  }`}
-                >
-                  <span className="block font-medium">{z.label}</span>
-                  <span className="block text-xs opacity-80">+৳{z.charge}</span>
-                </button>
-              ))}
+          {shippingOptions.length > 0 ? (
+            <div className="space-y-1.5">
+              <p className="text-xs text-gray-500 font-medium">Delivery Option</p>
+              <div className="grid grid-cols-2 gap-2">
+                {shippingOptions.map((o) => (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => setSelectedOptionId(o.id)}
+                    className={`px-3 py-2.5 rounded-xl border text-sm transition-colors ${
+                      activeOptionId === o.id
+                        ? 'bg-[var(--brand-primary,#4f46e5)] text-white border-[var(--brand-primary,#4f46e5)]'
+                        : 'bg-white text-gray-700 border-gray-300 hover:border-indigo-400'
+                    }`}
+                  >
+                    <span className="block font-medium">{o.name}</span>
+                    <span className="block text-xs opacity-80">+৳{Number(o.amount).toLocaleString()}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          ) : !hasShippingConfig ? (
+            <div className="space-y-1.5">
+              <p className="text-xs text-gray-500 font-medium">Delivery Area</p>
+              <div className="grid grid-cols-2 gap-2">
+                {legacyZones.map((z: any) => (
+                  <button
+                    key={z.label}
+                    type="button"
+                    onClick={() => setLegacyZone(z)}
+                    className={`px-3 py-2.5 rounded-xl border text-sm transition-colors ${
+                      legacyZone.label === z.label
+                        ? 'bg-[var(--brand-primary,#4f46e5)] text-white border-[var(--brand-primary,#4f46e5)]'
+                        : 'bg-white text-gray-700 border-gray-300 hover:border-indigo-400'
+                    }`}
+                  >
+                    <span className="block font-medium">{z.label}</span>
+                    <span className="block text-xs opacity-80">+৳{z.charge}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {resolved.noDeliveryError && (
+            <p className="text-sm text-red-600">{resolved.noDeliveryError}</p>
+          )}
 
-          {/* Payment Method — visual cards */}
           <div className="space-y-1.5">
             <p className="text-xs text-gray-500 font-medium">Payment Method</p>
             <div className="grid grid-cols-2 gap-2">
-              {[
-                { id: "cod", label: "Cash on Delivery", icon: "💵" },
-                { id: "bkash", label: "bKash", icon: "💳" },
-                { id: "nagad", label: "Nagad", icon: "💳" }
-              ].map(method => (
-                <label key={method.id} className="relative block cursor-pointer">
-                  <input type="radio" name="payment" value={method.id} className="peer sr-only" defaultChecked={method.id === "cod"} />
+              {paymentChoices.map((g) => (
+                <label key={g.code} className="relative block cursor-pointer">
+                  <input type="radio" name="payment" value={g.code} className="peer sr-only"
+                    checked={selectedGateway?.code === g.code}
+                    onChange={() => setPaymentCode(g.code)} />
                   <div className="px-3 py-3 rounded-xl border border-gray-200 bg-white text-sm transition-all peer-checked:border-[var(--brand-primary,#4f46e5)] peer-checked:bg-indigo-50 peer-checked:ring-1 peer-checked:ring-[var(--brand-primary,#4f46e5)] flex items-center gap-2 hover:border-indigo-400">
-                    <span className="text-xl">{method.icon}</span>
-                    <span className="font-medium text-gray-700 peer-checked:text-indigo-900">{method.label}</span>
+                    <span className="font-medium text-gray-700">{g.name}</span>
                   </div>
                 </label>
               ))}
             </div>
+            {selectedGateway?.paymentOptionType === "PARTIAL_PAYMENT" && (
+              <input type="number" name="partialAmount" min={1} placeholder="Advance amount (৳)"
+                className={inputCls} />
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -566,24 +755,12 @@ export function CheckoutFormSection({ section }: SectionProps) {
               className="w-full px-4 py-3.5 rounded-xl border border-gray-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none transition-all text-sm bg-white" />
           </div>
 
-          <p className="text-center text-xs text-gray-400">১-৩ কর্মদিবসে ডেলিভারি</p>
-
           <button
             type="submit"
             disabled={step === "submitting"}
             className="w-full bg-[var(--brand-primary,#4f46e5)] text-white font-bold py-4 rounded-xl text-lg hover:brightness-90 transition-all disabled:opacity-70 disabled:cursor-not-allowed shadow-lg flex items-center justify-center gap-2"
           >
-            {step === "submitting" ? (
-              <>
-                <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
-                <span>Placing Order...</span>
-              </>
-            ) : (
-              section.submitText || "Place Order"
-            )}
+            {step === "submitting" ? "Placing Order..." : section.submitText || "Place Order"}
           </button>
         </form>
         </div>
@@ -869,7 +1046,7 @@ export default function LandingTemplateRenderer({
 }
 
 function MobileOrderBar() {
-  const { items, total } = useOrder();
+  const { items, subtotal } = useOrder();
   const count = items.filter(i => i.quantity > 0).length;
   if (count === 0) return null;
   return (
@@ -877,7 +1054,7 @@ function MobileOrderBar() {
       <div className="flex items-center justify-between px-4 py-3 max-w-screen-xl mx-auto">
         <div>
           <p className="text-xs text-gray-500">{count} item{count > 1 ? 's' : ''} selected</p>
-          <p className="text-lg font-bold text-[color:var(--brand-primary,#4f46e5)]">৳{total.toLocaleString()}</p>
+          <p className="text-lg font-bold text-[color:var(--brand-primary,#4f46e5)]">৳{subtotal.toLocaleString()}</p>
         </div>
         <a
           href="#checkout"

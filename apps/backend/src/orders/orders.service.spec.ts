@@ -252,6 +252,22 @@ describe('OrdersService', () => {
               findMany: jest.fn().mockResolvedValue([]),
               findFirst: jest.fn().mockResolvedValue(null),
             },
+            // Guest checkout parity: enabled payment option/gateway rows.
+            paymentOption: {
+              findMany: jest.fn().mockResolvedValue([
+                { type: 'CASH_ON_DELIVERY', enabled: true },
+                { type: 'FULL_PAYMENT', enabled: true },
+                { type: 'PARTIAL_PAYMENT', enabled: true },
+              ]),
+            },
+            paymentGateway: {
+              findMany: jest.fn().mockResolvedValue([
+                { code: 'cash', enabled: true, paymentOptionType: 'CASH_ON_DELIVERY' },
+                { code: 'bkash', enabled: true, paymentOptionType: 'FULL_PAYMENT' },
+                { code: 'nagad', enabled: true, paymentOptionType: 'FULL_PAYMENT' },
+              ]),
+              findFirst: jest.fn().mockResolvedValue(null),
+            },
             // Journey-session fallback for the attribution snapshot. No session
             // is the common test case → null.
             marketingSession: {
@@ -1232,6 +1248,8 @@ describe('OrdersService', () => {
         items: [],
       });
       await service.create({
+        guestName: 'Guest Buyer',
+        guestPhone: '01712345678',
         items: [{ variantId: 'variant-1', quantity: 2, price: 34.99 }],
         shippingAddress: { address: '123 Test St' },
         couponCode: 'TESTAUDIT10',
@@ -1327,6 +1345,8 @@ describe('OrdersService', () => {
       });
 
       const res = await service.create({
+        guestName: 'Guest Buyer',
+        guestPhone: '01712345678',
         items: [{ variantId: 'variant-1', quantity: 1, price: 1000 }],
         shippingAddress: { address: '123 Test St' },
       } as any);
@@ -1386,6 +1406,8 @@ describe('OrdersService', () => {
       });
 
       await service.create({
+        guestName: 'Guest Buyer',
+        guestPhone: '01712345678',
         items: [
           {
             productId: 'prod-wallet',
@@ -1414,6 +1436,8 @@ describe('OrdersService', () => {
 
     const createOrderDto = {
       customerId: 'customer-id-1',
+      guestName: 'Guest Buyer',
+      guestPhone: '01712345678',
       items: [
         {
           productId: 'prod-1',

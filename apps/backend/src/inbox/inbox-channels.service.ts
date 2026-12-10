@@ -121,15 +121,9 @@ export class InboxChannelsService {
       : false;
   }
 
-  /**
-   * Website live chat: Inbox + Storefront + the storefront_live_chat
-   * feature key, default ON, tenant toggle. The key is the entitlement
-   * switch (Boss 2026-12-06) — holding Inbox + Storefront alone no
-   * longer turns chat on when the plan excludes the live-chat feature.
-   */
+  /** Website live chat: Inbox + Storefront, default ON, tenant toggle. */
   async websiteChatEnabled(tenantId: string): Promise<boolean> {
     if (!this.hasInbox() || !this.hasStorefront()) return false;
-    if (!this.entitlements?.canUse('storefront_live_chat')) return false;
     const connection = await this.prisma.inboxChannelConnection.findFirst({
       where: { tenantId, channel: 'WEBSITE' },
     });
@@ -1570,6 +1564,7 @@ export class InboxChannelsService {
       undefined,
       undefined,
       undefined,
+      { skipGuestCheckoutValidation: true },
     );
     const orderTotal = Number((order as { total?: unknown }).total ?? total);
     const displayId = (order as { displayId?: string | null }).displayId ?? null;
