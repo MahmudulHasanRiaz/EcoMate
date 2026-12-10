@@ -8,6 +8,10 @@ import { createRoot, Root } from 'react-dom/client';
 vi.mock('@/context/StorefrontConfigContext', () => ({
   useStorefrontConfig: () => ({
     config: {
+      // TrackingScripts licence-gates each platform via hasPlanFeature;
+      // without this the Meta pixel is (correctly) suppressed and the
+      // component renders nothing at all — no script, no banner.
+      planFeatures: ['integration_meta'],
       meta: { pixelEnabled: true, pixelId: '1234567890', pixelIds: ['1234567890'], purchaseMode: 'instant' },
       tiktok: { pixelEnabled: false, pixelCode: '', purchaseMode: 'instant' },
     },
