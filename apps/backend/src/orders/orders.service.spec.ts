@@ -266,7 +266,11 @@ describe('OrdersService', () => {
                 { code: 'bkash', enabled: true, paymentOptionType: 'FULL_PAYMENT' },
                 { code: 'nagad', enabled: true, paymentOptionType: 'FULL_PAYMENT' },
               ]),
-              findFirst: jest.fn().mockResolvedValue(null),
+              findFirst: jest.fn().mockImplementation(async ({ where }: any) =>
+                ['cash', 'bkash', 'nagad'].includes(where?.code)
+                  ? { code: where.code, accountId: null, enabled: true }
+                  : null,
+              ),
             },
             // Journey-session fallback for the attribution snapshot. No session
             // is the common test case → null.
@@ -2551,14 +2555,14 @@ describe('OrdersService', () => {
 
       it('ingest with externalPaymentStatus PAID → created paymentStatus PAID', async () => {
         runDeriveTx(ZONES, SETTINGS as any);
-        const { district, ...noDistrict } = guestDeriveDto() as any;
+        const { district, paymentOptionType, ...noDistrict } = guestDeriveDto() as any;
         await service.create(noDistrict, undefined, undefined, undefined, withPayment('PAID'));
         expect(createdData().paymentStatus).toBe('PAID');
       });
 
       it('ingest with externalPaymentStatus null (Woo COD) → PAYMENT_PENDING, unchanged', async () => {
         runDeriveTx(ZONES, SETTINGS as any);
-        const { district, ...noDistrict } = guestDeriveDto() as any;
+        const { district, paymentOptionType, ...noDistrict } = guestDeriveDto() as any;
         await service.create(noDistrict, undefined, undefined, undefined, withPayment(null));
         expect(createdData().paymentStatus).toBe('PAYMENT_PENDING');
       });
@@ -3184,7 +3188,11 @@ describe('OrdersService', () => {
       setupTx();
 
       await expect(
-        service.create(manualDto({ cost: 90 }) as any),
+        service.create({
+          ...manualDto({ cost: 90 }),
+          guestName: 'Guest Buyer',
+          guestPhone: '01712345678',
+        } as any),
       ).rejects.toThrow('Manual items can only be added by staff.');
       expect(prisma.order.create).not.toHaveBeenCalled();
     });
@@ -7810,6 +7818,8 @@ describe('order lifecycle custom events (OrderPlaced/OrderConfirmed/OrderCancell
     );
 
     await service.create({
+      guestName: 'Guest Buyer',
+      guestPhone: '01712345678',
       customerId: 'customer-id-1',
       items: [{ productId: 'prod-1', quantity: 1, price: 1000 }],
       shippingCharge: 0,
@@ -7846,6 +7856,8 @@ describe('order lifecycle custom events (OrderPlaced/OrderConfirmed/OrderCancell
     (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([]);
 
     await service.create({
+      guestName: 'Guest Buyer',
+      guestPhone: '01712345678',
       customerId: 'customer-id-1',
       items: [{ productId: 'prod-1', quantity: 1, price: 1000 }],
       shippingCharge: 0,
@@ -7917,6 +7929,8 @@ describe('order lifecycle custom events (OrderPlaced/OrderConfirmed/OrderCancell
     ]);
 
     await service.create({
+      guestName: 'Guest Buyer',
+      guestPhone: '01712345678',
       customerId: 'customer-id-1',
       items: [{ productId: 'prod-1', quantity: 1, price: 1000 }],
       shippingCharge: 0,

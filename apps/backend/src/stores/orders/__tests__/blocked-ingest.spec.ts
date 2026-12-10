@@ -76,6 +76,7 @@ describe('P6 blocked-ingest (BR-13/BR-14/BR-15)', () => {
     items: [{ productId: 'prod-2', quantity: 1, price: 500 }],
     guestName: 'Sara K',
     guestPhone: '01700000001',
+    shippingAddress: { address: 'Dhaka' },
   });
 
   const createdBase = {
@@ -119,6 +120,8 @@ describe('P6 blocked-ingest (BR-13/BR-14/BR-15)', () => {
           payment: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn(), count: jest.fn().mockResolvedValue(0) },
           customerProfile: { findUnique: jest.fn().mockResolvedValue(null), findFirst: jest.fn().mockResolvedValue(null), upsert: jest.fn().mockResolvedValue({ id: 'cust-1' }), create: jest.fn().mockResolvedValue({ id: 'cust-1' }), update: jest.fn() },
           checkoutLead: { updateMany: jest.fn() },
+          paymentOption: { findMany: jest.fn().mockResolvedValue([{ type: 'CASH_ON_DELIVERY', enabled: true }]) },
+          paymentGateway: { findMany: jest.fn().mockResolvedValue([{ code: 'cash', enabled: true, paymentOptionType: 'CASH_ON_DELIVERY' }]) },
           systemSetting: { findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null), findFirst: jest.fn().mockResolvedValue(null) },
           userProfile: { findUnique: jest.fn().mockResolvedValue({ status: 'active' }), findFirst: jest.fn().mockResolvedValue({ status: 'active' }) },
           trackingSnapshot: { findUnique: jest.fn() },

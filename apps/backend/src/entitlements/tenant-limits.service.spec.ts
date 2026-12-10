@@ -18,6 +18,7 @@ function mockService(
     store: { count: jest.fn().mockResolvedValue(0) },
     warehouse: { count: jest.fn().mockResolvedValue(0) },
     courierCredentialSet: { groupBy: jest.fn().mockResolvedValue([]) },
+    landingPage: { count: jest.fn().mockResolvedValue(0) },
     syncRunItem: { groupBy: jest.fn().mockResolvedValue([]) },
     trackingDispatch: { count: jest.fn().mockResolvedValue(0) },
   };
@@ -235,6 +236,31 @@ describe('TenantLimitsService', () => {
         service.assertWithinLimit('warehouses'),
       ).resolves.toBeUndefined();
       expect(prisma.warehouse.count).not.toHaveBeenCalled();
+    });
+
+    it('counts every landing page row for the landing_pages cap (drafts included)', async () => {
+      const { service, prisma } = mockService({ landing_pages: 5 });
+      prisma.landingPage.count.mockResolvedValue(3);
+      expect(await service.getUsage('landing_pages')).toBe(3);
+      expect(prisma.landingPage.count).toHaveBeenCalledWith();
+    });
+
+    it('grandfathers a tenant already over the landing_pages cap: only new creation is refused', async () => {
+      const { service, prisma } = mockService({ landing_pages: 1 });
+      prisma.landingPage.count.mockResolvedValue(4);
+      await expect(service.assertWithinLimit('landing_pages')).rejects.toThrow(
+        /Plan limit reached for Landing pages \(4\/1\)/,
+      );
+      // Usage/snapshot reads keep working for the over-cap tenant.
+      expect(await service.getUsage('landing_pages')).toBe(4);
+    });
+
+    it('treats an absent landing_pages limit as unlimited (existing tenants)', async () => {
+      const { service, prisma } = mockService({});
+      await expect(
+        service.assertWithinLimit('landing_pages'),
+      ).resolves.toBeUndefined();
+      expect(prisma.landingPage.count).not.toHaveBeenCalled();
     });
 
     it('enforces the per-provider caps independently (Woo full, Shopify open)', async () => {
@@ -585,6 +611,14 @@ describe('TenantLimitsService', () => {
         {
           key: 'courier_accounts_per_courier',
           label: 'Courier accounts per courier',
+          limit: null,
+          used: 0,
+          percent: null,
+          warning: false,
+        },
+        {
+          key: 'landing_pages',
+          label: 'Landing pages',
           limit: null,
           used: 0,
           percent: null,

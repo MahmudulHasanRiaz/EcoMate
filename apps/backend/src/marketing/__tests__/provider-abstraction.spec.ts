@@ -13,6 +13,7 @@ import {
   ProviderError,
   ProviderErrorCategory,
 } from '../ad-provider.adapter';
+import { TenantEntitlementsService } from '../../tenancy/tenant-entitlements.service';
 import { MetaProviderAdapter } from '../meta-provider.adapter';
 import { MetaGraphService, MetaApiError, InsightRow } from '../meta-graph.service';
 
@@ -329,6 +330,13 @@ describe('Provider Abstraction (Tests A-D)', () => {
           { provide: AD_PROVIDER_ADAPTER, useValue: fakeProvider },
           { provide: MarketingConsumptionService, useValue: { consumeInsightSpend: jest.fn().mockResolvedValue(undefined) } },
           { provide: MarketingAllocationService, useValue: { runCampaignSpendAllocations: jest.fn().mockResolvedValue([]) } },
+          // Per-provider attribution micro (packaging): a tiktok account
+          // syncs only when the plan holds attribution_tiktok — the gate
+          // fails closed without entitlements, so grant exactly that key.
+          {
+            provide: TenantEntitlementsService,
+            useValue: { canUse: (key: string) => key === 'attribution_tiktok' },
+          },
         ],
       }).compile();
 

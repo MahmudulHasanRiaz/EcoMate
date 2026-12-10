@@ -152,13 +152,15 @@ describe('SyncQueuesService.replaceFinishedJob', () => {
 /**
  * Per-provider queue gating (Boss D1/D10).
  *
- * The shared sync key alone does not say WHICH provider may sync: a
- * tenant granted Woo but not Shopify must not sync a Shopify store,
- * even though it holds the shared sync keys via Woo. The enqueue
- * requires the store's provider feature on top of the queue's sync
- * key. The provider rides the job data on the webhook path
- * (`provider` slug); every other store-scoped job carries `storeId`
- * and is resolved with one PK lookup.
+ * Sync is internal to the provider add-on — there are no separate
+ * shared sync keys. A tenant granted Woo but not Shopify must not
+ * sync a Shopify store, even though every provider add-on bundles
+ * the parent `admin_stores` key. The enqueue requires the store's
+ * provider feature; only a job whose provider cannot be resolved
+ * (store gone / lookup failure / no store) falls back to the parent
+ * `admin_stores` check. The provider rides the job data on the
+ * webhook path (`provider` slug); every other store-scoped job
+ * carries `storeId` and is resolved with one PK lookup.
  */
 describe('SyncQueuesService.enqueue — per-provider gating (D1/D10)', () => {
   function providerQueueSvc(opts: {
@@ -188,9 +190,9 @@ describe('SyncQueuesService.enqueue — per-provider gating (D1/D10)', () => {
     return { svc: s as SyncQueuesService, queue, add };
   }
 
-  it('skips a Shopify job when the tenant holds the sync key but not the Shopify feature', async () => {
+  it('skips a Shopify job when the tenant holds the parent but not the Shopify feature', async () => {
     const { svc, add } = providerQueueSvc({
-      granted: ['store_order_sync'],
+      granted: ['admin_stores', 'admin_woocommerce_stores'],
       storeKind: 'SHOPIFY',
     });
     const out = await svc.enqueueOrThrow(
@@ -203,9 +205,9 @@ describe('SyncQueuesService.enqueue — per-provider gating (D1/D10)', () => {
     expect(add).not.toHaveBeenCalled();
   });
 
-  it('queues a Shopify job when the tenant holds the sync key AND the Shopify feature', async () => {
+  it('queues a Shopify job when the tenant holds the Shopify feature', async () => {
     const { svc, add } = providerQueueSvc({
-      granted: ['store_order_sync', 'admin_shopify_stores'],
+      granted: ['admin_stores', 'admin_shopify_stores'],
       storeKind: 'SHOPIFY',
     });
     const out = await svc.enqueueOrThrow(
@@ -220,7 +222,7 @@ describe('SyncQueuesService.enqueue — per-provider gating (D1/D10)', () => {
 
   it('resolves the provider from the store row when the job carries only storeId', async () => {
     const { svc, add } = providerQueueSvc({
-      granted: ['store_product_sync'],
+      granted: ['admin_stores', 'admin_woocommerce_stores'],
       storeKind: 'SHOPIFY',
     });
     const out = await svc.enqueueOrThrow(
@@ -239,7 +241,7 @@ describe('SyncQueuesService.enqueue — per-provider gating (D1/D10)', () => {
 
   it('queues when the store lookup says Woo and Woo is granted', async () => {
     const { svc, add } = providerQueueSvc({
-      granted: ['store_product_sync', 'admin_woocommerce_stores'],
+      granted: ['admin_stores', 'admin_woocommerce_stores'],
       storeKind: 'WOOCOMMERCE',
     });
     const out = await svc.enqueueOrThrow(
@@ -252,9 +254,9 @@ describe('SyncQueuesService.enqueue — per-provider gating (D1/D10)', () => {
     expect(add).toHaveBeenCalledTimes(1);
   });
 
-  it('proceeds on the shared key only when the store is gone (deleted mid-flight)', async () => {
+  it('proceeds on the parent admin_stores key only when the store is gone (deleted mid-flight)', async () => {
     const { svc, add } = providerQueueSvc({
-      granted: ['store_product_sync'],
+      granted: ['admin_stores'],
       storeKind: null,
     });
     const out = await svc.enqueueOrThrow(
@@ -267,9 +269,9 @@ describe('SyncQueuesService.enqueue — per-provider gating (D1/D10)', () => {
     expect(add).toHaveBeenCalledTimes(1);
   });
 
-  it('proceeds on the shared key only when the provider lookup fails (transient, not a revocation)', async () => {
+  it('proceeds on the parent admin_stores key only when the provider lookup fails (transient, not a revocation)', async () => {
     const { svc, add } = providerQueueSvc({
-      granted: ['store_product_sync'],
+      granted: ['admin_stores'],
       lookupError: true,
     });
     const out = await svc.enqueueOrThrow(
@@ -282,9 +284,24 @@ describe('SyncQueuesService.enqueue — per-provider gating (D1/D10)', () => {
     expect(add).toHaveBeenCalledTimes(1);
   });
 
+  it('skips when the store is gone and the tenant holds neither the parent nor any provider feature', async () => {
+    const { svc, add } = providerQueueSvc({
+      granted: [],
+      storeKind: null,
+    });
+    const out = await svc.enqueueOrThrow(
+      'store-product-sync',
+      'store-sync',
+      { runId: 'run-1', storeId: 's1' },
+      'store-sync:run-1',
+    );
+    expect(out).toBeNull();
+    expect(add).not.toHaveBeenCalled();
+  });
+
   it('fan-out ticks skip the provider check (per-store jobs are checked when fanned out)', async () => {
     const { svc, add } = providerQueueSvc({
-      granted: ['store_order_sync'],
+      granted: ['admin_stores'],
       storeKind: 'SHOPIFY',
     });
     const out = await svc.enqueueOrThrow(

@@ -141,7 +141,9 @@ describe('G-10 + §22 — HR permission matrix (static introspection)', () => {
   });
 
   // -----------------------------------------------------------------------
-  // HrSelfServiceController — special: employee+cashier roles, no RequiresFeature
+  // HrSelfServiceController — special: employee+cashier roles, gated on
+  // admin_hr (self-service is part of HR Management; money routes
+  // additionally require admin_payroll — see feature-gate-fixes.spec.ts)
   // -----------------------------------------------------------------------
   describe('HrSelfServiceController', () => {
     it('@Roles includes employee + cashier (plus admin roles)', () => {
@@ -149,9 +151,9 @@ describe('G-10 + §22 — HR permission matrix (static introspection)', () => {
       expect(meta).toEqual(expect.arrayContaining(['employee', 'cashier', 'superadmin', 'admin', 'employee']));
     });
 
-    it('has NO @RequiresFeature decorator (open to all authenticated)', () => {
+    it("@RequiresFeature('admin_hr') at class level", () => {
       const meta = classMeta(REQUIRES_FEATURE_KEY, HrSelfServiceController);
-      expect(meta).toBeUndefined();
+      expect(meta).toBe('admin_hr');
     });
 
     it('has NO class-level @PermissionsAny', () => {

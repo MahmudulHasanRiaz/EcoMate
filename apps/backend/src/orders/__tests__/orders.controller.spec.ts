@@ -21,12 +21,17 @@ describe('OrdersController', () => {
     'staffList',
   ];
 
-  const publicMethods = [
-    'create',
+  // Public but NOT feature-gated: checkout / order detail / cancel stay
+  // reachable regardless of plan (revenue + own-order paths).
+  const publicMethods = ['create', 'findOne', 'cancelByCustomer'];
+
+  // Public guest-tracking lookups: gated on the storefront order-tracking
+  // micro feature (feature-gate fixes; see feature-gate-fixes.spec.ts).
+  const trackingMethods = [
     'findByPhone',
+    'findByDisplayId',
     'findByViewToken',
-    'findOne',
-    'cancelByCustomer',
+    'findByReference',
   ];
 
   describe('admin methods', () => {
@@ -50,6 +55,19 @@ describe('OrdersController', () => {
       );
       expect(meta).toBeUndefined();
     });
+  });
+
+  describe('guest tracking methods', () => {
+    it.each(trackingMethods)(
+      'adds RequiresFeature(storefront_order_tracking) on %s',
+      (method) => {
+        const meta = Reflect.getMetadata(
+          REQUIRES_FEATURE_KEY,
+          OrdersController.prototype[method],
+        );
+        expect(meta).toBe('storefront_order_tracking');
+      },
+    );
   });
 
   describe('trashedOnly contract (dashboard-counts round, Scope 3)', () => {

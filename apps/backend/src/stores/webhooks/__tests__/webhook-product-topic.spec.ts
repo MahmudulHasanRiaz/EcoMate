@@ -10,7 +10,8 @@
  * - Unlinked remote product → visible skip (PRODUCT_NOT_LINKED), ack
  *   200, no job (the next sync's drift check remains the fallback).
  * - Product scope / auto-sync off → IGNORED failure row, no job.
- * - Plan without store_product_sync → ack, no job.
+ * - Plan without the provider feature (sync is internal to the
+ *   provider add-on; no separate store_product_sync key) → ack, no job.
  * - Order topics are unaffected (covered by webhook-gating.spec.ts).
  */
 import { WooCommerceProvider } from '../../providers/woocommerce.provider';
@@ -231,9 +232,11 @@ describe('D8 product webhook → product sync', () => {
     expect(queues.enqueueOrThrow).not.toHaveBeenCalled();
   });
 
-  it('plan without store_product_sync → ack, no job', async () => {
+  it('plan without the WooCommerce provider feature → ack, no job', async () => {
     const { svc, queues, entitlements } = buildIntake(BASE_STORE, MAPPING);
-    entitlements.canUse.mockImplementation((key: string) => key !== 'store_product_sync');
+    // Parent admin_stores alone does not grant Woo sync: the provider
+    // add-on key gates it (sync internal to the provider feature).
+    entitlements.canUse.mockImplementation((key: string) => key !== 'admin_woocommerce_stores');
     const d = buildWooDelivery(SECRET, { id: 4242 }, {
       headers: { 'X-WC-Webhook-Topic': 'product.updated' },
     });

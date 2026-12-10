@@ -251,6 +251,14 @@ export class TenantLimitsService {
         const { total } = await this.getCourierAccountCounts();
         return total;
       }
+      case 'landing_pages': {
+        // Every landing page row counts, published or draft — deleting a
+        // row frees the slot. Enforcement only refuses NEW page creation
+        // (assertWithinLimit via @RequiresLimit('landing_pages') on
+        // POST /landing-pages), so a tenant already over a lowered cap
+        // keeps serving/editing existing pages (grandfathered).
+        return this.prisma.landingPage.count();
+      }
       default:
         return 0;
     }

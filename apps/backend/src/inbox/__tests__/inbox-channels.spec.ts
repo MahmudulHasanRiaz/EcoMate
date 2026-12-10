@@ -727,6 +727,10 @@ describe('visitor reply, media and catalog order', () => {
         undefined,
         undefined,
         undefined,
+        // 5th positional arg: internal-only options. A catalog order is
+        // placed from chat with no checkout form, so guest-checkout field
+        // validation (district/thana/email etc.) is skipped server-side.
+        { skipGuestCheckoutValidation: true },
       );
       const orderMessage = prisma.inboxMessage.create.mock.calls.at(-1)[0];
       expect(orderMessage.data.metadata.catalogOrder.orderId).toBe('o1');
