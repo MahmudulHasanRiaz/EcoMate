@@ -3225,3 +3225,83 @@ html.dark ::-webkit-scrollbar-thumb:hover {
     padding: 32px 16px 64px;
   }
 }
+
+/* Public documentation (/documentation): compact sidebar + article. */
+.mk-docs {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 760px);
+  gap: 40px;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 48px 20px 80px;
+}
+.mk-doc-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: sticky;
+  top: 24px;
+  align-self: start;
+}
+.mk-doc-nav a {
+  padding: 7px 10px;
+  border-radius: 4px;
+  font-size: 14px;
+  color: var(--mk-mu);
+  text-decoration: none;
+}
+.mk-doc-nav a:hover { color: var(--mk-tx); background: var(--mk-s1); }
+.mk-doc-nav a.is-active { color: var(--mk-ac); background: var(--mk-gl); font-weight: 600; }
+.mk-doc-main h1 {
+  font-size: 32px;
+  margin: 8px 0;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.mk-doc-lede { color: var(--mk-mu); line-height: 1.7; margin: 0 0 8px; }
+.mk-doc-actions {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  justify-content: flex-end;
+  font-size: 13px;
+}
+.mk-doc-actions a { color: var(--mk-mu); text-decoration: none; }
+.mk-doc-actions a:hover { color: var(--mk-ac); }
+.mk-doc-copy {
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--mk-bd);
+  background: var(--mk-s1);
+  color: var(--mk-tx);
+  cursor: pointer;
+}
+.mk-doc-copy:hover { border-color: var(--mk-ac); color: var(--mk-ac); }
+.mk-doc-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 28px;
+}
+.mk-doc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px;
+  border: 1px solid var(--mk-bd);
+  border-radius: 6px;
+  background: var(--mk-s1);
+  text-decoration: none;
+}
+.mk-doc-card:hover { border-color: var(--mk-ac); }
+.mk-doc-card b { color: var(--mk-tx); font-size: 15px; }
+.mk-doc-card span { color: var(--mk-mu); font-size: 13.5px; line-height: 1.6; }
+.mk-doc-body { font-size: 15.5px; }
+@media (max-width: 760px) {
+  .mk-docs { grid-template-columns: 1fr; gap: 20px; padding: 32px 16px 64px; }
+  .mk-doc-nav { position: static; flex-direction: row; flex-wrap: wrap; }
+  .mk-doc-cards { grid-template-columns: 1fr; }
+  .mk-doc-actions { justify-content: flex-start; }
+}

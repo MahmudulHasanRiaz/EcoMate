@@ -2,6 +2,7 @@ import type { MetadataRoute } from 'next';
 import { fetchBlogPosts } from '@/lib/blog';
 import { fetchPublicCaseStudies } from '@/lib/case-studies';
 import { fetchLandingSettings } from '@/lib/landing-settings';
+import { DOC_SECTIONS } from '@/lib/documentation';
 
 /**
  * Minimal sitemap: the public landing pages (no tenant or token routes).
@@ -79,6 +80,18 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       changeFrequency: 'yearly',
       priority: 0.5,
     },
+    {
+      url: `${base}/documentation`,
+      lastModified: now,
+      changeFrequency: 'monthly',
+      priority: 0.7,
+    },
+    ...DOC_SECTIONS.map((doc) => ({
+      url: `${base}/documentation/${doc.slug}`,
+      lastModified: now,
+      changeFrequency: 'monthly' as const,
+      priority: 0.6,
+    })),
     ...blogEntries,
     {
       url: `${base}/terms`,
