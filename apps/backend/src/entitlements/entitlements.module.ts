@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { APP_INTERCEPTOR } from '@nestjs/core';
+import { processorsEnabled } from '../common/worker-mode';
 import { TenancyModule } from '../tenancy/tenancy.module';
 import { MediaModule } from '../media/media.module';
 import { EntitlementsController } from './entitlements.controller';
@@ -34,7 +35,7 @@ import { StorefrontMeterService } from './storefront-meter/storefront-meter.serv
     StorefrontMeterService,
     StorageGaugeService,
     StorageGaugeScheduler,
-    StorageGaugeProcessor,
+    ...(processorsEnabled() ? [StorageGaugeProcessor] : []),
     {
       provide: APP_INTERCEPTOR,
       useClass: StorefrontMeterInterceptor,

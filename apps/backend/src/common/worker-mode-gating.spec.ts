@@ -501,6 +501,30 @@ describe('processor registration by mode (@Module metadata)', () => {
       ],
       survivor: 'StoresService',
     },
+    {
+      modulePath: '../inbox/inbox.module',
+      moduleExport: 'InboxModule',
+      processors: ['InboxSendProcessor'],
+      survivor: 'InboxService',
+    },
+    {
+      modulePath: '../entitlements/entitlements.module',
+      moduleExport: 'EntitlementsModule',
+      processors: ['StorageGaugeProcessor'],
+      survivor: 'StorageGaugeService',
+    },
+    {
+      modulePath: '../tenant-backup/tenant-backup.module',
+      moduleExport: 'TenantBackupModule',
+      processors: ['TenantBackupProcessor'],
+      survivor: 'TenantBackupService',
+    },
+    {
+      modulePath: '../order-sms/order-sms.module',
+      moduleExport: 'OrderSmsModule',
+      processors: ['OrderSmsProcessor'],
+      survivor: 'OrderSmsService',
+    },
   ];
 
   function providerNames(

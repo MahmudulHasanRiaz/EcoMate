@@ -112,9 +112,9 @@ describe('QueueWatcherService', () => {
     );
   });
 
-  it('watches all 20 registered queues (incl. store-sync, metering, inbox-send)', async () => {
-    expect(OBSERVED_QUEUES).toHaveLength(20);
-    expect(new Set(OBSERVED_QUEUES).size).toBe(20);
+  it('watches all 22 registered queues (incl. store-sync, metering, inbox-send, tenant-backup, order-sms)', async () => {
+    expect(OBSERVED_QUEUES).toHaveLength(22);
+    expect(new Set(OBSERVED_QUEUES).size).toBe(22);
     for (const name of [
       'store-product-sync',
       'store-stock-sync',
@@ -126,6 +126,8 @@ describe('QueueWatcherService', () => {
       'store-product-import-images',
       'metering',
       'inbox-send',
+      'tenant-backup',
+      'order-sms',
     ]) {
       expect(OBSERVED_QUEUES).toContain(name);
     }
