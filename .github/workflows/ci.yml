@@ -6,7 +6,7 @@ name: Build Images
 #            github (ubuntu-latest, native amd64 = no emulation, but cold
 #            cache on first run and shared-IP Docker Hub limits can bite)
 #   all + backend/storefront/admin/pos/platform-api/platform-admin/landing/
-#   caddy/auth-service/migration-runner/go-api: which images to build.
+#   caddy/auth-service/migration-runner/go-api/realtime-fanout: images.
 #   go-api is the Go service (folder apps/inbox-intake): its gate is the
 #   standalone go-quality job, NOT guards/unit (see that job's comment).
 # Deployment stays manual too (Deploy SaaS workflow pulls these images).
@@ -78,6 +78,11 @@ on:
         type: boolean
       go-api:
         description: 'Build go-api (Go) image?'
+        required: false
+        default: false
+        type: boolean
+      realtime-fanout:
+        description: 'Build realtime-fanout (Go SSE sidecar, dark) image?'
         required: false
         default: false
         type: boolean
@@ -477,11 +482,12 @@ jobs:
           npx tsc -b
           npx vite build
 
-  # Rust quality gate for the three Rust compute cores
+  # Rust quality gate for the four Rust compute cores
   # (apps/analytics-compute, apps/courier-settlement-parse,
-  # apps/media-compute — all baked into the backend image as napi-rs
-  # .node addons, see apps/backend/Dockerfile *-native stages).
-  # Courier/media flags stay OFF in the image; this gate proves the
+  # apps/media-compute, apps/file-compute — all baked into the
+  # backend image as napi-rs .node addons, see
+  # apps/backend/Dockerfile *-native stages).
+  # Courier/media/file flags stay OFF in the image; this gate proves the
   # artifacts build/load so a later flip cannot ship a broken .node.
   # STANDALONE like go-quality; build-backend needs it. Its `if` matches
   # build-backend's exactly (all/backend) so the skipped-need trap
@@ -492,10 +498,10 @@ jobs:
   # analytics-compute-rs-parity.spec.ts (runs when
   # ANALYTICS_COMPUTE_NATIVE_PATH points at a built .node).
   rust-quality:
-    name: rust quality (analytics+courier+media)
+    name: rust quality (analytics+courier+media+file)
     if: inputs.all == true || inputs.backend == true
     runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
 
@@ -518,7 +524,8 @@ jobs:
             apps/analytics-compute/target
             apps/courier-settlement-parse/target
             apps/media-compute/target
-          key: rust-cores-${{ runner.os }}-${{ hashFiles('apps/analytics-compute/Cargo.lock', 'apps/courier-settlement-parse/Cargo.lock', 'apps/media-compute/Cargo.lock') }}
+            apps/file-compute/target
+          key: rust-cores-${{ runner.os }}-${{ hashFiles('apps/analytics-compute/Cargo.lock', 'apps/courier-settlement-parse/Cargo.lock', 'apps/media-compute/Cargo.lock', 'apps/file-compute/Cargo.lock') }}
 
       - name: cargo fmt check
         working-directory: apps/analytics-compute
@@ -581,6 +588,24 @@ jobs:
           test -n "$lib"
           cp "$lib" media-compute.node
           node -e "const m=require('./media-compute.node'); const r=JSON.parse(m.fingerprintBatchSync([Buffer.from([255,216,255,224,0,16])],['image/jpeg'])); if(!r[0].magicValid||r[0].size!==6) throw new Error('media-compute fingerprint mismatch'); m.classifyManifestsAsync([null]).then(out=>{if(JSON.parse(out)[0].hasUsableDerivative!==false) throw new Error('media-compute classify mismatch'); console.log('media-compute .node smoke ok');}).catch(e=>{console.error(e);process.exit(1)});"
+
+      - name: file-compute fmt + clippy + test
+        working-directory: apps/file-compute
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features napi -- -D warnings
+          cargo test --locked
+          cargo test --locked --features napi
+
+      - name: Build file .node and smoke-load it in Node
+        working-directory: apps/file-compute
+        run: |
+          cargo build --release --locked --features napi
+          lib=$(ls target/release/libfile_compute.so target/release/libfile_compute.dylib 2>/dev/null | head -1)
+          test -n "$lib"
+          cp "$lib" file-compute.node
+          node -e "const m=require('./file-compute.node'); for(const f of ['parseCsvStartAsync','parseCsvChunkAsync','parseCsvRelease','renderFeedBatchAsync','parseCsvSync','renderFeedBatchSync']) if(typeof m[f]!=='function') throw new Error('file-compute export missing: '+f); const csv=Buffer.from('ID,SKU\n1,A\n2,B\n'); const r=JSON.parse(m.parseCsvSync(csv)); if(r.delimiter!==','||r.fields[1]!=='SKU'||r.data.length!==2||r.data[0].SKU!=='A'||r.data[1].ID!=='2') throw new Error('file-compute csv mismatch: '+JSON.stringify(r)); const feed=JSON.stringify({descriptions:['<p>Desc & more</p>'],items:[{id:'SKU-1',titleRaw:'Widget',descIdx:0,link:'https://shop.example/p',imageLink:'https://cdn.example/1.jpg',additionalImageLinks:[],availability:'in stock',price:'1200',salePrice:null,googleProductCategory:null,productType:null,brand:'Acme',color:null,size:null,gender:null,material:null,pattern:null,customLabels:[],itemGroupId:null}]}); const xml=m.renderFeedBatchSync(feed); if(!xml.includes('<g:id>SKU-1</g:id>')||!xml.includes('Desc &amp; more')||!xml.includes('<g:price>1200 BDT</g:price>')) throw new Error('file-compute feed mismatch: '+xml); m.parseCsvStartAsync(csv).then(async out=>{const meta=JSON.parse(out); if(meta.totalRows!==2||meta.fields[0]!=='ID') throw new Error('file-compute async meta mismatch: '+out); const rows=JSON.parse(await m.parseCsvChunkAsync(meta.handle,0,2000)); if(rows.length!==2||rows[1].SKU!=='B') throw new Error('file-compute async rows mismatch'); if(m.parseCsvRelease(meta.handle)!==true) throw new Error('file-compute release mismatch'); const axml=await m.renderFeedBatchAsync(feed); if(!axml.includes('<g:id>SKU-1</g:id>')) throw new Error('file-compute async feed mismatch'); console.log('file-compute .node smoke ok');}).catch(e=>{console.error(e);process.exit(1)});"
 
   # Go quality gate for go-api (Round 2). STANDALONE job on
   # purpose: it is NOT folded into guards/unit, and build-go-api
@@ -808,4 +833,59 @@ jobs:
     with:
       service: go-api
       dockerfile: apps/inbox-intake/Dockerfile
+      runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+
+  # Go quality gate for realtime-fanout. STANDALONE like go-quality
+  # (same skipped-need trap): build-realtime-fanout needs ONLY this.
+  # Stdlib-only module, no Postgres: gofmt + vet + race tests
+  # (tenant-isolation / token-binding proofs) + govulncheck.
+  go-quality-fanout:
+    name: go quality (realtime-fanout)
+    if: inputs.all == true || inputs.realtime-fanout == true
+    runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.27.4
+          cache: false
+
+      - name: gofmt check
+        working-directory: apps/realtime-fanout
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed on:"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "gofmt: clean"
+
+      - name: go vet
+        working-directory: apps/realtime-fanout
+        run: go vet ./...
+
+      - name: go test -race
+        working-directory: apps/realtime-fanout
+        run: go test -race -count=1 ./...
+
+      - name: govulncheck
+        working-directory: apps/realtime-fanout
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          "$(go env GOPATH)/bin/govulncheck" ./...
+          "$(go env GOPATH)/bin/govulncheck" -test ./...
+
+  build-realtime-fanout:
+    # Dark SSE sidecar: image builds/pushes like go-api, but the stack
+    # runs it at 0 replicas until the flip (docker-compose.yml).
+    needs: [go-quality-fanout]
+    if: inputs.all == true || inputs.realtime-fanout == true
+    uses: ./.github/workflows/build-service-image.yml
+    with:
+      service: realtime-fanout
+      dockerfile: apps/realtime-fanout/Dockerfile
       runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}

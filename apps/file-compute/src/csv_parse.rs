@@ -65,7 +65,7 @@ pub struct CsvRow {
     pub extra: Vec<String>,
 }
 
-const DELIMITERS: [u8; 4] = [b',', b';', b'\t', b'|'];
+const DELIMITERS: [u8; 4] = *b",;\t|";
 
 /// Count delimiter candidates on the first non-empty line, outside
 /// quotes. Papa samples up to 10 rows and picks the most consistent;
@@ -403,7 +403,10 @@ mod tests {
         assert_eq!(r.errors[0].code, "TooFewFields");
         assert_eq!(r.errors[0].row, 0);
         assert_eq!(r.errors[1].code, "TooManyFields");
-        assert_eq!(r.errors[1].message, "Too many fields: expected 3 fields but parsed 5");
+        assert_eq!(
+            r.errors[1].message,
+            "Too many fields: expected 3 fields but parsed 5"
+        );
     }
 
     #[test]

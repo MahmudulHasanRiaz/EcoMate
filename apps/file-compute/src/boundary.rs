@@ -201,13 +201,7 @@ pub fn parse_csv_chunk_json(handle: u64, offset: usize, limit: usize) -> Result<
             .get(&handle)
             .ok_or_else(|| "file-compute: unknown CSV handle".to_string())?;
         let mut out = String::from("[");
-        for (r, row) in result
-            .data
-            .iter()
-            .skip(offset)
-            .take(limit)
-            .enumerate()
-        {
+        for (r, row) in result.data.iter().skip(offset).take(limit).enumerate() {
             if r > 0 {
                 out.push(',');
             }

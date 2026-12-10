@@ -61,11 +61,7 @@ pub fn parse_csv_start_async(buffer: Buffer) -> AsyncTask<JsonTask> {
 
 /// Pull one slice of parsed rows (JSON array of row objects).
 #[napi]
-pub fn parse_csv_chunk_async(
-    handle: i64,
-    offset: i64,
-    limit: i64,
-) -> AsyncTask<JsonTask> {
+pub fn parse_csv_chunk_async(handle: i64, offset: i64, limit: i64) -> AsyncTask<JsonTask> {
     AsyncTask::new(JsonTask {
         what: "reading parsed CSV chunk",
         work: Some(Box::new(move || {

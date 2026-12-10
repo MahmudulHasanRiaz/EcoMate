@@ -18,10 +18,8 @@ fn main() {
         ),
         "feed" => print!(
             "{}",
-            file_compute::boundary::render_feed_batch_json(
-                std::str::from_utf8(&input).unwrap()
-            )
-            .unwrap()
+            file_compute::boundary::render_feed_batch_json(std::str::from_utf8(&input).unwrap())
+                .unwrap()
         ),
         other => panic!("unknown mode {other}"),
     }

@@ -216,7 +216,11 @@ fn render_item(item: &FeedItem, escaped_description: &str) -> String {
             ));
         }
     }
-    opt_element(&mut xml, "google_product_category", &item.google_product_category);
+    opt_element(
+        &mut xml,
+        "google_product_category",
+        &item.google_product_category,
+    );
     opt_element(&mut xml, "product_type", &item.product_type);
     xml.push_str(&format!(
         "      <g:brand>{}</g:brand>\n",
@@ -270,7 +274,10 @@ mod tests {
 
     #[test]
     fn escape_all_five() {
-        assert_eq!(escape_xml(r#"a&b<c>d"e'f"#), "a&amp;b&lt;c&gt;d&quot;e&apos;f");
+        assert_eq!(
+            escape_xml(r#"a&b<c>d"e'f"#),
+            "a&amp;b&lt;c&gt;d&quot;e&apos;f"
+        );
         assert_eq!(escape_xml(""), "");
     }
 

@@ -6,7 +6,9 @@ use file_compute::feed_xml::{render_feed_batch, FeedBatch, FeedItem};
 use std::time::Instant;
 
 fn main() {
-    let mut csv = String::from("ID,Type,SKU,Name,Regular price,Sale price,Stock,Description,Categories,Images\n");
+    let mut csv = String::from(
+        "ID,Type,SKU,Name,Regular price,Sale price,Stock,Description,Categories,Images\n",
+    );
     for i in 0..50_000 {
         csv.push_str(&format!(
             "{i},simple,SKU-{i},\"Product, name {i}\",{},,10,\"<p>{}{i}</p>\",Cat{},https://x/{i}.jpg\n",
@@ -18,12 +20,23 @@ fn main() {
     println!("csv MB {:.1}", csv.len() as f64 / 1_048_576.0);
     let t = Instant::now();
     let r = parse_csv(csv.as_bytes()).unwrap();
-    println!("rust parse_csv ms {} rows {}", t.elapsed().as_millis(), r.data.len());
+    println!(
+        "rust parse_csv ms {} rows {}",
+        t.elapsed().as_millis(),
+        r.data.len()
+    );
     let t = Instant::now();
     let json = file_compute::boundary::parse_csv_json(csv.as_bytes()).unwrap();
-    println!("rust parse+JSON total ms {} MB {:.1}", t.elapsed().as_millis(), json.len() as f64 / 1_048_576.0);
+    println!(
+        "rust parse+JSON total ms {} MB {:.1}",
+        t.elapsed().as_millis(),
+        json.len() as f64 / 1_048_576.0
+    );
 
-    let desc = format!("<p>{}</p>", "Lorem & ipsum <b>dolor</b> sit amet ".repeat(30));
+    let desc = format!(
+        "<p>{}</p>",
+        "Lorem & ipsum <b>dolor</b> sit amet ".repeat(30)
+    );
     let items: Vec<FeedItem> = (0..50_000)
         .map(|i| FeedItem {
             id: format!("SKU-{i}"),
@@ -47,8 +60,15 @@ fn main() {
             item_group_id: None,
         })
         .collect();
-    let batch = FeedBatch { descriptions: vec![desc], items };
+    let batch = FeedBatch {
+        descriptions: vec![desc],
+        items,
+    };
     let t = Instant::now();
     let xml = render_feed_batch(&batch);
-    println!("rust feed render 50k items ms {} MB {:.1}", t.elapsed().as_millis(), xml.len() as f64 / 1_048_576.0);
+    println!(
+        "rust feed render 50k items ms {} MB {:.1}",
+        t.elapsed().as_millis(),
+        xml.len() as f64 / 1_048_576.0
+    );
 }

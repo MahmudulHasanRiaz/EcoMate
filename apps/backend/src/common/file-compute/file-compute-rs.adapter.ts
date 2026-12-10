@@ -26,10 +26,16 @@
  *   (ExcelJS streaming writer is the fix — see pos-analytics),
  *   NOT PDF (pdfkit stays). Evidence in the slice REPORT.
  *
- * Loading candidates mirror the media-compute adapter. Packaging
- * the `.node` into the backend image is the remaining rollout
- * step — until then the flag simply has no native binding to load
- * and JS serves everything, which is the safe default.
+ * Loading candidates mirror the media-compute adapter:
+ * `FILE_COMPUTE_NATIVE_PATH`, `@ecomate/file-compute`, then local
+ * paths. The `.node` is baked into the backend image by the
+ * Dockerfile file-native stage at
+ * /app/file-compute/file-compute.node (also set as
+ * FILE_COMPUTE_NATIVE_PATH there); the flag itself stays OFF in
+ * the image until Boss flips it, and JS serves everything until
+ * then — the safe default. With the flag on, the first probe logs
+ * one line — loaded (candidate path) or NOT loaded (tried paths +
+ * reason) — so a flip is provable from the log.
  */
 
 export interface FileComputeNative {
@@ -67,7 +73,9 @@ export function fileComputeRustEnabled(
 let nativeBinding: FileComputeNative | null | undefined;
 let nativeLoadWarned = false;
 
-function tryRequire(path: string): FileComputeNative | null {
+function tryRequire(
+  path: string,
+): { binding: FileComputeNative } | { error: string } {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mod = require(path);
@@ -78,11 +86,14 @@ function tryRequire(path: string): FileComputeNative | null {
       typeof candidate.parseCsvChunkAsync === 'function' &&
       typeof candidate.renderFeedBatchAsync === 'function'
     ) {
-      return candidate as FileComputeNative;
+      return { binding: candidate as FileComputeNative };
     }
-    return null;
-  } catch {
-    return null;
+    return { error: 'module loaded but napi exports missing' };
+  } catch (err) {
+    // Reason only (error code + first message line): paths, never secrets.
+    const e = err as NodeJS.ErrnoException;
+    const firstLine = (e?.message ?? String(err)).split('\n')[0].slice(0, 200);
+    return { error: e?.code ? `${e.code}: ${firstLine}` : firstLine };
   }
 }
 
@@ -95,24 +106,44 @@ function loadNative(): FileComputeNative | null {
   }
   candidates.push(
     '@ecomate/file-compute',
+    // Crate-local build output (`napi build --release` in
+    // apps/file-compute), from source and compiled layouts.
     '../../../file-compute/file-compute.node',
     '../../../file-compute/file-compute.linux-x64-gnu.node',
+    // Baked into the backend image by the Dockerfile file-native
+    // stage at /app/file-compute/file-compute.node (also set as
+    // FILE_COMPUTE_NATIVE_PATH there); from
+    // dist/common/file-compute -> /app.
+    '../../../file-compute/file-compute.linux-x64-musl.node',
     '../../file-compute/file-compute.node',
     '../../../file-compute.node',
   );
+  const failures: string[] = [];
   for (const candidate of candidates) {
-    const loaded = tryRequire(candidate);
-    if (loaded) {
-      nativeBinding = loaded;
-      return loaded;
+    const result = tryRequire(candidate);
+    if ('error' in result) {
+      failures.push(`${candidate} (${result.error})`);
+      continue;
     }
+    nativeBinding = result.binding;
+    // One info line at first load: a flag flip must be provable from
+    // the log (vs silently on JS fallback).
+    // eslint-disable-next-line no-console
+    console.log(
+      `[file-compute] native Rust binding loaded (${candidate}); ` +
+        'FILE_COMPUTE_RUST=1 serving via Rust, JS fallback retained.',
+    );
+    return result.binding;
   }
   nativeBinding = null;
   if (!nativeLoadWarned) {
     nativeLoadWarned = true;
     // eslint-disable-next-line no-console
     console.warn(
-      'FILE_COMPUTE_RUST=1 but no file-compute native binding found; using JS fallback',
+      '[file-compute] FILE_COMPUTE_RUST=1 but native binding NOT loaded; ' +
+        `using JS fallback. Tried: ${failures.join('; ')}. ` +
+        'Build it with `cargo build --release --features napi` ' +
+        'in apps/file-compute, or set FILE_COMPUTE_NATIVE_PATH.',
     );
   }
   return null;

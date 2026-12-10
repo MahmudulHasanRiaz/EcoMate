@@ -25,7 +25,7 @@ COPY apps/analytics-compute/src ./src
 # resulting .node dynamically links musl libc, which the alpine runner
 # provides. Any future Rust .node stage (courier/media) needs it too.
 # Distinct cargo-registry cache id per Rust stage: BuildKit runs the
-# three stages in parallel and a shared registry cache (default id =
+# four stages in parallel and a shared registry cache (default id =
 # target) races on crate unpack ("File exists", Build #231).
 RUN --mount=type=cache,id=cargo-registry-analytics,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
@@ -40,7 +40,7 @@ RUN --mount=type=cache,id=cargo-registry-analytics,target=/usr/local/cargo/regis
 # into the runner so COURIER_PARSE_RUST can flip without a rebuild;
 # the flag itself is NOT set in the image (Boss flips it) and the
 # Node parser stays authoritative until then. Own WORKDIR + target
-# cache so the three Rust stages never share a target dir.
+# cache so the four Rust stages never share a target dir.
 FROM rust:1.100.1-alpine AS courier-native
 WORKDIR /src-courier
 RUN apk add --no-cache musl-dev
@@ -69,6 +69,25 @@ RUN --mount=type=cache,id=cargo-registry-media,target=/usr/local/cargo/registry 
     cargo build --release --locked --features napi && \
     cp target/release/libmedia_compute.so /media-compute.node && \
     ls -lh /media-compute.node
+
+# Rust file compute core (apps/file-compute) -> .node. Same musl
+# pattern as analytics-native above, including -crt-static and a
+# distinct cargo-registry cache id (Build #231 race). Baked into
+# the runner so FILE_COMPUTE_RUST can flip without a rebuild; the
+# flag itself is NOT set in the image (Boss flips it) and the JS
+# PapaParse import parse / feed XML render stay authoritative
+# until then.
+FROM rust:1.100.1-alpine AS file-native
+WORKDIR /src-file
+RUN apk add --no-cache musl-dev
+COPY apps/file-compute/Cargo.toml apps/file-compute/Cargo.lock apps/file-compute/build.rs ./
+COPY apps/file-compute/src ./src
+RUN --mount=type=cache,id=cargo-registry-file,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src-file/target \
+    RUSTFLAGS="-C target-feature=-crt-static" \
+    cargo build --release --locked --features napi && \
+    cp target/release/libfile_compute.so /file-compute.node && \
+    ls -lh /file-compute.node
 
 FROM node:24.22.1-alpine AS builder
 WORKDIR /app
@@ -147,9 +166,10 @@ ENV ANALYTICS_COMPUTE_NATIVE_PATH=/app/analytics-compute/analytics-compute.node
 # one-order P&L through both entry points; any failure fails the build
 # here instead of degrading silently on staging.
 RUN node -e "const m=require('/app/analytics-compute/analytics-compute.node'); const input=JSON.stringify({range:['2026-09-01T00:00:00.000Z','2026-09-30T17:59:59.999Z'],orders:[{id:'o1',total:'1000',subtotal:'1000',shippingCharge:'80',discount:'0',discountType:'flat',status:'Delivered',timeline:[{status:'Delivered',timestamp:'2026-09-10T04:00:00.000Z'}],dispatchDeliveredAt:null,createdAt:null,paymentOptionType:'FULL_PAYMENT',shippingCost:null,shippingCostSource:null,items:[{productId:'p1',variantId:null,price:'500',quantity:'2',costSnapshot:'60',costType:'actual',isManual:false,manualName:null,addonAmount:'0',addonCostAmount:'0'}],payments:[],refunds:[],receivedReturns:[],codCollection:null}],bookedOrders:[],cashPayments:[],consumptions:[],expenses:[]}); const r=JSON.parse(m.computePnlSync(input)); if(r.grossSales.amount!=='1000'&&r.grossSales.amount!==1000&&Number(r.grossSales.amount)!==1000) throw new Error('native grossSales mismatch: '+JSON.stringify(r.grossSales)); m.computePnlAsync(input).then(out=>{const a=JSON.parse(out); if(Number(a.netSales.amount)!==1000) throw new Error('native async netSales mismatch'); console.log('analytics-compute native ok: grossSales',r.grossSales.amount,'netSales',a.netSales.amount);}).catch(e=>{console.error(e);process.exit(1)});"
-# Rust courier parser + media compute addons (see courier-native /
-# media-native stages). Adapters load via the *_NATIVE_PATH env first;
-# COURIER_PARSE_RUST / MEDIA_COMPUTE_RUST are deliberately NOT set
+# Rust courier parser + media/file compute addons (see courier-native /
+# media-native / file-native stages). Adapters load via the
+# *_NATIVE_PATH env first; COURIER_PARSE_RUST / MEDIA_COMPUTE_RUST /
+# FILE_COMPUTE_RUST are deliberately NOT set
 # here — flags stay OFF until Boss flips them, JS/Node fallback is
 # authoritative until then. Load gates below still prove each .node
 # loads and executes in THIS runner image, so a later flag flip
@@ -160,6 +180,9 @@ RUN node -e "const m=require('/app/courier-settlement-parse/courier-settlement-p
 COPY --from=media-native /media-compute.node /app/media-compute/media-compute.node
 ENV MEDIA_COMPUTE_NATIVE_PATH=/app/media-compute/media-compute.node
 RUN node -e "const m=require('/app/media-compute/media-compute.node'); const r=JSON.parse(m.fingerprintBatchSync([Buffer.from([255,216,255,224,0,16])],['image/jpeg'])); if(!r[0].magicValid||r[0].size!==6||typeof r[0].sha256!=='string'||r[0].sha256.length!==64) throw new Error('media-compute fingerprint mismatch: '+JSON.stringify(r)); m.classifyManifestsAsync([null]).then(out=>{const c=JSON.parse(out); if(c[0].hasUsableDerivative!==false) throw new Error('media-compute classify mismatch'); console.log('media-compute native ok: fingerprint',r[0].sha256.slice(0,12),'classify ok');}).catch(e=>{console.error(e);process.exit(1)});"
+COPY --from=file-native /file-compute.node /app/file-compute/file-compute.node
+ENV FILE_COMPUTE_NATIVE_PATH=/app/file-compute/file-compute.node
+RUN node -e "const m=require('/app/file-compute/file-compute.node'); for(const f of ['parseCsvStartAsync','parseCsvChunkAsync','parseCsvRelease','renderFeedBatchAsync','parseCsvSync','renderFeedBatchSync']) if(typeof m[f]!=='function') throw new Error('file-compute export missing: '+f); const csv=Buffer.from('ID,SKU\n1,A\n2,B\n'); const r=JSON.parse(m.parseCsvSync(csv)); if(r.delimiter!==','||r.fields[1]!=='SKU'||r.data.length!==2||r.data[0].SKU!=='A'||r.data[1].ID!=='2') throw new Error('file-compute csv mismatch: '+JSON.stringify(r)); const feed=JSON.stringify({descriptions:['<p>Desc & more</p>'],items:[{id:'SKU-1',titleRaw:'Widget',descIdx:0,link:'https://shop.example/p',imageLink:'https://cdn.example/1.jpg',additionalImageLinks:[],availability:'in stock',price:'1200',salePrice:null,googleProductCategory:null,productType:null,brand:'Acme',color:null,size:null,gender:null,material:null,pattern:null,customLabels:[],itemGroupId:null}]}); const xml=m.renderFeedBatchSync(feed); if(!xml.includes('<g:id>SKU-1</g:id>')||!xml.includes('Desc &amp; more')||!xml.includes('<g:price>1200 BDT</g:price>')) throw new Error('file-compute feed mismatch: '+xml); m.parseCsvStartAsync(csv).then(async out=>{const meta=JSON.parse(out); if(meta.totalRows!==2||meta.fields[0]!=='ID') throw new Error('file-compute async meta mismatch: '+out); const rows=JSON.parse(await m.parseCsvChunkAsync(meta.handle,0,2000)); if(rows.length!==2||rows[1].SKU!=='B') throw new Error('file-compute async rows mismatch'); if(m.parseCsvRelease(meta.handle)!==true) throw new Error('file-compute release mismatch'); const axml=await m.renderFeedBatchAsync(feed); if(!axml.includes('<g:id>SKU-1</g:id>')) throw new Error('file-compute async feed mismatch'); console.log('file-compute native ok: csv 2 rows, feed item ok');}).catch(e=>{console.error(e);process.exit(1)});"
 COPY apps/backend/startup.sh ./startup.sh
 COPY apps/backend/scripts/resolve-failed-migrations.sh ./resolve-failed-migrations.sh
 COPY apps/backend/scripts/reconcile-hr-base.sql ./reconcile-hr-base.sql
