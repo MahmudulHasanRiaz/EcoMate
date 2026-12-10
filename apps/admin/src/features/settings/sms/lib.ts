@@ -129,43 +129,43 @@ export const DEFAULT_STATUS_SMS_STATUSES = [
 ]
 
 const DEFAULT_CONFIRMATION_TEMPLATE =
-  'Dear {{customer_name}}, your order {{order_id}} is confirmed. Total: BDT {{total}}. Thank you for shopping with {{store_name}}.'
+  '{{store_name}}: Order {{order_id}} confirmed. Total BDT {{total}}. Thank you!'
 
 const DEFAULT_STATUS_TEMPLATE =
-  'Dear {{customer_name}}, your order {{order_id}} is now {{status}}. Total: BDT {{total}}. - {{store_name}}'
+  '{{store_name}}: Order {{order_id}} is now {{status}}. Total BDT {{total}}.'
 
 /** Ready default message per status (mirrors backend defaults). */
 export const DEFAULT_STATUS_TEMPLATES: Record<string, string> = {
   Pending:
-    'Dear {{customer_name}}, we have received your order {{order_id}}. Total: BDT {{total}}. We will confirm it shortly. - {{store_name}}',
+    '{{store_name}}: Order {{order_id}} received. Total BDT {{total}}. Confirming shortly.',
   'Payment Pending':
-    'Dear {{customer_name}}, payment for your order {{order_id}} (BDT {{total}}) is pending. Please complete the payment so we can confirm it. - {{store_name}}',
+    '{{store_name}}: Order {{order_id}} payment pending (BDT {{total}}). Please pay to confirm.',
   'Payment Verifying':
-    'Dear {{customer_name}}, we are verifying the payment for your order {{order_id}}. We will update you shortly. - {{store_name}}',
+    '{{store_name}}: Order {{order_id}} payment verifying. Update shortly.',
   Recall:
-    'Dear {{customer_name}}, we tried to reach you about your order {{order_id}}. Please contact {{store_name}} to confirm it.',
+    '{{store_name}}: We tried to reach you re order {{order_id}}. Please contact us to confirm.',
   'No Response':
-    'Dear {{customer_name}}, we could not reach you about your order {{order_id}}. Please contact {{store_name}} so we can proceed.',
-  Hold: 'Dear {{customer_name}}, your order {{order_id}} is on hold. Please contact {{store_name}} for details.',
+    '{{store_name}}: Could not reach you re order {{order_id}}. Please contact us.',
+  Hold: '{{store_name}}: Order {{order_id}} on hold. Please contact us for details.',
   Confirmed: DEFAULT_CONFIRMATION_TEMPLATE,
   Packed:
-    'Dear {{customer_name}}, your order {{order_id}} is packed and ready to ship. Total: BDT {{total}}. - {{store_name}}',
+    '{{store_name}}: Order {{order_id}} packed, ready to ship. Total BDT {{total}}.',
   'Packing Hold':
-    'Dear {{customer_name}}, packing of your order {{order_id}} is temporarily on hold. We will update you shortly. - {{store_name}}',
+    '{{store_name}}: Order {{order_id}} packing on hold. Update shortly.',
   Shipping:
-    'Dear {{customer_name}}, your order {{order_id}} has been shipped. Tracking code: {{tracking_code}}. Total: BDT {{total}}. - {{store_name}}',
+    '{{store_name}}: Order {{order_id}} shipped. Tracking: {{tracking_code}}. Total BDT {{total}}.',
   Delivered:
-    'Dear {{customer_name}}, your order {{order_id}} has been delivered. Thank you for shopping with {{store_name}}.',
+    '{{store_name}}: Order {{order_id}} delivered. Thank you for shopping with us!',
   Partial:
-    'Dear {{customer_name}}, your order {{order_id}} was partially delivered. Our team will contact you about the rest. - {{store_name}}',
+    '{{store_name}}: Order {{order_id}} partially delivered. We will contact you re the rest.',
   'Return Pending':
-    'Dear {{customer_name}}, the return for your order {{order_id}} is in process. We will update you once it is received. - {{store_name}}',
+    '{{store_name}}: Return for order {{order_id}} in process. Update once received.',
   Returned:
-    'Dear {{customer_name}}, we have received the return for your order {{order_id}}. Thank you. - {{store_name}}',
+    '{{store_name}}: Return for order {{order_id}} received. Thank you!',
   Cancelled:
-    'Dear {{customer_name}}, your order {{order_id}} has been cancelled. Please contact {{store_name}} if you need any help.',
+    '{{store_name}}: Order {{order_id}} cancelled. Contact us if you need help.',
   Damaged:
-    'Dear {{customer_name}}, we are sorry — your order {{order_id}} was reported damaged. Our team will contact you shortly. - {{store_name}}',
+    '{{store_name}}: Sorry, order {{order_id}} reported damaged. We will contact you shortly.',
 }
 
 export function defaultStatusTemplate(status: string): string {

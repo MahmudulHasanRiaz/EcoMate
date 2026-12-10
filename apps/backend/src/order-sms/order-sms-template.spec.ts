@@ -45,6 +45,19 @@ describe('order-sms-template', () => {
       const template = DEFAULT_ORDER_SMS_STATUS_TEMPLATES[status];
       expect(template).toBeTruthy();
       expect(validateOrderSmsTemplate(template)).toBeNull();
+      // Shared sender number: store name leads, short 1-segment default.
+      expect(template.startsWith('{{store_name}}:')).toBe(true);
+      expect(
+        smsSegments(
+          renderOrderSmsTemplate(template, {
+            store_name: 'Jannat Fashion House',
+            order_id: '#1001',
+            status,
+            total: '1,250',
+            tracking_code: 'SF123456789',
+          }),
+        ),
+      ).toBe(1);
     }
     expect(RECOMMENDED_ORDER_SMS_STATUSES).toEqual([
       'Confirmed',
