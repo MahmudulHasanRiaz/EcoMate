@@ -111,6 +111,13 @@ describe('usage limit helpers', () => {
         override: null,
         limit: null,
       },
+      {
+        key: 'landing_pages',
+        label: 'Landing pages',
+        planLimit: null,
+        override: null,
+        limit: null,
+      },
     ]);
   });
 
