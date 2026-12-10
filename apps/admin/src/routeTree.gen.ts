@@ -168,6 +168,7 @@ import { Route as AuthenticatedMonSettingsOrderStatusesIndexRouteImport } from '
 import { Route as AuthenticatedMonSettingsPlanIndexRouteImport } from './routes/_authenticated/mon/settings/plan/index'
 import { Route as AuthenticatedMonSettingsPriceLabelIndexRouteImport } from './routes/_authenticated/mon/settings/price-label/index'
 import { Route as AuthenticatedMonSettingsShippingIndexRouteImport } from './routes/_authenticated/mon/settings/shipping/index'
+import { Route as AuthenticatedMonSettingsSmsIndexRouteImport } from './routes/_authenticated/mon/settings/sms/index'
 import { Route as AuthenticatedMonSettingsSmtpIndexRouteImport } from './routes/_authenticated/mon/settings/smtp/index'
 import { Route as AuthenticatedMonSettingsStorageIndexRouteImport } from './routes/_authenticated/mon/settings/storage/index'
 import { Route as AuthenticatedMonSettingsStoreAvailabilityIndexRouteImport } from './routes/_authenticated/mon/settings/store-availability/index'
@@ -1135,6 +1136,12 @@ const AuthenticatedMonSettingsShippingIndexRoute =
     path: '/shipping/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
+const AuthenticatedMonSettingsSmsIndexRoute =
+  AuthenticatedMonSettingsSmsIndexRouteImport.update({
+    id: '/sms/',
+    path: '/sms/',
+    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
+  } as any)
 const AuthenticatedMonSettingsSmtpIndexRoute =
   AuthenticatedMonSettingsSmtpIndexRouteImport.update({
     id: '/smtp/',
@@ -1556,6 +1563,7 @@ export interface FileRoutesByFullPath {
   '/mon/settings/plan/': typeof AuthenticatedMonSettingsPlanIndexRoute
   '/mon/settings/price-label/': typeof AuthenticatedMonSettingsPriceLabelIndexRoute
   '/mon/settings/shipping/': typeof AuthenticatedMonSettingsShippingIndexRoute
+  '/mon/settings/sms/': typeof AuthenticatedMonSettingsSmsIndexRoute
   '/mon/settings/smtp/': typeof AuthenticatedMonSettingsSmtpIndexRoute
   '/mon/settings/storage/': typeof AuthenticatedMonSettingsStorageIndexRoute
   '/mon/settings/store-availability/': typeof AuthenticatedMonSettingsStoreAvailabilityIndexRoute
@@ -1757,6 +1765,7 @@ export interface FileRoutesByTo {
   '/mon/settings/plan': typeof AuthenticatedMonSettingsPlanIndexRoute
   '/mon/settings/price-label': typeof AuthenticatedMonSettingsPriceLabelIndexRoute
   '/mon/settings/shipping': typeof AuthenticatedMonSettingsShippingIndexRoute
+  '/mon/settings/sms': typeof AuthenticatedMonSettingsSmsIndexRoute
   '/mon/settings/smtp': typeof AuthenticatedMonSettingsSmtpIndexRoute
   '/mon/settings/storage': typeof AuthenticatedMonSettingsStorageIndexRoute
   '/mon/settings/store-availability': typeof AuthenticatedMonSettingsStoreAvailabilityIndexRoute
@@ -1961,6 +1970,7 @@ export interface FileRoutesById {
   '/_authenticated/mon/settings/plan/': typeof AuthenticatedMonSettingsPlanIndexRoute
   '/_authenticated/mon/settings/price-label/': typeof AuthenticatedMonSettingsPriceLabelIndexRoute
   '/_authenticated/mon/settings/shipping/': typeof AuthenticatedMonSettingsShippingIndexRoute
+  '/_authenticated/mon/settings/sms/': typeof AuthenticatedMonSettingsSmsIndexRoute
   '/_authenticated/mon/settings/smtp/': typeof AuthenticatedMonSettingsSmtpIndexRoute
   '/_authenticated/mon/settings/storage/': typeof AuthenticatedMonSettingsStorageIndexRoute
   '/_authenticated/mon/settings/store-availability/': typeof AuthenticatedMonSettingsStoreAvailabilityIndexRoute
@@ -2165,6 +2175,7 @@ export interface FileRouteTypes {
     | '/mon/settings/plan/'
     | '/mon/settings/price-label/'
     | '/mon/settings/shipping/'
+    | '/mon/settings/sms/'
     | '/mon/settings/smtp/'
     | '/mon/settings/storage/'
     | '/mon/settings/store-availability/'
@@ -2366,6 +2377,7 @@ export interface FileRouteTypes {
     | '/mon/settings/plan'
     | '/mon/settings/price-label'
     | '/mon/settings/shipping'
+    | '/mon/settings/sms'
     | '/mon/settings/smtp'
     | '/mon/settings/storage'
     | '/mon/settings/store-availability'
@@ -2569,6 +2581,7 @@ export interface FileRouteTypes {
     | '/_authenticated/mon/settings/plan/'
     | '/_authenticated/mon/settings/price-label/'
     | '/_authenticated/mon/settings/shipping/'
+    | '/_authenticated/mon/settings/sms/'
     | '/_authenticated/mon/settings/smtp/'
     | '/_authenticated/mon/settings/storage/'
     | '/_authenticated/mon/settings/store-availability/'
@@ -3734,6 +3747,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMonSettingsShippingIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
+    '/_authenticated/mon/settings/sms/': {
+      id: '/_authenticated/mon/settings/sms/'
+      path: '/sms'
+      fullPath: '/mon/settings/sms/'
+      preLoaderRoute: typeof AuthenticatedMonSettingsSmsIndexRouteImport
+      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
+    }
     '/_authenticated/mon/settings/smtp/': {
       id: '/_authenticated/mon/settings/smtp/'
       path: '/smtp'
@@ -4048,6 +4068,7 @@ interface AuthenticatedMonSettingsRouteRouteChildren {
   AuthenticatedMonSettingsPlanIndexRoute: typeof AuthenticatedMonSettingsPlanIndexRoute
   AuthenticatedMonSettingsPriceLabelIndexRoute: typeof AuthenticatedMonSettingsPriceLabelIndexRoute
   AuthenticatedMonSettingsShippingIndexRoute: typeof AuthenticatedMonSettingsShippingIndexRoute
+  AuthenticatedMonSettingsSmsIndexRoute: typeof AuthenticatedMonSettingsSmsIndexRoute
   AuthenticatedMonSettingsSmtpIndexRoute: typeof AuthenticatedMonSettingsSmtpIndexRoute
   AuthenticatedMonSettingsStorageIndexRoute: typeof AuthenticatedMonSettingsStorageIndexRoute
   AuthenticatedMonSettingsStoreAvailabilityIndexRoute: typeof AuthenticatedMonSettingsStoreAvailabilityIndexRoute
@@ -4092,6 +4113,8 @@ const AuthenticatedMonSettingsRouteRouteChildren: AuthenticatedMonSettingsRouteR
       AuthenticatedMonSettingsPriceLabelIndexRoute,
     AuthenticatedMonSettingsShippingIndexRoute:
       AuthenticatedMonSettingsShippingIndexRoute,
+    AuthenticatedMonSettingsSmsIndexRoute:
+      AuthenticatedMonSettingsSmsIndexRoute,
     AuthenticatedMonSettingsSmtpIndexRoute:
       AuthenticatedMonSettingsSmtpIndexRoute,
     AuthenticatedMonSettingsStorageIndexRoute:

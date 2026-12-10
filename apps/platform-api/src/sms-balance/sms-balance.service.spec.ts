@@ -1148,9 +1148,8 @@ describe('SmsBalanceService — relay', () => {
       messageId: 'mid-1',
     });
     expect(ctx.gateway.send).toHaveBeenCalledWith({
-      // The balance service passes the number through; normalization to
-      // 880... happens inside the real gateway (covered by its spec).
-      to: '01712345678',
+      // Normalized before consume, so an invalid number never eats balance.
+      to: '8801712345678',
       message: 'Your EcoMate code is 123456',
     });
     expect(ctx.db.usageDaily).toHaveLength(1);
@@ -1228,7 +1227,7 @@ describe('SmsBalanceService — relay', () => {
     expect(ctx.gateway.send).not.toHaveBeenCalled();
   });
 
-  it('reports send_failed after consuming (no automatic refund)', async () => {
+  it('refunds the consumed segments when the provider send fails', async () => {
     const ctx = buildService();
     seeded(ctx);
     ctx.gateway.send.mockRejectedValueOnce(new Error('provider down'));
@@ -1236,12 +1235,75 @@ describe('SmsBalanceService — relay', () => {
     expect(result).toEqual({
       sent: false,
       reason: 'send_failed',
+      refunded: true,
+      remaining: 10,
+      segments: 1,
+    });
+    // Balance fully restored; SEND + refund ADJUSTMENT both in the ledger.
+    expect(ctx.db.accounts.get(TENANT_ID)?.balanceCached).toBe(10);
+    expect(ctx.db.lots[0].smsRemaining).toBe(10);
+    expect(ctx.db.ledger.filter((r) => r.kind === 'SEND')).toHaveLength(1);
+    const refunds = ctx.db.ledger.filter((r) => r.kind === 'ADJUSTMENT');
+    expect(refunds).toHaveLength(1);
+    expect(refunds[0]).toMatchObject({
+      delta: 1,
+      balanceAfter: 10,
+      reference: 'refund:otp-req-1',
+    });
+    // No usage metering for a send that never went out.
+    expect(ctx.db.usageDaily).toHaveLength(0);
+  });
+
+  it('never re-sends or re-charges on a duplicate reference', async () => {
+    const ctx = buildService();
+    seeded(ctx);
+    const first = await ctx.service.relaySend(INPUT);
+    expect(first.sent).toBe(true);
+    const retry = await ctx.service.relaySend(INPUT);
+    expect(retry).toEqual({
+      sent: false,
+      reason: 'duplicate_reference',
+      duplicate: true,
       remaining: 9,
       segments: 1,
     });
-    // Consumed and NOT refunded — the ledger shows the SEND.
+    expect(ctx.gateway.send).toHaveBeenCalledTimes(1);
     expect(ctx.db.accounts.get(TENANT_ID)?.balanceCached).toBe(9);
-    expect(ctx.db.ledger.filter((r) => r.kind === 'SEND')).toHaveLength(1);
+  });
+
+  it('after a refunded failure, the same reference stays duplicate and a new reference sends', async () => {
+    const ctx = buildService();
+    seeded(ctx);
+    ctx.gateway.send.mockRejectedValueOnce(new Error('provider down'));
+    const failed = await ctx.service.relaySend(INPUT);
+    expect(failed).toMatchObject({ sent: false, refunded: true, remaining: 10 });
+    const sameRef = await ctx.service.relaySend(INPUT);
+    expect(sameRef).toMatchObject({ sent: false, reason: 'duplicate_reference' });
+    expect(ctx.gateway.send).toHaveBeenCalledTimes(1);
+    const newRef = await ctx.service.relaySend({ ...INPUT, reference: 'otp-req-1b' });
+    expect(newRef).toMatchObject({ sent: true, remaining: 9 });
+    expect(ctx.gateway.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails invalid_number / invalid_message before consuming', async () => {
+    const ctx = buildService();
+    seeded(ctx);
+    const badNumber = await ctx.service.relaySend({ ...INPUT, to: '12345' });
+    expect(badNumber).toEqual({
+      sent: false,
+      reason: 'invalid_number',
+      remaining: 10,
+      segments: 0,
+    });
+    const empty = await ctx.service.relaySend({
+      ...INPUT,
+      message: '   ',
+      reference: 'otp-req-empty',
+    });
+    expect(empty).toMatchObject({ sent: false, reason: 'invalid_message' });
+    expect(ctx.gateway.send).not.toHaveBeenCalled();
+    expect(ctx.db.accounts.get(TENANT_ID)?.balanceCached).toBe(10);
+    expect(ctx.db.ledger).toHaveLength(0);
   });
 
   it('throws for an unknown tenant', async () => {
@@ -1249,6 +1311,116 @@ describe('SmsBalanceService — relay', () => {
     await expect(ctx.service.relaySend(INPUT)).rejects.toThrow(
       NotFoundException,
     );
+  });
+});
+
+describe('SmsBalanceService — tenant order SMS', () => {
+  const ORDER_INPUT = {
+    tenantId: TENANT_ID,
+    to: '01712345678',
+    message: 'Your order #1042 is confirmed. Thank you!',
+    reference: 'order-1042:confirmed',
+  };
+
+  function seeded(ctx: ReturnType<typeof buildService>, SMS = 10) {
+    ctx.addTenant();
+    ctx.addLot({ smsTotal: SMS, smsRemaining: SMS });
+    ctx.db.accounts.set(TENANT_ID, {
+      tenantId: TENANT_ID,
+      balanceCached: SMS,
+      freeGrantClaimed: true,
+      lowBalanceNotifiedAt: null,
+    });
+  }
+
+  it('consumes segments, sends, meters, and namespaces the ledger reference', async () => {
+    const ctx = buildService();
+    seeded(ctx);
+    const result = await ctx.service.tenantOrderSend(ORDER_INPUT);
+    expect(result).toEqual({
+      sent: true,
+      remaining: 9,
+      segments: 1,
+      messageId: 'mid-1',
+    });
+    const sends = ctx.db.ledger.filter((r) => r.kind === 'SEND');
+    expect(sends).toHaveLength(1);
+    expect(sends[0].reference).toBe('order-sms:order-1042:confirmed');
+    expect(ctx.db.usageDaily[0]).toMatchObject({ metric: 'sms_sent_saas', value: 1 });
+  });
+
+  it('an order reference never collides with an OTP reference of the same value', async () => {
+    const ctx = buildService();
+    seeded(ctx);
+    const otp = await ctx.service.relaySend({
+      tenantId: TENANT_ID,
+      to: '01712345678',
+      message: 'Your EcoMate code is 123456',
+      reference: 'order-1042:confirmed',
+    });
+    expect(otp.sent).toBe(true);
+    const order = await ctx.service.tenantOrderSend(ORDER_INPUT);
+    expect(order.sent).toBe(true);
+    expect(ctx.gateway.send).toHaveBeenCalledTimes(2);
+    expect(ctx.db.accounts.get(TENANT_ID)?.balanceCached).toBe(8);
+  });
+
+  it('refunds the exact FEFO lots drained when the provider fails mid-multi-segment', async () => {
+    const ctx = buildService();
+    ctx.addTenant();
+    const soon = ctx.addLot({
+      id: 'lot-soon',
+      smsTotal: 2,
+      smsRemaining: 2,
+      expiresAt: new Date(Date.now() + 5 * DAY_MS),
+    });
+    const never = ctx.addLot({ id: 'lot-never', smsTotal: 5, smsRemaining: 5 });
+    ctx.db.accounts.set(TENANT_ID, {
+      tenantId: TENANT_ID,
+      balanceCached: 7,
+      freeGrantClaimed: true,
+      lowBalanceNotifiedAt: null,
+    });
+    ctx.gateway.send.mockRejectedValueOnce(new Error('provider down'));
+    // 76 Bengali units = 2 segments; use 3 segments to span both lots.
+    const result = await ctx.service.tenantOrderSend({
+      ...ORDER_INPUT,
+      message: 'আপনার অর্ডার নিশ্চিত হয়েছে। '.repeat(5),
+    });
+    expect(result.sent).toBe(false);
+    expect(result.reason).toBe('send_failed');
+    expect(result.refunded).toBe(true);
+    expect(result.segments).toBeGreaterThanOrEqual(3);
+    // Every lot restored to its pre-send remaining (expiry untouched).
+    expect(ctx.db.lots.find((l) => l.id === soon.id)?.smsRemaining).toBe(2);
+    expect(ctx.db.lots.find((l) => l.id === never.id)?.smsRemaining).toBe(5);
+    expect(ctx.db.accounts.get(TENANT_ID)?.balanceCached).toBe(7);
+    expect(result.remaining).toBe(7);
+    const refunds = ctx.db.ledger.filter((r) => r.kind === 'ADJUSTMENT');
+    expect(refunds.reduce((sum, r) => sum + r.delta, 0)).toBe(result.segments);
+    expect(
+      refunds.every(
+        (r) => r.reference === 'refund:order-sms:order-1042:confirmed',
+      ),
+    ).toBe(true);
+  });
+
+  it('fails exhausted without sending when segments exceed the balance (all-or-nothing)', async () => {
+    const ctx = buildService();
+    seeded(ctx, 1);
+    const result = await ctx.service.tenantOrderSend({
+      ...ORDER_INPUT,
+      message: 'আপনার অর্ডার নিশ্চিত হয়েছে। '.repeat(4),
+    });
+    expect(result).toMatchObject({
+      sent: false,
+      reason: 'sms_balance_exhausted',
+      remaining: 1,
+    });
+    expect(result.segments).toBeGreaterThan(1);
+    expect(ctx.gateway.send).not.toHaveBeenCalled();
+    expect(ctx.db.accounts.get(TENANT_ID)?.balanceCached).toBe(1);
+    expect(ctx.db.ledger).toHaveLength(0);
   });
 });
 

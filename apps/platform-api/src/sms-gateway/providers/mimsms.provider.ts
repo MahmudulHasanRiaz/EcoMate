@@ -22,9 +22,11 @@ import { postWithTimeout } from './http';
  * panel Utility → Developer, must be activated). transactionType "T" =
  * transactional (no DND restriction) — the OTP use-case.
  * Response codes are numeric only (200 success; 216 insufficient
- * balance; 401 invalid user/key or IP blacklisted; …); the exact
- * success-body field names are NOT published, so success is read as:
- * a numeric `code` field when present (must be 200), otherwise HTTP 2xx.
+ * balance; 401 invalid user/key or IP blacklisted; …). Success is
+ * reported ONLY on an explicit numeric success code (200) over HTTP
+ * 2xx: a 2xx body with no readable code is NOT proof the SMS was
+ * accepted, so it fails as provider_error (the balance relay then
+ * refunds) rather than claiming a send that may never have happened.
  * Unicode: the message travels as JSON UTF-8; the API auto-detects
  * Unicode content (no separate unicode flag in the V2 docs).
  * Balance: POST /api/V2/BalanceCheck (best-effort). Delivery report:
@@ -57,7 +59,11 @@ export class MimsmsProvider implements SmsProvider {
     const code = numericCode(parsed);
     if (code !== null && code !== 200) {
       throw new SmsGatewayError(
-        code === 216 ? 'insufficient_balance' : 'provider_error',
+        code === 216
+          ? 'insufficient_balance'
+          : code === 401
+            ? 'auth_failed'
+            : 'provider_error',
         `MiMSMS send failed (code ${code}).`,
       );
     }
@@ -65,6 +71,12 @@ export class MimsmsProvider implements SmsProvider {
       throw new SmsGatewayError(
         res.status === 401 ? 'auth_failed' : 'provider_error',
         `MiMSMS send failed (HTTP ${res.status}).`,
+      );
+    }
+    if (code !== 200) {
+      throw new SmsGatewayError(
+        'provider_error',
+        'MiMSMS send failed (no success code in the provider response).',
       );
     }
     return {

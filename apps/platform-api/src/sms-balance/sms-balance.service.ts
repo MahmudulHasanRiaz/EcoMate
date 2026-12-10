@@ -11,6 +11,7 @@ import { InvoiceService } from '../billing/invoice.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { SmsGatewayService } from '../sms-gateway/sms-gateway.service';
+import { normalizeBdMobile } from '../sms-gateway/normalize';
 import { smsSegments } from '../sms-gateway/sms-segments';
 import { dhakaDateOnly } from '../usage/usage.limits';
 import {
@@ -34,6 +35,39 @@ function round2(value: number): number {
 interface LockedLot {
   id: string;
   smsRemaining: number;
+}
+
+/** One metered SMS send (OTP relay or tenant order SMS). */
+export interface SmsRelayInput {
+  tenantId: string;
+  /** Destination in E.164 (+880...) or local 01... form — normalized before consume. */
+  to: string;
+  /** Plain-text message. May contain Bengali Unicode. */
+  message: string;
+  /** Idempotency reference. A retry with the same reference never
+   *  re-sends and never re-charges (partial unique index). */
+  reference: string;
+}
+
+export interface SmsRelayResult {
+  sent: boolean;
+  reason?:
+    | 'sms_balance_exhausted'
+    | 'saas_sms_disabled'
+    | 'tenant_suspended'
+    | 'platform_sms_unconfigured'
+    | 'invalid_number'
+    | 'invalid_message'
+    | 'duplicate_reference'
+    | 'send_failed';
+  remaining: number;
+  /** Segments the message uses (1 for a short OTP / order update). */
+  segments: number;
+  messageId?: string;
+  /** True when the reference was already consumed (no re-send, no re-charge). */
+  duplicate?: boolean;
+  /** On send_failed: whether the consumed segments were refunded. */
+  refunded?: boolean;
 }
 
 /**
@@ -496,6 +530,26 @@ export class SmsBalanceService {
     remaining: number;
     duplicate?: boolean;
   }> {
+    const { allocations: _allocations, ...result } =
+      await this.consumeForSend(tenantId, count, reference);
+    return result;
+  }
+
+  /**
+   * consume() plus the exact lot allocations drained, so a provider
+   * failure can refund the SAME lots (same expiry) instead of minting
+   * a fresh never-expiring lot. Relay-internal.
+   */
+  private async consumeForSend(
+    tenantId: string,
+    count: number,
+    reference: string,
+  ): Promise<{
+    allowed: boolean;
+    remaining: number;
+    duplicate?: boolean;
+    allocations?: Array<{ lotId: string; taken: number }>;
+  }> {
     if (!Number.isInteger(count) || count <= 0) {
       throw new BadRequestException('count must be a positive integer');
     }
@@ -526,7 +580,12 @@ export class SmsBalanceService {
     tenantId: string,
     count: number,
     reference: string,
-  ): Promise<{ allowed: boolean; remaining: number; duplicate?: boolean }> {
+  ): Promise<{
+    allowed: boolean;
+    remaining: number;
+    duplicate?: boolean;
+    allocations?: Array<{ lotId: string; taken: number }>;
+  }> {
     const settings = this.settings.getSaasSms();
     let crossedLowBalance = false;
     const result = await this.prisma.$transaction(async (tx) => {
@@ -573,7 +632,11 @@ export class SmsBalanceService {
         });
         crossedLowBalance = flagged.count > 0;
       }
-      return { allowed: true, remaining: drained.remaining };
+      return {
+        allowed: true,
+        remaining: drained.remaining,
+        allocations: drained.allocations,
+      };
     });
 
     if (crossedLowBalance && result.allowed) {
@@ -622,6 +685,7 @@ export class SmsBalanceService {
     allowed: boolean;
     remaining: number;
     previousBalance: number;
+    allocations: Array<{ lotId: string; taken: number }>;
   }> {
     const lots = await tx.$queryRaw<LockedLot[]>`
       SELECT "id", "smsRemaining" FROM "SmsBalanceLot"
@@ -632,7 +696,12 @@ export class SmsBalanceService {
       FOR UPDATE`;
     const total = lots.reduce((sum, lot) => sum + lot.smsRemaining, 0);
     if (total < count) {
-      return { allowed: false, remaining: total, previousBalance: total };
+      return {
+        allowed: false,
+        remaining: total,
+        previousBalance: total,
+        allocations: [],
+      };
     }
     // The ledger's balanceAfter is the reconciliation anchor: it tracks
     // the cached counter (Σ over ALL lots), read after the lot locks so
@@ -652,6 +721,7 @@ export class SmsBalanceService {
     // is what the idempotency check finds; the remaining rows are
     // linked by lotId + the shared balanceAfter chain.
     let referenceUsed = false;
+    const allocations: Array<{ lotId: string; taken: number }> = [];
     for (const lot of lots) {
       if (toConsume <= 0) break;
       const taken = Math.min(lot.smsRemaining, toConsume);
@@ -674,6 +744,7 @@ export class SmsBalanceService {
         },
       });
       referenceUsed = true;
+      allocations.push({ lotId: lot.id, taken });
       toConsume -= taken;
     }
     // The cache is Σ over ALL lots; this consume dropped it by `count`
@@ -683,7 +754,86 @@ export class SmsBalanceService {
       where: { tenantId },
       data: { balanceCached: { decrement: count } },
     });
-    return { allowed: true, remaining: total - count, previousBalance: total };
+    return {
+      allowed: true,
+      remaining: total - count,
+      previousBalance: total,
+      allocations,
+    };
+  }
+
+  /**
+   * Refund a consume whose provider send failed: restore the exact
+   * lots drained (expiry unchanged — a refund never extends life),
+   * write ADJUSTMENT ledger rows referencing `refund:<reference>`,
+   * and restore the cached counter, all in one transaction. Delta
+   * increments are atomic, so a concurrent consume cannot lose the
+   * refund. Idempotent on the refund reference: a second call for the
+   * same send refunds nothing again. Returns the spendable balance
+   * after the refund.
+   */
+  private async refundConsume(
+    tenantId: string,
+    allocations: Array<{ lotId: string; taken: number }>,
+    reference: string,
+  ): Promise<number> {
+    const refundReference = `refund:${reference}`;
+    const total = allocations.reduce((sum, a) => sum + a.taken, 0);
+    const settings = this.settings.getSaasSms();
+    return this.prisma.$transaction(async (tx) => {
+      await this.ensureAccount(tx, tenantId);
+      const existing = await tx.smsBalanceLedger.findFirst({
+        where: { tenantId, kind: 'ADJUSTMENT', reference: refundReference },
+        select: { id: true },
+      });
+      if (!existing && total > 0) {
+        const account = await tx.tenantSmsAccount.findUnique({
+          where: { tenantId },
+          select: { balanceCached: true },
+        });
+        let running = account?.balanceCached ?? 0;
+        for (const allocation of allocations) {
+          await tx.smsBalanceLot.update({
+            where: { id: allocation.lotId },
+            data: { smsRemaining: { increment: allocation.taken } },
+          });
+          running += allocation.taken;
+          await tx.smsBalanceLedger.create({
+            data: {
+              tenantId,
+              lotId: allocation.lotId,
+              kind: 'ADJUSTMENT',
+              delta: allocation.taken,
+              balanceAfter: running,
+              reference: refundReference,
+              note: 'provider send failed — automatic refund',
+            },
+          });
+        }
+        await tx.tenantSmsAccount.update({
+          where: { tenantId },
+          data: { balanceCached: { increment: total } },
+        });
+      }
+      const spendable = await tx.smsBalanceLot.aggregate({
+        _sum: { smsRemaining: true },
+        where: {
+          tenantId,
+          smsRemaining: { gt: 0 },
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        },
+      });
+      const remaining = spendable._sum.smsRemaining ?? 0;
+      // Back above the low-balance threshold: clear the one-shot flag
+      // so the next genuine crossing warns again.
+      if (remaining >= settings.lowBalanceThreshold) {
+        await tx.tenantSmsAccount.updateMany({
+          where: { tenantId },
+          data: { lowBalanceNotifiedAt: null },
+        });
+      }
+      return remaining;
+    });
   }
 
   // ── Top-up (§7) ─────────────────────────────────────────────────────
@@ -988,45 +1138,60 @@ export class SmsBalanceService {
   // ── Platform relay (§8.2) ───────────────────────────────────────────
 
   /**
-   * Send one tenant SMS through the shared platform SMS gateway.
-   * Consume + send in one flow: the balance is consumed first, then the
-   * message goes out via the console-configured provider. Consumption is
-   * per SEGMENT, not per message — Bengali Unicode SMS is 70
-   * chars/segment and GSM-7 ASCII is 160 (see smsSegments in
-   * ../sms-gateway/sms-segments); a long Bengali message consumes
-   * several units, which is what the provider charges. An OTP is one
-   * short ASCII segment. A post-consume send failure is NOT refunded:
-   * the ledger shows the SEND and the failure is logged; the operator
-   * adjustment path covers genuine platform-side failures.
-   * Unconfigured platform SMS is checked BEFORE consuming, so it never
-   * eats balance. BTRC note: only machine-generated SMS (OTP,
-   * financial/transactional) may be English — promotional SMS must be
-   * Bengali Unicode; the gateway adapters set the provider's Unicode
-   * flag when the message needs it, and no promotional text is
-   * hardcoded anywhere in this flow.
+   * Send one tenant SMS through the shared platform SMS gateway
+   * (auth-service phone-OTP relay). See meteredSend for the contract.
+   * The ledger reference is the caller's reference verbatim (OTP
+   * request id) — historical behaviour the auth flow already relies on.
    */
-  async relaySend(input: {
-    tenantId: string;
-    /** Destination in E.164 (+880...) or local 01... form — the gateway normalizes it. */
-    to: string;
-    /** Plain-text message. May contain Bengali Unicode. */
-    message: string;
-    /** Idempotency reference (OTP request id). A retried send with the
-     *  same reference is not double-charged (partial unique index). */
-    reference: string;
-  }): Promise<{
-    sent: boolean;
-    reason?:
-      | 'sms_balance_exhausted'
-      | 'saas_sms_disabled'
-      | 'tenant_suspended'
-      | 'platform_sms_unconfigured'
-      | 'send_failed';
-    remaining: number;
-    /** Segments the message used (1 for an OTP). */
-    segments: number;
-    messageId?: string;
-  }> {
+  async relaySend(input: SmsRelayInput): Promise<SmsRelayResult> {
+    return this.meteredSend(input, input.reference);
+  }
+
+  /**
+   * Send one tenant ORDER SMS (order confirmation / status update to
+   * the customer) through the shared platform gateway, metered from
+   * the same prepaid balance. The ledger reference is namespaced
+   * `order-sms:<reference>` so an order reference can never collide
+   * with an OTP reference (a collision would read as a duplicate and
+   * silently drop the send). The caller (tenant backend) must pass a
+   * DETERMINISTIC reference per order event (e.g. `<orderId>:confirmed`)
+   * so a retried job is idempotent; after a `send_failed` result the
+   * segments are refunded and a retry must use a NEW reference (the
+   * original reference stays consumed in the ledger as the audit
+   * anchor, so reusing it returns `duplicate_reference`).
+   */
+  async tenantOrderSend(input: SmsRelayInput): Promise<SmsRelayResult> {
+    return this.meteredSend(input, `order-sms:${input.reference}`);
+  }
+
+  /**
+   * Consume + send in one flow: the balance is consumed atomically
+   * first (FEFO lot drain under row locks, all-or-nothing), then the
+   * message goes out via the console-configured provider. Consumption
+   * is per SEGMENT, not per message — Bengali Unicode SMS is 70
+   * chars/segment (67 concatenated) and GSM-7 is 160 (153
+   * concatenated); see smsSegments. Honest-result contract:
+   * - `sent:true` ONLY when the provider explicitly confirmed
+   *   acceptance (adapters throw on any unconfirmed response).
+   * - A provider failure after consume REFUNDS the exact lots drained
+   *   in one transaction and returns
+   *   `{ sent:false, reason:'send_failed', refunded:true }` with the
+   *   post-refund balance. (A provider timeout is ambiguous — the SMS
+   *   may still arrive; the tenant is refunded regardless and the
+   *   caller decides whether to retry under a new reference.)
+   * - A duplicate reference never re-sends and never re-charges:
+   *   `{ sent:false, reason:'duplicate_reference', duplicate:true }`.
+   * - Invalid number / empty message / unconfigured gateway /
+   *   suspended tenant / exhausted balance all fail BEFORE consuming.
+   * BTRC note: only machine-generated SMS (OTP, transactional order
+   * updates) may be English — promotional SMS must be Bengali Unicode;
+   * the adapters set the provider's Unicode flag when needed and no
+   * promotional text is hardcoded anywhere in this flow.
+   */
+  private async meteredSend(
+    input: SmsRelayInput,
+    ledgerReference: string,
+  ): Promise<SmsRelayResult> {
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: input.tenantId },
       select: { id: true, name: true, status: true },
@@ -1040,6 +1205,28 @@ export class SmsBalanceService {
       return {
         sent: false,
         reason: 'tenant_suspended',
+        remaining: await this.spendableBalance(input.tenantId),
+        segments: 0,
+      };
+    }
+    // Validate before consuming: a bad number or empty message must
+    // never eat balance (the gateway would only reject it afterwards).
+    let to: string;
+    try {
+      to = normalizeBdMobile(input.to);
+    } catch {
+      return {
+        sent: false,
+        reason: 'invalid_number',
+        remaining: await this.spendableBalance(input.tenantId),
+        segments: 0,
+      };
+    }
+    const segments = smsSegments(input.message);
+    if (!input.message.trim() || segments === 0) {
+      return {
+        sent: false,
+        reason: 'invalid_message',
         remaining: await this.spendableBalance(input.tenantId),
         segments: 0,
       };
@@ -1068,11 +1255,10 @@ export class SmsBalanceService {
       };
     }
 
-    const segments = smsSegments(input.message);
-    const consumed = await this.consume(
+    const consumed = await this.consumeForSend(
       input.tenantId,
       segments,
-      input.reference,
+      ledgerReference,
     );
     if (!consumed.allowed) {
       return {
@@ -1082,24 +1268,55 @@ export class SmsBalanceService {
         segments,
       };
     }
-
-    let messageId: string | undefined;
-    try {
-      const result = await this.gateway.send({
-        to: input.to,
-        message: input.message,
-      });
-      messageId = result.messageId;
-    } catch (error) {
-      this.logger.error(
-        `SaaS SMS relay send failed after consume for tenant ${input.tenantId} (ref ${input.reference}): ${error instanceof Error ? error.message : String(error)}`,
-      );
+    if (consumed.duplicate) {
+      // Idempotent retry: the first attempt already consumed (and may
+      // or may not have delivered). Never send a second copy and
+      // never claim this call sent anything.
       return {
         sent: false,
-        reason: 'send_failed',
+        reason: 'duplicate_reference',
+        duplicate: true,
         remaining: consumed.remaining,
         segments,
       };
+    }
+
+    let messageId: string | undefined;
+    try {
+      const result = await this.gateway.send({ to, message: input.message });
+      messageId = result.messageId;
+    } catch (error) {
+      this.logger.error(
+        `SaaS SMS relay send failed after consume for tenant ${input.tenantId} (ref ${ledgerReference}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+      try {
+        const remaining = await this.refundConsume(
+          input.tenantId,
+          consumed.allocations ?? [],
+          ledgerReference,
+        );
+        return {
+          sent: false,
+          reason: 'send_failed',
+          refunded: true,
+          remaining,
+          segments,
+        };
+      } catch (refundError) {
+        // The refund itself failed — say so honestly instead of
+        // claiming the tenant was made whole; the SEND ledger row is
+        // the anchor for a manual operator adjustment.
+        this.logger.error(
+          `SaaS SMS refund FAILED for tenant ${input.tenantId} (ref ${ledgerReference}): ${refundError instanceof Error ? refundError.message : String(refundError)}`,
+        );
+        return {
+          sent: false,
+          reason: 'send_failed',
+          refunded: false,
+          remaining: consumed.remaining,
+          segments,
+        };
+      }
     }
 
     // Metering is best-effort: a metering failure must never fail a

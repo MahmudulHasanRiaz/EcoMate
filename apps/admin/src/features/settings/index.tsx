@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Outlet, useLocation } from '@tanstack/react-router'
-import { Monitor, Palette, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, Globe, Shield, Printer, DatabaseBackup } from 'lucide-react'
+import { Monitor, Palette, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, MessageSquare, Globe, Shield, Printer, DatabaseBackup } from 'lucide-react'
 import { Separator } from '@/components/ui/separator'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -54,6 +54,7 @@ export function Settings() {
         ...(showSmtp
           ? [{ title: 'SMTP / Email', href: '/mon/settings/smtp', icon: <Mail size={18} /> }]
           : []),
+        { title: 'SMS Notifications', href: '/mon/settings/sms', icon: <MessageSquare size={18} /> },
         { title: 'Auth & Integrations', href: '/mon/settings/auth', icon: <Shield size={18} /> },
       ],
     },

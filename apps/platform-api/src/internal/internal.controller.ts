@@ -67,6 +67,8 @@ import {
   ReleaseInboxBindingDto,
 } from './dto/inbox-binding.dto';
 import { SaasSmsSendDto } from './dto/saas-sms-send.dto';
+import { TenantSmsSendDto } from './dto/tenant-sms-send.dto';
+import { normalizeBdMobile } from '../sms-gateway/normalize';
 import { SaasSmtpSendDto } from './dto/saas-smtp-send.dto';
 import { InternalServiceGuard } from './internal-service.guard';
 
@@ -84,6 +86,37 @@ import { InternalServiceGuard } from './internal-service.guard';
 const AUTH_MAIL_PER_RECIPIENT_LIMIT = 20;
 const AUTH_MAIL_GLOBAL_LIMIT = 200;
 const AUTH_MAIL_WINDOW_MS = 60_000;
+
+/**
+ * Tenant order-SMS rate limits (sliding 60 s windows, behind the
+ * InternalServiceGuard). Order SMS is prepaid per segment, so the
+ * balance is the real spend limiter; these bounds stop a buggy tenant
+ * backend loop (or a leaked service token) from draining one tenant's
+ * balance or flooding one customer: 10/min to the same recipient for
+ * one tenant (order events to one customer are a handful), 180/min
+ * per tenant (a large store's order burst), 900/min global (provider
+ * throughput headroom across tenants). 429 beyond — the caller should
+ * retry with backoff under the SAME reference (idempotent).
+ */
+const TENANT_SMS_PER_RECIPIENT_LIMIT = 10;
+const TENANT_SMS_PER_TENANT_LIMIT = 180;
+const TENANT_SMS_GLOBAL_LIMIT = 900;
+const TENANT_SMS_WINDOW_MS = 60_000;
+
+/**
+ * Rate-limit key for a recipient: the normalized 880... form, so
+ * 01.../+880.../880... spellings of one number share one bucket
+ * instead of multiplying the limit. Unparseable numbers fall back to
+ * the raw lowercased value (the send itself then fails invalid_number
+ * without consuming).
+ */
+function smsRecipientKey(to: string): string {
+  try {
+    return normalizeBdMobile(to);
+  } catch {
+    return to.trim().toLowerCase();
+  }
+}
 
 function normaliseResolveHost(host: string): string {
   return host
@@ -897,12 +930,14 @@ export class InternalController {
    * real SMS leaves the platform. Failure contract: the relay returns
    * { sent:false, reason } (never throws for a gateway/balance failure),
    * so the auth-service sender logs and answers success (anti-enumeration).
+   * A provider failure refunds the consumed segments; a duplicate
+   * reference never re-sends.
    */
   @Post('saas-sms/send')
   @HttpCode(200)
   async saasSmsSend(@Body() dto: SaasSmsSendDto) {
     await this.rateLimit.assert(
-      `saas-sms:to:${dto.to.toLowerCase()}`,
+      `saas-sms:to:${smsRecipientKey(dto.to)}`,
       AUTH_MAIL_PER_RECIPIENT_LIMIT,
       AUTH_MAIL_WINDOW_MS,
       'Too many auth SMS for this number. Try again later.',
@@ -914,6 +949,42 @@ export class InternalController {
       'Too many auth SMS. Try again later.',
     );
     return this.smsBalance.relaySend(dto);
+  }
+
+  /**
+   * Tenant order SMS: the tenant backend calls this for order
+   * confirmation / status-update SMS to the customer. Metered per
+   * segment from the tenant's prepaid balance via the shared gateway.
+   * Honest-result contract (HTTP 200 with a result body, never a
+   * false "sent"): sent:true only on explicit provider acceptance;
+   * provider failure refunds the segments (refunded:true); a duplicate
+   * reference never re-sends/re-charges; invalid number, exhausted
+   * balance, suspended tenant and unconfigured gateway fail before
+   * consuming. Rate limits: per tenant+recipient, per tenant, global
+   * (see TENANT_SMS_* above) — 429 beyond.
+   */
+  @Post('tenant-sms/send')
+  @HttpCode(200)
+  async tenantSmsSend(@Body() dto: TenantSmsSendDto) {
+    await this.rateLimit.assert(
+      `tenant-sms:to:${dto.tenantId}:${smsRecipientKey(dto.to)}`,
+      TENANT_SMS_PER_RECIPIENT_LIMIT,
+      TENANT_SMS_WINDOW_MS,
+      'Too many order SMS for this number. Try again later.',
+    );
+    await this.rateLimit.assert(
+      `tenant-sms:tenant:${dto.tenantId}`,
+      TENANT_SMS_PER_TENANT_LIMIT,
+      TENANT_SMS_WINDOW_MS,
+      'Too many order SMS for this tenant. Try again later.',
+    );
+    await this.rateLimit.assert(
+      'tenant-sms:global',
+      TENANT_SMS_GLOBAL_LIMIT,
+      TENANT_SMS_WINDOW_MS,
+      'Too many order SMS. Try again later.',
+    );
+    return this.smsBalance.tenantOrderSend(dto);
   }
 
   /** SMS balance summary for the tenant admin, proxied by the backend. Counts only. */

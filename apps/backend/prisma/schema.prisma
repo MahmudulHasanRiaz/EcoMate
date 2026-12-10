@@ -7271,3 +7271,47 @@ model AdminActivityLog {
   @@index([tenantId, category, createdAt])
   @@index([tenantId, entityType, entityId])
 }
+
+/// Order SMS send log (transactional order confirm/status SMS).
+/// One row per (transition, event) — dedupeKey UNIQUE is the idempotency
+/// authority, so a retried hook/job can never text twice or double-charge
+/// the tenant SMS balance. Status is honest: 'queued' until the platform
+/// relay confirms, then 'sent' (with provider message id + raw response)
+/// or 'failed' (with the machine reason). costUnits = SMS balance units
+/// actually consumed (= segments on success, 0 on refusal); no BDT amount
+/// is stored because pricePerUnit is platform-console config the relay
+/// does not return — a BDT figure here would be invented.
+/// No FK to Order: the audit row must survive order hard-deletion.
+model OrderSmsLog {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id        String   @id @default(uuid())
+  orderId   String
+  displayId String?
+  /// order_confirmed | order_status (closed enum in order-sms-template.ts)
+  eventType String
+  fromStatus String?
+  toStatus  String
+  /// OrderStatusTransition.id anchoring this send, when captured.
+  transitionId String?
+  recipient String
+  message   String   @db.Text
+  /// queued | sent | failed
+  status    String   @default("queued")
+  segments  Int      @default(0)
+  costUnits Int      @default(0)
+  attempts  Int      @default(0)
+  providerMessageId String?
+  providerResponse Json?
+  remainingBalanceAfter Int?
+  error     String?
+  dedupeKey String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  sentAt    DateTime?
+  failedAt  DateTime?
+
+  @@unique([tenantId, dedupeKey])
+  @@index([tenantId, orderId, createdAt])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, createdAt])
+}

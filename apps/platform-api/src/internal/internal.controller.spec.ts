@@ -86,6 +86,9 @@ function makeController() {
   const emailBalance = { relaySend: jest.fn() };
   const smsBalance = {
     relaySend: jest.fn().mockResolvedValue({ sent: true, remaining: 9, segments: 1 }),
+    tenantOrderSend: jest
+      .fn()
+      .mockResolvedValue({ sent: true, remaining: 9, segments: 1, messageId: 'mid-1' }),
     getInternalBalance: jest.fn().mockResolvedValue({ balance: 10 }),
     getAvailability: jest
       .fn()
@@ -938,7 +941,66 @@ describe('InternalController — SMS relay', () => {
     const result = await controller.saasSmsSend(dto);
     expect(result).toEqual({ sent: true, remaining: 9, segments: 1 });
     expect(rateLimit.assert).toHaveBeenCalledTimes(2);
+    // Recipient bucket keyed by the normalized number, so 01... and
+    // +880... spellings share one limit.
+    expect(rateLimit.assert).toHaveBeenCalledWith(
+      'saas-sms:to:8801712345678',
+      20,
+      60_000,
+      expect.any(String),
+    );
     expect(smsBalance.relaySend).toHaveBeenCalledWith(dto);
+  });
+
+  it('tenant-sms/send rate-limits per recipient, tenant, and global, then sends', async () => {
+    const { controller, smsBalance, rateLimit } = makeController();
+    const dto = {
+      tenantId: TENANT_ID,
+      to: '+8801712345678',
+      message: 'Your order #1042 is confirmed.',
+      reference: 'order-1042:confirmed',
+    };
+    const result = await controller.tenantSmsSend(dto);
+    expect(result).toEqual({
+      sent: true,
+      remaining: 9,
+      segments: 1,
+      messageId: 'mid-1',
+    });
+    expect(rateLimit.assert).toHaveBeenCalledTimes(3);
+    expect(rateLimit.assert).toHaveBeenCalledWith(
+      `tenant-sms:to:${TENANT_ID}:8801712345678`,
+      10,
+      60_000,
+      expect.any(String),
+    );
+    expect(rateLimit.assert).toHaveBeenCalledWith(
+      `tenant-sms:tenant:${TENANT_ID}`,
+      180,
+      60_000,
+      expect.any(String),
+    );
+    expect(rateLimit.assert).toHaveBeenCalledWith(
+      'tenant-sms:global',
+      900,
+      60_000,
+      expect.any(String),
+    );
+    expect(smsBalance.tenantOrderSend).toHaveBeenCalledWith(dto);
+  });
+
+  it('tenant-sms/send does not send when a rate limit trips', async () => {
+    const { controller, smsBalance, rateLimit } = makeController();
+    rateLimit.assert.mockRejectedValueOnce(new Error('Too many order SMS'));
+    await expect(
+      controller.tenantSmsSend({
+        tenantId: TENANT_ID,
+        to: '01712345678',
+        message: 'Your order is confirmed.',
+        reference: 'order-1:confirmed',
+      }),
+    ).rejects.toThrow('Too many order SMS');
+    expect(smsBalance.tenantOrderSend).not.toHaveBeenCalled();
   });
 
   it('sms-balance delegates to getInternalBalance', async () => {

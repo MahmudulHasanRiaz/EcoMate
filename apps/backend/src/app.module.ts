@@ -80,6 +80,7 @@ import { FeedModule } from './feed/feed.module';
 import { QueueModule } from './queue/queue.module';
 import { StoresModule } from './stores/stores.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { OrderSmsModule } from './order-sms/order-sms.module';
 import { ReferralsModule } from './referrals/referrals.module';
 import { EmployeesModule } from './employees/employees.module';
 import { DepartmentsModule } from './departments/departments.module';
@@ -204,6 +205,7 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     ExpenseCategoriesModule,
     FeedModule,
     NotificationsModule,
+    OrderSmsModule,
     ReferralsModule,
     CampaignsModule,
     AccessPresetsModule,

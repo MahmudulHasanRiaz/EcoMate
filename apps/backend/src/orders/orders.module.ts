@@ -21,6 +21,7 @@ import { DispatchCancelModule } from '../dispatch-cancel/dispatch-cancel.module'
 import { AccountingModule } from '../accounting/accounting.module';
 import { StoresModule } from '../stores/stores.module';
 import { ReferralsModule } from '../referrals/referrals.module';
+import { OrderSmsModule } from '../order-sms/order-sms.module';
 
 @Module({
   controllers: [OrdersController, OrderStatusController],
@@ -61,6 +62,10 @@ import { ReferralsModule } from '../referrals/referrals.module';
     // nothing from orders). OrdersService injects ReferralsService
     // @Optional; the hook itself is flag/settings/trigger-conditional.
     ReferralsModule,
+    // Transactional order SMS hook (acyclic: OrderSmsModule imports only
+    // Prisma + its own BullMQ queue). OrdersService injects OrderSmsService
+    // @Optional; the hook is opt-in per tenant template setting.
+    OrderSmsModule,
   ],
 })
 export class OrdersModule {}

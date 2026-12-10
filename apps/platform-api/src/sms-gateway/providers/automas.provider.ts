@@ -18,7 +18,9 @@ import { postWithTimeout } from './http';
  *   { api_key, senderid, type: "text", scheduledDateTime: "",
  *     msg, contacts: "01886888816" }
  * Response: { response: [{ status: 0, id, msisdn }] } — status 0 =
- * success. Status codes: 0 success; 101 invalid message length; 102
+ * success, and ONLY an explicit status 0 counts: a 2xx body with no
+ * readable per-recipient status fails as provider_error (never a
+ * false "sent"). Status codes: 0 success; 101 invalid message length; 102
  * sender not valid; 103 authentication failed; 104 invalid user; 105
  * invalid MSISDN; 106 incorrect API key; 107 account suspended; 108 IP
  * not allowed; 109 API access not allowed; 110 DND; 111 spam word; 1000
@@ -83,6 +85,12 @@ export class AutomasProvider implements SmsProvider {
       throw new SmsGatewayError(
         'provider_error',
         `Automas send failed (HTTP ${res.status}).`,
+      );
+    }
+    if (status !== 0) {
+      throw new SmsGatewayError(
+        'provider_error',
+        'Automas send failed (no success status in the provider response).',
       );
     }
     return {

@@ -119,6 +119,7 @@ import {
 // BlockedEntries/Customers — it never imports the orders module (ingest
 // resolves OrdersService lazily via ModuleRef).
 import { StoreOrderPushService } from '../stores/orders/store-order-push.service';
+import { OrderSmsService } from '../order-sms/order-sms.service';
 
 // Order-status transition rules live in one place — the runtime gate and the
 // seed share the same map (see order-transitions.ts for the Partial rule).
@@ -462,7 +463,33 @@ export class OrdersService {
     // event matches the tenant's rewardTrigger setting.
     @Optional()
     private readonly referralsService?: ReferralsService,
+    // Transactional order SMS (confirm/status). @Optional so unit specs
+    // constructing OrdersService manually keep working; production always
+    // wires it (OrdersModule imports OrderSmsModule). The hook itself is
+    // opt-in per tenant, feature-gated, and never throws into this path.
+    @Optional()
+    private readonly orderSms?: OrderSmsService,
   ) {}
+
+  /**
+   * Fire-and-forget transactional order SMS for one status transition.
+   * Callers invoke this only for genuine transitions (updateStatus,
+   * bulkStatusChange, cancelByCustomer); OrderSmsService decides from
+   * the tenant's template settings whether anything is sent.
+   */
+  private notifyOrderSms(input: {
+    orderId: string;
+    fromStatus: string | null;
+    toStatus: string;
+    transitionId?: string | null;
+  }): void {
+    if (!this.orderSms) return;
+    void this.orderSms.enqueueForTransition(input).catch((err) => {
+      this.logger.warn(
+        `Order SMS hook failed for order ${input.orderId}: ${err?.message ?? err}`,
+      );
+    });
+  }
 
   /**
    * Phase 2 — the single journal hook for every order-payment write path in
@@ -5501,6 +5528,16 @@ export class OrdersService {
       },
     });
 
+    // Transactional order SMS. capturedTransitionId anchors dedupe and
+    // lets the processor prove the transition committed (this method can
+    // run inside a caller transaction, e.g. packing).
+    this.notifyOrderSms({
+      orderId: updated.id,
+      fromStatus: order.status.name,
+      toStatus: newStatus.name,
+      transitionId: capturedTransitionId,
+    });
+
     // Commission Engine v2.
     //
     // Recorded for EVERY status transition, not just Confirmed: "first actor
@@ -6898,6 +6935,20 @@ export class OrdersService {
       for (const bulkPushedId of validIds) this.notifyStoreOrderPush(bulkPushedId);
     }
 
+    // Transactional order SMS per bulk-transitioned order (post-commit;
+    // from-status from the pre-loaded rows, transition row resolved by
+    // the SMS service for dedupe).
+    {
+      const fromById = new Map(orders.map((o) => [o.id, o.status.name]));
+      for (const smsOrderId of validIds) {
+        this.notifyOrderSms({
+          orderId: smsOrderId,
+          fromStatus: fromById.get(smsOrderId) ?? null,
+          toStatus: targetStatus.name,
+        });
+      }
+    }
+
     // Referral reward on bulk delivery — same idempotent hook per order.
     if (targetStatus.name === 'Delivered') {
       for (const deliveredId of validIds) {
@@ -7322,6 +7373,12 @@ export class OrdersService {
         statusId: cancelled.id,
         statusName: cancelled.name,
       },
+    });
+
+    this.notifyOrderSms({
+      orderId: updated.id,
+      fromStatus: order.status?.name ?? null,
+      toStatus: cancelled.name,
     });
 
     // Commission reversal hook (G-01): customer cancellation reverses approved

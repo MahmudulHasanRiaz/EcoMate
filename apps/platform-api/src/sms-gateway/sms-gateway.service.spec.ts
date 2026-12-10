@@ -85,13 +85,34 @@ describe('MimsmsProvider', () => {
     ).rejects.toMatchObject({ code: 'insufficient_balance' });
   });
 
-  it('treats HTTP 200 with no code field as success', async () => {
+  it('never claims success on HTTP 200 with no success code', async () => {
     const { fetchFn } = mockFetch(() => ({ status: 200, text: '{}' }));
-    const result = await new MimsmsProvider(fetchFn).send(
-      { to: '8801712345678', message: 'hi' },
-      MIMSMS_CONFIG,
-    );
-    expect(result.segments).toBe(1);
+    await expect(
+      new MimsmsProvider(fetchFn).send(
+        { to: '8801712345678', message: 'hi' },
+        MIMSMS_CONFIG,
+      ),
+    ).rejects.toMatchObject({ code: 'provider_error' });
+  });
+
+  it('never claims success on a non-JSON 200 body or code 200 over HTTP 500', async () => {
+    const text = mockFetch(() => ({ status: 200, text: 'OK' }));
+    await expect(
+      new MimsmsProvider(text.fetchFn).send(
+        { to: '8801712345678', message: 'hi' },
+        MIMSMS_CONFIG,
+      ),
+    ).rejects.toMatchObject({ code: 'provider_error' });
+    const http500 = mockFetch(() => ({
+      status: 500,
+      text: JSON.stringify({ code: 200 }),
+    }));
+    await expect(
+      new MimsmsProvider(http500.fetchFn).send(
+        { to: '8801712345678', message: 'hi' },
+        MIMSMS_CONFIG,
+      ),
+    ).rejects.toMatchObject({ code: 'provider_error' });
   });
 });
 
@@ -113,6 +134,16 @@ describe('BulksmsbdProvider', () => {
     expect(second.get('type')).toBe('unicode');
     expect(second.get('number')).toBe('8801712345678');
     expect(second.get('message')).toBe('আপনার কোড 123456');
+  });
+
+  it('never claims success without an explicit response_code 202', async () => {
+    const { fetchFn } = mockFetch(() => ({ status: 200, text: '{}' }));
+    await expect(
+      new BulksmsbdProvider(fetchFn).send(
+        { to: '8801712345678', message: 'hi' },
+        { apiKey: 'k', senderId: 's' },
+      ),
+    ).rejects.toMatchObject({ code: 'provider_error' });
   });
 
   it('maps response_code 1007 to insufficient_balance', async () => {
@@ -167,6 +198,19 @@ describe('AutomasProvider', () => {
     expect(JSON.parse(calls[0].body).smsformat).toBe(8);
     await provider.send({ to: '8801712345678', message: 'code' }, config);
     expect(JSON.parse(calls[1].body).smsformat).toBeUndefined();
+  });
+
+  it('never claims success without an explicit per-recipient status 0', async () => {
+    const { fetchFn } = mockFetch(() => ({
+      status: 200,
+      text: JSON.stringify({ response: [] }),
+    }));
+    await expect(
+      new AutomasProvider(fetchFn).send(
+        { to: '8801712345678', message: 'hi' },
+        config,
+      ),
+    ).rejects.toMatchObject({ code: 'provider_error' });
   });
 
   it('maps status 1000 to insufficient_balance', async () => {

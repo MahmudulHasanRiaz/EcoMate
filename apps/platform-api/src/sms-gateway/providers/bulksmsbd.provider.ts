@@ -18,7 +18,9 @@ import { postWithTimeout } from './http';
  * WordPress plugin + Laravel/Django wrappers).
  * Send: GET|POST https://bulksmsbd.net/api/smsapi (form params)
  *   api_key, type=text|unicode, number=8801XXXXXXXXX, senderid, message
- * Success: response_code 202. Error codes include 1007 insufficient
+ * Success: response_code 202 ONLY — a 2xx body with no readable
+ * response_code is not proof of acceptance and fails as
+ * provider_error (never a false "sent"). Error codes include 1007 insufficient
  * balance and 1032 IP not whitelisted (full table on the docs page).
  * Balance: GET|POST /api/getBalanceApi. No documented delivery-report
  * endpoint.
@@ -67,6 +69,12 @@ export class BulksmsbdProvider implements SmsProvider {
       throw new SmsGatewayError(
         'provider_error',
         `BulkSMSBD send failed (HTTP ${res.status}).`,
+      );
+    }
+    if (code !== 202) {
+      throw new SmsGatewayError(
+        'provider_error',
+        'BulkSMSBD send failed (no success response_code in the provider response).',
       );
     }
     return {
