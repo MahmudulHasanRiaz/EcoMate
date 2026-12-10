@@ -20,6 +20,7 @@ export const OBSERVED_QUEUES = [
   'tracking-dlq',
   'metering',
   'inbox-send',
+  'order-sms',
   'store-product-sync',
   'store-stock-sync',
   'store-order-ingest',

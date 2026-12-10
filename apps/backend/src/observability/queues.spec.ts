@@ -8,7 +8,7 @@ describe('OBSERVED_QUEUES inventory (gorust-audit-c)', () => {
     const registered = [
       'backup', 'email', 'import', 'media', 'tracking', 'tracking-dlq',
       'marketing', 'metering', 'security-events', 'security-aggregate',
-      'courier-settlement-import', 'inbox-send',
+      'courier-settlement-import', 'inbox-send', 'tenant-backup', 'order-sms',
       'store-product-sync', 'store-stock-sync', 'store-order-ingest',
       'store-order-push', 'store-reconcile', 'store-maintenance',
       'store-product-import', 'store-product-import-images',
