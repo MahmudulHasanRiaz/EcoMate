@@ -71,22 +71,24 @@ export function SxToggle({
 
 /**
  * Segmented completeness bar: one segment per required piece, filled
- * green when saved/entered. "3/5" beside it — no sentence needed.
+ * in the panel tone colour when saved/entered (amber while incomplete). "3/5" beside it — no sentence needed.
  */
 export function SxSegments({
   done,
   total,
   label,
+  tone = 'ready',
 }: {
   done: number;
   total: number;
   label: string;
+  tone?: SxTone;
 }) {
   if (total <= 0) return null;
   const clamped = Math.max(0, Math.min(done, total));
   return (
     <span
-      className="sx-segments"
+      className={`sx-segments sx-segments--${tone}`}
       role="img"
       aria-label={`${label}: ${clamped} of ${total} in place`}
       title={`${label}: ${clamped}/${total}`}
@@ -169,6 +171,7 @@ export function SxPanel({
               done={segments.done}
               total={segments.total}
               label={title}
+              tone={tone}
             />
           ) : null}
           <SxStatus tone={tone} label={statusLabel} />
