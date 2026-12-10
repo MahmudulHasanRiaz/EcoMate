@@ -2975,6 +2975,7 @@ model LandingPage {
   sections  Json?     @default("[]")
   customHtml String?   @db.Text
   customCss String?   @db.Text
+  customJs  String?   @db.Text
   productIds Json?     @default("[]")
   comboIds  Json?     @default("[]")
   trackingJson Json?     @default("{}")

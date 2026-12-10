@@ -9,6 +9,7 @@ export interface LandingPage {
   sections: any[]
   customHtml: string | null
   customCss: string | null
+  customJs: string | null
   productIds: string[]
   comboIds: string[]
   trackingJson: Record<string, any>

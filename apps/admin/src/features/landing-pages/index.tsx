@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { classifyApiError } from '@/lib/api-error'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Globe, GlobeOff, Trash2, Pencil, ExternalLink, Code, Layout, Search, X, Copy, Eye, EyeOff, ChevronUp, ChevronDown, ImagePlus, LayoutPanelTop, Sparkles, FileText, LayoutGrid, ShoppingCart, ShieldCheck, Megaphone, Images, Video, Star, MessagesSquare, HelpCircle, type LucideIcon } from 'lucide-react'
+import { Plus, Globe, GlobeOff, Trash2, Pencil, ExternalLink, Code, Layout, Search, X, Copy, Eye, EyeOff, ChevronUp, ChevronDown, ImagePlus, LayoutPanelTop, Sparkles, FileText, LayoutGrid, ShoppingCart, ShieldCheck, Megaphone, Images, Video, Star, MessagesSquare, HelpCircle, Monitor, Smartphone, RefreshCw, type LucideIcon } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
@@ -23,7 +23,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { landingPagesApi, type LandingPage } from './api'
 import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
-import { buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, getLandingPageStatus } from './helpers'
+import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, CUSTOM_PREVIEW_SANDBOX, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty } from './helpers'
 import { apiClient } from '@/lib/api-client'
 import { PageInfo } from '@/components/page-info'
 /** Asia/Dhaka, en-GB — same format as the rest of admin; kept local so this
@@ -118,6 +118,61 @@ function SectionProductPicker({ onAdd }: { onAdd: (p: any) => void }) {
   )
 }
 
+export type CustomCodeTab = 'html' | 'css' | 'js' | 'preview'
+
+/**
+ * Sandboxed live preview of the custom code. sandbox="allow-scripts"
+ * ONLY (see CUSTOM_PREVIEW_SANDBOX): the srcDoc document runs with an
+ * opaque origin, so previewed HTML/CSS/JS has zero access to the admin
+ * session, cookies, storage or parent DOM, and cannot navigate the tab,
+ * open popups, submit forms or show modals.
+ */
+export function CustomPreviewFrame({ doc, device, nonce }: { doc: string; device: 'desktop' | 'mobile'; nonce: number }) {
+  return (
+    <iframe
+      key={nonce}
+      title='Custom code preview'
+      sandbox={CUSTOM_PREVIEW_SANDBOX}
+      srcDoc={doc}
+      referrerPolicy='no-referrer'
+      className={`h-[50dvh] w-full rounded-[4px] border bg-white ${device === 'mobile' ? 'mx-auto max-w-[390px]' : ''}`}
+    />
+  )
+}
+
+/** Code textarea: Tab inserts two spaces instead of leaving the field. */
+export function CodeEditorTextarea({ value, onChange, placeholder, label }: {
+  value: string
+  onChange: (v: string) => void
+  placeholder: string
+  label: string
+}) {
+  return (
+    <Textarea
+      aria-label={label}
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      onKeyDown={e => {
+        if (e.key !== 'Tab' || e.shiftKey) return
+        e.preventDefault()
+        const el = e.currentTarget
+        const { selectionStart, selectionEnd } = el
+        onChange(value.slice(0, selectionStart) + '  ' + value.slice(selectionEnd))
+        requestAnimationFrame(() => el.setSelectionRange(selectionStart + 2, selectionStart + 2))
+      }}
+      placeholder={placeholder}
+      spellCheck={false}
+      autoCapitalize='none'
+      autoCorrect='off'
+      wrap='off'
+      className='field-sizing-fixed h-[50dvh] resize-none overflow-auto whitespace-pre rounded-[4px] font-mono text-xs leading-relaxed'
+    />
+  )
+}
+
+const codeStats = (v: string) =>
+  `${v ? v.split('\n').length : 0} lines · ${(new TextEncoder().encode(v).length / 1024).toFixed(1)} KB`
+
 export function LandingPages() {
   const queryClient = useQueryClient()
   const [formOpen, setFormOpen] = useState(false)
@@ -136,6 +191,11 @@ export function LandingPages() {
   const [sections, setSections] = useState<any[]>([])
   const [customHtml, setCustomHtml] = useState('')
   const [customCss, setCustomCss] = useState('')
+  const [customJs, setCustomJs] = useState('')
+  const [codeTab, setCodeTab] = useState<CustomCodeTab>('html')
+  const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop')
+  const [previewDoc, setPreviewDoc] = useState('')
+  const [previewNonce, setPreviewNonce] = useState(0)
   const [selectedProducts, setSelectedProducts] = useState<{ id: string; name: string }[]>([])
   const [productSearch, setProductSearch] = useState('')
   const [productResults, setProductResults] = useState<any[]>([])
@@ -162,59 +222,58 @@ export function LandingPages() {
   const pages = (data as any)?.data || []
   const totalPages = (data as any)?.meta?.totalPages || 1
 
+  // Refresh the open editor's row from a mutation response so the footer
+  // (Preview slug, Publish/Unpublish) never acts on stale state.
+  const syncEditRow = (res: any) => {
+    const row = res?.data
+    if (row?.id) setEditRow(prev => (prev && prev.id === row.id ? row : prev))
+  }
+
   const createMut = useMutation({
     mutationFn: landingPagesApi.create,
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); setFormOpen(false); reset(); toast.success('Landing page created'); setHasUnsaved(false); },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
   const updateMut = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => landingPagesApi.update(id, data),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); toast.success('Saved'); setHasUnsaved(false); },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onSuccess: (res: any) => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Saved'); setHasUnsaved(false); },
+    onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
   const deleteMut = useMutation({
     mutationFn: landingPagesApi.delete,
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); setDeleteTarget(null); toast.success('Deleted'); },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
   const publishMut = useMutation({
     mutationFn: landingPagesApi.publish,
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); toast.success('Published'); },
+    onSuccess: (res: any) => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Published'); },
+    onError: (e: any) => toast.error(extractApiErrorMessage(e, 'Publish failed')),
   })
 
   const unpublishMut = useMutation({
     mutationFn: landingPagesApi.unpublish,
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); toast.success('Unpublished'); },
+    onSuccess: (res: any) => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Unpublished'); },
+    onError: (e: any) => toast.error(extractApiErrorMessage(e, 'Unpublish failed')),
   })
 
   const cloneMut = useMutation({
-    mutationFn: (row: LandingPage) => landingPagesApi.create({
-      title: `Copy of ${row.title}`,
-      slug: `${row.slug}-copy-${Date.now()}`.slice(0, 60),
-      pageType: row.pageType,
-      templateId: row.templateId,
-      sections: row.sections,
-      customHtml: row.customHtml,
-      customCss: row.customCss,
-      productIds: Array.isArray(row.productIds) ? row.productIds : [],
-      // comboIds intentionally NOT cloned/sent: combos render nowhere
-      // (audit §3.3); existing rows keep their stored value untouched.
-    }),
+    mutationFn: (row: LandingPage) => landingPagesApi.create(buildClonePayload(row)),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); toast.success('Duplicated'); },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
   const isPending = createMut.isPending || updateMut.isPending
+  const isPublishing = publishMut.isPending || unpublishMut.isPending
 
   // Mark form as dirty when any field changes
   const markDirty = () => { if (!hasUnsaved) setHasUnsaved(true) }
 
   const reset = () => {
     setTitle(''); setSlug(''); setPageType('template'); setTemplateId('clothing'); setSections([])
-    setCustomHtml(''); setCustomCss(''); setPrimaryColor('#3730a3'); setSelectedProducts([]); setTab('general'); setEditRow(null); setHasUnsaved(false)
+    setCustomHtml(''); setCustomCss(''); setCustomJs(''); setCodeTab('html'); setPrimaryColor('#3730a3'); setSelectedProducts([]); setTab('general'); setEditRow(null); setHasUnsaved(false)
   }
 
   const openEdit = (row: LandingPage) => {
@@ -224,6 +283,9 @@ export function LandingPages() {
     setSections(row.sections || [])
     setCustomHtml(row.customHtml || '')
     setCustomCss(row.customCss || '')
+    setCustomJs(row.customJs || '')
+    setCodeTab('html')
+    setHasUnsaved(false)
     setPrimaryColor(row.trackingJson?.primaryColor || '#3730a3')
     // Resolve product names from IDs
     const pIds = Array.isArray(row.productIds) ? row.productIds : []
@@ -247,22 +309,62 @@ export function LandingPages() {
     setTab('general')
   }
 
-  const handleSave = () => {
-    if (!title || !slug) { toast.error('Title and slug are required'); return }
-    if (!/^[a-z0-9-]+$/.test(slug)) { toast.error('Slug must be lowercase alphanumeric with dashes only'); return }
-    if (pageType === 'custom' && !customHtml.trim()) { toast.error('Custom HTML is empty. Paste your code or switch to Template mode.'); return }
-    const payload = buildSavePayload({
-      title, slug, pageType, templateId, sections, customHtml, customCss,
+  const validatedPayload = (): Record<string, any> | null => {
+    if (!title || !slug) { toast.error('Title and slug are required'); return null }
+    if (!/^[a-z0-9-]+$/.test(slug)) { toast.error('Slug must be lowercase alphanumeric with dashes only'); return null }
+    if (pageType === 'custom' && isCustomCodeEmpty(customHtml, customCss, customJs)) {
+      toast.error('Custom code is empty. Add HTML, CSS or JavaScript, or switch to Template mode.')
+      return null
+    }
+    return buildSavePayload({
+      title, slug, pageType, templateId, sections, customHtml, customCss, customJs,
       productIds: selectedProducts.map(p => p.id),
       primaryColor,
       existingTrackingJson: editRow?.trackingJson,
     })
+  }
+
+  const handleSave = () => {
+    const payload = validatedPayload()
+    if (!payload) return
     if (editRow) {
       updateMut.mutate({ id: editRow.id, data: payload })
     } else {
       createMut.mutate(payload)
     }
   }
+
+  // Publish must never silently publish the OLD saved version while the
+  // editor holds unsaved changes: save first, publish only on success.
+  const handlePublish = async () => {
+    if (!editRow) return
+    if (!hasUnsaved) { publishMut.mutate(editRow.id); return }
+    const payload = validatedPayload()
+    if (!payload) return
+    try {
+      await updateMut.mutateAsync({ id: editRow.id, data: payload })
+      await publishMut.mutateAsync(editRow.id)
+    } catch {
+      // The failing mutation's onError already toasted the reason;
+      // publish is not attempted when the save failed.
+    }
+  }
+
+  const requestClose = () => {
+    if (hasUnsaved) { setCloseConfirm(true); return }
+    setFormOpen(false); reset()
+  }
+
+  // Sandboxed preview: rebuild the srcDoc document 500ms after typing
+  // stops, so the iframe (and its JS) does not reload on every keystroke.
+  useEffect(() => {
+    if (!formOpen || pageType !== 'custom') return
+    const t = setTimeout(
+      () => setPreviewDoc(buildCustomPreviewDocument({ customHtml, customCss, customJs, title })),
+      500,
+    )
+    return () => clearTimeout(t)
+  }, [formOpen, pageType, customHtml, customCss, customJs, title])
 
   // Product search with debounce
   useEffect(() => {
@@ -285,12 +387,14 @@ export function LandingPages() {
   const addProduct = (p: any) => {
     if (!selectedProducts.find(sp => sp.id === p.id)) {
       setSelectedProducts(prev => [...prev, { id: p.id, name: p.name }])
+      markDirty()
     }
     setProductSearch(''); setShowProductDropdown(false)
   }
 
   const removeProduct = (id: string) => {
     setSelectedProducts(prev => prev.filter(p => p.id !== id))
+    markDirty()
   }
 
   // Media picker: the value(s) for the field the picker is choosing for.
@@ -337,6 +441,7 @@ export function LandingPages() {
 
   // Template section builder
   const updateSection = (index: number, field: string, value: any) => {
+    markDirty()
     setSections(prev => {
       const next = [...prev]
       next[index] = { ...next[index], [field]: value }
@@ -773,11 +878,8 @@ export function LandingPages() {
       </Main>
 
       {/* Create/Edit Dialog */}
-      <Dialog open={formOpen} onOpenChange={(v) => {
-        if (!v && hasUnsaved) { setCloseConfirm(true); return }
-        if (!v) { setFormOpen(false); reset(); }
-      }}>
-        <DialogContent className='flex max-h-[90dvh] !max-w-[800px] flex-col overflow-hidden rounded-[6px] p-0'>
+      <Dialog open={formOpen} onOpenChange={(v) => { if (!v) requestClose() }}>
+        <DialogContent className={`flex max-h-[92dvh] flex-col overflow-hidden rounded-[6px] p-0 ${pageType === 'custom' ? '!max-w-[960px]' : '!max-w-[800px]'}`}>
           <DialogHeader className='px-6 pt-6 pb-0'>
             <DialogTitle>{editRow ? `Edit: ${editRow.title}` : 'New Landing Page'}</DialogTitle>
             <DialogDescription>Configure your sales page content and tracking.</DialogDescription>
@@ -806,7 +908,7 @@ export function LandingPages() {
                   <Label>Page Type</Label>
                   <div className='flex gap-3'>
                     <button
-                      onClick={() => setPageType('template')}
+                      onClick={() => { setPageType('template'); markDirty() }}
                       className={`flex-1 flex items-center gap-2 rounded-lg border-2 p-3 text-sm transition-colors ${
                         pageType === 'template' ? 'border-primary bg-primary/5' : 'border-border hover:border-muted-foreground'
                       }`}
@@ -818,7 +920,7 @@ export function LandingPages() {
                       </div>
                     </button>
                     <button
-                      onClick={() => setPageType('custom')}
+                      onClick={() => { setPageType('custom'); markDirty() }}
                       className={`flex-1 flex items-center gap-2 rounded-lg border-2 p-3 text-sm transition-colors ${
                         pageType === 'custom' ? 'border-primary bg-primary/5' : 'border-border hover:border-muted-foreground'
                       }`}
@@ -826,7 +928,7 @@ export function LandingPages() {
                       <Code className='h-5 w-5' />
                       <div className='text-left'>
                         <p className='font-medium'>Custom Code</p>
-                        <p className='text-xs text-muted-foreground'>Full HTML control</p>
+                        <p className='text-xs text-muted-foreground'>Full HTML, CSS &amp; JavaScript</p>
                       </div>
                     </button>
                   </div>
@@ -835,13 +937,13 @@ export function LandingPages() {
                 {pageType === 'template' && (
                   <div className='space-y-1.5'>
                     <Label>Template</Label>
-                    <SearchableSelect triggerClassName='h-9 rounded-[4px] shadow-none' value={templateId} onChange={setTemplateId} options={[{id:'clothing',label:'Clothing Sales Page'}]} />
+                    <SearchableSelect triggerClassName='h-9 rounded-[4px] shadow-none' value={templateId} onChange={v => { setTemplateId(v); markDirty() }} options={[{id:'clothing',label:'Clothing Sales Page'}]} />
                   </div>
                 )}
                 <div className='space-y-1.5'>
                   <Label>Brand Primary Color</Label>
                   <div className='flex items-center gap-2'>
-                    <input type='color' value={primaryColor} onChange={e => setPrimaryColor(e.target.value)}
+                    <input type='color' value={primaryColor} onChange={e => { setPrimaryColor(e.target.value); markDirty() }}
                       className='w-10 h-10 rounded cursor-pointer border' />
                     <span className='text-xs text-muted-foreground'>{primaryColor}</span>
                   </div>
@@ -926,39 +1028,86 @@ export function LandingPages() {
                     )}
                   </div>
                 ) : (
-                  <div className='space-y-4'>
-                    <div className='flex items-center justify-between'>
-                      <div>
-                        <p className='text-sm font-medium'>Custom HTML</p>
-                        <p className='text-xs text-muted-foreground'>HTML fragment only — no JavaScript. Checkout and tracking are provided by the platform.</p>
+                  <div className='space-y-2'>
+                    <div className='flex flex-wrap items-center gap-2'>
+                      <div className='flex rounded-[4px] border p-0.5' role='tablist' aria-label='Custom code editor'>
+                        {([
+                          ['html', 'HTML'],
+                          ['css', 'CSS'],
+                          ['js', 'JavaScript'],
+                          ['preview', 'Preview'],
+                        ] as [CustomCodeTab, string][]).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type='button'
+                            role='tab'
+                            aria-selected={codeTab === value}
+                            onClick={() => setCodeTab(value)}
+                            className={`h-7 rounded-[3px] px-2.5 text-xs font-medium transition-colors ${codeTab === value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                          >
+                            {label}
+                          </button>
+                        ))}
                       </div>
-                      <div className='flex items-center gap-2'>
-                        <Button variant='outline' size='sm' onClick={() => {
+                      {codeTab === 'preview' && (
+                        <div className='flex items-center gap-1'>
+                          <Button variant={previewDevice === 'desktop' ? 'secondary' : 'ghost'} size='sm' className='h-7 w-7 p-0' title='Desktop width' onClick={() => setPreviewDevice('desktop')}>
+                            <Monitor className='h-3.5 w-3.5' />
+                          </Button>
+                          <Button variant={previewDevice === 'mobile' ? 'secondary' : 'ghost'} size='sm' className='h-7 w-7 p-0' title='Mobile width' onClick={() => setPreviewDevice('mobile')}>
+                            <Smartphone className='h-3.5 w-3.5' />
+                          </Button>
+                          <Button variant='ghost' size='sm' className='h-7 w-7 p-0' title='Reload preview' onClick={() => setPreviewNonce(n => n + 1)}>
+                            <RefreshCw className='h-3.5 w-3.5' />
+                          </Button>
+                        </div>
+                      )}
+                      <div className='ms-auto flex items-center gap-2'>
+                        <Button variant='outline' size='sm' className='h-7 text-xs' onClick={() => {
                           navigator.clipboard.writeText(buildAiInstructions())
                           toast.success('AI instructions copied to clipboard')
                         }}>
-                          <Copy className='h-4 w-4 mr-1' /> Copy AI instructions
+                          <Copy className='h-3.5 w-3.5 mr-1' /> Copy AI instructions
                         </Button>
                         <PromptReferenceModal />
                       </div>
                     </div>
-                    <Textarea
-                      value={customHtml}
-                      onChange={e => setCustomHtml(e.target.value)}
-                      rows={24}
-                      placeholder='<div id="ecomate-checkout-mount"></div>'
-                      className='font-mono text-xs leading-relaxed'
-                    />
-                    <div className='space-y-1.5'>
-                      <Label>Custom CSS</Label>
-                      <p className='text-xs text-muted-foreground'>Plain CSS only — no Tailwind classes, no @import. Scoped to your page automatically.</p>
-                      <Textarea
-                        value={customCss}
-                        onChange={e => { setCustomCss(e.target.value); markDirty(); }}
-                        rows={10}
-                        placeholder={'.hero {\n  padding: 2rem;\n}'}
-                        className='font-mono text-xs leading-relaxed'
+
+                    {codeTab === 'html' && (
+                      <CodeEditorTextarea
+                        label='Custom HTML'
+                        value={customHtml}
+                        onChange={v => { setCustomHtml(v); markDirty() }}
+                        placeholder={'<section class="hero">\n  <h1>Your headline</h1>\n</section>\n<div id="ecomate-checkout-mount"></div>'}
                       />
+                    )}
+                    {codeTab === 'css' && (
+                      <CodeEditorTextarea
+                        label='Custom CSS'
+                        value={customCss}
+                        onChange={v => { setCustomCss(v); markDirty() }}
+                        placeholder={'.hero {\n  padding: 2rem;\n}'}
+                      />
+                    )}
+                    {codeTab === 'js' && (
+                      <CodeEditorTextarea
+                        label='Custom JavaScript'
+                        value={customJs}
+                        onChange={v => { setCustomJs(v); markDirty() }}
+                        placeholder={'// Runs after the HTML, inside the sandboxed page\nconsole.log("hello")'}
+                      />
+                    )}
+                    {codeTab === 'preview' && (
+                      <CustomPreviewFrame doc={previewDoc} device={previewDevice} nonce={previewNonce} />
+                    )}
+
+                    <div className='flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground'>
+                      <span>
+                        {codeTab === 'preview'
+                          ? 'Sandboxed preview — your code runs isolated from the admin. Links, popups and form submits are blocked here only.'
+                          : `${codeTab === 'html' ? `HTML · ${codeStats(customHtml)}` : codeTab === 'css' ? `CSS · ${codeStats(customCss)}` : `JavaScript · ${codeStats(customJs)}`} · Full freedom: any HTML, CSS and JS.`}
+                      </span>
+                      {hasUnsaved && <span className='font-medium text-warning'>Unsaved changes</span>}
                     </div>
                   </div>
                 )}
@@ -1015,7 +1164,7 @@ export function LandingPages() {
                         </Badge>
                       ))}
                       {selectedProducts.length > 1 && (
-                        <button onClick={() => setSelectedProducts([])} className='text-[11px] text-muted-foreground hover:text-destructive ml-1'>
+                        <button onClick={() => { setSelectedProducts([]); markDirty() }} className='text-[11px] text-muted-foreground hover:text-destructive ml-1'>
                           Clear all
                         </button>
                       )}
@@ -1033,22 +1182,25 @@ export function LandingPages() {
           <div className='border-t px-6 py-3 flex justify-between items-center'>
             {editRow && (
               <div className='flex gap-2'>
-                <Button variant='outline' size='sm' onClick={() => window.open(buildPreviewUrl(editRow.slug), '_blank')}>
+                <Button variant='outline' size='sm' onClick={() => {
+                  if (hasUnsaved) toast('Storefront preview shows the last saved version — save to include your changes.')
+                  window.open(buildPreviewUrl(editRow.slug), '_blank')
+                }}>
                   <ExternalLink className='h-4 w-4 mr-1' /> Preview
                 </Button>
                 {editRow.isActive && !editRow.isDraft ? (
-                  <Button variant='outline' size='sm' onClick={() => unpublishMut.mutate(editRow.id)}>
+                  <Button variant='outline' size='sm' disabled={isPublishing} onClick={() => unpublishMut.mutate(editRow.id)}>
                     <GlobeOff className='h-4 w-4 mr-1' /> Unpublish
                   </Button>
                 ) : (
-                  <Button variant='outline' size='sm' className='text-success border-green-600' onClick={() => publishMut.mutate(editRow.id)}>
-                    <Globe className='h-4 w-4 mr-1' /> Publish
+                  <Button variant='outline' size='sm' className='text-success border-green-600' disabled={isPending || isPublishing} onClick={handlePublish}>
+                    <Globe className='h-4 w-4 mr-1' /> {hasUnsaved ? 'Save & Publish' : 'Publish'}
                   </Button>
                 )}
               </div>
             )}
             <div className='flex gap-2 ms-auto'>
-              <Button variant='outline' onClick={() => { setFormOpen(false); reset(); }}>Cancel</Button>
+              <Button variant='outline' onClick={requestClose}>Cancel</Button>
               <Button onClick={handleSave} disabled={!title || !slug || isPending}>
                 {isPending ? <EcoMateLoader size="sm" className="text-current mr-1" /> : null}
                 {editRow ? 'Save' : 'Create'}
@@ -1099,16 +1251,16 @@ export function PromptReferenceModal() {
 
   return (
     <>
-      <Button variant='outline' size='sm' onClick={() => setOpen(true)}>
-        <Code className='h-4 w-4 mr-1' /> Prompt Reference
+      <Button variant='outline' size='sm' className='h-7 text-xs' onClick={() => setOpen(true)}>
+        <Code className='h-3.5 w-3.5 mr-1' /> Prompt Reference
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className='max-w-2xl max-h-[85vh] overflow-y-auto'>
           <DialogHeader>
             <DialogTitle>Custom Code — Full Integration Guide</DialogTitle>
             <DialogDescription>
-              Custom code is HTML + plain CSS only — no JavaScript of any kind. Tracking and
-              checkout are provided by the platform. Give this to any AI to generate a safe page.
+              Full HTML, CSS and JavaScript freedom in three fields, running in a sandboxed
+              page. Give this to any AI to generate a page for you.
             </DialogDescription>
           </DialogHeader>
           <div className='space-y-4 text-sm'>
@@ -1123,8 +1275,8 @@ export function PromptReferenceModal() {
               <h4 className='font-semibold text-sm mb-2'>Copy the instructions for any AI</h4>
               <p className='text-xs text-muted-foreground leading-relaxed mb-3'>
                 This copies the same contract shown above, plus a slot for your requirements.
-                Paste it into any AI, fill in your requirements, and paste the two blocks it
-                returns into the Custom HTML and Custom CSS fields.
+                Paste it into any AI, fill in your requirements, and paste the three blocks it
+                returns into the HTML, CSS and JavaScript fields.
               </p>
               <Button variant='default' size='sm' onClick={() => {
                 navigator.clipboard.writeText(buildAiInstructions())

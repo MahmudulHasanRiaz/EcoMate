@@ -12,6 +12,32 @@ import {
 } from './dto/landing-page.dto';
 import { assertValidCustomCode } from './custom-code-validation';
 
+/**
+ * Fields served to unauthenticated / storefront-server callers
+ * (published + preview). Everything the renderer needs, minus
+ * `tenantId` — the tenant is resolved from the request host and RLS
+ * scopes the row; echoing the id only helps cross-tenant probing.
+ */
+const PUBLIC_PAGE_SELECT = {
+  id: true,
+  title: true,
+  slug: true,
+  pageType: true,
+  templateId: true,
+  sections: true,
+  customHtml: true,
+  customCss: true,
+  customJs: true,
+  productIds: true,
+  comboIds: true,
+  trackingJson: true,
+  isActive: true,
+  isDraft: true,
+  publishedAt: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
 @Injectable()
 export class LandingPagesService {
   constructor(private readonly prisma: PrismaService) {}
@@ -34,8 +60,15 @@ export class LandingPagesService {
   }
 
   async list(query: { page?: number; perPage?: number }) {
-    const page = query.page || 1;
-    const perPage = query.perPage || 20;
+    // Clamp: an unbounded perPage (or NaN from a non-numeric query)
+    // must not turn into an unbounded findMany / Prisma error.
+    const page =
+      Number.isFinite(query.page) && (query.page as number) > 0
+        ? Math.floor(query.page as number)
+        : 1;
+    const perPage = Number.isFinite(query.perPage)
+      ? Math.min(100, Math.max(1, Math.floor(query.perPage as number)))
+      : 20;
     const [data, total] = await Promise.all([
       this.prisma.landingPage.findMany({
         skip: (page - 1) * perPage,
@@ -57,7 +90,10 @@ export class LandingPagesService {
   }
 
   async findBySlug(slug: string) {
-    const page = await this.prisma.landingPage.findFirst({ where: { slug } });
+    const page = await this.prisma.landingPage.findFirst({
+      where: { slug },
+      select: PUBLIC_PAGE_SELECT,
+    });
     if (!page) throw new NotFoundException('Landing page not found');
     return page;
   }
@@ -65,15 +101,16 @@ export class LandingPagesService {
   async findPublishedBySlug(slug: string) {
     const page = await this.prisma.landingPage.findFirst({
       where: { slug, isActive: true, isDraft: false },
+      select: PUBLIC_PAGE_SELECT,
     });
     if (!page) throw new NotFoundException('Landing page not found');
     return page;
   }
 
   async create(dto: CreateLandingPageDto) {
-    // Fail fast on unsafe custom code before any other check or write.
+    // Fail fast on oversize/misshapen payloads before any other check or write.
     assertValidCustomCode(dto);
-    if (!dto.title || !dto.slug) {
+    if (!dto.title?.trim() || !dto.slug) {
       throw new BadRequestException(
         'Page title and URL slug are both required',
       );
@@ -89,6 +126,7 @@ export class LandingPagesService {
           sections: dto.sections || [],
           customHtml: dto.customHtml,
           customCss: dto.customCss,
+          customJs: dto.customJs,
           productIds: dto.productIds || [],
           comboIds: dto.comboIds || [],
           trackingJson: dto.trackingJson || {},
@@ -100,9 +138,12 @@ export class LandingPagesService {
   }
 
   async update(id: string, dto: UpdateLandingPageDto) {
-    // Fail fast on unsafe custom code before any DB read or write.
+    // Fail fast on oversize/misshapen payloads before any DB read or write.
     assertValidCustomCode(dto);
     await this.findById(id);
+    if (dto.title !== undefined && !dto.title.trim()) {
+      throw new BadRequestException('Page title must not be empty');
+    }
     if (dto.slug !== undefined) {
       this.validateSlug(dto.slug);
     }
@@ -114,9 +155,12 @@ export class LandingPagesService {
           ...(dto.slug !== undefined && { slug: dto.slug }),
           ...(dto.pageType !== undefined && { pageType: dto.pageType }),
           ...(dto.templateId !== undefined && { templateId: dto.templateId }),
-          ...(dto.sections !== undefined && { sections: dto.sections }),
+          // sections: null means "not sent" (older admin sent null in
+          // custom mode) — preserve stored sections, never wipe them.
+          ...(dto.sections != null && { sections: dto.sections }),
           ...(dto.customHtml !== undefined && { customHtml: dto.customHtml }),
           ...(dto.customCss !== undefined && { customCss: dto.customCss }),
+          ...(dto.customJs !== undefined && { customJs: dto.customJs }),
           ...(dto.productIds !== undefined && { productIds: dto.productIds }),
           ...(dto.comboIds !== undefined && { comboIds: dto.comboIds }),
           ...(dto.trackingJson !== undefined && {

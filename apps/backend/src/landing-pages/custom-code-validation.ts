@@ -1,182 +1,191 @@
 import { BadRequestException } from '@nestjs/common';
 
 /**
- * Save-time validation for landing-page custom code (audit §4.5).
+ * Save-time validation for landing-page custom code.
  *
- * Custom code is HTML structure + CSS styling ONLY — no JavaScript of any
- * kind. This is the fail-fast layer: it rejects forbidden constructs with
- * a 400 naming the exact construct, and reports EVERY violation in one
- * error so the admin (or the AI that generated the code) can fix them all
- * at once. The storefront's DOMPurify pass is the second, render-time
- * layer — this validator is what makes the AI loop work instead of
- * silently stripping.
+ * Policy (landing builder, 2026-12-10): custom code is the tenant's own
+ * code for the tenant's own storefront — the same trust model as Shopify
+ * custom Liquid / WordPress custom HTML. There are NO construct bans:
+ * <script>, <iframe>, <form>, event handlers, javascript: URLs,
+ * @import, @font-face, etc. are all allowed. JavaScript has its own
+ * `customJs` field (builder JS tab) and may also live in <script>
+ * tags inside `customHtml`; CSS likewise in `customCss` / <style>.
  *
- * Forbidden HTML (`customHtml`): <script>, <iframe>, <object>, <embed>,
- * <form>, <link>, <meta>, <base>, <style> (CSS belongs in `customCss`),
- * <input>, <select>, <textarea>, <button>, <label>, <title>,
- * <noscript>, <template> (the platform renders the checkout form;
- * custom code must never build its own), any on* event-handler
- * attribute, `javascript:` / `vbscript:` / `data:text/html` URLs,
- * and `srcdoc`.
+ * The server stays safe by construction, not by content filtering:
+ *  - custom code is stored as inert text and served back as JSON; it is
+ *    never executed, evaluated, rendered, or templated server-side;
+ *  - writes require the edit/create landing-pages permission + the
+ *    admin_landing_pages feature (controller), and every row is
+ *    tenant-scoped by forced RLS (tenant_id policy + guard trigger);
+ *  - the only save-time checks left are SIZE caps, so a page cannot be
+ *    used to bloat storage / responses. Caps sum to under Fastify's
+ *    default 1 MiB JSON body limit, so an over-cap payload gets this
+ *    validator's named 400 instead of an opaque 413.
  *
- * Forbidden CSS (`customCss`): @import, @font-face, expression(,
- * javascript:, vbscript:, behavior:, -moz-binding, url(data:text/html.
- *
- * Size caps: customHtml 100 KB, customCss 50 KB (byte length).
+ * Render-side contract (implemented storefront/admin, NOT enforced
+ * here): tenant JS runs only in an opaque-origin sandboxed iframe
+ * (sandbox="allow-scripts", no allow-same-origin) with a document CSP
+ * blocking network egress — in the admin preview and on the public
+ * landing route alike. Backend content filtering cannot substitute
+ * for that boundary.
  */
 
-export const CUSTOM_HTML_MAX_BYTES = 100 * 1024;
-export const CUSTOM_CSS_MAX_BYTES = 50 * 1024;
+// Budget: 384 + 128 + 128 + 256 + 16 = 912 KB, under Fastify's 1 MiB
+// body limit with headroom for JSON escaping / the other fields.
+// (customHtml was 512 KB before customJs existed; the old save cap
+// was 100 KB, so 384 KB breaks no previously-savable page.)
+export const CUSTOM_HTML_MAX_BYTES = 384 * 1024;
+export const CUSTOM_CSS_MAX_BYTES = 128 * 1024;
+export const CUSTOM_JS_MAX_BYTES = 128 * 1024;
+export const SECTIONS_MAX_BYTES = 256 * 1024;
+export const TRACKING_JSON_MAX_BYTES = 16 * 1024;
+export const PRODUCT_IDS_MAX = 200;
+export const COMBO_IDS_MAX = 200;
 
 export interface CustomCodeInput {
   customHtml?: string | null;
   customCss?: string | null;
+  customJs?: string | null;
+  sections?: unknown;
+  trackingJson?: unknown;
+  productIds?: unknown;
+  comboIds?: unknown;
 }
 
-const FORBIDDEN_HTML_TAGS = [
-  'script',
-  'iframe',
-  'object',
-  'embed',
-  'form',
-  'link',
-  'meta',
-  'base',
-  'style',
-  'input',
-  'select',
-  'textarea',
-  'button',
-  'label',
-  'title',
-  'noscript',
-  'template',
-] as const;
+function byteLength(value: string): number {
+  return Buffer.byteLength(value, 'utf8');
+}
 
-function asString(value: unknown): string {
-  return typeof value === 'string' ? value : '';
+/** Serialized size of a JSON payload; undefined when not serializable. */
+function jsonByteLength(value: unknown): number | undefined {
+  try {
+    const json = JSON.stringify(value);
+    return json === undefined ? undefined : byteLength(json);
+  } catch {
+    return undefined;
+  }
+}
+
+function checkStringField(
+  violations: string[],
+  field: string,
+  value: unknown,
+  maxBytes: number,
+  maxLabel: string,
+): void {
+  if (value === undefined || value === null) return;
+  if (typeof value !== 'string') {
+    violations.push(`${field} must be a string`);
+    return;
+  }
+  const bytes = byteLength(value);
+  if (bytes > maxBytes) {
+    violations.push(
+      `${field} exceeds the ${maxLabel} size limit (${bytes} bytes)`,
+    );
+  }
+}
+
+function checkJsonField(
+  violations: string[],
+  field: string,
+  value: unknown,
+  maxBytes: number,
+  maxLabel: string,
+): void {
+  if (value === undefined || value === null) return;
+  const bytes = jsonByteLength(value);
+  if (bytes === undefined) {
+    violations.push(`${field} must be JSON-serializable`);
+    return;
+  }
+  if (bytes > maxBytes) {
+    violations.push(
+      `${field} exceeds the ${maxLabel} size limit (${bytes} bytes)`,
+    );
+  }
+}
+
+function checkIdList(
+  violations: string[],
+  field: string,
+  value: unknown,
+  max: number,
+): void {
+  if (value === undefined || value === null) return;
+  if (!Array.isArray(value)) {
+    violations.push(`${field} must be an array`);
+    return;
+  }
+  if (value.length > max) {
+    violations.push(
+      `${field} exceeds the ${max} item limit (${value.length} items)`,
+    );
+  }
+  if (value.some((v) => typeof v !== 'string' || v.length > 64)) {
+    violations.push(
+      `${field} must contain only id strings of at most 64 characters`,
+    );
+  }
 }
 
 /**
- * Validate custom HTML + CSS. Returns one message per violation found
- * (empty array = valid). Never throws — use {@link assertValidCustomCode}
- * for the fail-fast behaviour the service needs.
+ * Validate a landing-page save payload. Returns one message per
+ * violation found (empty array = valid). Never throws — use
+ * {@link assertValidCustomCode} for the fail-fast behaviour the
+ * service needs. Content constructs are never violations; only
+ * type/shape and size are.
  */
 export function validateCustomCode(input: CustomCodeInput): string[] {
   const violations: string[] = [];
-  const html = asString(input?.customHtml);
-  const css = asString(input?.customCss);
+  if (!input) return violations;
 
-  // ── Size caps (byte length — what is actually stored) ──────────────
-  if (html) {
-    const bytes = Buffer.byteLength(html, 'utf8');
-    if (bytes > CUSTOM_HTML_MAX_BYTES) {
-      violations.push(
-        `customHtml exceeds the 100 KB size limit (${bytes} bytes)`,
-      );
-    }
-  }
-  if (css) {
-    const bytes = Buffer.byteLength(css, 'utf8');
-    if (bytes > CUSTOM_CSS_MAX_BYTES) {
-      violations.push(
-        `customCss exceeds the 50 KB size limit (${bytes} bytes)`,
-      );
-    }
-  }
-
-  // ── HTML: forbidden tags (opening or closing) ───────────────────────
-  for (const tag of FORBIDDEN_HTML_TAGS) {
-    if (new RegExp(`<\\s*/?\\s*${tag}(?:\\s|>|/)`, 'i').test(html)) {
-      violations.push(`customHtml contains a forbidden <${tag}> tag`);
-    }
-  }
-
-  // ── HTML: per-tag attribute checks ──────────────────────────────────
-  // Scoped to markup tags so the same words in visible text (e.g. a
-  // paragraph explaining "don't use javascript: URLs") do not trip the
-  // validator. Event handlers and URL schemes only execute inside tags.
-  const tags = html.match(/<[^>]*>/g) ?? [];
-  const seenHandlers = new Set<string>();
-  let sawSrcdoc = false;
-  let sawJavascriptUrl = false;
-  let sawVbscriptUrl = false;
-  let sawDataHtmlUrl = false;
-  for (const tag of tags) {
-    for (const m of tag.matchAll(/(?:^|[\s/])on([a-z]+)\s*=/gi)) {
-      const name = `on${m[1].toLowerCase()}`;
-      if (!seenHandlers.has(name)) {
-        seenHandlers.add(name);
-        violations.push(
-          `customHtml contains a forbidden event-handler attribute "${name}"`,
-        );
-      }
-    }
-    if (!sawSrcdoc && /\ssrcdoc\s*=/i.test(tag)) {
-      sawSrcdoc = true;
-      violations.push(
-        'customHtml contains a forbidden "srcdoc" attribute',
-      );
-    }
-    if (!sawJavascriptUrl && /javascript\s*:/i.test(tag)) {
-      sawJavascriptUrl = true;
-      violations.push(
-        'customHtml contains a forbidden "javascript:" URL',
-      );
-    }
-    if (!sawVbscriptUrl && /vbscript\s*:/i.test(tag)) {
-      sawVbscriptUrl = true;
-      violations.push(
-        'customHtml contains a forbidden "vbscript:" URL',
-      );
-    }
-    if (!sawDataHtmlUrl && /data\s*:\s*text\/html/i.test(tag)) {
-      sawDataHtmlUrl = true;
-      violations.push(
-        'customHtml contains a forbidden "data:text/html" URL',
-      );
-    }
-  }
-
-  // ── CSS: forbidden constructs ───────────────────────────────────────
-  if (/@import\b/i.test(css)) {
-    violations.push('customCss contains a forbidden "@import" rule');
-  }
-  if (/@font-face\b/i.test(css)) {
-    violations.push('customCss contains a forbidden "@font-face" rule');
-  }
-  if (/expression\s*\(/i.test(css)) {
-    violations.push('customCss contains a forbidden "expression("');
-  }
-  if (/javascript\s*:/i.test(css)) {
-    violations.push('customCss contains a forbidden "javascript:" URL');
-  }
-  if (/vbscript\s*:/i.test(css)) {
-    violations.push('customCss contains a forbidden "vbscript:" URL');
-  }
-  if (/behavior\s*:/i.test(css)) {
-    violations.push('customCss contains a forbidden "behavior:" declaration');
-  }
-  if (/-moz-binding/i.test(css)) {
-    violations.push('customCss contains a forbidden "-moz-binding"');
-  }
-  if (/url\s*\(\s*['"]?\s*data\s*:\s*text\/html/i.test(css)) {
-    violations.push(
-      'customCss contains a forbidden "url(data:text/html...)"',
-    );
-  }
+  checkStringField(
+    violations,
+    'customHtml',
+    input.customHtml,
+    CUSTOM_HTML_MAX_BYTES,
+    '384 KB',
+  );
+  checkStringField(
+    violations,
+    'customCss',
+    input.customCss,
+    CUSTOM_CSS_MAX_BYTES,
+    '128 KB',
+  );
+  checkStringField(
+    violations,
+    'customJs',
+    input.customJs,
+    CUSTOM_JS_MAX_BYTES,
+    '128 KB',
+  );
+  checkJsonField(
+    violations,
+    'sections',
+    input.sections,
+    SECTIONS_MAX_BYTES,
+    '256 KB',
+  );
+  checkJsonField(
+    violations,
+    'trackingJson',
+    input.trackingJson,
+    TRACKING_JSON_MAX_BYTES,
+    '16 KB',
+  );
+  checkIdList(violations, 'productIds', input.productIds, PRODUCT_IDS_MAX);
+  checkIdList(violations, 'comboIds', input.comboIds, COMBO_IDS_MAX);
 
   return violations;
 }
 
-/**
- * Fail fast: throw a single 400 listing every violation found, so the
- * admin + AI loop can fix them all in one round.
- */
+/** Fail fast: throw a single 400 listing every violation found. */
 export function assertValidCustomCode(input: CustomCodeInput): void {
   const violations = validateCustomCode(input);
   if (violations.length === 0) return;
   throw new BadRequestException(
-    `Invalid custom code:\n${violations.map((v) => `- ${v}`).join('\n')}`,
+    `Invalid landing page payload:\n${violations.map((v) => `- ${v}`).join('\n')}`,
   );
 }

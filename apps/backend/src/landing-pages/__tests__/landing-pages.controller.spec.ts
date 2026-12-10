@@ -37,3 +37,16 @@ describe('LandingPagesController', () => {
     });
   });
 });
+
+describe('LandingPagesController public rate-limit policy', () => {
+  it.each(['findPublished', 'findPreview'])(
+    'adds RateLimitPolicy(storefront) on %s',
+    (method) => {
+      const meta = Reflect.getMetadata(
+        'rate_limit_policy',
+        LandingPagesController.prototype[method],
+      );
+      expect(meta).toBe('storefront');
+    },
+  );
+});

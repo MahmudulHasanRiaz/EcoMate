@@ -61,6 +61,10 @@
 # v16: Probe for 20261210130000_tenant_backup_fields (5 additive
 #     BackupJob columns, idempotent ADD COLUMN IF NOT EXISTS; all 5
 #     -> applied, fewer -> rolled back so re-apply fills the rest).
+# v17: Probes for 20261210140000_order_sms_log (OrderSmsLog table +
+#     4 indexes; all-or-none) and 20261210150000_landing_page_custom_js
+#     (one additive LandingPage.customJs column, IF NOT EXISTS;
+#     present -> applied, absent -> rolled back so re-apply fills it).
 
 set -e
 
@@ -1151,6 +1155,44 @@ probe_ddl() {
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"
+      fi
+      ;;
+
+    20261210140000_order_sms_log)
+      # DDL (one transaction): OrderSmsLog table + RLS + dedupe/claim/
+      # ordering/retention indexes. Table + all 4 indexes -> applied;
+      # neither -> not applied; anything partial -> UNKNOWN.
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.tables WHERE table_name = 'OrderSmsLog';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('OrderSmsLog_tenant_id_dedupeKey_key','OrderSmsLog_tenant_id_orderId_createdAt_idx','OrderSmsLog_tenant_id_status_createdAt_idx','OrderSmsLog_tenant_id_createdAt_idx');"
+      )"
+      if [ "$tbl" = "1" ] && [ "$idx" = "4" ]; then
+        echo "APPLIED"
+      elif [ "$tbl" = "0" ] && [ "$idx" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261210150000_landing_page_custom_js)
+      # DDL: LandingPage.customJs, added with IF NOT EXISTS. Present
+      # -> applied; absent -> NOT_APPLIED (resolve --rolled-back, then
+      # migrate deploy re-applies and adds it).
+      col_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns
+           WHERE table_name = 'LandingPage'
+             AND column_name = 'customJs';"
+      )"
+      if [ "$col_count" = "1" ]; then
+        echo "APPLIED"
+      else
+        echo "NOT_APPLIED"
       fi
       ;;
 

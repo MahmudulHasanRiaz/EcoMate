@@ -1,31 +1,36 @@
-import { describe, it, expect } from 'vitest';
-import { render } from '@testing-library/react';
-import { EcoMateSDK } from '../CustomRenderer';
+import { describe, it, expect, vi } from 'vitest';
+import { renderToString } from 'react-dom/server';
 
-function sdkCode(): string {
-  const { container } = render(<EcoMateSDK products={[]} currency="BDT" />);
-  const script = container.querySelector('script');
-  expect(script).not.toBeNull();
-  return script!.innerHTML;
-}
+// The platform checkout form is parent-rendered; stub it so this test
+// covers only the sandbox boundary.
+vi.mock('../TemplateRenderer', () => ({
+  CheckoutFormSection: () => <div data-testid="platform-checkout" />,
+}));
 
-describe('EcoMateSDK checkout.submit', () => {
-  it('passes the page-shown shipping charge through to /api/orders', () => {
-    const code = sdkCode();
-    // The bill the customer saw (page zone charge) must reach the backend —
-    // otherwise the backend falls back to the global default and the admin
-    // bill differs from what the customer paid.
-    expect(code).toMatch(/shippingCharge/);
-    expect(code).toMatch(/d\.shippingCharge/);
-    expect(code).toMatch(/d\.deliveryCharge/);
-  });
+import LandingCustomRenderer from '../CustomRenderer';
 
-  it('still posts the order payload shape the backend expects', () => {
-    const code = sdkCode();
-    expect(code).toMatch(/\/api\/orders/);
-    expect(code).toMatch(/guestName/);
-    expect(code).toMatch(/guestPhone/);
-    expect(code).toMatch(/shippingAddress/);
-    expect(code).toMatch(/paymentOptionType/);
+describe('LandingCustomRenderer sandbox boundary', () => {
+  it('renders tenant code only inside an opaque-origin sandboxed iframe', () => {
+    const html = renderToString(
+      <LandingCustomRenderer
+        html='<h1>Offer</h1><script>document.cookie</script>'
+        css=".hero{color:red}"
+        js="EcoMate.checkout.submit({})"
+        products={[{ id: 'p1', name: 'Widget', salePrice: 500, variants: [] }]}
+        productIds={['p1']}
+        currency="BDT"
+        title="Offer"
+      />,
+    );
+    expect(html).toContain('<iframe');
+    expect(html).toContain('sandbox="allow-scripts"');
+    expect(html).not.toContain('allow-same-origin');
+    // Tenant markup lives in the srcDoc attribute, never as parent DOM,
+    // and no same-origin SDK <script> is injected into the parent.
+    expect(html).not.toContain('<h1>Offer</h1>');
+    expect(html).not.toContain('<script');
+    expect(html).toContain('connect-src');
+    // Platform checkout still renders in the parent.
+    expect(html).toContain('data-testid="platform-checkout"');
   });
 });

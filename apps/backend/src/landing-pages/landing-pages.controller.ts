@@ -20,6 +20,7 @@ import {
 import { Public } from '../common/decorators/public.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { isInternalRequest } from '../common/rate-limit/internal-request';
+import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 
 @Controller('landing-pages')
 export class LandingPagesController {
@@ -42,7 +43,11 @@ export class LandingPagesController {
     return this.svc.findById(id);
   }
 
+  // Public, tenant-scoped by host + RLS. Explicit storefront policy
+  // (not the implicit api default): internal SSR fetches bypass the
+  // limiter via isInternalRequest, direct slug probing does not.
   @Public()
+  @RateLimitPolicy('storefront')
   @Get('published/:slug')
   findPublished(@Param('slug') slug: string) {
     return this.svc.findPublishedBySlug(slug);
@@ -63,6 +68,7 @@ export class LandingPagesController {
    * storefront 404 page; the published endpoint is unaffected.
    */
   @Public()
+  @RateLimitPolicy('storefront')
   @Get('preview/:slug')
   findPreview(@Param('slug') slug: string, @Req() req: any) {
     if (!isInternalRequest(req)) {
