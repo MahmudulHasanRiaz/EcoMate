@@ -46,8 +46,19 @@ export interface MfaSetup {
   otpauthUrl: string;
 }
 
+export type SessionStatus = 'loading' | 'authenticated' | 'unauthenticated';
+
 interface AuthValue {
   session: Session | null;
+  /**
+   * Boot session resolution. `loading` until the auth mode AND (in
+   * central-ba mode) the BA session + /auth/me bridge have settled —
+   * the shell and login page render a branded splash meanwhile, never
+   * the login form (reload flash, Boss 2026-12-10: dashboard → login
+   * page → dashboard on every reload, because central-ba sessions are
+   * cookie-only and `session` starts null on every boot).
+   */
+  sessionStatus: SessionStatus;
   /** Resolved runtime auth mode; null while the mode fetch is in flight. */
   authMode: AuthMode | null;
   /** True once the mode resolved to `central-ba`. Pages branch on this. */
@@ -142,18 +153,24 @@ function CentralSessionBridge({
 }: {
   onBaUser: (user: BaSessionUser | null) => void;
 }) {
-  const { data } = authClient.useSession();
+  const { data, isPending } = authClient.useSession();
   const userId = (data?.user as BaSessionUser | undefined)?.id ?? null;
   const onBaUserRef = useRef(onBaUser);
   onBaUserRef.current = onBaUser;
-  const prevUserIdRef = useRef<string | null>(null);
+  // `undefined` = nothing reported yet, so the first settled reading
+  // (including a settled null = signed out) always reports once.
+  const prevUserIdRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
+    // While the first fetch is in flight `data` is null but that is
+    // NOT a signed-out reading — reporting it would settle the boot
+    // status as unauthenticated and flash the login page.
+    if (isPending) return;
     if (prevUserIdRef.current === userId) return;
     prevUserIdRef.current = userId;
     onBaUserRef.current(
       userId ? (data?.user as BaSessionUser) : null,
     );
-  }, [userId, data?.user]);
+  }, [userId, data?.user, isPending]);
   return null;
 }
 
@@ -162,6 +179,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const sessionRef = useRef<Session | null>(session);
   sessionRef.current = session;
   const [mode, setMode] = useState<AuthMode | null>(null);
+  const [sessionStatus, setSessionStatus] =
+    useState<SessionStatus>('loading');
+  const sessionStatusRef = useRef<SessionStatus>('loading');
+  const settleSessionStatus = useCallback((next: SessionStatus) => {
+    sessionStatusRef.current = next;
+    setSessionStatus(next);
+  }, []);
   const modeRef = useRef<AuthMode | null>(null);
   // Single-flight refresh (custom-jwt mode only): concurrent 401s share
   // ONE refresh call instead of each racing the refresh-token rotation
@@ -200,9 +224,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       writeSession(null);
       sessionRef.current = null;
       setSession(null);
+      // Status stays `loading`: the BA bridge settles it once
+      // useSession + /auth/me resolve (or report signed-out).
+    } else if (
+      next === 'custom-jwt' &&
+      sessionStatusRef.current === 'loading'
+    ) {
+      // Legacy mode is synchronous: the stored session (if any) is
+      // the boot truth, no fetch stands between paint and shell.
+      settleSessionStatus(
+        sessionRef.current ? 'authenticated' : 'unauthenticated',
+      );
     }
     return next;
-  }, []);
+  }, [settleSessionStatus]);
 
   useEffect(() => {
     let cancelled = false;
@@ -212,12 +247,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // only guards a rejection in the state sync itself.
         modeRef.current = 'custom-jwt';
         setMode('custom-jwt');
+        if (sessionStatusRef.current === 'loading') {
+          settleSessionStatus(
+            sessionRef.current ? 'authenticated' : 'unauthenticated',
+          );
+        }
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [resolveMode]);
+  }, [resolveMode, settleSessionStatus]);
 
   // Keep the ref in sync synchronously with every session write. The ref
   // is only re-assigned during render (`sessionRef.current = session`
@@ -228,11 +268,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Central-ba mode stores nothing: there are no tokens (cookie
   // session), and a token-less `{ user }` object would fail
   // `parseSession` on the next boot anyway.
-  const storeSession = useCallback((next: Session | null) => {
-    sessionRef.current = next;
-    if (modeRef.current !== 'central-ba') writeSession(next);
-    setSession(next);
-  }, []);
+  const storeSession = useCallback(
+    (next: Session | null) => {
+      sessionRef.current = next;
+      if (modeRef.current !== 'central-ba') writeSession(next);
+      setSession(next);
+      if (next) {
+        settleSessionStatus('authenticated');
+      } else if (sessionStatusRef.current === 'authenticated') {
+        // Sign-out / dead-session 401 after a settled boot. A null
+        // write DURING boot (stale-session clear on the central-ba
+        // transition) must not settle as unauthenticated — that is
+        // exactly the login flash.
+        settleSessionStatus('unauthenticated');
+      }
+    },
+    [settleSessionStatus],
+  );
 
   /**
    * Publish a central-ba session, honouring the sign-in hold and the
@@ -240,26 +292,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const publishCentralSession = useCallback(
     (next: Session | null) => {
-      if (next && !isSessionPublishable(next.user)) return;
+      if (next && !isSessionPublishable(next.user)) {
+        // Forced MFA enrolment owns the next step on the login page;
+        // settle so the splash does not strand the operator.
+        settleSessionStatus('unauthenticated');
+        return;
+      }
       if (holdRef.current) {
         pendingSessionRef.current = next;
+        // Mid-login (MFA / enrolment / recovery codes): the login
+        // page must render its step, not the boot splash.
+        settleSessionStatus('unauthenticated');
         return;
       }
       pendingSessionRef.current = null;
       storeSession(next);
+      if (!next) settleSessionStatus('unauthenticated');
     },
-    [storeSession],
+    [storeSession, settleSessionStatus],
   );
 
   /** Bridge callback: a BA user appeared, changed, or went away. */
   const handleBaUser = useCallback(
     async (baUser: BaSessionUser | null) => {
       if (!baUser) {
-        // Skip the initial null (useSession still fetching); a real
-        // user → null transition (sign-out elsewhere) clears.
-        if (!seenBaUserRef.current) return;
+        // The bridge only reports null once useSession has settled,
+        // so this is a real signed-out reading (boot or sign-out
+        // elsewhere) — settle the boot status either way.
         lastBaUserIdRef.current = null;
-        publishCentralSession(null);
+        if (seenBaUserRef.current) {
+          publishCentralSession(null);
+        } else {
+          settleSessionStatus('unauthenticated');
+        }
         return;
       }
       seenBaUserRef.current = true;
@@ -279,10 +344,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (err instanceof ApiError && err.status === 401) {
           lastBaUserIdRef.current = null;
           publishCentralSession(null);
+        } else {
+          // /auth/me unreachable: never strand the operator on the
+          // splash — the login page is the honest fallback.
+          settleSessionStatus('unauthenticated');
         }
       }
     },
-    [publishCentralSession],
+    [publishCentralSession, settleSessionStatus],
   );
 
   const acknowledgeBackupCodes = useCallback(() => {
@@ -885,6 +954,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    settleSessionStatus('unauthenticated');
     const nextMode = await resolveMode().catch(
       () => 'custom-jwt' as AuthMode,
     );
@@ -910,11 +980,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }).catch(() => undefined);
     }
     storeSession(null);
-  }, [resolveMode, storeSession]);
+  }, [resolveMode, storeSession, settleSessionStatus]);
 
   const value = useMemo(
     () => ({
       session,
+      sessionStatus,
       authMode: mode,
       isCentralBa: mode === 'central-ba',
       login,
@@ -930,6 +1001,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }),
     [
       session,
+      sessionStatus,
       mode,
       login,
       sendEmailOtp,

@@ -5,6 +5,7 @@ import { AuthBrandHeader } from '../components/auth-brand-header';
 import { AuthCardFooter } from '../components/auth-card-footer';
 import { AuthLayout } from '../components/auth-layout';
 import { QrCode } from '../components/qr-code';
+import { SessionSplash } from '../components/session-splash';
 import { SocialSignIn } from '../components/social-sign-in';
 import { errorMessage, ApiError, readJson } from '../lib/api';
 import { groupSecret } from '../lib/mfa';
@@ -60,6 +61,7 @@ type Step =
 export function LoginPage() {
   const {
     session,
+    sessionStatus,
     isCentralBa,
     login,
     sendEmailOtp,
@@ -165,6 +167,9 @@ export function LoginPage() {
   // codes are never shown (they exist — the account page counts them — but
   // the user never gets to save them).
   if (session && step !== 'recovery') return <Navigate to="/" />;
+  // Reloading /login while signed in: branded splash until the boot
+  // session check settles, never a flash of the sign-in form.
+  if (sessionStatus === 'loading') return <SessionSplash />;
 
   async function submitPassword(event: FormEvent) {
     event.preventDefault();

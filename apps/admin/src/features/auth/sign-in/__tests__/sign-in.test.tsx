@@ -3,17 +3,33 @@ import { render } from 'vitest-browser-react'
 import { SignIn } from '../index'
 
 const search = vi.hoisted(() => ({ value: {}, blocked: false }))
+const boot = vi.hoisted(() => ({
+  session: null as null | { session: { id: string } },
+  pending: false,
+  navigate: vi.fn(),
+}))
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-router')>()
   return {
     ...actual,
     useSearch: () => search.value,
+    useNavigate: () => boot.navigate,
     Link: ({ children, to, className }: { children?: React.ReactNode; to: string; className?: string }) => (
       <a href={to} className={className}>{children}</a>
     ),
   }
 })
+
+vi.mock('@/lib/better-auth-client', () => ({
+  authClient: {
+    useSession: () => ({
+      data: boot.session,
+      isPending: boot.pending,
+      refetch: vi.fn().mockResolvedValue(undefined),
+    }),
+  },
+}))
 
 vi.mock('../components/user-auth-form', async () => {
   const { useEffect } = await import('react')
@@ -49,6 +65,9 @@ describe('SignIn session-expired banner (G-21)', () => {
   beforeEach(() => {
     search.value = {}
     search.blocked = false
+    boot.session = null
+    boot.pending = false
+    boot.navigate.mockClear()
   })
 
   it('renders the friendly expired banner when ?expired=1 is present', async () => {
@@ -67,6 +86,23 @@ describe('SignIn session-expired banner (G-21)', () => {
 
     const matches = await getByText('Your session has expired. Please sign in again.').all()
     expect(matches.length).toBe(0)
+  })
+
+  it('shows the branded splash, not the form, while the boot session check runs', async () => {
+    boot.pending = true
+    const { getByRole, getByTestId } = await render(<SignIn />)
+
+    await expect.element(getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+    expect((await getByTestId('user-auth-form').all()).length).toBe(0)
+  })
+
+  it('redirects a signed-in operator away instead of flashing the form', async () => {
+    boot.session = { session: { id: 's1' } }
+    await render(<SignIn />)
+
+    await vi.waitFor(() =>
+      expect(boot.navigate).toHaveBeenCalledWith({ to: '/', replace: true }),
+    )
   })
 
   it('does not render the expired banner on a normal sign-in visit', async () => {

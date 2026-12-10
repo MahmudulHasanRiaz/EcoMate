@@ -30,6 +30,7 @@ import { useAuth } from '../auth';
 import { useBranding } from '../lib/branding';
 import { readNavCollapsed, writeNavCollapsed } from '../lib/nav-collapse';
 import { AccountMenu } from './account-menu';
+import { SessionSplash } from './session-splash';
 import { SearchPalette } from './search-palette';
 
 /* Nav icons (lucide-react 1.x: Building / ChartColumn are the current
@@ -193,7 +194,7 @@ export function AppShell({
   children: ReactNode;
   secondaryNav?: ReactNode;
 }) {
-  const { session } = useAuth();
+  const { session, sessionStatus } = useAuth();
   const { platformName } = useBranding();
   const [navOpen, setNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -234,6 +235,10 @@ export function AppShell({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  // Session check before render: while boot auth is unresolved show
+  // the branded splash — redirecting on the initial null session is
+  // what flashed the login page on every reload.
+  if (sessionStatus === 'loading') return <SessionSplash />;
   if (!session) return <Navigate to="/login" />;
 
   const toggleCollapsed = () => {

@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import { useSearch } from '@tanstack/react-router'
+import { useEffect, useRef, useState } from 'react'
+import { useNavigate, useSearch } from '@tanstack/react-router'
+import { authClient } from '@/lib/better-auth-client'
 import { Card, CardContent } from '@/components/ui/card'
 import { CircleAlert } from 'lucide-react'
 import { AuthLayout } from '../auth-layout'
@@ -33,6 +34,75 @@ export function SignIn() {
   // registered > session-expired. Never stack warnings (Boss
   // screenshot 2026-12-06).
   const [blocked, setBlocked] = useState(false)
+  const navigate = useNavigate()
+  // Boot session check before render (same reload-flash pattern as the
+  // console, Boss 2026-12-10): a signed-in operator reloading
+  // /sign-in sees the branded splash, then lands in the admin — never
+  // a flash of the sign-in form. Only the FIRST settled reading
+  // decides: a session appearing later belongs to the form's own
+  // sign-in flow (MFA / membership / customer checks), which must not
+  // be raced by an auto-redirect here. ?customer=1 / ?expired=1 keep
+  // the form (the bounce/expiry explanation owns the page).
+  const { data: bootSession, isPending: bootPending, refetch: refetchBoot } =
+    authClient.useSession()
+  const [bootPhase, setBootPhase] = useState<'checking' | 'form'>('checking')
+  const bootRefetchedRef = useRef(false)
+  const [bootRefetchDone, setBootRefetchDone] = useState(false)
+  useEffect(() => {
+    if (bootPhase !== 'checking' || bootPending) return
+    if (bootSession?.session) {
+      if (customer === '1' || expired === '1') {
+        setBootPhase('form')
+        return
+      }
+      navigate({ to: redirect || '/', replace: true })
+      return
+    }
+    if (!bootRefetchedRef.current) {
+      // A settled null can be a stale cached reading (see the
+      // authenticated layout's bridge) — confirm once against the
+      // server before showing the form to a signed-in operator.
+      bootRefetchedRef.current = true
+      refetchBoot({ query: { disableCookieCache: true } })
+        .catch(() => {})
+        .finally(() => setBootRefetchDone(true))
+      return
+    }
+    if (bootRefetchDone) setBootPhase('form')
+  }, [
+    bootPhase,
+    bootPending,
+    bootSession,
+    bootRefetchDone,
+    customer,
+    expired,
+    redirect,
+    navigate,
+    refetchBoot,
+  ])
+  if (bootPhase === 'checking') {
+    return (
+      <AuthLayout>
+        <Card className='w-full max-w-[400px] gap-4 rounded-[3px]'>
+          <CardContent className='px-5'>
+            <div className='mb-4'>
+              <AuthBrandHeader />
+            </div>
+            <div
+              role='status'
+              aria-label='Loading'
+              className='flex justify-center pb-5 pt-3'
+            >
+              <span
+                aria-hidden
+                className='h-7 w-7 animate-spin rounded-full border-[3px] border-primary/25 border-t-primary motion-reduce:animate-none'
+              />
+            </div>
+          </CardContent>
+        </Card>
+      </AuthLayout>
+    )
+  }
   const banner = blocked
     ? null
     : error
