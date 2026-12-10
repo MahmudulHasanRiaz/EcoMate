@@ -17,7 +17,6 @@ const STAFF_ROLES = new Set([
   'admin',
   'employee',
   'packing_assistant',
-  'manager',
 ]);
 const SKIP_PATH =
   /^\/(api\/)?(activity-logs|health|auth\/refresh|better-auth|webhooks?|public)\b/;

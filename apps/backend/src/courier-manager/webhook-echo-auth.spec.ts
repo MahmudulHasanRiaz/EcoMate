@@ -193,12 +193,13 @@ describe('Webhook echo-auth security blockers (TDD RED)', () => {
         ip: '5.5.5.5',
         socket: { remoteAddress: '5.5.5.5' },
       };
-      const reply: any = {
+      // Middie passes the RAW Node ServerResponse (no .raw wrapper).
+      const res: any = {
         statusCode: 429,
-        raw: { on: jest.fn((ev: string, cb: () => void) => { if (ev === 'finish') finishCb = cb; }) },
+        on: jest.fn((ev: string, cb: () => void) => { if (ev === 'finish') finishCb = cb; }),
       };
       const next = jest.fn();
-      mw.use(req, reply, next);
+      mw.use(req, res, next);
       expect(next).toHaveBeenCalled();
       expect(finishCb).not.toBeNull();
       finishCb!();
