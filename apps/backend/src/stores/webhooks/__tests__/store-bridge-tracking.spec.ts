@@ -2,8 +2,10 @@
  * Store bridge Phase 2 — signed tracking ingestion + config endpoint.
  *
  * Covers: HMAC auth (incl. cross-route transplant resistance), generic
- * 401s, BR-24 external-store gating, entitlement provider filtering,
- * canonical Purchase dedup identity, opt-out, event-time window, and
+ * 401s, the external-site model (site-sent Purchase acknowledged +
+ * dropped — EcoMate sends Purchase only; pre-purchase events captured),
+ * BR-24 external-store gating (Refund), entitlement provider filtering,
+ * canonical Refund dedup identity, opt-out, event-time window, and
  * config credential shapes (canonical serverCredentials + Woo platforms.*
  * mirror, entitled+enabled only).
  */
@@ -131,6 +133,22 @@ function makeController(
   return { controller, prisma, stores };
 }
 
+const addToCartBody = {
+  eventName: 'add_to_cart',
+  eventId: 'atc_woo_123',
+  ctxId: 'ctx-1',
+  customData: { value: 1500, currency: 'bdt', content_ids: ['sku-1'] },
+  userData: { email: 'a@example.com', phone: '01700000000', fbp: 'fb.1.2.3' },
+};
+
+const refundBody = {
+  eventName: 'refund',
+  eventId: 'refund_woo_123',
+  externalOrderId: '123',
+  customData: { value: 1500, currency: 'bdt', content_ids: ['sku-1'] },
+  userData: { email: 'a@example.com', phone: '01700000000', fbp: 'fb.1.2.3' },
+};
+
 const purchaseBody = {
   eventName: 'purchase',
   eventId: 'purchase_woo_123',
@@ -143,7 +161,7 @@ describe('bridge tracking ingestion auth', () => {
   it('accepts a correctly signed raw body and captures via the pipeline', async () => {
     const { service, capture } = makeService();
     const { controller } = makeController(service);
-    const raw = Buffer.from(JSON.stringify(purchaseBody));
+    const raw = Buffer.from(JSON.stringify(addToCartBody));
     const ts = nowTs();
     const sig = createHmac('sha256', SECRET)
       .update(`${STORE_ID}.${ts}.`)
@@ -155,15 +173,26 @@ describe('bridge tracking ingestion auth', () => {
     expect(res).toEqual({
       accepted: true,
       status: 'CAPTURED',
-      eventId: 'purchase_woo_123',
+      eventId: 'atc_woo_123',
     });
     const input = capture.capture.mock.calls[0][0];
-    expect(input.eventType).toBe('Purchase');
-    expect(input.orderId).toBe(`ext:${STORE_ID}:123`);
+    expect(input.eventType).toBe('AddToCart');
+    expect(input.orderId).toBeUndefined();
     expect(input.configSnapshot.source).toBe('external_store');
     expect(input.configSnapshot.enabledProviders).toEqual(['meta', 'tiktok']);
     expect(input.payload.currency).toBe('BDT');
-    expect(input.payload.trackingIdentity.fbp).toBe('fb.1.2.3');
+    expect(input.payload.content_ids).toEqual(['sku-1']);
+  });
+
+  it('site-sent Purchase is acknowledged and dropped, never captured (EcoMate sends Purchase only)', async () => {
+    const { service, capture } = makeService();
+    const res = await service.ingest(STORE_ID, purchaseBody);
+    expect(res).toEqual({
+      accepted: false,
+      status: 'purchase_sent_by_ecomate_only',
+      eventId: 'purchase_woo_123',
+    });
+    expect(capture.capture).not.toHaveBeenCalled();
   });
 
   it('rejects a tampered body, a stale timestamp and a missing raw body with generic 401', async () => {
@@ -221,7 +250,7 @@ describe('bridge tracking ingestion auth', () => {
 });
 
 describe('bridge tracking gating + dedup identity', () => {
-  it('BR-24: purchase is skipped (not captured) while external-store tracking is off', async () => {
+  it('BR-24: refund is skipped (not captured) while external-store tracking is off; purchase drops regardless', async () => {
     const { service, capture } = makeService({
       prisma: {
         systemSetting: { findFirst: jest.fn(async () => null) },
@@ -229,12 +258,14 @@ describe('bridge tracking gating + dedup identity', () => {
         blockSettings: { findFirst: jest.fn(async () => null) },
       },
     });
-    const res = await service.ingest(STORE_ID, purchaseBody);
+    const res = await service.ingest(STORE_ID, refundBody);
     expect(res).toEqual({
       accepted: false,
       status: 'external_store_tracking_disabled',
-      eventId: 'purchase_woo_123',
+      eventId: 'refund_woo_123',
     });
+    const purchase = await service.ingest(STORE_ID, purchaseBody);
+    expect(purchase.status).toBe('purchase_sent_by_ecomate_only');
     expect(capture.capture).not.toHaveBeenCalled();
   });
 
@@ -257,11 +288,11 @@ describe('bridge tracking gating + dedup identity', () => {
     expect(capture.capture).toHaveBeenCalledTimes(1);
   });
 
-  it('canonicalises purchase to the EcoMate order identity when already ingested', async () => {
+  it('canonicalises refund to the EcoMate order identity when already ingested', async () => {
     const { service, capture, prisma } = makeService();
     prisma.order.findFirst.mockResolvedValue({ id: 'order-uuid-1' });
-    const res = await service.ingest(STORE_ID, purchaseBody);
-    expect(res.eventId).toBe('purchase_order-uuid-1');
+    const res = await service.ingest(STORE_ID, refundBody);
+    expect(res.eventId).toBe('refund_order-uuid-1');
     const input = capture.capture.mock.calls[0][0];
     expect(input.orderId).toBe('order-uuid-1');
     expect(prisma.order.findFirst).toHaveBeenCalledWith(
@@ -277,7 +308,7 @@ describe('bridge tracking gating + dedup identity', () => {
         canUse: jest.fn((k: string) => k === 'integration_tiktok'),
       },
     });
-    await service.ingest(STORE_ID, purchaseBody);
+    await service.ingest(STORE_ID, refundBody);
     expect(
       capture.capture.mock.calls[0][0].configSnapshot.enabledProviders,
     ).toEqual(['tiktok']);
@@ -285,7 +316,7 @@ describe('bridge tracking gating + dedup identity', () => {
     const none = makeService({
       featureFlags: { canUse: jest.fn(() => false) },
     });
-    const res = await none.service.ingest(STORE_ID, purchaseBody);
+    const res = await none.service.ingest(STORE_ID, refundBody);
     expect(res.status).toBe('no_eligible_provider');
     expect(none.capture.capture).not.toHaveBeenCalled();
   });
@@ -293,12 +324,12 @@ describe('bridge tracking gating + dedup identity', () => {
   it('opt-out and stale eventTime are acknowledged without capture', async () => {
     const { service, capture } = makeService();
     const opted = await service.ingest(STORE_ID, {
-      ...purchaseBody,
+      ...refundBody,
       consent: { trackingOptOut: true },
     });
     expect(opted.status).toBe('opted_out');
     const stale = await service.ingest(STORE_ID, {
-      ...purchaseBody,
+      ...refundBody,
       eventTime: Math.floor(Date.now() / 1000) - 8 * 24 * 3600,
     });
     expect(stale.status).toBe('event_time_out_of_window');
@@ -314,8 +345,14 @@ describe('bridge tracking gating + dedup identity', () => {
       service.ingest(STORE_ID, { eventName: 'bogus', eventId: 'x1' }),
     ).rejects.toBeInstanceOf(BadRequestException);
     await expect(
-      service.ingest(STORE_ID, { eventName: 'purchase', eventId: 'p1' }),
+      service.ingest(STORE_ID, { eventName: 'refund', eventId: 'r1' }),
     ).rejects.toBeInstanceOf(BadRequestException);
+    // Purchase drops before the externalOrderId check (EcoMate-only send).
+    const dropped = await service.ingest(STORE_ID, {
+      eventName: 'purchase',
+      eventId: 'p1',
+    });
+    expect(dropped.status).toBe('purchase_sent_by_ecomate_only');
   });
 });
 
