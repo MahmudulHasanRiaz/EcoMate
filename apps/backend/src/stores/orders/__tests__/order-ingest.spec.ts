@@ -54,6 +54,7 @@ function buildIngest(prisma: any, overrides: Record<string, any> = {}) {
   const orders = {
     create: jest.fn().mockResolvedValue({ ...CREATED_ORDER }),
     updateStatus: jest.fn().mockResolvedValue({}),
+    fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
   };
   const svc = new StoreOrderIngestService(
     prisma,
@@ -340,6 +341,7 @@ describe('ingest-time Hold push (Boss 2026-11-24) — ingest notifies, push serv
     const orders = {
       create: jest.fn().mockResolvedValue({ ...CREATED_ORDER }),
       updateStatus: jest.fn().mockResolvedValue({}),
+      fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
     };
     const svc = new StoreOrderIngestService(
       prisma,
@@ -778,6 +780,7 @@ describe('Woo order-ingest fixes (Boss 2026-11-25)', () => {
     const orders = {
       create: jest.fn().mockResolvedValue({ ...CREATED_ORDER }),
       updateStatus: jest.fn().mockResolvedValue({}),
+      fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
     };
     const svc = new StoreOrderIngestService(
       prisma,

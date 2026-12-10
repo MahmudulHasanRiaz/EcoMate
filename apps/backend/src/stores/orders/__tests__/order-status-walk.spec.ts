@@ -68,6 +68,7 @@ function buildIngest(prisma: any, updateStatus: jest.Mock) {
   const orders = {
     create: jest.fn().mockResolvedValue({ id: 'ord-1', status: { name: 'Confirmed' }, total: 250 }),
     updateStatus,
+    fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
   };
   const runs = mockRuns();
   const svc = new StoreOrderIngestService(
