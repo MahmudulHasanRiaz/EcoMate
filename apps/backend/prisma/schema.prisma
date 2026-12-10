@@ -4306,6 +4306,14 @@ model BackupJob {
   filesSize BigInt? // content archive size (bytes, null if db_only)
   locked    Boolean   @default(false)
   errorMessage String?
+  // Tenant backup (2026-12-10): live progress for the admin UI, the
+  // manifest copied from the archive for listing without opening it,
+  // who triggered the job, and when retention may delete the file.
+  progress  Int       @default(0) // 0-100
+  stage     String? // dumping | archiving | encrypting | uploading | restoring | verifying
+  manifest  Json? // backup-manifest.json contents (format/version/entries/checksums)
+  createdBy String? // user id that triggered it; null = scheduled/system
+  expiresAt DateTime? // retention deadline; null = keep (locked/safety backups)
   startedAt DateTime?
   completedAt DateTime?
   createdAt DateTime  @default(now())

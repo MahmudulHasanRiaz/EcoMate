@@ -58,6 +58,9 @@
 # v14: Probe for 20261210040000_courier_webhook_event (new
 #     CourierWebhookEvent ledger table + RLS + 4 indexes; table +
 #     index presence classifies applied/not-applied, one transaction).
+# v16: Probe for 20261210130000_tenant_backup_fields (5 additive
+#     BackupJob columns, idempotent ADD COLUMN IF NOT EXISTS; all 5
+#     -> applied, fewer -> rolled back so re-apply fills the rest).
 
 set -e
 
@@ -1148,6 +1151,24 @@ probe_ddl() {
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"
+      fi
+      ;;
+
+    20261210130000_tenant_backup_fields)
+      # DDL: BackupJob progress/stage/manifest/createdBy/expiresAt,
+      # added with IF NOT EXISTS. All 5 present -> applied; any
+      # missing -> NOT_APPLIED (resolve --rolled-back, then
+      # migrate deploy re-applies and fills only the missing ones).
+      col_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns
+           WHERE table_name = 'BackupJob'
+             AND column_name IN ('progress','stage','manifest','createdBy','expiresAt');"
+      )"
+      if [ "$col_count" = "5" ]; then
+        echo "APPLIED"
+      else
+        echo "NOT_APPLIED"
       fi
       ;;
 

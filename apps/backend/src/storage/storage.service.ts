@@ -43,6 +43,7 @@ import {
   copyFile,
   rm,
   stat,
+  opendir,
 } from 'fs/promises';
 import { createReadStream, createWriteStream } from 'fs';
 import {
@@ -1093,6 +1094,106 @@ export class StorageService {
       throw new InternalServerErrorException(`File not found: ${key}`);
     }
     return createReadStream(filepath, range);
+  }
+
+  /**
+   * Stream every object key under a prefix (tenant backup file scope).
+   * S3: ListObjectsV2 pagination, one page in memory at a time. Local:
+   * recursive directory walk via opendir, yielding as it goes — neither
+   * path materialises the full key list. Private/backup namespaces are
+   * refused: this enumerates tenant media, never backup artifacts.
+   */
+  async *listKeys(
+    prefix: string,
+  ): AsyncGenerator<{ key: string; size: number }> {
+    const clean = prefix.replace(/\/+$/, '');
+    this.assertSafeStorageKey(clean);
+    if (
+      clean.startsWith(PRIVATE_LOCAL_BACKUP_PREFIX.replace(/\/$/, '')) ||
+      clean.startsWith(PRIVATE_R2_BACKUP_PREFIX.replace(/\/$/, '')) ||
+      clean === 'backups' ||
+      clean.startsWith('backups/')
+    ) {
+      throw new InternalServerErrorException(
+        'listKeys must not enumerate private/backup namespaces',
+      );
+    }
+    const config = await this.getConfig();
+    if (isS3Provider(config)) {
+      const client = this.getS3Client(config);
+      let continuationToken: string | undefined;
+      do {
+        const listed = await client.send(
+          new ListObjectsV2Command({
+            Bucket: config.r2Bucket!,
+            Prefix: `${clean}/`,
+            ContinuationToken: continuationToken,
+          }),
+        );
+        for (const object of listed.Contents ?? []) {
+          if (object.Key && !object.Key.endsWith('/')) {
+            yield { key: object.Key, size: object.Size ?? 0 };
+          }
+        }
+        continuationToken = listed.IsTruncated
+          ? listed.NextContinuationToken
+          : undefined;
+      } while (continuationToken);
+      return;
+    }
+    const root = this.localMediaPath(clean);
+    if (!existsSync(root)) return;
+    const walk = async function* (
+      dir: string,
+      keyPrefix: string,
+    ): AsyncGenerator<{ key: string; size: number }> {
+      const handle = await opendir(dir);
+      for await (const entry of handle) {
+        const key = `${keyPrefix}/${entry.name}`;
+        if (entry.isDirectory()) {
+          yield* walk(join(dir, entry.name), key);
+        } else if (entry.isFile()) {
+          const info = await stat(join(dir, entry.name));
+          yield { key, size: info.size };
+        }
+      }
+    };
+    yield* walk(root, clean);
+  }
+
+  /**
+   * Stream to an EXACT storage key without categorizeKey rewriting
+   * (tenant backup file restore must reproduce archived keys byte for
+   * byte, including legacy `t/<tenantId>/…` keys storeStream would
+   * re-home). Private/backup namespaces are refused, as in copyObject.
+   */
+  async storeRawStream(
+    key: string,
+    stream: Readable,
+    mimeType: string,
+  ): Promise<void> {
+    this.assertSafeStorageKey(key);
+    if (
+      key.startsWith(PRIVATE_LOCAL_BACKUP_PREFIX) ||
+      key.startsWith(PRIVATE_R2_BACKUP_PREFIX) ||
+      key.startsWith('backups/')
+    ) {
+      throw new InternalServerErrorException(
+        'Raw store must not touch private/backup namespaces',
+      );
+    }
+    const config = await this.getConfig();
+    if (isS3Provider(config)) {
+      await this.multipartUpload(
+        this.getS3Client(config),
+        config.r2Bucket!,
+        key,
+        stream,
+        mimeType,
+      );
+      return;
+    }
+    await this.atomicLocalStream(this.localMediaPath(key), stream);
   }
 
   async uploadFromBuffer(

@@ -12,9 +12,9 @@
  *   decision 7 — Bangla comes with the future multi-lingual system).
  *   Drafted from what each feature actually gates (RequiresFeature
  *   usages in apps/backend, the admin feature-unavailable messages,
- *   and the catalogue). Four catalogue flags have no direct code gate
- *   today (s3_storage, db_backup, image_resize_proxy,
- *   offline_conversion) — their text follows the flag's name and
+ *   and the catalogue). Three catalogue flags have no direct code gate
+ *   today (s3_storage, image_resize_proxy, offline_conversion) —
+ *   their text follows the flag's name and
  *   purpose; it stays editable from the console.
  *
  * The DB row is the source of truth once set; this file only supplies
@@ -875,12 +875,14 @@ export const ADD_ON_BATCH: string[] = Object.entries(FEATURE_CONTENT)
  * row they replace).
  * All MONTHLY / BDT; public unless isPublic is false.
  *
- * isPublic: false marks the four infra add-ons whose features have NO
- * code gate yet (s3_storage, db_backup, image_resize_proxy,
- * offline_conversion — a repo-wide grep finds zero RequiresFeature /
- * hasFeature checks for them). They stay private / console-only until
- * enforcement is wired — selling an add-on nothing enforces would
- * charge tenants for nothing. Flip to public when the gates land.
+ * isPublic: false marks the three infra add-ons whose features have NO
+ * code gate yet (s3_storage, image_resize_proxy, offline_conversion —
+ * a repo-wide grep finds zero RequiresFeature / hasFeature checks for
+ * them). They stay private / console-only until enforcement is wired —
+ * selling an add-on nothing enforces would charge tenants for nothing.
+ * Flip to public when the gates land. (db_backup flipped public
+ * 2026-12-10: tenant backup/restore enforcement is wired — see
+ * docs/tenant-backup.md.)
  * The three per-provider store rows are likewise private until the
  * Phase 9 two-tenant isolation gate passes (D12, port plan §3.12.2).
  * Trial attach ignores isPublic, so trial tenants still get them —
@@ -1060,11 +1062,14 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     slug: 'db-backup',
     name: 'Database Backups',
     description: "Scheduled backups of the store's database.",
+    // Placeholder price (price HOLD) — console-editable, create-only seed.
     price: 199,
     features: ['db_backup'],
     sortOrder: 73,
-    // Not enforced in code yet — private until the gate is wired.
-    isPublic: false,
+    // Enforcement wired 2026-12-10 (tenant backup/restore gated on
+    // db_backup) — public. Existing rows flipped by platform migration
+    // 20261210120000_db_backup_addon_public (seed is create-only).
+    isPublic: true,
   },
   // Per-provider store rows (Boss D1/D2/D16): each provider is its own
   // add-on, independently grantable with its own store limit. Prices

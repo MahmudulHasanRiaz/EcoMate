@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Outlet, useLocation } from '@tanstack/react-router'
-import { Monitor, Palette, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, Globe, Shield, Printer } from 'lucide-react'
+import { Monitor, Palette, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, Globe, Shield, Printer, DatabaseBackup } from 'lucide-react'
 import { Separator } from '@/components/ui/separator'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -23,6 +23,9 @@ export function Settings() {
   // Store Availability Rules is gated by the admin_stores feature (Phase 9
   // central-commerce); fail open while entitlements load, like SMTP above.
   const showStoreAvailability = featuresLoading || hasFeature('admin_stores')
+  // Backup is a separate add-on: hide the nav entry for tenants without
+  // the db_backup feature; fail open while entitlements load, like SMTP.
+  const showBackup = featuresLoading || hasFeature('db_backup')
 
   const monNavGroups = [
     {
@@ -76,6 +79,9 @@ export function Settings() {
       items: [
         { title: 'Order Statuses', href: '/mon/settings/order-statuses', icon: <RefreshCw size={18} /> },
         { title: 'Price Label', href: '/mon/settings/price-label', icon: <Printer size={18} /> },
+        ...(showBackup
+          ? [{ title: 'Backup', href: '/mon/settings/backup', icon: <DatabaseBackup size={18} /> }]
+          : []),
       ],
     },
   ]

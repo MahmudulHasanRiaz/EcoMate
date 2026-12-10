@@ -8,6 +8,7 @@ import type { Queue } from 'bullmq';
  * store-sync queues (the highest-volume ones), metering and inbox-send. */
 export const OBSERVED_QUEUES = [
   'backup',
+  'tenant-backup',
   'courier-settlement-import',
   'marketing',
   'media',

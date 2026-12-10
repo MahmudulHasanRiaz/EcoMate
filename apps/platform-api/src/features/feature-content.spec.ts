@@ -182,11 +182,10 @@ describe('feature-content', () => {
     expect(bySlug.get('external-stores')).toBeUndefined();
   });
 
-  it('seeds the four un-enforced infra add-ons + the three per-provider store rows + Unified Inbox as private, the rest public (fix #5)', () => {
+  it('seeds the three un-enforced infra add-ons + the three per-provider store rows + Unified Inbox as private, the rest public (fix #5)', () => {
     const bySlug = new Map(ADD_ON_SEED_ROWS.map((row) => [row.slug, row]));
     for (const slug of [
       's3-storage',
-      'db-backup',
       'image-resize-proxy',
       'offline-conversion',
       'woocommerce-stores',
@@ -204,7 +203,14 @@ describe('feature-content', () => {
     }
     expect(
       ADD_ON_SEED_ROWS.filter((row) => row.isPublic === false),
-    ).toHaveLength(10);
+    ).toHaveLength(9);
+    // db-backup flipped public 2026-12-10: backup/restore enforcement
+    // is wired. Price stays the 199 placeholder (console-editable).
+    expect(bySlug.get('db-backup')).toMatchObject({
+      price: 199,
+      features: ['db_backup'],
+      isPublic: true,
+    });
   });
 
   it('seeds Microsoft Clarity at the Boss-approved placeholder 149 BDT/month (console-editable, create-only seed)', () => {

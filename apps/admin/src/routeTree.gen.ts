@@ -154,6 +154,7 @@ import { Route as AuthenticatedMonAnalyticsProductsIndexRouteImport } from './ro
 import { Route as AuthenticatedMonAnalyticsProductsIdRouteImport } from './routes/_authenticated/mon/analytics/products/$id'
 import { Route as AuthenticatedMonMarketingCatalogIndexRouteImport } from './routes/_authenticated/mon/marketing/catalog/index'
 import { Route as AuthenticatedMonSettingsAuthIndexRouteImport } from './routes/_authenticated/mon/settings/auth/index'
+import { Route as AuthenticatedMonSettingsBackupIndexRouteImport } from './routes/_authenticated/mon/settings/backup/index'
 import { Route as AuthenticatedMonSettingsBillingIndexRouteImport } from './routes/_authenticated/mon/settings/billing/index'
 import { Route as AuthenticatedMonSettingsBrandingIndexRouteImport } from './routes/_authenticated/mon/settings/branding/index'
 import { Route as AuthenticatedMonSettingsCourierIndexRouteImport } from './routes/_authenticated/mon/settings/courier/index'
@@ -1050,6 +1051,12 @@ const AuthenticatedMonSettingsAuthIndexRoute =
     path: '/auth/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
+const AuthenticatedMonSettingsBackupIndexRoute =
+  AuthenticatedMonSettingsBackupIndexRouteImport.update({
+    id: '/backup/',
+    path: '/backup/',
+    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
+  } as any)
 const AuthenticatedMonSettingsBillingIndexRoute =
   AuthenticatedMonSettingsBillingIndexRouteImport.update({
     id: '/billing/',
@@ -1535,6 +1542,7 @@ export interface FileRoutesByFullPath {
   '/mon/analytics/products/': typeof AuthenticatedMonAnalyticsProductsIndexRoute
   '/mon/marketing/catalog/': typeof AuthenticatedMonMarketingCatalogIndexRoute
   '/mon/settings/auth/': typeof AuthenticatedMonSettingsAuthIndexRoute
+  '/mon/settings/backup/': typeof AuthenticatedMonSettingsBackupIndexRoute
   '/mon/settings/billing/': typeof AuthenticatedMonSettingsBillingIndexRoute
   '/mon/settings/branding/': typeof AuthenticatedMonSettingsBrandingIndexRoute
   '/mon/settings/courier/': typeof AuthenticatedMonSettingsCourierIndexRoute
@@ -1735,6 +1743,7 @@ export interface FileRoutesByTo {
   '/mon/analytics/products': typeof AuthenticatedMonAnalyticsProductsIndexRoute
   '/mon/marketing/catalog': typeof AuthenticatedMonMarketingCatalogIndexRoute
   '/mon/settings/auth': typeof AuthenticatedMonSettingsAuthIndexRoute
+  '/mon/settings/backup': typeof AuthenticatedMonSettingsBackupIndexRoute
   '/mon/settings/billing': typeof AuthenticatedMonSettingsBillingIndexRoute
   '/mon/settings/branding': typeof AuthenticatedMonSettingsBrandingIndexRoute
   '/mon/settings/courier': typeof AuthenticatedMonSettingsCourierIndexRoute
@@ -1938,6 +1947,7 @@ export interface FileRoutesById {
   '/_authenticated/mon/analytics/products/': typeof AuthenticatedMonAnalyticsProductsIndexRoute
   '/_authenticated/mon/marketing/catalog/': typeof AuthenticatedMonMarketingCatalogIndexRoute
   '/_authenticated/mon/settings/auth/': typeof AuthenticatedMonSettingsAuthIndexRoute
+  '/_authenticated/mon/settings/backup/': typeof AuthenticatedMonSettingsBackupIndexRoute
   '/_authenticated/mon/settings/billing/': typeof AuthenticatedMonSettingsBillingIndexRoute
   '/_authenticated/mon/settings/branding/': typeof AuthenticatedMonSettingsBrandingIndexRoute
   '/_authenticated/mon/settings/courier/': typeof AuthenticatedMonSettingsCourierIndexRoute
@@ -2141,6 +2151,7 @@ export interface FileRouteTypes {
     | '/mon/analytics/products/'
     | '/mon/marketing/catalog/'
     | '/mon/settings/auth/'
+    | '/mon/settings/backup/'
     | '/mon/settings/billing/'
     | '/mon/settings/branding/'
     | '/mon/settings/courier/'
@@ -2341,6 +2352,7 @@ export interface FileRouteTypes {
     | '/mon/analytics/products'
     | '/mon/marketing/catalog'
     | '/mon/settings/auth'
+    | '/mon/settings/backup'
     | '/mon/settings/billing'
     | '/mon/settings/branding'
     | '/mon/settings/courier'
@@ -2543,6 +2555,7 @@ export interface FileRouteTypes {
     | '/_authenticated/mon/analytics/products/'
     | '/_authenticated/mon/marketing/catalog/'
     | '/_authenticated/mon/settings/auth/'
+    | '/_authenticated/mon/settings/backup/'
     | '/_authenticated/mon/settings/billing/'
     | '/_authenticated/mon/settings/branding/'
     | '/_authenticated/mon/settings/courier/'
@@ -3623,6 +3636,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMonSettingsAuthIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
+    '/_authenticated/mon/settings/backup/': {
+      id: '/_authenticated/mon/settings/backup/'
+      path: '/backup'
+      fullPath: '/mon/settings/backup/'
+      preLoaderRoute: typeof AuthenticatedMonSettingsBackupIndexRouteImport
+      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
+    }
     '/_authenticated/mon/settings/billing/': {
       id: '/_authenticated/mon/settings/billing/'
       path: '/billing'
@@ -4014,6 +4034,7 @@ declare module '@tanstack/react-router' {
 interface AuthenticatedMonSettingsRouteRouteChildren {
   AuthenticatedMonSettingsTrackingMonitoringRoute: typeof AuthenticatedMonSettingsTrackingMonitoringRoute
   AuthenticatedMonSettingsAuthIndexRoute: typeof AuthenticatedMonSettingsAuthIndexRoute
+  AuthenticatedMonSettingsBackupIndexRoute: typeof AuthenticatedMonSettingsBackupIndexRoute
   AuthenticatedMonSettingsBillingIndexRoute: typeof AuthenticatedMonSettingsBillingIndexRoute
   AuthenticatedMonSettingsBrandingIndexRoute: typeof AuthenticatedMonSettingsBrandingIndexRoute
   AuthenticatedMonSettingsCourierIndexRoute: typeof AuthenticatedMonSettingsCourierIndexRoute
@@ -4043,6 +4064,8 @@ const AuthenticatedMonSettingsRouteRouteChildren: AuthenticatedMonSettingsRouteR
       AuthenticatedMonSettingsTrackingMonitoringRoute,
     AuthenticatedMonSettingsAuthIndexRoute:
       AuthenticatedMonSettingsAuthIndexRoute,
+    AuthenticatedMonSettingsBackupIndexRoute:
+      AuthenticatedMonSettingsBackupIndexRoute,
     AuthenticatedMonSettingsBillingIndexRoute:
       AuthenticatedMonSettingsBillingIndexRoute,
     AuthenticatedMonSettingsBrandingIndexRoute:
