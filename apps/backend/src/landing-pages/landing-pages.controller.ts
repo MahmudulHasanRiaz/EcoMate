@@ -29,10 +29,12 @@ export class LandingPagesController {
   @Permissions('view_landing_pages')
   @RequiresFeature('admin_landing_pages')
   @Get()
-  list(@Query('page') page?: string, @Query('perPage') perPage?: string) {
+  list(@Query('page') page?: string, @Query('perPage') perPage?: string, @Query('search') search?: string, @Query('status') status?: string) {
     return this.svc.list({
       page: page ? parseInt(page) : undefined,
       perPage: perPage ? parseInt(perPage) : undefined,
+      search,
+      status,
     });
   }
 

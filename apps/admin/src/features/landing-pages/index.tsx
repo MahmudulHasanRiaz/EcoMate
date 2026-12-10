@@ -215,6 +215,8 @@ export function LandingPages() {
   const [deleteTarget, setDeleteTarget] = useState<LandingPage | null>(null)
   const [tab, setTab] = useState('general')
   const [page, setPage] = useState(1)
+  const [listSearch, setListSearch] = useState('')
+  const [listStatus, setListStatus] = useState('all')
   const [hasUnsaved, setHasUnsaved] = useState(false)
   const [closeConfirm, setCloseConfirm] = useState(false)
 
@@ -250,8 +252,8 @@ export function LandingPages() {
   // menu's real max-height (min(320px, 50dvh)).
 
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['landing-pages', page],
-    queryFn: () => landingPagesApi.list({ page, perPage: 10 }).then(r => r.data),
+    queryKey: ['landing-pages', page, listSearch, listStatus],
+    queryFn: () => landingPagesApi.list({ page, perPage: 20, search: listSearch || undefined, status: listStatus === 'all' ? undefined : listStatus }).then(r => r.data),
   })
 
   const pages = (data as any)?.data || []
@@ -804,13 +806,32 @@ export function LandingPages() {
         </div>
       </Header>
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
-        <div className='flex flex-wrap items-end justify-between gap-2'>
-          <div className='flex items-center gap-1.5'>
-            <h2 className='text-2xl font-bold tracking-tight'>Landing Pages</h2><span className='text-sm text-muted-foreground'>{isLoading ? 'Loading…' : isError ? 'Could not load' : `${pages.length} shown · ${pages.filter((p:any)=>p.isActive&&!p.isDraft).length} published`}</span>
-            </div>
-          <Button onClick={() => { reset(); setFormOpen(true); }}>
-            <Plus className='h-4 w-4 mr-1' /> Add Landing Page
+        <div className='flex flex-wrap items-center gap-2'>
+          <Button size='sm' className='h-8' onClick={() => { reset(); setFormOpen(true); }}>
+            <Plus className='h-4 w-4 mr-1' /> Add New
           </Button>
+          <h2 className='text-xl font-bold tracking-tight'>Landing Pages</h2>
+          <span className='text-xs text-muted-foreground'>{isLoading ? 'Loading…' : isError ? 'Could not load' : `${pages.length} shown`}</span>
+          <div className='ms-auto flex flex-wrap items-center gap-2'>
+            <Input
+              type='search' name='landing-list-search' autoComplete='off'
+              value={listSearch}
+              onChange={e => { setListSearch(e.target.value); setPage(1) }}
+              placeholder='Search title or slug…'
+              className='h-8 w-48 text-xs'
+            />
+            <div className='flex rounded-[4px] border p-0.5' role='tablist' aria-label='Filter by status'>
+              {([['all', 'All'], ['published', 'Published'], ['draft', 'Draft'], ['unpublished', 'Unpublished']] as [string, string][]).map(([value, label]) => (
+                <button
+                  key={value} type='button' role='tab' aria-selected={listStatus === value}
+                  onClick={() => { setListStatus(value); setPage(1) }}
+                  className={`h-6 rounded-[3px] px-2 text-xs font-medium transition-colors ${listStatus === value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         {/* List table */}
@@ -827,9 +848,9 @@ export function LandingPages() {
           ) : pages.length === 0 ? (
             <div className='text-center py-10 text-muted-foreground'>
               <Layout className='h-10 w-10 mx-auto mb-3 opacity-40' />
-              <p className='text-sm'>No landing pages yet</p>
+              <p className='text-sm'>{listSearch || listStatus !== 'all' ? 'No pages match' : 'No landing pages yet'}</p>
               <Button variant='outline' size='sm' className='mt-3' onClick={() => { reset(); setFormOpen(true); }}>
-                Create your first page
+                Add New
               </Button>
             </div>
           ) : (
@@ -847,7 +868,7 @@ export function LandingPages() {
               <tbody className='divide-y'>
                 {pages.map((p: LandingPage) => (
                   <tr key={p.id} className='hover:bg-muted/10 transition-colors'>
-                    <td className='px-3 py-2 font-medium'>{p.title}</td>
+                    <td className='px-3 py-2 font-medium'><button type='button' className='text-left hover:underline' onClick={() => openEdit(p)}>{p.title}</button></td>
                     <td className='px-3 py-2 text-muted-foreground'>/landing/{p.slug}</td>
                     <td className='px-3 py-2'>
                       <Badge variant='outline' className='rounded-[2px] text-xs'>{p.pageType === 'custom' ? 'Custom code' : 'Template'}</Badge>
@@ -875,6 +896,10 @@ export function LandingPages() {
                             <ExternalLink className='h-4 w-4' />
                           </Button>
                         )}
+                        <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='Copy link'
+                          onClick={() => { navigator.clipboard.writeText(buildStorefrontPageUrl(p.slug)); toast.success('Link copied') }}>
+                          <Copy className='h-4 w-4' />
+                        </Button>
                         <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='Edit' onClick={() => openEdit(p)}>
                           <Pencil className='h-4 w-4' />
                         </Button>

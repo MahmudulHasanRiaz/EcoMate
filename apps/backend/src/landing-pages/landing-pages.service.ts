@@ -93,7 +93,7 @@ export class LandingPagesService {
     }
   }
 
-  async list(query: { page?: number; perPage?: number }) {
+  async list(query: { page?: number; perPage?: number; search?: string; status?: string }) {
     // Clamp: an unbounded perPage (or NaN from a non-numeric query)
     // must not turn into an unbounded findMany / Prisma error.
     const page =
@@ -103,13 +103,27 @@ export class LandingPagesService {
     const perPage = Number.isFinite(query.perPage)
       ? Math.min(100, Math.max(1, Math.floor(query.perPage as number)))
       : 20;
+    const search = query.search?.trim()
+    const where: any = {
+      ...(search
+        ? { OR: [{ title: { contains: search, mode: 'insensitive' } }, { slug: { contains: search, mode: 'insensitive' } }] }
+        : {}),
+      ...(query.status === 'published'
+        ? { isActive: true, isDraft: false }
+        : query.status === 'draft'
+          ? { isDraft: true }
+          : query.status === 'unpublished'
+            ? { isActive: false, isDraft: false }
+            : {}),
+    }
     const [data, total] = await Promise.all([
       this.prisma.landingPage.findMany({
+        where,
         skip: (page - 1) * perPage,
         take: perPage,
         orderBy: { updatedAt: 'desc' },
       }),
-      this.prisma.landingPage.count(),
+      this.prisma.landingPage.count({ where }),
     ]);
     return {
       data,
