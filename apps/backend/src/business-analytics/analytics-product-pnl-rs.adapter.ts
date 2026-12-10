@@ -10,6 +10,13 @@
  * Decimal-exact Rust totals may differ from JS f64 in the last paisa —
  * see `apps/analytics-compute/src/product_pnl.rs` deviation note; flip
  * the flag only after a shadow parity run at 0.01 tolerance.
+ *
+ * Shadow parity: `ANALYTICS_PRODUCT_PNL_RUST_PARITY=1` computes BOTH
+ * engines, logs a diff SUMMARY only (status, max abs diff, mismatched
+ * field names, row counts — never tenant ids, names or amounts), and
+ * always serves the JS result, even if `ANALYTICS_PRODUCT_PNL_RUST=1`
+ * is also set. Parity therefore cannot change served numbers; it only
+ * proves (or disproves) that flipping the Rust flag is safe.
  */
 import type {
   ProductPnlInput,
@@ -17,6 +24,7 @@ import type {
 } from './analytics-products.service';
 
 export const PRODUCT_PNL_RUST_FLAG = 'ANALYTICS_PRODUCT_PNL_RUST';
+export const PRODUCT_PNL_PARITY_FLAG = 'ANALYTICS_PRODUCT_PNL_RUST_PARITY';
 
 export interface ProductPnlNative {
   computeProductPnlAsync(input: string): Promise<string>;
@@ -134,6 +142,251 @@ export function productPnlResultFromNativeJson(json: string): ProductPnlResult {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Exact-decimal parity comparison (shadow mode).
+//
+// JS results are f64 numbers; Rust results arrive as decimal strings and
+// are converted to numbers by productPnlResultFromNativeJson. Comparing
+// with float subtraction would reintroduce the very error being measured
+// (0.1 + 0.2 !== 0.3), so diffs are computed with exact decimal
+// arithmetic on the shortest round-trip decimal form of each value
+// (String(n) for JS numbers — the same form moneyString sends native).
+// Classification: every numeric diff exactly 0 => 'exact'; all diffs
+// <= 0.01 (one paisa, the documented f64-vs-Decimal deviation) =>
+// 'within-tolerance'; anything else — including row-count, boolean-flag
+// or order-incidence-set mismatches, which tolerance never excuses —
+// => 'mismatch'. The summary carries field NAMES and counts only, so it
+// is safe to log: no product/order ids, names, or amounts.
+// ---------------------------------------------------------------------------
+
+export const PRODUCT_PNL_PARITY_TOLERANCE = '0.01';
+
+interface DecimalParts {
+  /** Signed integer of all digits. */
+  digits: bigint;
+  /** Fractional decimal places (digits / 10^scale). */
+  scale: number;
+}
+
+function parseDecimal(value: number | string): DecimalParts | null {
+  const s = typeof value === 'number' ? String(value) : value.trim();
+  const m = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (!m || (m[2] === '' && !m[3])) return null;
+  const frac = m[3] ?? '';
+  let digits = BigInt((m[2] || '0') + frac || '0');
+  if (m[1] === '-') digits = -digits;
+  let scale = frac.length - Number(m[4] ?? 0);
+  if (scale < 0) {
+    digits *= pow10(-scale);
+    scale = 0;
+  }
+  return { digits, scale };
+}
+
+function pow10(n: number): bigint {
+  // Explicit loop: `10n ** BigInt(n)` transpiles to Math.pow under
+  // pre-ES2016 targets, which throws on BigInt operands.
+  let out = 1n;
+  for (let i = 0; i < n; i += 1) out *= 10n;
+  return out;
+}
+
+function scaledDigits(p: DecimalParts, scale: number): bigint {
+  return p.digits * pow10(scale - p.scale);
+}
+
+/** Exact |a - b| as a canonical decimal string, or null if unparseable. */
+export function decimalAbsDiff(
+  a: number | string,
+  b: number | string,
+): string | null {
+  const pa = parseDecimal(a);
+  const pb = parseDecimal(b);
+  if (!pa || !pb) return null;
+  const scale = Math.max(pa.scale, pb.scale);
+  const da = scaledDigits(pa, scale);
+  const db = scaledDigits(pb, scale);
+  const diff = da > db ? da - db : db - da;
+  if (diff === 0n) return '0';
+  let s = diff.toString().padStart(scale + 1, '0');
+  if (scale > 0) {
+    s = `${s.slice(0, -scale)}.${s.slice(-scale)}`.replace(/\.?0+$/, '');
+  }
+  return s;
+}
+
+/** Exact a > b for non-negative decimal strings (diffs / tolerance). */
+function decimalGt(a: string, b: string): boolean {
+  const pa = parseDecimal(a);
+  const pb = parseDecimal(b);
+  if (!pa || !pb) return false;
+  const scale = Math.max(pa.scale, pb.scale);
+  return scaledDigits(pa, scale) > scaledDigits(pb, scale);
+}
+
+export interface ProductPnlParitySummary {
+  status: 'exact' | 'within-tolerance' | 'mismatch';
+  tolerance: string;
+  /** Largest exact-decimal abs diff across compared numeric fields. */
+  maxAbsDiff: string;
+  comparedFields: number;
+  /** Field names only (deduplicated) — never ids or amounts. */
+  mismatchedFields: string[];
+  variantCount: { js: number; rust: number };
+  uncostedCount: { js: number; rust: number };
+}
+
+const VARIANT_NUMERIC_FIELDS = [
+  'gross',
+  'discount',
+  'returns',
+  'cogs',
+  'returnedCogs',
+  'units',
+  'returnedUnits',
+  'marketing',
+  'fulfillment',
+  'fees',
+  'uncostedUnits',
+  'uncostedLines',
+] as const;
+const TOTAL_NUMERIC_FIELDS = [
+  'gross',
+  'discount',
+  'returns',
+  'net',
+  'cogs',
+  'returnedCogs',
+  'units',
+  'marketing',
+  'fulfillment',
+  'fees',
+  'contribution',
+  'uncostedUnits',
+  'uncostedLines',
+] as const;
+
+export function compareProductPnlParity(
+  js: ProductPnlResult,
+  rust: ProductPnlResult,
+): ProductPnlParitySummary {
+  const mismatched = new Set<string>();
+  let compared = 0;
+  let maxAbsDiff = '0';
+  let structuralMismatch = false;
+
+  const compareNumeric = (field: string, a: number, b: number) => {
+    compared += 1;
+    const diff = decimalAbsDiff(a, b);
+    if (diff === null) {
+      mismatched.add(field);
+      structuralMismatch = true;
+      return;
+    }
+    if (decimalGt(diff, maxAbsDiff)) maxAbsDiff = diff;
+    if (decimalGt(diff, PRODUCT_PNL_PARITY_TOLERANCE)) {
+      mismatched.add(field);
+    }
+  };
+
+  for (const f of TOTAL_NUMERIC_FIELDS) {
+    compareNumeric(`totals.${f}`, js.totals[f], rust.totals[f]);
+  }
+
+  const keyOf = (v: { productId: string; variantId: string | null }) =>
+    JSON.stringify([v.productId, v.variantId]);
+  const rustByKey = new Map(rust.variants.map((v) => [keyOf(v), v]));
+  if (js.variants.length !== rust.variants.length) {
+    structuralMismatch = true;
+    mismatched.add('variants.count');
+  }
+  for (const jv of js.variants) {
+    const rv = rustByKey.get(keyOf(jv));
+    if (!rv) {
+      structuralMismatch = true;
+      mismatched.add('variants.missing');
+      continue;
+    }
+    for (const f of VARIANT_NUMERIC_FIELDS) {
+      compareNumeric(`variants.${f}`, jv[f], rv[f]);
+    }
+    for (const f of ['missingShippingCost', 'missingFee'] as const) {
+      compared += 1;
+      if (jv[f] !== rv[f]) {
+        structuralMismatch = true;
+        mismatched.add(`variants.${f}`);
+      }
+    }
+    for (const f of ['recognisedOrders', 'returnOrders'] as const) {
+      compared += 1;
+      const jsSet = new Set(jv[f]);
+      const rustSet = new Set(rv[f]);
+      if (
+        jsSet.size !== rustSet.size ||
+        [...jsSet].some((id) => !rustSet.has(id))
+      ) {
+        structuralMismatch = true;
+        mismatched.add(`variants.${f}`);
+      }
+    }
+  }
+
+  const rustUncosted = new Map(
+    rust.uncostedLines.map((l) => [l.orderItemId, l]),
+  );
+  if (js.uncostedLines.length !== rust.uncostedLines.length) {
+    structuralMismatch = true;
+    mismatched.add('uncostedLines.count');
+  }
+  for (const jl of js.uncostedLines) {
+    const rl = rustUncosted.get(jl.orderItemId);
+    if (
+      !rl ||
+      rl.productId !== jl.productId ||
+      rl.variantId !== jl.variantId
+    ) {
+      structuralMismatch = true;
+      mismatched.add('uncostedLines.missing');
+      continue;
+    }
+    compareNumeric('uncostedLines.quantity', jl.quantity, rl.quantity);
+    compareNumeric('uncostedLines.lineNet', jl.lineNet, rl.lineNet);
+  }
+
+  const status =
+    structuralMismatch || mismatched.size > 0
+      ? 'mismatch'
+      : maxAbsDiff === '0'
+        ? 'exact'
+        : 'within-tolerance';
+  return {
+    status,
+    tolerance: PRODUCT_PNL_PARITY_TOLERANCE,
+    maxAbsDiff,
+    comparedFields: compared,
+    mismatchedFields: [...mismatched].sort(),
+    variantCount: { js: js.variants.length, rust: rust.variants.length },
+    uncostedCount: {
+      js: js.uncostedLines.length,
+      rust: rust.uncostedLines.length,
+    },
+  };
+}
+
+/** One-line, tenant-data-free shadow log line. */
+export function formatProductPnlParitySummary(
+  s: ProductPnlParitySummary,
+): string {
+  return (
+    `[analytics-product-pnl] parity status=${s.status} ` +
+    `maxAbsDiff=${s.maxAbsDiff} tolerance=${s.tolerance} ` +
+    `comparedFields=${s.comparedFields} ` +
+    `mismatchedFields=${s.mismatchedFields.join(',') || 'none'} ` +
+    `variants=${s.variantCount.js}/${s.variantCount.rust} ` +
+    `uncosted=${s.uncostedCount.js}/${s.uncostedCount.rust}`
+  );
+}
+
 let cachedNative: ProductPnlNative | null | undefined;
 
 function loadNative(): ProductPnlNative | null {
@@ -167,13 +420,57 @@ export function __setProductPnlNativeForTests(
 
 export interface ProductPnlEngine {
   computeProductPnl(input: ProductPnlInput): Promise<ProductPnlResult>;
-  lastEngine(): 'rust-native' | 'js-fallback';
+  lastEngine(): 'rust-native' | 'js-fallback' | 'js-shadow-parity';
 }
 
-export function createProductPnlEngine(jsFallback: JsCompute): ProductPnlEngine {
-  let last: 'rust-native' | 'js-fallback' = 'js-fallback';
+export interface ProductPnlEngineOptions {
+  /** Shadow-parity / native-failure summary sink (default console). */
+  log?: (line: string) => void;
+}
+
+export function createProductPnlEngine(
+  jsFallback: JsCompute,
+  options: ProductPnlEngineOptions = {},
+): ProductPnlEngine {
+  const log =
+    options.log ??
+    ((line: string) => {
+      // eslint-disable-next-line no-console
+      console.info(line);
+    });
+  let last: 'rust-native' | 'js-fallback' | 'js-shadow-parity' =
+    'js-fallback';
   return {
     async computeProductPnl(input) {
+      // Shadow parity first: compute both, log the summary, serve JS.
+      // It wins over the Rust flag so a parity run can never change
+      // served numbers while proving the flip.
+      if (process.env[PRODUCT_PNL_PARITY_FLAG] === '1') {
+        const js = jsFallback(input);
+        last = 'js-shadow-parity';
+        const native = loadNative();
+        if (!native) {
+          log('[analytics-product-pnl] parity status=native-absent');
+          return js;
+        }
+        try {
+          const out = await native.computeProductPnlAsync(
+            productPnlInputToNativeJson(input),
+          );
+          log(
+            formatProductPnlParitySummary(
+              compareProductPnlParity(
+                js,
+                productPnlResultFromNativeJson(out),
+              ),
+            ),
+          );
+        } catch {
+          // Summary only — the error itself may echo input fragments.
+          log('[analytics-product-pnl] parity status=native-error');
+        }
+        return js;
+      }
       if (process.env[PRODUCT_PNL_RUST_FLAG] === '1') {
         const native = loadNative();
         if (native) {
@@ -184,6 +481,9 @@ export function createProductPnlEngine(jsFallback: JsCompute): ProductPnlEngine 
             last = 'rust-native';
             return productPnlResultFromNativeJson(out);
           } catch {
+            log(
+              '[analytics-product-pnl] native failed, falling back to JS',
+            );
             /* fall through to JS — never fail the request on native */
           }
         }
