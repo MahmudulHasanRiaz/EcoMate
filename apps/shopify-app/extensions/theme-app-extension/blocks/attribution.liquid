@@ -1,0 +1,24 @@
+{% comment %}
+  EcoMate attribution + Clarity block. Enable in theme editor (app embeds).
+  Settings are install-time only; tenant config comes from EcoMate.
+{% endcomment %}
+<script
+  src="{{ 'attribution.js' | asset_url }}"
+  data-app-server-url="{{ block.settings.app_server_url }}"
+  data-shop="{{ shop.permanent_domain }}"
+  defer
+></script>
+
+{% schema %}
+{
+  "name": "EcoMate attribution",
+  "target": "body",
+  "settings": [
+    {
+      "type": "text",
+      "id": "app_server_url",
+      "label": "EcoMate app server URL"
+    }
+  ]
+}
+{% endschema %}

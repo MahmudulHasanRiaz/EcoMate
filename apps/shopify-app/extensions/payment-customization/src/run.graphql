@@ -1,0 +1,18 @@
+query RunInput {
+  cart {
+    cost {
+      totalAmount {
+        amount
+      }
+    }
+  }
+  paymentMethods {
+    id
+    name
+  }
+  shop {
+    metafield(namespace: "ecomate", key: "guards") {
+      value
+    }
+  }
+}

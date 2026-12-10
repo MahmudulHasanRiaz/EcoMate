@@ -1,0 +1,15 @@
+{
+  "description": "EcoMate Shopify app: web pixel tracking, checkout guards, attribution, incomplete capture. Custom app first, public-ready structure.",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "@ecomate/shopify-app",
+  "private": true,
+  "scripts": {
+    "check": "node --check app/server.mjs && for f in app/lib/*.mjs extensions/web-pixel/src/index.js extensions/checkout-validation/src/run.js extensions/payment-customization/src/run.js extensions/theme-app-extension/assets/attribution.js; do node --check \"$f\" || exit 1; done",
+    "start": "node app/server.mjs",
+    "test": "node --test tests/app.test.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

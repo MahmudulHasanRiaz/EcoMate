@@ -1,0 +1,21 @@
+# EcoMate web pixel — settings JSON is written by the app server from the
+# EcoMate bridge config pull (webPixelCreate/webPixelUpdate). No pixel IDs
+# are entered in Shopify; EcoMate is the config source of truth.
+name = "EcoMate tracking pixel"
+handle = "ecomate-web-pixel"
+type = "web_pixel_extension"
+uid = "PLACEHOLDER_GENERATED_BY_SHOPIFY_CLI"
+
+[runtime]
+type = "sandbox"
+api_version = "2025-10"
+
+[build]
+command = "npm run build"
+path = "dist/index.js"
+
+[settings]
+type = "single_line_text_field"
+key = "settings"
+name = "EcoMate config (managed by app server)"
+description = "JSON written by EcoMate app server. Do not edit manually."

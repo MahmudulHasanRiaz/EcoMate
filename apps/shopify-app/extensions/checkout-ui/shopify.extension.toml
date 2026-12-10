@@ -1,0 +1,27 @@
+# Checkout UI extension: phone validation, EcoMate block/restriction
+# verdict, incomplete capture, COD warning, attribution safety net.
+# Settings are set once at install (app server URL + shop domain); all
+# tenant rules come from EcoMate config pull at runtime.
+name = "EcoMate checkout guard"
+handle = "ecomate-checkout-guard"
+type = "ui_extension"
+uid = "PLACEHOLDER_GENERATED_BY_SHOPIFY_CLI"
+
+[[extensions.targeting]]
+module = "./src/Checkout.jsx"
+target = "purchase.checkout.contact.render-after"
+
+[extensions.capabilities]
+network_access = true
+block_progress = true
+
+[extensions.settings]
+[[extensions.settings.fields]]
+key = "app_server_url"
+type = "single_line_text_field"
+name = "EcoMate app server URL"
+
+[[extensions.settings.fields]]
+key = "shop_domain"
+type = "single_line_text_field"
+name = "Shop domain (example.myshopify.com)"

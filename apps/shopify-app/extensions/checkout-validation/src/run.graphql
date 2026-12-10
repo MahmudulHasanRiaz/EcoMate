@@ -1,0 +1,14 @@
+query RunInput {
+  cart {
+    deliveryGroups {
+      deliveryAddress {
+        phone
+      }
+    }
+  }
+  shop {
+    metafield(namespace: "ecomate", key: "guards") {
+      value
+    }
+  }
+}
