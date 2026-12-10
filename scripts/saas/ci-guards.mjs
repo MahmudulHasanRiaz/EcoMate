@@ -402,7 +402,7 @@ function migrationColumns() {
       dropped.add(m[1]);
     }
     for (const m of sql.matchAll(
-      /CREATE TABLE "([^"]+)" \(([\s\S]*?)\n\);/g,
+      /CREATE TABLE(?:\s+IF NOT EXISTS)?\s+"([^"]+)"\s*\(([\s\S]*?)\n\);/g,
     )) {
       const [, table, block] = m;
       for (const c of block.matchAll(
