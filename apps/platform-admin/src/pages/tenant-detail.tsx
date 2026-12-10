@@ -25,9 +25,11 @@ import type {
   UsageMetricRow,
 } from '../types';
 import {
+  CollapsibleCard,
   ConfirmDialog,
   ErrorNote,
   PageHeader,
+  SearchableSelect,
   Skeleton,
   StatusBadge,
 } from '../components/ui';
@@ -668,6 +670,12 @@ export function TenantDetailPage() {
         <span>/</span>
         <span>{tenant.name}</span>
       </p>
+      <dl className="tenant-summary" aria-label="Tenant summary">
+        <div><dt>Status</dt><dd>{formatStatus(tenant.status)}</dd></div>
+        <div><dt>Owner</dt><dd>{tenant.ownerEmail}</dd></div>
+        <div><dt>Slug</dt><dd>{tenant.slug}</dd></div>
+        <div><dt>Created</dt><dd>{formatDate(tenant.createdAt)}</dd></div>
+      </dl>
 
       {actionError ? <ErrorNote message={actionError} /> : null}
       {notice ? (
@@ -728,15 +736,7 @@ export function TenantDetailPage() {
         />
       ) : null}
 
-      <section className="card">
-        <div className="card-head">
-          <div>
-            <h2>Operations</h2>
-            <p>
-              Plan, trial and owner-access actions are audited on the platform.
-            </p>
-          </div>
-        </div>
+      <CollapsibleCard title="Operations" description="Plan, trial and owner-access actions — audited on the platform">
         <div className="action-grid">
           <div className="action-block">
             <h3>Change plan</h3>
@@ -744,19 +744,7 @@ export function TenantDetailPage() {
               Immediate changes prorate the unused days as credit and start a
               new billing period. Next-period changes apply at renewal.
             </p>
-            <select
-              value={planVersionId}
-              onChange={(event) => setPlanVersionId(event.target.value)}
-              disabled={!!busy}
-            >
-              <option value="">Select a plan version</option>
-              {plans.map((option) => (
-                <option key={option.version.id} value={option.version.id}>
-                  {option.planName} · v{option.version.version} ·{' '}
-                  {formatMoney(option.version.price, option.version.currency)}
-                </option>
-              ))}
-            </select>
+            <SearchableSelect value={planVersionId} onChange={setPlanVersionId} disabled={!!busy} ariaLabel="Plan version" placeholder="Select a plan version" options={plans.map((option) => ({ value: option.version.id, label: `${option.planName} · v${option.version.version} · ${formatMoney(option.version.price, option.version.currency)}` }))} />
             <select
               value={planEffectiveAt}
               onChange={(event) =>
@@ -868,7 +856,7 @@ export function TenantDetailPage() {
             </button>
           </div>
         </div>
-      </section>
+      </CollapsibleCard>
 
       <section className="detail-grid">
         <article className="card">

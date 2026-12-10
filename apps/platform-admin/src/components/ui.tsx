@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { LucideIcon } from 'lucide-react';
+import { ChevronDown, type LucideIcon } from 'lucide-react';
 import { formatStatus, statusTone } from '../lib/format';
 
 export function StatusBadge({ status }: { status: string }) {
@@ -159,6 +159,116 @@ export function ErrorNote({ message }: { message: string }) {
   );
 }
 
+
+/** Focus trap + restore + scroll lock for every in-app dialog. */
+export function useDialogFocus(open: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusables = () =>
+      Array.from(
+        ref.current?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+    const first = ref.current?.querySelector<HTMLElement>('[data-autofocus]') ?? focusables()[0];
+    (first ?? ref.current)?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      const items = focusables();
+      if (items.length === 0) { event.preventDefault(); ref.current?.focus(); return; }
+      const firstEl = items[0]; const lastEl = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === firstEl) { event.preventDefault(); lastEl.focus(); }
+      else if (!event.shiftKey && document.activeElement === lastEl) { event.preventDefault(); firstEl.focus(); }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.body.style.overflow = prevOverflow;
+      previouslyFocused?.focus?.();
+    };
+  }, [open]);
+  return ref;
+}
+
+/** Collapsed-by-default card for always-open create/filter forms. */
+export function CollapsibleCard({ title, description, defaultOpen = false, children }: {
+  title: string; description?: string; defaultOpen?: boolean; children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section className="card collapsible-card">
+      <button type="button" className="collapsible-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span><span className="collapsible-title">{title}</span>
+        {description ? <span className="collapsible-desc">{description}</span> : null}</span>
+        <ChevronDown size={18} className={open ? 'collapsible-chevron is-open' : 'collapsible-chevron'} aria-hidden="true" />
+      </button>
+      {open ? <div className="collapsible-body">{children}</div> : null}
+    </section>
+  );
+}
+
+export type SelectOption = { value: string; label: string };
+/** Native select for <=5 options; searchable combobox above that (Boss rule). */
+export function SearchableSelect({ value, onChange, options, placeholder = 'Select…', ariaLabel, disabled = false }: {
+  value: string; onChange: (value: string) => void; options: SelectOption[];
+  placeholder?: string; ariaLabel?: string; disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [highlight, setHighlight] = useState(0);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const selected = options.find((o) => o.value === value);
+  const filtered = query.trim()
+    ? options.filter((o) => o.label.toLowerCase().includes(query.trim().toLowerCase()))
+    : options;
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => { if (!wrapRef.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [open ]);
+  if (options.length <= 5) {
+    return (
+      <select value={value} disabled={disabled} aria-label={ariaLabel}
+        onChange={(e) => onChange(e.target.value)}>
+        <option value="">{placeholder}</option>
+        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    );
+  }
+  const pick = (o: SelectOption) => { onChange(o.value); setQuery(''); setOpen(false); };
+  return (
+    <div className="searchable-select" ref={wrapRef}>
+      <input role="combobox" aria-expanded={open} aria-label={ariaLabel} disabled={disabled}
+        placeholder={selected ? selected.label : placeholder}
+        value={open ? query : (selected?.label ?? '')}
+        onFocus={() => { setOpen(true); setQuery(''); setHighlight(0); }}
+        onChange={(e) => { setQuery(e.target.value); setOpen(true); setHighlight(0); }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setHighlight((h) => Math.min(h + 1, filtered.length - 1)); }
+          else if (e.key === 'ArrowUp') { e.preventDefault(); setHighlight((h) => Math.max(h - 1, 0)); }
+          else if (e.key === 'Enter' && open && filtered[highlight]) { e.preventDefault(); pick(filtered[highlight]); }
+          else if (e.key === 'Escape') setOpen(false);
+        }} />
+      {open ? (
+        <ul className="searchable-options" role="listbox" aria-label={ariaLabel}>
+          {filtered.length === 0 ? <li className="searchable-empty">No matches</li> : filtered.map((o, i) => (
+            <li key={o.value}>
+              <button type="button" role="option" aria-selected={o.value === value}
+                className={i === highlight ? 'is-highlighted' : ''}
+                onMouseEnter={() => setHighlight(i)} onClick={() => pick(o)}>{o.label}</button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* In-app feedback primitives (StackMate Neon, adapted).               */
 /*                                                                     */
@@ -257,6 +367,7 @@ export function ConfirmDialog({
   onConfirm: () => void | Promise<void>;
   onClose: () => void;
 }) {
+  const dialogRef = useDialogFocus(open);
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -277,6 +388,8 @@ export function ConfirmDialog({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="dialog"
         role="alertdialog"
         aria-modal="true"
@@ -327,6 +440,7 @@ export function Modal({
   children: ReactNode;
   wide?: boolean;
 }) {
+  const dialogRef = useDialogFocus(open);
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -345,6 +459,8 @@ export function Modal({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className={`dialog${wide ? ' dialog--wide' : ''}`}
         role="dialog"
         aria-modal="true"

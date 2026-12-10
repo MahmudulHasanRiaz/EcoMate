@@ -18,6 +18,7 @@ import {
   PageHeader,
   Skeleton,
   StatusBadge,
+  SearchableSelect,
 } from '../components/ui';
 
 const DOMAIN_STATUSES = ['', 'PENDING', 'VERIFIED', 'FAILED'];
@@ -587,20 +588,7 @@ export function DomainsPage() {
         <div className="domain-add">
           <label className="inline-field">
             <span>Tenant</span>
-            <select
-              value={newTenantId}
-              onChange={(event) => {
-                setNewTenantId(event.target.value);
-                setNewPurpose(null);
-              }}
-              aria-label="Domain tenant"
-            >
-              {tenants.map((tenant) => (
-                <option key={tenant.id} value={tenant.id}>
-                  {tenant.name} ({tenant.slug})
-                </option>
-              ))}
-            </select>
+            <SearchableSelect value={newTenantId} onChange={(v) => { setNewTenantId(v); setNewPurpose(null); }} ariaLabel="Domain tenant" placeholder="Select a tenant" options={tenants.map((tenant) => ({ value: tenant.id, label: `${tenant.name} (${tenant.slug})` }))} />
           </label>
           <label className="inline-field">
             <span>Hostname</span>

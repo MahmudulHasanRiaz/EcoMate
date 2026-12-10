@@ -38,6 +38,7 @@ import {
   type SearchResultItem,
 } from '../lib/search';
 import { formatStatus, statusTone } from '../lib/format';
+import { useDialogFocus } from './ui';
 import { ScrollableTabs } from './ui';
 
 /**
@@ -206,6 +207,7 @@ export function SearchPalette({
     inputRef.current?.focus();
   };
 
+  const dialogRef = useDialogFocus(true);
   let flatIndex = -1;
 
   return (
@@ -215,6 +217,8 @@ export function SearchPalette({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="search-palette"
         role="dialog"
         aria-modal="true"
@@ -236,6 +240,7 @@ export function SearchPalette({
           <SearchIcon size={18} strokeWidth={2} aria-hidden="true" />
           <input
             ref={inputRef}
+            data-autofocus
             type="text"
             className="search-palette-input"
             placeholder="Search tenants, invoices, users…"

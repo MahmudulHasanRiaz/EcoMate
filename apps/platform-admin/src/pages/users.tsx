@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../auth';
 import { Avatar } from '../components/avatar';
-import { ConfirmDialog, ErrorNote, PageHeader, Skeleton, StatusBadge } from '../components/ui';
+import { Mail, ShieldCheck } from 'lucide-react';
+import { CollapsibleCard, ConfirmDialog, EmptyState, ErrorNote, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import { userAvatarUrl } from '../lib/media';
@@ -598,12 +599,7 @@ export function UsersPage() {
         </section>
       ) : null}
 
-      <section className="card">
-        <h2>Create user</h2>
-        <p className="muted-note">
-          Creates an account with a password you set. Prefer invites when the
-          person should choose their own password.
-        </p>
+      <CollapsibleCard title="Create user" description="Account with a password you set — prefer invites when they should choose their own">
         <form className="inline-form" onSubmit={createUser}>
           <label>
             Email
@@ -656,14 +652,9 @@ export function UsersPage() {
             </button>
           </div>
         </form>
-      </section>
+      </CollapsibleCard>
 
-      <section className="card">
-        <h2>Invite by email</h2>
-        <p className="muted-note">
-          The invite link is valid for 72 hours. Inviting the same email again
-          replaces the pending invite.
-        </p>
+      <CollapsibleCard title="Invite by email" description="Link valid 72 hours; re-inviting replaces the pending invite">
         <form className="inline-form" onSubmit={sendInvite}>
           <label>
             Email
@@ -733,7 +724,7 @@ export function UsersPage() {
 
         <h3>Pending invites</h3>
         {invites.length === 0 ? (
-          <p className="muted-note">No pending invites.</p>
+          <EmptyState icon={Mail} title="No pending invites">Invites you send will appear here until accepted or expired.</EmptyState>
         ) : (
           <div className="table-wrap">
             <table className="data-table">
@@ -768,7 +759,7 @@ export function UsersPage() {
             </table>
           </div>
         )}
-      </section>
+      </CollapsibleCard>
 
       <section className="card">
         <h2>Role matrix</h2>
@@ -776,7 +767,7 @@ export function UsersPage() {
           What each role can do, as enforced by the platform API.
         </p>
         {roles.length === 0 ? (
-          <p className="muted-note">Role matrix unavailable.</p>
+          <EmptyState icon={ShieldCheck} title="Role matrix unavailable">The platform API did not return role capabilities.</EmptyState>
         ) : (
           <div className="table-wrap">
             <table className="data-table">

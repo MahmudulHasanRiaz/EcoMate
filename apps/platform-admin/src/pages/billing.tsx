@@ -5,6 +5,7 @@ import {
   Banknote,
   FileCheck,
   Receipt,
+  TicketPercent,
 } from 'lucide-react';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
@@ -42,10 +43,13 @@ import type {
   Tenant,
 } from '../types';
 import {
+  CollapsibleCard,
   ConfirmDialog,
+  EmptyState,
   ErrorNote,
   PageHeader,
   ScrollableTabs,
+  SearchableSelect,
   Skeleton,
   StatusBadge,
 } from '../components/ui';
@@ -1050,16 +1054,7 @@ export function BillingPage() {
               </select>
             </label>
           </div>
-          <section className="card">
-            <div className="card-head">
-              <div>
-                <h2>Create invoice</h2>
-                <p>
-                  A manual invoice for a tenant. Open credit applies
-                  automatically; a fully-covered invoice is marked paid.
-                </p>
-              </div>
-            </div>
+          <CollapsibleCard title="Create invoice" description="Manual invoice — open credit applies automatically; fully covered is marked paid">
             {(tenants?.data ?? []).length === 0 ? (
               <p className="muted-note">
                 No tenants exist yet.{' '}
@@ -1070,18 +1065,7 @@ export function BillingPage() {
               <div className="form-row">
                 <label className="inline-field">
                   <span>Tenant</span>
-                <select
-                  value={invoiceTenantId}
-                  onChange={(event) => setInvoiceTenantId(event.target.value)}
-                  aria-label="Invoice tenant"
-                >
-                  <option value="">Select a tenant</option>
-                  {(tenants?.data ?? []).map((tenant) => (
-                    <option key={tenant.id} value={tenant.id}>
-                      {tenant.name} ({tenant.slug})
-                    </option>
-                  ))}
-                </select>
+                <SearchableSelect value={invoiceTenantId} onChange={setInvoiceTenantId} ariaLabel="Invoice tenant" placeholder="Select a tenant" options={(tenants?.data ?? []).map((tenant) => ({ value: tenant.id, label: `${tenant.name} (${tenant.slug})` }))} />
               </label>
               <label className="inline-field">
                 <span>Description</span>
@@ -1123,7 +1107,7 @@ export function BillingPage() {
                 </button>
               </div>
             )}
-          </section>
+          </CollapsibleCard>
           <section className="card">
             <div className="card-head">
               <div>
@@ -1132,7 +1116,7 @@ export function BillingPage() {
               </div>
             </div>
             {invoices && invoices.data.length === 0 ? (
-              <p className="muted-note">No invoices yet.</p>
+              <EmptyState icon={Receipt} title="No invoices yet">Create one above or wait for the next billing cycle.</EmptyState>
             ) : null}
             {invoices && invoices.data.length > 0 ? (
               <div className="table-wrap">
@@ -1492,7 +1476,7 @@ export function BillingPage() {
             </div>
           </div>
           {subscriptions && subscriptions.data.length === 0 ? (
-            <p className="muted-note">No subscriptions yet.</p>
+            <EmptyState icon={Receipt} title="No subscriptions yet">Subscriptions appear when a tenant starts a plan.</EmptyState>
           ) : null}
           {subscriptions && subscriptions.data.length > 0 ? (
             <div className="table-wrap">
@@ -1765,13 +1749,7 @@ export function BillingPage() {
 
       {tab === 'coupons' ? (
         <>
-          <section className="card">
-            <div className="card-head">
-              <div>
-                <h2>New coupon</h2>
-                <p>Codes are stored uppercase and can be plan-scoped later.</p>
-              </div>
-            </div>
+          <CollapsibleCard title="New coupon" description="Codes are stored uppercase and can be plan-scoped later">
             <div className="coupon-form">
               <label className="inline-field">
                 <span>Code</span>
@@ -1864,7 +1842,7 @@ export function BillingPage() {
                 {busy === 'coupon:create' ? 'Creating…' : 'Create coupon'}
               </button>
             </div>
-          </section>
+          </CollapsibleCard>
 
           <section className="card">
             <div className="card-head">
@@ -1874,7 +1852,7 @@ export function BillingPage() {
               </div>
             </div>
             {coupons && coupons.data.length === 0 ? (
-              <p className="muted-note">No coupons yet.</p>
+              <EmptyState icon={TicketPercent} title="No coupons yet">Create a coupon above to offer a discount code.</EmptyState>
             ) : null}
             {coupons && coupons.data.length > 0 ? (
               <div className="table-wrap">

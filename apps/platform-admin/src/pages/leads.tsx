@@ -26,6 +26,7 @@ import {
   PageHeader,
   Skeleton,
   StatusBadge,
+  SearchableSelect,
 } from '../components/ui';
 
 /** Format an ISO date for a datetime-local input (local time). */
@@ -738,19 +739,7 @@ export function LeadsPage() {
             <div className="inline-form">
               <label>
                 Assigned to
-                <select
-                  value={draftAssignee}
-                  onChange={(event) => setDraftAssignee(event.target.value)}
-                  disabled={savingFollowUp || assignees === null}
-                  aria-label="Assign lead to operator"
-                >
-                  <option value="">Unassigned</option>
-                  {(assignees ?? []).map((operator) => (
-                    <option key={operator.id} value={operator.id}>
-                      {operator.name} ({operator.email})
-                    </option>
-                  ))}
-                </select>
+                <SearchableSelect value={draftAssignee} onChange={setDraftAssignee} disabled={savingFollowUp || assignees === null} ariaLabel="Assign lead to operator" placeholder="Unassigned" options={(assignees ?? []).map((operator) => ({ value: operator.id, label: `${operator.name} (${operator.email})` }))} />
               </label>
               <label>
                 Follow-up date

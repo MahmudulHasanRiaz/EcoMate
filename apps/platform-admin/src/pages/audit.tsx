@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ScrollText } from 'lucide-react';
 import { useAuth } from '../auth';
-import { EmptyState, ErrorNote, Pager, PageHeader, Skeleton } from '../components/ui';
+import { CollapsibleCard, EmptyState, ErrorNote, Pager, PageHeader, Skeleton } from '../components/ui';
 import { errorMessage, readJson } from '../lib/api';
 import { auditPayloadText, auditQueryString } from '../lib/audit';
 import { formatDateTime } from '../lib/format';
@@ -137,8 +137,7 @@ export function AuditPage() {
       {notice ? <div className="notice notice--success">{notice}</div> : null}
       {error ? <ErrorNote message={error} /> : null}
 
-      <section className="card">
-        <h2>Filters</h2>
+      <CollapsibleCard title="Filters" description="Action, entity, actor, tenant and date range">
         <form className="inline-form" onSubmit={applyFilters}>
           <label>
             Action
@@ -203,7 +202,7 @@ export function AuditPage() {
             </button>
           </div>
         </form>
-      </section>
+      </CollapsibleCard>
 
       <section className="card">
         <h2>Entries</h2>
