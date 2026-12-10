@@ -53,6 +53,8 @@
 # v13: Probe for 20261210020000_multiple_courier_accounts (new
 #     CourierChannelAssignment table + account columns; table presence
 #     classifies applied/not-applied, one transaction).
+# v15: Probe for 20261210120000_admin_activity_logs (new
+#     AdminActivityLog table + RLS + backfill; table+indexes classify).
 # v14: Probe for 20261210040000_courier_webhook_event (new
 #     CourierWebhookEvent ledger table + RLS + 4 indexes; table +
 #     index presence classifies applied/not-applied, one transaction).
@@ -1122,6 +1124,25 @@ probe_ddl() {
           "SELECT count(*) FROM pg_indexes WHERE indexname IN ('CourierWebhookEvent_tenant_id_courier_dedupeKey_key','CourierWebhookEvent_tenant_id_status_nextAttemptAt_idx','CourierWebhookEvent_tenant_id_courier_consignmentId_receivedAt_idx','CourierWebhookEvent_tenant_id_receivedAt_idx');"
       )"
       if [ "$tbl" = "1" ] && [ "$idx" = "4" ]; then
+        echo "APPLIED"
+      elif [ "$tbl" = "0" ] && [ "$idx" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+
+    20261210120000_admin_activity_logs)
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.tables WHERE table_name = 'AdminActivityLog';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('AdminActivityLog_tenant_id_createdAt_idx','AdminActivityLog_tenant_id_actorUserId_createdAt_idx','AdminActivityLog_tenant_id_category_createdAt_idx','AdminActivityLog_tenant_id_entityType_entityId_idx','AdminActivityLog_summary_trgm_idx','AdminActivityLog_actorName_trgm_idx');"
+      )"
+      if [ "$tbl" = "1" ] && [ "$idx" = "6" ]; then
         echo "APPLIED"
       elif [ "$tbl" = "0" ] && [ "$idx" = "0" ]; then
         echo "NOT_APPLIED"

@@ -17,10 +17,11 @@ describe('feature-content', () => {
   // (+1 add-on) and admin_referrals merged into the single
   // storefront_referral flag (-1 initial); net catalogue stayed 96.
   // 68/29: multiple_courier_accounts added as a Courier add-on (+1).
-  it('classifies 68 initial / 29 add-on', () => {
+  // 67/30: admin_activity_logs reclassified initial -> micro add-on.
+  it('classifies 67 initial / 30 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
-    expect(kinds.filter((k) => k === 'initial')).toHaveLength(68);
-    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(29);
+    expect(kinds.filter((k) => k === 'initial')).toHaveLength(67);
+    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(30);
   });
 
   it('classifies the six backend-gated admin keys as initial (fix #3)', () => {
@@ -109,6 +110,7 @@ describe('feature-content', () => {
         // Unified Inbox V1 (roadmap §7): separate add-on.
         'admin_unified_inbox',
         'multiple_courier_accounts',
+        'admin_activity_logs',
       ].sort(),
     );
   });
@@ -192,6 +194,7 @@ describe('feature-content', () => {
       'custom-stores',
       'admin-unified-inbox',
       'multiple-courier-accounts',
+      'admin-activity-logs',
     ]) {
       expect(bySlug.get(slug)?.isPublic).toBe(false);
     }
@@ -201,7 +204,7 @@ describe('feature-content', () => {
     }
     expect(
       ADD_ON_SEED_ROWS.filter((row) => row.isPublic === false),
-    ).toHaveLength(9);
+    ).toHaveLength(10);
   });
 
   it('seeds Microsoft Clarity at the Boss-approved placeholder 149 BDT/month (console-editable, create-only seed)', () => {

@@ -107,6 +107,7 @@ import { PosAnalyticsModule } from './pos-analytics/pos-analytics.module';
 import { FinancialPeriodsModule } from './financial-periods/financial-periods.module';
 import { OpeningBalancesModule } from './opening-balances/opening-balances.module';
 import { PackingModule } from './packing/packing.module';
+import { ActivityLogsModule } from './activity-logs/activity-logs.module';
 import { DispatchModule } from './dispatch/dispatch.module';
 import { AccountingModule } from './accounting/accounting.module';
 import { AnalyticsModule } from './analytics/analytics.module';
@@ -149,6 +150,7 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     ExchangeModule,
     ScannerModule,
     PackingModule,
+    ActivityLogsModule,
     DispatchModule,
     PaymentsModule,
     UploadModule,

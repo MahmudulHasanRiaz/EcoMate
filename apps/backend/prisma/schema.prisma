@@ -7232,3 +7232,34 @@ model AnalyticsDailyRollup {
   @@index([tenantId, date, channel])
   @@index([tenantId, date, status])
 }
+
+/// Total Activity Logs (micro add-on admin_activity_logs): unified
+/// who/when/what across admin, written by ActivityLogInterceptor +
+/// session-ping. Domain timelines stay separate. Retention 180 days
+/// (opportunistic prune on write). Trigram indexes are migration-only.
+model AdminActivityLog {
+  tenantId    String   @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
+  id          String   @id @default(uuid())
+  actorUserId String?
+  actorName   String
+  actorEmail  String?
+  actorRole   String?
+  action      String
+  category    String
+  entityType  String?
+  entityId    String?
+  entityLabel String?
+  summary     String
+  method      String?
+  path        String?
+  statusCode  Int?
+  ipAddress   String?
+  userAgent   String?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, actorUserId, createdAt])
+  @@index([tenantId, category, createdAt])
+  @@index([tenantId, entityType, entityId])
+}

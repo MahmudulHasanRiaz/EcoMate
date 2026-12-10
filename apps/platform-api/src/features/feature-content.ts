@@ -706,7 +706,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No analytics screens; only the basic dashboard is available.',
   },
   admin_activity_logs: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'N: Admin Tools',
     scope:
       'Activity logs: who changed what in the admin panel, with a searchable history.',
@@ -1158,6 +1158,19 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     price: 149,
     features: ['multiple_courier_accounts'],
     sortOrder: 95,
+    isPublic: false,
+  },
+  // Total Activity Logs: micro add-on, console-configurable. Price is a
+  // PLACEHOLDER (149 BDT/month, price HOLD until Boss sets real prices).
+  // Private until the gate is live-verified on staging.
+  {
+    slug: 'admin-activity-logs',
+    name: 'Activity Logs',
+    description:
+      'Searchable who-did-what history across the admin panel: order status, product price, stock, settings, and sign-ins.',
+    price: 149,
+    features: ['admin_activity_logs'],
+    sortOrder: 96,
     isPublic: false,
   },
 ];
