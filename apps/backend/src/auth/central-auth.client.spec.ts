@@ -342,6 +342,36 @@ describe('CentralAuthClient', () => {
     }
   });
 
+  it('negative membership is cached 45 s (not 5 s), then re-asked', async () => {
+    const client = new CentralAuthClient();
+    const cookie = sessionCookie('tok-member-neg');
+    // user-2 is not a member in the fake upstream.
+    expect(
+      await client.getOrganizationMember(cookie, 'tenant1.faah.net', 'org-1', 'user-2'),
+    ).toBeNull();
+    expect(requests).toHaveLength(1);
+    const realNow = Date.now;
+    const t0 = realNow();
+    try {
+      // Past the old 5 s negative TTL: still cached, no upstream call —
+      // a grant inside this window takes effect within 45 s (documented
+      // trade-off; no grant-flow invalidation exists).
+      jest.spyOn(Date, 'now').mockImplementation(() => t0 + 6_000);
+      expect(
+        await client.getOrganizationMember(cookie, 'tenant1.faah.net', 'org-1', 'user-2'),
+      ).toBeNull();
+      expect(requests).toHaveLength(1);
+      // Past 45 s: re-asked upstream.
+      jest.spyOn(Date, 'now').mockImplementation(() => t0 + 46_000);
+      expect(
+        await client.getOrganizationMember(cookie, 'tenant1.faah.net', 'org-1', 'user-2'),
+      ).toBeNull();
+      expect(requests).toHaveLength(2);
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
   it('listOrganizations returns [] on non-200 (no session / no orgs)', async () => {
     const client = new CentralAuthClient();
     handler = (_req, res) => {

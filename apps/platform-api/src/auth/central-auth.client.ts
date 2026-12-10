@@ -119,6 +119,22 @@ export class CentralAuthClient {
     string,
     { session: CentralSession | null; expiresAt: number }
   >();
+  private readonly sessionInflight = new Map<
+    string,
+    Promise<CentralSession | null>
+  >();
+  // Reuse upstream sockets (copied from tenant-api's client,
+  // 2026-12-10 API-style audit): node:http's default agent opens a
+  // fresh TCP connection per call, adding handshake latency to every
+  // cold-cache session check on the console guard hot path.
+  private readonly httpAgent = new http.Agent({
+    keepAlive: true,
+    maxSockets: 32,
+  });
+  private readonly httpsAgent = new https.Agent({
+    keepAlive: true,
+    maxSockets: 32,
+  });
 
   private baseUrl(): string {
     const raw =
@@ -180,6 +196,7 @@ export class CentralAuthClient {
           path: url.pathname + url.search,
           method: opts.method ?? 'GET',
           headers,
+          agent: isHttps ? this.httpsAgent : this.httpAgent,
         },
         (res) => {
           const chunks: Buffer[] = [];
@@ -248,6 +265,23 @@ export class CentralAuthClient {
       return cached.session;
     }
     if (cached) this.sessionCache.delete(key);
+    // In-flight dedupe (tenant-api pattern): parallel console queries
+    // on a cold cache share ONE upstream call instead of bursting
+    // against the auth service's shared per-IP rate-limit bucket.
+    const inflight = this.sessionInflight.get(key);
+    if (inflight) return inflight;
+    const promise = this.fetchSession(cookie, host, key).finally(() =>
+      this.sessionInflight.delete(key),
+    );
+    this.sessionInflight.set(key, promise);
+    return promise;
+  }
+
+  private async fetchSession(
+    cookie: string | undefined,
+    host: string | undefined,
+    key: string,
+  ): Promise<CentralSession | null> {
     let result: HttpResult;
     try {
       result = await this.request(
@@ -259,7 +293,10 @@ export class CentralAuthClient {
         `Central auth service unavailable: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    if (result.status >= 500) {
+    if (result.status >= 500 || result.status === 429) {
+      // 429 is an upstream limit, not an expired session — never cache
+      // it as a null session or the guard 401s a signed-in operator
+      // (tenant-api already treats it this way).
       throw new ServiceUnavailableException(
         `Central auth service error (HTTP ${result.status})`,
       );

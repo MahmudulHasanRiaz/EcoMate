@@ -123,11 +123,24 @@ export class CentralAuthClient {
    * many parallel queries, while BA rate-limits per IP+path and every
    * server-to-server call shares the backend's one bucket (100/min) —
    * uncached, a normal page burst 429s and every widget fails. Positive
-   * 45 s (same as the session cache), negative 5 s, in-flight dedupe,
+   * AND negative 45 s (same as the session cache), in-flight dedupe,
    * and a positive entry may be served stale for up to 5 min when the
    * upstream is unavailable (429/5xx/transport) instead of failing
    * every request. A demotion therefore takes effect within 45 s
    * normally, 5 min worst case during an auth outage.
+   *
+   * Negative TTL raised 5 s → 45 s (2026-12-10 API-style audit): a
+   * signed-in non-member (customer, or staff of another tenant) hitting
+   * staff routes otherwise re-asks upstream every 5 s against the
+   * shared 100/min bucket. Security trade-off, accepted: there is NO
+   * grant-flow invalidation of this cache (grants happen in the auth
+   * service / platform-api, this cache is backend-process-local), so a
+   * user who was checked as a non-member and is then granted
+   * membership may keep getting "not a member" for up to 45 s — the
+   * same bound a demotion already had via the positive TTL, and only
+   * when a negative entry was cached before the grant. A negative
+   * entry is never stale-served past its TTL: on upstream failure it
+   * fails closed like an uncached check.
    */
   private readonly memberCache = new Map<
     string,
@@ -469,7 +482,8 @@ export class CentralAuthClient {
       .then((role) => {
         this.memberCache.set(key, {
           role,
-          expiresAt: Date.now() + (role ? 45_000 : 5_000),
+          // 45 s both ways — see memberCache comment (grant delay ≤45 s).
+          expiresAt: Date.now() + 45_000,
           staleUntil: Date.now() + 300_000,
         });
         return role;

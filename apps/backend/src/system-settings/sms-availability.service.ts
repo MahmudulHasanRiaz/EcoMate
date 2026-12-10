@@ -18,38 +18,43 @@ import { correlationHeaders } from '../common/middleware/correlation-id.middlewa
  * answers `false` — phone OTP simply stays off, never a dead option
  * and never a login crash.
  *
- * The result is cached 60 s per process (the branding endpoint is hit
+ * The result is cached 60 s per tenant (the branding endpoint is hit
  * on every login render; the platform-side balance changes slowly, and
  * a 60 s stale "off" after a top-up is harmless — the next login
- * minute picks it up). The cache is per-process, not per-tenant: the
- * backend serves one tenant per process in the single-tenant model,
- * and in the multi-tenant model the tenant is resolved from the
- * request context on every call — a cached value from another tenant
- * must never leak across. The cache key therefore includes the
- * tenant id, so a cross-tenant hit cannot serve a stale foreign value.
+ * minute picks it up). The cache is a per-tenant Map: the tenant is
+ * resolved from the request context on every call and a cached value
+ * from another tenant must never leak across. (It used to be a single
+ * slot keyed by tenant id — correct but useless in the multi-tenant
+ * model: alternating tenants evicted each other on every login render,
+ * so the cache never hit and every render called platform-api.)
+ * Concurrent misses for one tenant share one in-flight call.
  */
 @Injectable()
 export class SmsAvailabilityService {
   private readonly logger = new Logger(SmsAvailabilityService.name);
   private static readonly TTL_MS = 60_000;
 
-  private cached: { tenantId: string; value: boolean; at: number } | null =
-    null;
+  private readonly cache = new Map<string, { value: boolean; at: number }>();
+  private readonly inFlight = new Map<string, Promise<boolean>>();
 
   async isSmsAvailable(): Promise<boolean> {
     const tenantId = getTenantContext()?.tenantId;
     if (!tenantId) return false;
-    const now = Date.now();
-    if (
-      this.cached &&
-      this.cached.tenantId === tenantId &&
-      now - this.cached.at < SmsAvailabilityService.TTL_MS
-    ) {
-      return this.cached.value;
+    const cached = this.cache.get(tenantId);
+    if (cached && Date.now() - cached.at < SmsAvailabilityService.TTL_MS) {
+      return cached.value;
     }
-    const value = await this.checkAvailability(tenantId);
-    this.cached = { tenantId, value, at: now };
-    return value;
+    if (cached) this.cache.delete(tenantId);
+    const pending = this.inFlight.get(tenantId);
+    if (pending) return pending;
+    const promise = this.checkAvailability(tenantId)
+      .then((value) => {
+        this.cache.set(tenantId, { value, at: Date.now() });
+        return value;
+      })
+      .finally(() => this.inFlight.delete(tenantId));
+    this.inFlight.set(tenantId, promise);
+    return promise;
   }
 
   private async checkAvailability(tenantId: string): Promise<boolean> {

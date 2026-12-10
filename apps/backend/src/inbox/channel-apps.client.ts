@@ -121,12 +121,34 @@ export function graphVersion(apps: InboxChannelApps): string {
   return /^v\d+\.\d+$/.test(v) ? v : DEFAULT_GRAPH_VERSION;
 }
 
+type Binding = { tenantId: string; connectionId: string };
+
+function bindingKey(input: {
+  channel: string;
+  externalAccountId: string;
+}): string {
+  return `${input.channel}|${input.externalAccountId}`;
+}
+
 @Injectable()
 export class ChannelAppsClient {
   private readonly logger = new Logger(ChannelAppsClient.name);
   private static readonly TTL_MS = 60_000;
+  // Binding-resolve negative TTL: unbound/failure answers are cached
+  // only briefly so a just-connected account (or platform-api
+  // recovery) takes effect near-immediately. Matches the Go
+  // inbox-intake binding cache (60 s positive / 2 s negative).
+  private static readonly BINDING_NEGATIVE_TTL_MS = 2_000;
   private cached: { value: InboxChannelApps; at: number } | null = null;
   private inFlight: Promise<InboxChannelApps> | null = null;
+  private readonly bindingCache = new Map<
+    string,
+    { value: Binding | null; at: number }
+  >();
+  private readonly bindingInFlight = new Map<
+    string,
+    Promise<Binding | null>
+  >();
 
   async getApps(): Promise<InboxChannelApps> {
     const now = Date.now();
@@ -177,7 +199,15 @@ export class ChannelAppsClient {
     tenantId: string;
     connectionId: string;
   }): Promise<boolean> {
-    return this.bindingCall('POST', '/internal/inbox-bindings/claim', input);
+    const ok = await this.bindingCall(
+      'POST',
+      '/internal/inbox-bindings/claim',
+      input,
+    );
+    // A claim through this process must not leave a stale resolve
+    // (null, or the previous tenant) cached for the next webhook.
+    if (ok) this.bindingCache.delete(bindingKey(input));
+    return ok;
   }
 
   async releaseBinding(input: {
@@ -185,13 +215,64 @@ export class ChannelAppsClient {
     externalAccountId: string;
     tenantId: string;
   }): Promise<boolean> {
-    return this.bindingCall('POST', '/internal/inbox-bindings/release', input);
+    const ok = await this.bindingCall(
+      'POST',
+      '/internal/inbox-bindings/release',
+      input,
+    );
+    if (ok) this.bindingCache.delete(bindingKey(input));
+    return ok;
   }
 
+  /**
+   * Resolve an external account to its tenant binding. Cached
+   * cross-request (60 s positive / 2 s negative, in-flight deduped
+   * per key) — every webhook POST used to call platform-api, so a
+   * message burst was a platform-api burst. Same contract as the Go
+   * inbox-intake cache: a binding change made elsewhere takes effect
+   * within one TTL; claim/release through this client invalidate
+   * immediately (above).
+   */
   async resolveBinding(
     channel: string,
     externalAccountId: string,
-  ): Promise<{ tenantId: string; connectionId: string } | null> {
+  ): Promise<Binding | null> {
+    const key = bindingKey({ channel, externalAccountId });
+    const cached = this.bindingCache.get(key);
+    if (cached) {
+      const ttl = cached.value
+        ? ChannelAppsClient.TTL_MS
+        : ChannelAppsClient.BINDING_NEGATIVE_TTL_MS;
+      if (Date.now() - cached.at < ttl) return cached.value;
+      this.bindingCache.delete(key);
+    }
+    const pending = this.bindingInFlight.get(key);
+    if (pending) return pending;
+    const promise = this.fetchBinding(channel, externalAccountId)
+      .then((value) => {
+        // Bound the cache under account churn (probe traffic):
+        // expired entries are dropped opportunistically past a size
+        // threshold, like the Go cache.
+        if (this.bindingCache.size > 4096) {
+          const now = Date.now();
+          for (const [k, entry] of this.bindingCache) {
+            if (now - entry.at >= ChannelAppsClient.TTL_MS) {
+              this.bindingCache.delete(k);
+            }
+          }
+        }
+        this.bindingCache.set(key, { value, at: Date.now() });
+        return value;
+      })
+      .finally(() => this.bindingInFlight.delete(key));
+    this.bindingInFlight.set(key, promise);
+    return promise;
+  }
+
+  private async fetchBinding(
+    channel: string,
+    externalAccountId: string,
+  ): Promise<Binding | null> {
     const base = (process.env.PLATFORM_API_URL || '').replace(/\/+$/, '');
     const secret = process.env.INTERNAL_SERVICE_SECRET || '';
     if (!base || !secret) return null;

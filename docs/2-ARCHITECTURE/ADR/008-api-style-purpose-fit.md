@@ -109,3 +109,67 @@ clients. Specifically rejected as unsafe/dead-end "fixes":
   https://gothar.com/en/insights/api-transport-2025-streaming
 - Standard Webhooks signing/idempotency/at-least-once delivery.
   https://tech-stack.codeamanilabs.org/guide/webhooks
+
+## Addendum — 2026-12-10 deep audit (launch verdict)
+
+**Verdict: no GraphQL and no gRPC at launch.** The deep audit
+(staging `478ae55`) re-measured the surfaces this ADR covers and
+found no measured problem either technology solves; the real gaps
+are REST-side (aggregate endpoints where a screen genuinely needs
+one, an OpenAPI contract, and a versioning policy — Boss decisions
+1–2 above, still open). Adding GraphQL/gRPC now would spend launch
+time on resolver/codegen/cost-control tax and a second contract
+surface, for unmeasured gain.
+
+Evidence (audit measurements, not estimates):
+
+- **Dashboard: 9–11 parallel GETs** per load, each independently
+  cached/failed per widget (TanStack Query). No waterfall: the
+  requests fan out in parallel, so GraphQL's one-query saving is
+  round-trips that are already concurrent, bought by coupling every
+  widget's failure and cache invalidation into one query.
+- **Order detail: 11 requests in 2 tiers** — the widest screen in
+  the admin, and still two parallel tiers, not a serial waterfall.
+  If this screen ever hurts, the fix is a REST aggregate endpoint
+  for order detail (partial-failure semantics), not a graph.
+- **Inter-service volume is tens of requests/second** across
+  tenant-api ↔ saas-api ↔ auth ↔ go-api at launch scale. gRPC's
+  wins (binary framing, streaming, strict deadlines, polyglot
+  contracts) need orders of magnitude more, or a streaming shape
+  none of these calls have; REST + service token + correlation ids
+  stays debuggable with curl.
+- **The actual hot path is membership/session verification**, not
+  payload shape: the guard checks session + org membership on every
+  staff request against a shared upstream rate-limit bucket
+  (100/min per IP+path). The launch-safe fixes were cache/dedupe
+  fixes, shipped with this addendum: membership negative cache
+  5 s → 45 s (grant delay ≤45 s, same bound demotion already had;
+  no grant-flow invalidation exists), SMS availability single-slot
+  cache → per-tenant Map, Node inbox binding resolve cached
+  60 s positive / 2 s negative (Go already had this), saas-api auth
+  client keep-alive + in-flight session dedupe (tenant-api pattern).
+  The duplicate admin low-stock query was already removed on
+  staging (SystemAlerts no longer fetches low stock; LowStockAlert
+  is the single surface).
+
+Triggers to revisit (any one, measured — not anticipated):
+
+1. A screen with a genuine serial waterfall (tier count growing,
+   p95 dominated by chained REST) that a REST aggregate cannot fix
+   → single GraphQL BFF for that client, never federation (one
+   team).
+2. A partner/marketplace API whose consumers' query shapes diverge
+   enough that REST versioning churns → GraphQL as an *added* BFF
+   beside REST + OpenAPI.
+3. Sustained inter-service load where HTTP/JSON overhead or
+   connection churn is a measured top cost, or a polyglot service
+   that cannot share TS types, or a true streaming internal call
+   → gRPC via Connect (browsers/TS keep HTTP+JSON), first candidate
+   a standalone compute service, not auth/entitlements.
+4. Poll load/freshness pain on one-way updates → SSE (decision 3),
+   still not GraphQL subscriptions.
+
+Until a trigger fires, investment goes to the REST gaps: OpenAPI
+3.1 contract (internal first), versioning policy before
+Flutter/public scale, and aggregate endpoints only where a screen
+proves it needs one.

@@ -150,4 +150,32 @@ describe('CentralAuthClient', () => {
     expect(result).toEqual({ userId: 'user-1', revokedCount: 3 });
     expect(seen[0].url).toBe('/internal/users/user-1/sessions/revoke-all');
   });
+
+  it('dedupes parallel cold-cache session checks into one upstream call', async () => {
+    const client = new CentralAuthClient();
+    const cookie = 'better-auth.session_token=tok-dedupe';
+    const sessions = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        client.getSession(cookie, 'em.commercians.com'),
+      ),
+    );
+    expect(sessions.every((s) => s?.user.id === 'user-1')).toBe(true);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('429 fails closed (503) and is not cached as a null session', async () => {
+    const client = new CentralAuthClient();
+    const cookie = 'better-auth.session_token=tok-429';
+    nextStatus = 429;
+    nextBody = { error: 'rate limited' };
+    await expect(
+      client.getSession(cookie, 'em.commercians.com'),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    // Recovery is immediate: the 429 was not negative-cached.
+    nextStatus = 200;
+    nextBody = SESSION_BODY;
+    const session = await client.getSession(cookie, 'em.commercians.com');
+    expect(session?.user.id).toBe('user-1');
+    expect(seen).toHaveLength(2);
+  });
 });
