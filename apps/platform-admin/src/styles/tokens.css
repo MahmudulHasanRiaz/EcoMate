@@ -58,7 +58,7 @@
   --em-nav-active-bg: #2b2c2d;
   --em-dialog-bg: #0b0b0b;
   --em-border: #232323;
-  --em-border-strong: #333333;
+  --em-border-strong: #4a4a4a;
   --em-text: #f5f5f5;
   --em-text-muted: #b0b1b2;
 
@@ -68,7 +68,7 @@
      (Boss Q18, 2026-11-18); the token also serves links, icons,
      focus rings and outlines. */
   --em-accent: #6366f1;
-  --em-accent-hover: #818cf8;
+  --em-accent-hover: #4f46e5;
   --em-accent-soft: rgba(99, 102, 241, 0.1);
   --em-accent-04: rgba(99, 102, 241, 0.04);
   --em-accent-05: rgba(99, 102, 241, 0.05);
@@ -207,7 +207,7 @@
   --em-nav-active-bg: #e2e8f0;
   --em-dialog-bg: #ffffff;
   --em-border: #e2e8f0;
-  --em-border-strong: #cbd5e1;
+  --em-border-strong: #94a3b8;
   --em-text: #0f172a;
   --em-text-muted: #475569;
 

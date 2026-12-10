@@ -265,6 +265,7 @@ export function AppShell({
         onClick={() => setNavOpen(false)}
       />
       <aside
+        id="console-nav"
         className="sidebar"
         onMouseLeave={() => setFlyoutSuppressed(false)}
       >
@@ -291,6 +292,8 @@ export function AppShell({
                     to={item.to}
                     activeOptions={{ exact: item.to === '/' }}
                     className="nav-link"
+                    aria-label={item.label}
+                    title={item.label}
                     activeProps={{ className: 'nav-link nav-link--active' }}
                     onClick={() => setNavOpen(false)}
                   >
@@ -336,6 +339,7 @@ export function AppShell({
             className="hamburger"
             aria-label={navOpen ? 'Close navigation' : 'Open navigation'}
             aria-expanded={navOpen}
+            aria-controls="console-nav"
             onClick={() => setNavOpen((open) => !open)}
           >
             ☰

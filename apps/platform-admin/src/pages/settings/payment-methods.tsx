@@ -133,7 +133,7 @@ export function PaymentMethodsSection({
 
   return (
     <>
-      <section className="card card--wide">
+      <section className="card">
         <div className="card-head">
           <div>
             <h2>Payment methods</h2>

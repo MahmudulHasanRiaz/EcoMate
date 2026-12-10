@@ -51,6 +51,8 @@ export function SxToggle({
   disabled?: boolean;
 }) {
   return (
+    <span className="sx-toggle-wrap">
+      <span className="sx-toggle-label" aria-hidden="true">{checked ? 'On' : 'Off'}</span>
     <button
       type="button"
       role="switch"
@@ -63,6 +65,7 @@ export function SxToggle({
     >
       <span className="sx-toggle-knob" aria-hidden="true" />
     </button>
+    </span>
   );
 }
 
@@ -107,17 +110,18 @@ export function SxMissing({ items }: { items: string[] }) {
   if (items.length === 0) return null;
   return (
     <span className="sx-chips" aria-label={`Missing: ${items.join(', ')}`}>
-      {items.map((item) => (
+      {items.slice(0, 3).map((item) => (
         <span key={item} className="sx-chip sx-chip--missing">
           {item}
         </span>
       ))}
+      {items.length > 3 ? <span className="sx-chip sx-chip--missing">+{items.length - 3} more</span> : null}
     </span>
   );
 }
 
 export function SxChip({
-  tone = 'info',
+  tone = 'off',
   children,
 }: {
   tone?: SxTone;
@@ -276,7 +280,7 @@ export function SxLabel({
 
 /** One-line tonal note. If it needs two sentences, it is a disclosure. */
 export function SxNote({
-  tone = 'info',
+  tone = 'off',
   children,
 }: {
   tone?: SxTone;

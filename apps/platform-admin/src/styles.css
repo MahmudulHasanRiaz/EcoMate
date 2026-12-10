@@ -1745,11 +1745,11 @@ kbd,
    own rules own the layout (without the exclusion the 32px inline-flex
    treatment crushes the thumbnail card into a one-line strip — and the
    picker dialog renders INSIDE a .card section, so it is hit too). */
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body),
-.detail-panel button:not(.button),
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn),
+.detail-panel button:not(.button):not(.sx-toggle):not(.sx-copy-btn),
 .pagination button:not(.button),
 .form-actions button:not(.button),
-.notice button:not(.button) {
+.notice button:not(.button):not(.sx-toggle):not(.sx-copy-btn) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1765,7 +1765,7 @@ kbd,
   white-space: nowrap;
 }
 
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):hover:not(:disabled),
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):hover:not(:disabled),
 .detail-panel button:not(.button):hover:not(:disabled),
 .pagination button:not(.button):hover:not(:disabled),
 .form-actions button:not(.button):hover:not(:disabled),
@@ -1773,7 +1773,7 @@ kbd,
   background: var(--em-surface-muted);
 }
 
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):disabled,
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):disabled,
 .detail-panel button:not(.button):disabled,
 .pagination button:not(.button):disabled,
 .form-actions button:not(.button):disabled,
@@ -2348,7 +2348,7 @@ button.table-link {
 
 .pager-count {
   font-size: 13px;
-  color: var(--em-muted);
+  color: var(--em-text-muted);
   margin-right: auto;
 }
 
@@ -3348,7 +3348,7 @@ button.table-link {
 
 .visibility-row label small {
   font-weight: 400;
-  color: var(--em-muted);
+  color: var(--em-text-muted);
 }
 
 .visibility-row .badge {
@@ -4515,7 +4515,7 @@ tr[data-deleted] {
 
 .media-gallery-url {
   font-size: 12px;
-  color: var(--em-muted);
+  color: var(--em-text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4559,7 +4559,7 @@ tr[data-deleted] {
 .media-legacy summary {
   cursor: pointer;
   font-size: 13px;
-  color: var(--em-muted);
+  color: var(--em-text-muted);
 }
 
 .media-legacy dl {
@@ -4570,7 +4570,7 @@ tr[data-deleted] {
 }
 
 .media-legacy dt {
-  color: var(--em-muted);
+  color: var(--em-text-muted);
 }
 
 .media-legacy dd {
@@ -4739,3 +4739,89 @@ tr[data-deleted] {
   .sx-copy-label { grid-column: 1 / -1; }
   .sx-panel-meta { margin-left: 40px; }
 }
+
+
+/* ===== Console UI deep-audit fix (2026-12-10) — one system ===== */
+/* Toggle: geometry locked, knob always inside track */
+button.sx-toggle{width:44px;min-width:44px;height:24px;min-height:24px;padding:0;border-radius:999px;overflow:hidden;background:var(--em-surface-muted)}
+button.sx-toggle.sx-toggle--on{background:var(--em-success-bg)}
+.sx-toggle:focus-visible{border-radius:999px}
+.sx-toggle-wrap{display:inline-flex;align-items:center;gap:8px}
+.sx-toggle-label{font-size:12px;font-weight:600;color:var(--em-text-muted);white-space:nowrap}
+/* Spacing rhythm: parent gap only */
+.card{margin-bottom:12px}
+.card-head{margin-bottom:12px;gap:12px;flex-wrap:wrap}
+.card-head>div:first-child{flex:1 1 240px;min-width:0}
+.card-head .sx-chips{justify-content:flex-end}
+.sx-panel,.sx-disclosure,.sx-note{margin:0}
+.sx-panel-body{gap:10px;margin-top:10px}
+.progress-actions{margin-top:0}
+.domain-flags{margin:0;gap:12px}
+.notice{margin:0 0 12px;padding:10px 12px}
+.tabs,.toolbar{margin-bottom:12px}
+.metric-grid{gap:12px;margin-bottom:12px}
+.detail-grid,.action-grid{gap:12px}
+/* Readiness equal tiles */
+.sx-readiness{grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:1fr;gap:8px;margin:0}
+.sx-readiness-tile{height:100%;grid-template-rows:auto 1fr}
+.sx-readiness-head{flex-wrap:nowrap}
+.sx-readiness-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:1100px){.sx-readiness{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.sx-readiness{grid-template-columns:1fr}}
+/* Chips: single line pills */
+.sx-chip{white-space:nowrap;line-height:16px;padding:2px 8px;overflow:hidden;text-overflow:ellipsis}
+.sx-chip--missing,.sx-chip--incomplete{border-style:solid}
+.sx-status{min-width:76px;justify-content:center}
+.sx-segment{background:var(--em-border-strong);width:12px}
+.sx-panel--off{opacity:1}
+.sx-panel-sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sx-glyph{width:32px;height:32px;font-size:12px}
+.sx-note{color:var(--em-text-muted)}
+.sx-note--incomplete .sx-status-dot{color:var(--em-warning-text)}
+.sx-note--ready .sx-status-dot{color:var(--em-success-text)}
+.sx-note--info .sx-status-dot{color:var(--em-info-text)}
+.sx-disclosure-summary:hover{background:var(--em-surface-hover)}
+.sx-disclosure-chevron{transform:rotate(-90deg)}
+.sx-disclosure[open] .sx-disclosure-chevron{transform:rotate(0)}
+.sx-copy-value{font-family:var(--em-font-mono);font-size:11.5px}
+.sx-copy-row{grid-template-columns:minmax(150px,190px) minmax(0,1fr) auto}
+.sx-label{flex-wrap:wrap;row-gap:0}
+.sx-label-saved{font-size:0}
+.sx-label-saved svg{width:12px;height:12px}
+/* Forms: one control height, label hierarchy, grid variants */
+.inline-field,.field,.inline-form>label{font-size:13px;font-weight:500}
+.inline-field>span:first-child,.field>span:first-child{font-size:12.5px;font-weight:600;color:var(--em-text-muted);min-height:18px}
+.domain-config-grid{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;align-items:start}
+.inline-field--wide{grid-column:1/-1}
+.inline-field--short{max-width:200px}
+.field input:not([type='checkbox']),.field select,.inline-field input:not([type='checkbox']),.inline-field select,.inline-form input:not([type='checkbox']),.inline-form select,.toolbar-search input,.toolbar-filter select{height:36px;min-height:36px}
+.test-row .button,.toolbar .button{height:36px}
+.inline-field input:disabled,.inline-field select:disabled,.inline-field input[readonly],.field input:disabled{opacity:.55;background:var(--em-surface-muted);cursor:not-allowed}
+.inline-field input:focus,.inline-field select:focus,.field input:focus,.field select:focus{border-color:var(--em-accent);outline:none;box-shadow:var(--em-focus-ring)}
+input[aria-invalid='true']{border-color:var(--em-danger-border)}
+@media(pointer:coarse){input,select,textarea{font-size:16px}.nav-link,.settings-nav a{min-height:36px}}
+/* Tables density + numeric */
+th,td{padding:10px 12px;font-size:13px;line-height:18px}
+th{background:var(--em-surface-raised)}
+.table-wrap{margin:0}
+.card>.table-wrap{margin-inline:-16px}
+.sx-panel .table-wrap{margin:0}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.date{white-space:nowrap}
+.row-actions{flex-wrap:wrap}
+/* Widths / responsive */
+.main{padding:20px 24px 40px}
+.form-narrow{max-width:760px}
+.plan-grid{grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr))}
+.inline-form{grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}
+@media(max-width:1200px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:900px){.main{padding:18px 16px 40px}}
+@media(max-width:640px){.card{padding:12px}.sx-panel{padding:10px 12px}.main{padding:16px 12px 40px}.dialog{padding:16px}.sx-segments{display:none}.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.settings-tabs{margin-bottom:0}}
+@media(max-width:380px){.metric-grid{grid-template-columns:1fr}}
+/* Focus forced-colors + scrollbar gutter */
+:focus-visible{outline:2px solid transparent;outline-offset:2px}
+@media(forced-colors:active){:focus-visible{outline-color:Highlight}}
+.sidebar,.settings-nav,.menu,.search-results{scrollbar-gutter:stable}
+.dialog--wide{width:min(760px,100%)}
+.empty-state{padding:32px 16px 24px}
+.badge--warn{background:var(--em-warning-bg);color:var(--em-warning-text)}

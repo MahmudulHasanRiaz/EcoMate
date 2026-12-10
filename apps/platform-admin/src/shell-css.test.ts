@@ -33,4 +33,8 @@ describe('console shell viewport safety', () => {
       'max-height: calc(100dvh - var(--em-topbar-height) - 16px)',
     );
   });
+  it('toggle excluded from generic card button rule, no undefined muted token', () => {
+    expect(css).toContain(':not(.sx-toggle)');
+    expect(css).not.toContain('var(--em-muted)');
+  });
 });
