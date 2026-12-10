@@ -57,12 +57,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/correlation"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/courier"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/domain"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/ingest"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/platform"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/ratelimit"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/token"
+
+	"github.com/google/uuid"
 )
 
 // DefaultMaxWebhookBodyBytes is the Boss-decided 3MiB webhook cap.
@@ -283,7 +286,25 @@ func (s *Server) Handler() http.Handler {
 	if s.realtime != nil {
 		mux.Handle("/api/socket.io/", s.realtime)
 	}
-	return mux
+	return correlationMiddleware(mux)
+}
+
+// correlationMiddleware adopts a valid inbound x-correlation-id (then
+// x-request-id), else mints a UUID; echoes it on the response and
+// carries it in the request context for outbound platform fetches and
+// the courier forward (launch-gap audit 2026-12-10).
+func correlationMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.Header.Get(correlation.Header)
+		if !correlation.Valid(id) {
+			id = r.Header.Get("X-Request-Id")
+		}
+		if !correlation.Valid(id) {
+			id = uuid.NewString()
+		}
+		w.Header().Set(correlation.Header, id)
+		next.ServeHTTP(w, r.WithContext(correlation.WithID(r.Context(), id)))
+	})
 }
 
 // health is liveness only: the process is up and serving. It must
