@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import {
   LIMIT_KEYS,
   LIMIT_LABELS,
@@ -103,4 +104,64 @@ export function formatDhakaDate(date: Date): string {
 /** UTC midnight for a Dhaka calendar day, matching Prisma's `@db.Date`. */
 export function dhakaDateOnly(date: Date): Date {
   return new Date(`${formatDhakaDate(date)}T00:00:00.000Z`);
+}
+
+/**
+ * Write-time limit validation (plan create/version, add-on create/update).
+ * Stored limits used to accept any JSON object: an unknown key was silently
+ * ignored by the runtime (the operator believed a cap existed) and a
+ * negative value coerced to "unlimited" at read time. Both are operator
+ * errors and are rejected here instead. `extraKeys` covers plan-only
+ * extension keys validated elsewhere (mediaRetentionDays).
+ */
+export function assertValidLimits(
+  limits: unknown,
+  extraKeys: readonly string[] = [],
+): void {
+  if (limits === undefined || limits === null) return;
+  if (typeof limits !== 'object' || Array.isArray(limits)) {
+    throw new BadRequestException('limits must be an object of limit key to number');
+  }
+  const allowed = new Set<string>([...LIMIT_KEYS, ...extraKeys]);
+  for (const [key, value] of Object.entries(limits as Record<string, unknown>)) {
+    if (!allowed.has(key)) {
+      throw new BadRequestException(
+        `Unknown limit key: ${key}. Known keys: ${[...allowed].join(', ')}.`,
+      );
+    }
+    if (extraKeys.includes(key)) continue; // validated by its own rule
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      throw new BadRequestException(
+        `limits.${key} must be a non-negative number (omit the key for unlimited)`,
+      );
+    }
+  }
+}
+
+/**
+ * Merge add-on limit grants into the plan/override limits. An add-on grant
+ * can only RAISE a finite cap, never reduce one — and an absent key means
+ * UNLIMITED, so a finite add-on value must not turn an unlimited plan
+ * limit into a capped one (the old registry merge did exactly that:
+ * plan without `products` + add-on granting 500 capped the tenant at 500).
+ * Unknown keys and negative/non-finite values in stored add-on rows are
+ * ignored (write paths reject them; this is the read-side backstop).
+ */
+export function mergeAddOnLimits(
+  base: Record<string, unknown>,
+  addOnLimitsList: Array<unknown>,
+): Record<string, unknown> {
+  const merged = { ...base };
+  for (const limits of addOnLimitsList) {
+    if (!limits || typeof limits !== 'object' || Array.isArray(limits)) continue;
+    for (const [key, value] of Object.entries(limits as Record<string, unknown>)) {
+      if (!isLimitKey(key)) continue;
+      const grant = coerceLimit(value);
+      if (grant === null) continue;
+      const current = coerceLimit(merged[key]);
+      // current === null means unlimited (absent/invalid): never reduce.
+      if (current !== null && grant > current) merged[key] = grant;
+    }
+  }
+  return merged;
 }

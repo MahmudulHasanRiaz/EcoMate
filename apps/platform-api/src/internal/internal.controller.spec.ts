@@ -691,12 +691,54 @@ describe('InternalController — registry pricing + blocking', () => {
     expect(result.tenants[0].plan?.features).toEqual(
       expect.arrayContaining(['admin_products', 'inbox', 'analytics']),
     );
-    // Plan 100, override 250, add-on 500 → the max wins (500).
+    // Plan 100, override 250, add-on 500 → the max wins (500). The
+    // unknown inbox_accounts key is dropped, never merged.
     expect(result.tenants[0].plan?.limits).toEqual({
       products: 500,
       staff_users: 5,
-      inbox_accounts: 5,
     });
+  });
+
+  it('an add-on grant never caps an unlimited (absent) plan limit', async () => {
+    const { controller, prisma } = makeController();
+    const fixture = registryFixture();
+    fixture.planVersion.limits = { staff_users: 5 }; // products absent = unlimited
+    fixture.subscription = {
+      status: 'ACTIVE',
+      trialEndsAt: null,
+      currentPeriodEnd: null,
+      addOns: [
+        { addOn: { features: [], limits: { products: 500, staff_users: 2 } } },
+      ],
+    };
+    prisma.tenant.findMany.mockResolvedValue([fixture]);
+
+    const result = await controller.registry();
+
+    expect(result.tenants[0].plan?.limits).toEqual({ staff_users: 5 });
+  });
+
+  it('prunes a feature whose dependency is not in the effective set', async () => {
+    const { controller, prisma } = makeController();
+    const fixture = registryFixture();
+    fixture.planVersion.features = ['admin_products', 'admin_orders'];
+    fixture.subscription = {
+      status: 'ACTIVE',
+      trialEndsAt: null,
+      currentPeriodEnd: null,
+      // admin_discount_campaigns needs admin_coupons, which nobody granted.
+      addOns: [
+        { addOn: { features: ['admin_discount_campaigns'], limits: {} } },
+      ],
+    };
+    prisma.tenant.findMany.mockResolvedValue([fixture]);
+
+    const result = await controller.registry();
+
+    expect(result.tenants[0].plan?.features).toEqual([
+      'admin_products',
+      'admin_orders',
+    ]);
   });
 });
 

@@ -10,6 +10,9 @@ import { TenantRefreshService } from '../common/tenant-refresh.service';
 import { wholeDaysBetween } from '../billing/billing-dates';
 import { InvoiceService } from '../billing/invoice.service';
 import { assertKnownFeatureKeys } from '../features/feature-keys';
+import { assertAttachDependencies } from '../features/feature-dependencies';
+import { unlockFeaturesOf } from '../features/effective-features';
+import { assertValidLimits } from '../usage/usage.limits';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { PlansService } from '../plans/plans.service';
 import { parsePricingDocument } from './pricing-document';
@@ -69,6 +72,12 @@ export class AddOnsService {
     // Gap 11 (same as plans): add-on features must be catalogue keys
     // (or the '*' wildcard), never arbitrary strings.
     assertKnownFeatureKeys(dto.features);
+    // Limit grants must be known keys, non-negative (unknown/negative
+    // values were silently ignored/coerced to unlimited at read time).
+    // Dependency closure is NOT required inside the add-on definition —
+    // a micro add-on's parent normally lives in the plan — it is
+    // enforced at attach time against the tenant's held features.
+    assertValidLimits(dto.limits);
 
     const metering = dto.metering
       ? parsePricingDocument({ metering: dto.metering }).metering
@@ -102,6 +111,7 @@ export class AddOnsService {
     const before = await this.prisma.addOn.findUnique({ where: { id } });
     if (!before) throw new NotFoundException('Add-on not found');
     assertKnownFeatureKeys(dto.features);
+    assertValidLimits(dto.limits);
     const data: Record<string, unknown> = {};
     if (dto.name !== undefined) data.name = dto.name;
     if (dto.description !== undefined) data.description = dto.description;
@@ -236,7 +246,16 @@ export class AddOnsService {
   ) {
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
-      select: { id: true, slug: true },
+      select: {
+        id: true,
+        slug: true,
+        // Held features for the dependency-closure check below.
+        planVersion: { select: { features: true } },
+        purchases: {
+          where: { status: 'APPLIED', type: 'FEATURE_UNLOCK' },
+          select: { type: true, effect: true },
+        },
+      },
     });
     if (!tenant) throw new NotFoundException('Tenant not found');
     const addOn = await this.prisma.addOn.findUnique({
@@ -248,6 +267,16 @@ export class AddOnsService {
     }
     const subscription = await this.prisma.subscription.findUnique({
       where: { tenantId },
+      include: {
+        addOns: {
+          select: {
+            addOnId: true,
+            startedAt: true,
+            endedAt: true,
+            addOn: { select: { features: true } },
+          },
+        },
+      },
     });
     if (!subscription) {
       throw new BadRequestException('This tenant has no subscription');
@@ -261,40 +290,55 @@ export class AddOnsService {
       },
     });
     const now = new Date();
-    const isActive =
+    // Double-charge guard: ANY live commitment blocks a second attach —
+    // active now, scheduled for next period (future startedAt, no end),
+    // or detach-scheduled (still attached until endedAt). The old gate
+    // only rejected ACTIVE rows, so re-attaching a scheduled add-on
+    // immediately created a second prorated invoice for the same add-on.
+    // A cancelled scheduled row (endedAt = startedAt, zero-length) and an
+    // ended row are re-attachable.
+    const isLiveCommitment =
       existing &&
-      existing.startedAt <= now &&
-      (existing.endedAt === null || existing.endedAt > now);
-    if (isActive) {
+      (existing.endedAt === null ||
+        (existing.endedAt > now && existing.startedAt < existing.endedAt));
+    if (isLiveCommitment) {
       throw new ConflictException('This add-on is already attached');
     }
 
     const effectiveAt = dto.effectiveAt ?? 'immediate';
+    // Dependency closure at attach: the add-on's features may depend on
+    // features from the plan, another active/scheduled add-on, or an
+    // applied unlock. Reject before any row/invoice side effect so the
+    // operator attaches the prerequisite first (the registry would prune
+    // the child anyway — charging for a pruned feature is the bug).
+    const effectiveStart =
+      effectiveAt === 'next_period' ? subscription.currentPeriodEnd : now;
+    const heldFeatures: string[] = [
+      ...((tenant.planVersion?.features as string[] | undefined) ?? []),
+      ...unlockFeaturesOf(tenant.purchases ?? []),
+    ];
+    for (const row of subscription.addOns ?? []) {
+      if (row.addOnId === addOnId) continue;
+      const live =
+        row.startedAt <= effectiveStart &&
+        (row.endedAt === null || row.endedAt > effectiveStart);
+      if (live) heldFeatures.push(...((row.addOn?.features as string[]) ?? []));
+    }
+    assertAttachDependencies(
+      (addOn.features as string[] | undefined) ?? [],
+      heldFeatures,
+    );
     let invoice: { id: string; number: string } | null = null;
 
     if (effectiveAt === 'next_period') {
       const startedAt = subscription.currentPeriodEnd;
-      const row = existing
-        ? await this.prisma.subscriptionAddOn.update({
-            where: { id: existing.id },
-            data: {
-              startedAt,
-              endedAt: null,
-              // Re-attaching a trial-granted row is a deliberate
-              // operator choice: confirm it so it bills from the
-              // next period (trial-end design 2026-11-22).
-              ...(existing.trialGranted && !existing.confirmedAt
-                ? { confirmedAt: now }
-                : {}),
-            },
-          })
-        : await this.prisma.subscriptionAddOn.create({
-            data: {
-              subscriptionId: subscription.id,
-              addOnId,
-              startedAt,
-            },
-          });
+      const row = await this.claimAttachRow(
+        existing,
+        subscription.id,
+        addOnId,
+        startedAt,
+        now,
+      );
       await this.audit.record({
         actorId,
         tenantId,
@@ -314,14 +358,27 @@ export class AddOnsService {
       };
     }
 
-    // Immediate: attach now + prorate the add-on fee for the rest of the
-    // period (same proration helper as plan change).
-    const price = Number(addOn.price);
+    // Immediate: claim the attach row BEFORE creating the prorated
+    // invoice. The old order (invoice, then row) double-charged on any
+    // retry/race: a second attach passed the not-yet-attached check and
+    // invoiced again, and a row-write failure left an orphan invoice
+    // that a retry duplicated. Claiming first makes the unique
+    // (subscriptionId, addOnId) row the guard; if invoicing fails the
+    // claim is rolled back so a retry starts clean.
+    const row = await this.claimAttachRow(
+      existing,
+      subscription.id,
+      addOnId,
+      now,
+      now,
+    );
     let noInvoiceReason:
       | 'trial'
       | 'zero_price'
       | 'no_remaining_period'
       | undefined;
+    try {
+    const price = Number(addOn.price);
     if (
       price > 0 &&
       subscription.status !== 'TRIAL' &&
@@ -366,23 +423,10 @@ export class AddOnsService {
       noInvoiceReason = 'no_remaining_period';
     }
 
-    const row = existing
-      ? await this.prisma.subscriptionAddOn.update({
-          where: { id: existing.id },
-          data: {
-            startedAt: now,
-            endedAt: null,
-            // Re-attaching a trial-granted row is a deliberate
-            // operator choice: confirm it so it bills (trial-end
-            // design 2026-11-22).
-            ...(existing.trialGranted && !existing.confirmedAt
-              ? { confirmedAt: now }
-              : {}),
-          },
-        })
-      : await this.prisma.subscriptionAddOn.create({
-          data: { subscriptionId: subscription.id, addOnId, startedAt: now },
-        });
+    } catch (err) {
+      await this.rollbackAttachClaim(existing, row.id);
+      throw err;
+    }
 
     await this.audit.record({
       actorId,
@@ -408,6 +452,91 @@ export class AddOnsService {
       effectiveAt: 'immediate' as const,
       ...(invoice ? {} : { noInvoiceReason }),
     };
+  }
+
+  /**
+   * Atomically claim the (subscription, add-on) row for an attach.
+   * No existing row: create — the unique constraint makes a concurrent
+   * attach lose with P2002, converted to the same 409 as the pre-check,
+   * before any invoice exists. Ended/cancelled row: compare-and-swap on
+   * its exact startedAt/endedAt so only one concurrent re-attach wins.
+   */
+  private async claimAttachRow(
+    existing: {
+      id: string;
+      startedAt: Date;
+      endedAt: Date | null;
+      trialGranted?: boolean | null;
+      confirmedAt?: Date | null;
+    } | null,
+    subscriptionId: string,
+    addOnId: string,
+    startedAt: Date,
+    now: Date,
+  ) {
+    const data = {
+      startedAt,
+      endedAt: null,
+      // Re-attaching a trial-granted row is a deliberate operator
+      // choice: confirm it so it bills (trial-end design 2026-11-22).
+      ...(existing?.trialGranted && !existing.confirmedAt
+        ? { confirmedAt: now }
+        : {}),
+    };
+    if (!existing) {
+      try {
+        return await this.prisma.subscriptionAddOn.create({
+          data: { subscriptionId, addOnId, startedAt },
+        });
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'P2002') {
+          throw new ConflictException('This add-on is already attached');
+        }
+        throw err;
+      }
+    }
+    const { count } = await this.prisma.subscriptionAddOn.updateMany({
+      where: {
+        id: existing.id,
+        startedAt: existing.startedAt,
+        endedAt: existing.endedAt,
+      },
+      data,
+    });
+    if (count === 0) {
+      throw new ConflictException('This add-on is already attached');
+    }
+    return { ...existing, ...data };
+  }
+
+  /** Undo a claim when the prorated invoice could not be created. */
+  private async rollbackAttachClaim(
+    existing: {
+      id: string;
+      startedAt: Date;
+      endedAt: Date | null;
+      confirmedAt?: Date | null;
+    } | null,
+    rowId: string,
+  ): Promise<void> {
+    try {
+      if (!existing) {
+        await this.prisma.subscriptionAddOn.delete({ where: { id: rowId } });
+      } else {
+        await this.prisma.subscriptionAddOn.update({
+          where: { id: existing.id },
+          data: {
+            startedAt: existing.startedAt,
+            endedAt: existing.endedAt,
+            confirmedAt: existing.confirmedAt ?? null,
+          },
+        });
+      }
+    } catch (rollbackErr) {
+      this.logger.error(
+        `Attach claim rollback failed for row ${rowId}: ${String(rollbackErr)}`,
+      );
+    }
   }
 
   /**

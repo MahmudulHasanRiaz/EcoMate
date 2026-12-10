@@ -52,7 +52,10 @@ import {
   effectiveTenantFeatures,
   unlockFeaturesOf,
 } from '../features/effective-features';
-import { mergePlanLimitsWithOverrides } from '../usage/usage.limits';
+import {
+  mergeAddOnLimits,
+  mergePlanLimitsWithOverrides,
+} from '../usage/usage.limits';
 import { ImpersonationConsumedDto } from './dto/impersonation-consumed.dto';
 import {
   ORGANIZATION_LIMIT_SETTING_KEY,
@@ -309,38 +312,20 @@ export class InternalController {
           }
         }
         const addOnFeatures = addOnFeaturesOf(tenant.subscription?.addOns);
-        const addOnLimits: Record<string, unknown> = {};
-        for (const row of tenant.subscription?.addOns ?? []) {
-          const limits = row.addOn.limits as Record<string, unknown> | null;
-          if (limits && typeof limits === 'object') {
-            for (const [key, value] of Object.entries(limits)) {
-              // An add-on never REDUCES a limit: the max wins.
-              if (typeof value === 'number' && Number.isFinite(value)) {
-                const current = addOnLimits[key];
-                addOnLimits[key] =
-                  typeof current === 'number'
-                    ? Math.max(current, value)
-                    : value;
-              }
-            }
-          }
-        }
         const features = effectiveTenantFeatures({
           planFeatures: tenant.planVersion?.features,
           addOnFeatures,
           unlockFeatures,
         });
-        const limits = mergePlanLimitsWithOverrides(
-          tenant.planVersion?.limits,
-          tenant.limitOverrides,
+        // Add-on grants only RAISE a finite cap: an absent plan key is
+        // unlimited and a finite grant must never cap it (mergeAddOnLimits).
+        const limits = mergeAddOnLimits(
+          mergePlanLimitsWithOverrides(
+            tenant.planVersion?.limits,
+            tenant.limitOverrides,
+          ),
+          (tenant.subscription?.addOns ?? []).map((row) => row.addOn.limits),
         );
-        for (const [key, value] of Object.entries(addOnLimits)) {
-          const current = limits[key];
-          limits[key] =
-            typeof current === 'number'
-              ? Math.max(current, value as number)
-              : value;
-        }
 
         // Effective pricing for the tenant plan page (display only —
         // the backend never computes money).

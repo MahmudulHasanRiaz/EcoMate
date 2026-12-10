@@ -238,26 +238,18 @@ export class TenantLimitsService {
         return this.prisma.warehouse.count();
       }
       case 'courier_accounts_per_courier': {
-        // Named courier credential accounts PER COURIER
-        // (multiple_courier_accounts add-on): usage is the largest
-        // per-courier account count, matching the per-courier cap the
-        // courier-accounts service enforces at creation. The legacy
-        // single CourierCredentials row is the base account and never
-        // counts. Grandfathering: only CREATING a new account past the
-        // cap blocks — existing accounts above a lowered cap keep
-        // working and are never disabled by the limit.
-        const groups = await this.prisma.courierCredentialSet.groupBy({
-          by: ['courier'],
-          _count: { _all: true },
-        });
-        return groups.reduce((max, g) => Math.max(max, g._count._all), 0);
-      }
-      case 'landing_pages': {
-        // Every landing page row counts (published, draft, unpublished)
-        // — deleting frees the slot. Enforcement only refuses NEW page
-        // creation (@RequiresLimit on POST /landing-pages), so a tenant
-        // over a newly lowered cap keeps serving/editing existing pages.
-        return this.prisma.landingPage.count();
+        // Usage = TOTAL named courier credential accounts across every
+        // courier (multiple_courier_accounts add-on, charged by limit +
+        // measured usage): 2 Steadfast + 2 Pathao accounts are 4 units
+        // of usage, not 2. The old largest-per-courier count under-
+        // reported usage for billing/console. The CAP stays per courier
+        // — assertWithinLimit enforces the largest per-courier count
+        // (see getCourierAccountsPerCourierMax), so a tenant under the
+        // per-courier cap on each courier is never blocked by the total.
+        // The legacy single CourierCredentials row is the base account
+        // and never counts.
+        const { total } = await this.getCourierAccountCounts();
+        return total;
       }
       default:
         return 0;
@@ -343,11 +335,39 @@ export class TenantLimitsService {
     });
   }
 
+  /**
+   * Courier account counts in both shapes: `total` across all couriers
+   * (usage measurement) and `maxPerCourier` (the capped quantity).
+   */
+  async getCourierAccountCounts(): Promise<{
+    total: number;
+    maxPerCourier: number;
+  }> {
+    const groups = await this.prisma.courierCredentialSet.groupBy({
+      by: ['courier'],
+      _count: { _all: true },
+    });
+    return {
+      total: groups.reduce((sum, g) => sum + g._count._all, 0),
+      maxPerCourier: groups.reduce(
+        (max, g) => Math.max(max, g._count._all),
+        0,
+      ),
+    };
+  }
+
   async assertWithinLimit(key: LimitKey, amount = 1): Promise<void> {
     const limit = this.getLimit(key);
     if (limit === null) return;
 
-    const used = await this.getUsage(key);
+    // The courier cap is PER COURIER: enforce the largest per-courier
+    // count, not the total usage figure. Grandfathering: only CREATING
+    // a new account past the cap blocks — existing accounts above a
+    // lowered cap keep working and are never disabled by the limit.
+    const used =
+      key === 'courier_accounts_per_courier'
+        ? (await this.getCourierAccountCounts()).maxPerCourier
+        : await this.getUsage(key);
     const wouldExceed = amount <= 0 ? used >= limit : used + amount > limit;
     if (!wouldExceed) return;
 
@@ -364,14 +384,22 @@ export class TenantLimitsService {
           LIMIT_KEYS.map(async (key): Promise<LimitUsageRow> => {
             const limit = this.getLimit(key);
             const used = await this.getUsage(key, window);
+            // Courier: `used` is the total across couriers (usage), but
+            // the limit is per courier — percent/warning must compare
+            // the largest per-courier count against it, or 2+2 accounts
+            // under a cap of 3 would read as over-limit.
+            const percentBase =
+              key === 'courier_accounts_per_courier' && limit !== null
+                ? (await this.getCourierAccountCounts()).maxPerCourier
+                : used;
             const percent =
               limit === null
                 ? null
                 : limit === 0
-                  ? used > 0
+                  ? percentBase > 0
                     ? 100
                     : 0
-                  : Math.min(100, Math.round((used / limit) * 100));
+                  : Math.min(100, Math.round((percentBase / limit) * 100));
             return {
               key,
               label: LIMIT_LABELS[key],

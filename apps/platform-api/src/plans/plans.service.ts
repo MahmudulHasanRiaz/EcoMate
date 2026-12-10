@@ -8,6 +8,8 @@ import {
 import { AuditService } from '../common/audit.service';
 import { TenantRefreshService } from '../common/tenant-refresh.service';
 import { assertKnownFeatureKeys } from '../features/feature-keys';
+import { assertFeatureDependencyClosure } from '../features/feature-dependencies';
+import { assertValidLimits } from '../usage/usage.limits';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import {
   BillingCycle,
@@ -352,6 +354,11 @@ export class PlansService {
     // Gap 11: plan features must be catalogue keys (or the '*' wildcard),
     // never arbitrary strings.
     assertKnownFeatureKeys(dto.features);
+    // A plan is a standalone bundle: its features must include every
+    // catalogue prerequisite (dependency closure), and its limits must
+    // be known keys with non-negative values.
+    assertFeatureDependencyClosure(dto.features, 'This plan');
+    assertValidLimits(dto.limits, ['mediaRetentionDays']);
     this.assertValidMediaRetentionLimit(dto.limits);
 
     const defaults = this.trialDefaults();
@@ -416,8 +423,16 @@ export class PlansService {
     const plan = await this.prisma.plan.findUnique({ where: { id: planId } });
     if (!plan) throw new NotFoundException('Plan not found');
 
-    // Gap 11: same catalogue validation as create.
+    // Gap 11: same catalogue validation as create. Closure/limits are
+    // validated when supplied; an omitted field inherits the latest
+    // version unchanged (a price-only version must not be blocked by a
+    // legacy row it does not touch — the registry prunes non-closed
+    // grants at read time).
     assertKnownFeatureKeys(dto.features);
+    if (dto.features !== undefined) {
+      assertFeatureDependencyClosure(dto.features, 'This plan version');
+    }
+    assertValidLimits(dto.limits, ['mediaRetentionDays']);
     this.assertValidMediaRetentionLimit(dto.limits);
 
     const latest = await this.prisma.planVersion.findFirst({

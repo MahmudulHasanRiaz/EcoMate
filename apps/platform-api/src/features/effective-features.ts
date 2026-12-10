@@ -18,6 +18,7 @@
  */
 
 import type { Prisma } from '../generated/prisma';
+import { pruneToDependencyClosure } from './feature-dependencies';
 
 /**
  * Prisma `where` for add-ons that are active at `now` — the single rule.
@@ -75,6 +76,13 @@ export function unlockFeaturesOf(
 /**
  * The deduped effective feature list — plan first, then add-ons, then
  * unlocks (order is stable so snapshots diff cleanly).
+ *
+ * Dependency closure is enforced on the union: a feature whose catalogue
+ * prerequisites are not in the effective set is pruned (transitively), so
+ * the registry can never grant a child feature without its parent — a
+ * legacy plan/add-on row or a detached prerequisite add-on cannot leak
+ * the child surface. Write paths (plan create/version, add-on attach)
+ * reject non-closed grants up front; this is the fail-closed backstop.
  */
 export function effectiveTenantFeatures(parts: {
   planFeatures?: unknown;
@@ -84,11 +92,11 @@ export function effectiveTenantFeatures(parts: {
   const plan = Array.isArray(parts.planFeatures)
     ? parts.planFeatures.filter((key): key is string => typeof key === 'string')
     : [];
-  return [
+  return pruneToDependencyClosure([
     ...new Set([
       ...plan,
       ...(parts.addOnFeatures ?? []),
       ...(parts.unlockFeatures ?? []),
     ]),
-  ];
+  ]);
 }

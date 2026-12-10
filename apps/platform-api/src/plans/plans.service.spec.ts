@@ -922,4 +922,31 @@ describe('PlansService feature-key validation (gap 11)', () => {
 
     expect(prisma.plan.create).toHaveBeenCalled();
   });
+  it('rejects a plan whose features are not dependency-closed', async () => {
+    prisma.plan.findUnique.mockResolvedValue(null);
+    await expect(
+      service.create(
+        { ...basePlanDto, features: ['storefront_reviews'] } as any,
+        'u1',
+      ),
+    ).rejects.toThrow(/missing required feature dependencies: storefront/);
+    expect(prisma.plan.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects unknown/negative plan limits', async () => {
+    prisma.plan.findUnique.mockResolvedValue(null);
+    await expect(
+      service.create(
+        { ...basePlanDto, limits: { inbox_accounts: 5 } } as any,
+        'u1',
+      ),
+    ).rejects.toThrow('Unknown limit key: inbox_accounts');
+    await expect(
+      service.create(
+        { ...basePlanDto, limits: { products: -1 } } as any,
+        'u1',
+      ),
+    ).rejects.toThrow('non-negative');
+    expect(prisma.plan.create).not.toHaveBeenCalled();
+  });
 });

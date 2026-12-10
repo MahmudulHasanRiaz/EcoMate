@@ -18,7 +18,6 @@ function mockService(
     store: { count: jest.fn().mockResolvedValue(0) },
     warehouse: { count: jest.fn().mockResolvedValue(0) },
     courierCredentialSet: { groupBy: jest.fn().mockResolvedValue([]) },
-    landingPage: { count: jest.fn().mockResolvedValue(0) },
     syncRunItem: { groupBy: jest.fn().mockResolvedValue([]) },
     trackingDispatch: { count: jest.fn().mockResolvedValue(0) },
   };
@@ -396,13 +395,14 @@ describe('TenantLimitsService', () => {
     });
   });
 
-    it('counts courier accounts per courier (largest courier wins; legacy excluded)', async () => {
+    it('counts TOTAL courier accounts across couriers for usage (legacy excluded)', async () => {
       const { service, prisma } = mockService({ courier_accounts_per_courier: 3 });
       prisma.courierCredentialSet.groupBy.mockResolvedValue([
         { courier: 'steadfast', _count: { _all: 2 } },
         { courier: 'pathao', _count: { _all: 1 } },
       ]);
-      expect(await service.getUsage('courier_accounts_per_courier')).toBe(2);
+      // Usage measurement is the total (2 + 1), not the largest courier.
+      expect(await service.getUsage('courier_accounts_per_courier')).toBe(3);
       expect(prisma.courierCredentialSet.groupBy).toHaveBeenCalledWith({
         by: ['courier'],
         _count: { _all: true },
@@ -431,6 +431,20 @@ describe('TenantLimitsService', () => {
       await expect(
         service.assertWithinLimit('courier_accounts_per_courier'),
       ).rejects.toThrow(/Courier accounts per courier \(3\/1\)/);
+    });
+
+    it('enforces the cap per courier, not on the total', async () => {
+      // 2 + 2 = 4 total usage, but each courier is under the cap of 3:
+      // creating another account must not block on the total.
+      const { service, prisma } = mockService({ courier_accounts_per_courier: 3 });
+      prisma.courierCredentialSet.groupBy.mockResolvedValue([
+        { courier: 'steadfast', _count: { _all: 2 } },
+        { courier: 'pathao', _count: { _all: 2 } },
+      ]);
+      await expect(
+        service.assertWithinLimit('courier_accounts_per_courier'),
+      ).resolves.toBeUndefined();
+      expect(await service.getUsage('courier_accounts_per_courier')).toBe(4);
     });
 
     it('allows creating up to the cap', async () => {
@@ -571,14 +585,6 @@ describe('TenantLimitsService', () => {
         {
           key: 'courier_accounts_per_courier',
           label: 'Courier accounts per courier',
-          limit: null,
-          used: 0,
-          percent: null,
-          warning: false,
-        },
-        {
-          key: 'landing_pages',
-          label: 'Landing pages',
           limit: null,
           used: 0,
           percent: null,
