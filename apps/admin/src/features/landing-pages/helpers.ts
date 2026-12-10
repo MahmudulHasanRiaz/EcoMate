@@ -119,6 +119,27 @@ export function extractApiErrorMessage(error: any, fallback = 'Error'): string {
  */
 export const CUSTOM_PREVIEW_SANDBOX = 'allow-scripts'
 
+/**
+ * True CSS-pixel viewports for the builder preview. Desktop renders at
+ * a real 1280px layout width (media queries, grid columns and hero
+ * proportions behave exactly as on a desktop screen) and is then
+ * scaled down to fit the small builder section; mobile renders at
+ * 390px. Scaling is visual only — the iframe's layout viewport stays
+ * at these sizes.
+ */
+export const CUSTOM_PREVIEW_VIEWPORTS = {
+  desktop: { width: 1280, height: 800 },
+  mobile: { width: 390, height: 844 },
+} as const
+
+export type CustomPreviewDevice = keyof typeof CUSTOM_PREVIEW_VIEWPORTS
+
+/** Fit `device`'s viewport into `containerWidth`, never upscale. */
+export function computeCustomPreviewScale(containerWidth: number, device: CustomPreviewDevice): number {
+  if (!containerWidth || containerWidth <= 0) return 1
+  return Math.min(1, containerWidth / CUSTOM_PREVIEW_VIEWPORTS[device].width)
+}
+
 export interface CustomCodeFields {
   customHtml: string
   customCss: string

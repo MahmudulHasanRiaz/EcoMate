@@ -23,7 +23,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { landingPagesApi, type LandingPage } from './api'
 import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
-import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, CUSTOM_PREVIEW_SANDBOX, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty } from './helpers'
+import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty, type CustomPreviewDevice } from './helpers'
 import { apiClient } from '@/lib/api-client'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 
@@ -131,16 +131,45 @@ export type CustomCodeTab = 'html' | 'css' | 'js' | 'preview'
  * session, cookies, storage or parent DOM, and cannot navigate the tab,
  * open popups, submit forms or show modals.
  */
-export function CustomPreviewFrame({ doc, device, nonce }: { doc: string; device: 'desktop' | 'mobile'; nonce: number }) {
+export function CustomPreviewFrame({ doc, device, nonce }: { doc: string; device: CustomPreviewDevice; nonce: number }) {
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [containerWidth, setContainerWidth] = useState(0)
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const measure = () => setContainerWidth(el.clientWidth)
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const viewport = CUSTOM_PREVIEW_VIEWPORTS[device]
+  const scale = computeCustomPreviewScale(containerWidth, device)
   return (
-    <iframe
-      key={nonce}
-      title='Custom code preview'
-      sandbox={CUSTOM_PREVIEW_SANDBOX}
-      srcDoc={doc}
-      referrerPolicy='no-referrer'
-      className={`h-[50dvh] w-full rounded-[4px] border bg-white ${device === 'mobile' ? 'mx-auto max-w-[390px]' : ''}`}
-    />
+    <div ref={wrapRef} className='w-full'>
+      <div
+        className='mx-auto overflow-hidden rounded-[4px] border bg-white'
+        style={{ width: Math.floor(viewport.width * scale), height: Math.floor(viewport.height * scale) }}
+      >
+        <iframe
+          key={nonce}
+          title='Custom code preview'
+          sandbox={CUSTOM_PREVIEW_SANDBOX}
+          srcDoc={doc}
+          referrerPolicy='no-referrer'
+          style={{
+            width: viewport.width,
+            height: viewport.height,
+            border: 0,
+            transform: `scale(${scale})`,
+            transformOrigin: 'top left',
+          }}
+        />
+      </div>
+      <p className='pt-1 text-center text-[11px] text-muted-foreground'>
+        {device === 'desktop' ? 'Desktop' : 'Mobile'} · {viewport.width}px{scale < 1 ? ` · ${Math.round(scale * 100)}%` : ''}
+      </p>
+    </div>
   )
 }
 
@@ -791,12 +820,12 @@ export function LandingPages() {
               <EcoMateLoader size="md" className="mr-2" /> Loading...
             </div>
           ) : isError ? (
-            <div className='text-center py-16 text-muted-foreground'>
+            <div className='text-center py-10 text-muted-foreground'>
               <p className='mb-3 font-semibold'>{classifyApiError(error).message}</p>
               <Button size='sm' variant='outline' onClick={() => refetch()}>Retry</Button>
             </div>
           ) : pages.length === 0 ? (
-            <div className='text-center py-16 text-muted-foreground'>
+            <div className='text-center py-10 text-muted-foreground'>
               <Layout className='h-10 w-10 mx-auto mb-3 opacity-40' />
               <p className='text-sm'>No landing pages yet</p>
               <Button variant='outline' size='sm' className='mt-3' onClick={() => { reset(); setFormOpen(true); }}>
@@ -807,23 +836,23 @@ export function LandingPages() {
             <table className='w-full text-sm'>
               <thead className='bg-muted/50 border-b'>
                 <tr>
-                  <th className='text-left px-4 py-3 font-medium'>Title</th>
-                  <th className='text-left px-4 py-3 font-medium'>Slug</th>
-                  <th className='text-left px-4 py-3 font-medium'>Type</th>
-                  <th className='text-left px-4 py-3 font-medium'>Status</th>
-                  <th className='text-left px-4 py-3 font-medium'>Updated</th>
-                  <th className='text-right px-4 py-3 font-medium'>Actions</th>
+                  <th className='text-left px-3 py-2 font-medium'>Title</th>
+                  <th className='text-left px-3 py-2 font-medium'>Slug</th>
+                  <th className='text-left px-3 py-2 font-medium'>Type</th>
+                  <th className='text-left px-3 py-2 font-medium'>Status</th>
+                  <th className='text-left px-3 py-2 font-medium'>Updated</th>
+                  <th className='text-right px-3 py-2 font-medium'>Actions</th>
                 </tr>
               </thead>
               <tbody className='divide-y'>
                 {pages.map((p: LandingPage) => (
                   <tr key={p.id} className='hover:bg-muted/10 transition-colors'>
-                    <td className='px-4 py-3 font-medium'>{p.title}</td>
-                    <td className='px-4 py-3 text-muted-foreground'>/landing/{p.slug}</td>
-                    <td className='px-4 py-3'>
+                    <td className='px-3 py-2 font-medium'>{p.title}</td>
+                    <td className='px-3 py-2 text-muted-foreground'>/landing/{p.slug}</td>
+                    <td className='px-3 py-2'>
                       <Badge variant='outline' className='rounded-[2px] text-xs'>{p.pageType === 'custom' ? 'Custom code' : 'Template'}</Badge>
                     </td>
-                    <td className='px-4 py-3'>
+                    <td className='px-3 py-2'>
                       {(() => {
                         const status = getLandingPageStatus(p)
                         return status === 'Published' ? (
@@ -835,10 +864,10 @@ export function LandingPages() {
                         )
                       })()}
                     </td>
-                    <td className='px-4 py-3 text-muted-foreground text-xs'>
+                    <td className='px-3 py-2 text-muted-foreground text-xs'>
                       {fmtDateTime(p.updatedAt)}
                     </td>
-                    <td className='px-4 py-3 text-right'>
+                    <td className='px-3 py-2 text-right'>
                       <div className='flex items-center justify-end gap-1'>
                         {p.isActive && !p.isDraft && (
                           <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='View'
@@ -892,13 +921,12 @@ export function LandingPages() {
         <DialogContent className={`flex max-h-[92dvh] flex-col overflow-hidden rounded-[6px] p-0 ${pageType === 'custom' ? '!max-w-[960px]' : '!max-w-[800px]'}`}>
           <DialogHeader className='px-6 pt-6 pb-0'>
             <DialogTitle>{editRow ? `Edit: ${editRow.title}` : 'New Landing Page'}</DialogTitle>
-            <DialogDescription>Configure your sales page content and tracking.</DialogDescription>
-          </DialogHeader>
+                      </DialogHeader>
 
           <Tabs value={tab} onValueChange={setTab} className='flex-1 flex flex-col overflow-hidden'>
             <TabsList className='mx-6 h-auto max-w-[calc(100%-3rem)] flex-wrap justify-start overflow-x-auto rounded-[4px] border-b'>
               <TabsTrigger value='general'>General</TabsTrigger>
-              <TabsTrigger value='content'>Content</TabsTrigger>
+              <TabsTrigger value='content'>{pageType === 'custom' ? 'Code' : 'Content'}</TabsTrigger>
               <TabsTrigger value='products'>Products</TabsTrigger>
             </TabsList>
 
@@ -919,11 +947,11 @@ export function LandingPages() {
                   <div className='flex gap-3'>
                     <button
                       onClick={() => { setPageType('template'); markDirty() }}
-                      className={`flex-1 flex items-center gap-2 rounded-lg border-2 p-3 text-sm transition-colors ${
+                      className={`flex-1 flex items-center gap-2 rounded-[4px] border p-2.5 text-sm transition-colors ${
                         pageType === 'template' ? 'border-primary bg-primary/5' : 'border-border hover:border-muted-foreground'
                       }`}
                     >
-                      <Layout className='h-5 w-5' />
+                      <Layout className='h-4 w-4 shrink-0' />
                       <div className='text-left'>
                         <p className='font-medium'>Template</p>
                         <p className='text-xs text-muted-foreground'>Pre-built sections, edit content</p>
@@ -933,11 +961,11 @@ export function LandingPages() {
                     <button
                       disabled={!canUseCustomCode}
                       onClick={() => { if (canUseCustomCode) { setPageType('custom'); markDirty() } }}
-                      className={`flex-1 flex items-center gap-2 rounded-lg border-2 p-3 text-sm transition-colors ${
+                      className={`flex-1 flex items-center gap-2 rounded-[4px] border p-2.5 text-sm transition-colors ${
                         pageType === 'custom' ? 'border-primary bg-primary/5' : 'border-border hover:border-muted-foreground'
                       }`}
                     >
-                      <Code className='h-5 w-5' />
+                      <Code className='h-4 w-4 shrink-0' />
                       <div className='text-left'>
                         <p className='font-medium'>Custom Code{!canUseCustomCode ? ' (locked)' : ''}</p>
                         <p className='text-xs text-muted-foreground'>Full HTML, CSS &amp; JavaScript</p>
@@ -947,7 +975,7 @@ export function LandingPages() {
                   </div>
                   {!canUseCustomCode && (
                     <p className='text-xs text-muted-foreground'>
-                      Custom HTML/CSS/JS is the Custom Landing Page add-on and is not included in your plan. Template pages work as normal{pageType === 'custom' ? '; switch to Template to save this page — your stored code is kept' : ''}.
+                      Custom code needs the Custom Landing Page add-on.{pageType === 'custom' ? ' Switch to Template to save; stored code is kept.' : ''}
                     </p>
                   )}
                 </div>
@@ -958,6 +986,7 @@ export function LandingPages() {
                     <SearchableSelect triggerClassName='h-9 rounded-[4px] shadow-none' value={templateId} onChange={v => { setTemplateId(v); markDirty() }} options={[{id:'clothing',label:'Clothing Sales Page'}]} />
                   </div>
                 )}
+                {pageType === 'template' && (
                 <div className='space-y-1.5'>
                   <Label>Brand Primary Color</Label>
                   <div className='flex items-center gap-2'>
@@ -966,6 +995,7 @@ export function LandingPages() {
                     <span className='text-xs text-muted-foreground'>{primaryColor}</span>
                   </div>
                 </div>
+                )}
               </TabsContent>
 
               {/* Content Tab */}
@@ -1001,14 +1031,11 @@ export function LandingPages() {
                       </DropdownMenu>
                     </div>
                     {sections.length === 0 ? (
-                      <div className='text-center py-12 text-muted-foreground border-2 border-dashed rounded-lg'>
-                        <p className='text-sm'>No sections configured</p>
-                        <p className='text-xs mt-1'>Add sections to build your landing page.</p>
-                      </div>
+                      <div className='rounded-[4px] border border-dashed py-8 text-center text-sm text-muted-foreground'>No sections yet</div>
                     ) : (
                       <div className='space-y-3'>
                         {sections.map((sec, i) => (
-                          <div key={i} className='border rounded-lg p-4 space-y-3'>
+                          <div key={i} className='space-y-3 rounded-[4px] border p-3'>
                             <div className='flex items-center justify-between'>
                               <div className='flex items-center gap-2'>
                                 <Badge variant='outline' className='flex items-center gap-1 text-xs uppercase'>
@@ -1074,10 +1101,10 @@ export function LandingPages() {
                       </div>
                       {codeTab === 'preview' && (
                         <div className='flex items-center gap-1'>
-                          <Button variant={previewDevice === 'desktop' ? 'secondary' : 'ghost'} size='sm' className='h-7 w-7 p-0' title='Desktop width' onClick={() => setPreviewDevice('desktop')}>
+                          <Button variant={previewDevice === 'desktop' ? 'secondary' : 'ghost'} size='sm' className='h-7 w-7 p-0' title='Desktop preview (1280px)' aria-label='Desktop preview' onClick={() => setPreviewDevice('desktop')}>
                             <Monitor className='h-3.5 w-3.5' />
                           </Button>
-                          <Button variant={previewDevice === 'mobile' ? 'secondary' : 'ghost'} size='sm' className='h-7 w-7 p-0' title='Mobile width' onClick={() => setPreviewDevice('mobile')}>
+                          <Button variant={previewDevice === 'mobile' ? 'secondary' : 'ghost'} size='sm' className='h-7 w-7 p-0' title='Mobile preview (390px)' aria-label='Mobile preview' onClick={() => setPreviewDevice('mobile')}>
                             <Smartphone className='h-3.5 w-3.5' />
                           </Button>
                           <Button variant='ghost' size='sm' className='h-7 w-7 p-0' title='Reload preview' onClick={() => setPreviewNonce(n => n + 1)}>
@@ -1127,7 +1154,7 @@ export function LandingPages() {
                     <div className='flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground'>
                       <span>
                         {codeTab === 'preview'
-                          ? 'Sandboxed preview — your code runs isolated from the admin. Links, popups and form submits are blocked here only.'
+                          ? 'Sandboxed preview — isolated from the admin.'
                           : `${codeTab === 'html' ? `HTML · ${codeStats(customHtml)}` : codeTab === 'css' ? `CSS · ${codeStats(customCss)}` : `JavaScript · ${codeStats(customJs)}`} · Full freedom: any HTML, CSS and JS.`}
                       </span>
                       {hasUnsaved && <span className='font-medium text-warning'>Unsaved changes</span>}

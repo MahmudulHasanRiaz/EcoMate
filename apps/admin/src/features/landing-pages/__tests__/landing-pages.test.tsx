@@ -14,7 +14,9 @@ import {
   buildSavePayload,
   buildStorefrontPageUrl,
   CUSTOM_PREVIEW_CSP,
+  computeCustomPreviewScale,
   CUSTOM_PREVIEW_SANDBOX,
+  CUSTOM_PREVIEW_VIEWPORTS,
   extractApiErrorMessage,
   getLandingPageStatus,
   isCustomCodeEmpty,
@@ -243,7 +245,25 @@ describe('CustomPreviewFrame', () => {
     expect(iframe).not.toBeNull()
     expect(iframe!.getAttribute('sandbox')).toBe('allow-scripts')
     expect(iframe!.getAttribute('srcdoc')).toContain('<h1>Hi</h1>')
-    expect(iframe!.className).toContain('max-w-[390px]')
+    expect(iframe!.style.width).toBe('390px')
+  })
+
+  it('desktop renders at a true 1280px layout width, scaled to fit', async () => {
+    const doc = buildCustomPreviewDocument({ customHtml: '<h1>Hi</h1>', customCss: '', customJs: '' })
+    const { container } = await render(<CustomPreviewFrame doc={doc} device='desktop' nonce={0} />)
+    const iframe = container.querySelector('iframe')
+    expect(iframe!.style.width).toBe('1280px')
+    expect(iframe!.style.height).toBe('800px')
+    expect(container.textContent).toContain('Desktop · 1280px')
+  })
+
+  it('scale fits the section and never upscales', () => {
+    expect(CUSTOM_PREVIEW_VIEWPORTS.desktop.width).toBe(1280)
+    expect(CUSTOM_PREVIEW_VIEWPORTS.mobile.width).toBe(390)
+    expect(computeCustomPreviewScale(640, 'desktop')).toBe(0.5)
+    expect(computeCustomPreviewScale(2000, 'desktop')).toBe(1)
+    expect(computeCustomPreviewScale(195, 'mobile')).toBe(0.5)
+    expect(computeCustomPreviewScale(0, 'mobile')).toBe(1)
   })
 })
 
