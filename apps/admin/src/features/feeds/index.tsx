@@ -36,6 +36,7 @@ import { ThemeSwitch } from '@/components/theme-switch';
 import { ProfileDropdown } from '@/components/profile-dropdown';
 import { PageInfo } from '@/components/page-info';
 import { classifyApiError } from '@/lib/api-error';
+import { useEntitlementsStore } from '@/stores/entitlements-store';
 
 const PLATFORM_LABELS: Record<string, string> = {
   meta: 'Meta (Facebook)',
@@ -51,6 +52,13 @@ const PLATFORM_COLORS: Record<string, string> = {
 
 const PLATFORM_ORDER = ['meta', 'google', 'tiktok'];
 
+/** Per-platform product-feed micro add-on keys (packaging slice C). */
+const FEED_PLATFORM_FEATURES: Record<string, string> = {
+  meta: 'feed_meta',
+  google: 'feed_google',
+  tiktok: 'feed_tiktok',
+};
+
 function getFeedUrl(token: string, platform: string): string {
   const api = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
 
@@ -63,6 +71,13 @@ function getFeedUrl(token: string, platform: string): string {
 
 export function FeedsPage() {
   const qc = useQueryClient();
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature);
+  const entitlementsLoaded = useEntitlementsStore((s) => s.loaded);
+  // Per-platform micro: hide a platform with no feed when not in the
+  // plan; an existing feed stays visible with generation controls
+  // disabled (turning it off stays allowed). Loading = render normally.
+  const platformIncluded = (platform: string) =>
+    !entitlementsLoaded || hasFeature(FEED_PLATFORM_FEATURES[platform]);
   const [expandedPlatform, setExpandedPlatform] = useState<string | null>(null);
   const [showTokens, setShowTokens] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState<string | null>(null);
@@ -225,6 +240,9 @@ export function FeedsPage() {
         {PLATFORM_ORDER.map((platform) => {
           const feed = feeds.find((f) => f.platform === platform);
           const feedUrl = feed ? getFeedUrl(feed.secureToken, feed.platform) : null;
+          const included = platformIncluded(platform);
+
+          if (!feed && !included) return null;
 
           if (!feed) {
             return (
@@ -260,10 +278,13 @@ export function FeedsPage() {
                     <Badge variant={feed.isActive ? 'default' : 'secondary'}>
                       {feed.isActive ? 'Active' : 'Disabled'}
                     </Badge>
+                    {!included && (
+                      <Badge variant="secondary">Not included in your plan</Badge>
+                    )}
                   </div>
                   <Switch
                     checked={feed.isActive}
-                    disabled={toggleMut.isPending}
+                    disabled={toggleMut.isPending || (!included && !feed.isActive)}
                     onCheckedChange={(checked) =>
                       toggleMut.mutate({ id: feed.id, isActive: checked })
                     }
@@ -411,6 +432,7 @@ export function FeedsPage() {
                     <Button
                       size="sm"
                       variant="outline"
+                      disabled={!included}
                       onClick={() => setPreviewFeedId(feed.id)}
                     >
                       <FileText className="h-3 w-3 mr-1" />
@@ -419,6 +441,7 @@ export function FeedsPage() {
                     <Button
                       size="sm"
                       variant="destructive"
+                      disabled={!included}
                       onClick={() => setConfirmRegen(feed.id)}
                     >
                       <RefreshCw className="h-3 w-3 mr-1" />

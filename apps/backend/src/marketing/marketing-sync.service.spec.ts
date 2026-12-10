@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { NotFoundException } from '@nestjs/common';
 import { MarketingSyncService } from './marketing-sync.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -66,6 +67,13 @@ describe('MarketingSyncService', () => {
           } },
         { provide: MarketingConsumptionService, useValue: { consumeInsightSpend: jest.fn() } },
         { provide: MarketingAllocationService, useValue: { runCampaignSpendAllocations: jest.fn() } },
+        {
+          provide: TenantEntitlementsService,
+          useValue: {
+            canUse: (key: string) =>
+              ['attribution_meta', 'attribution_google', 'attribution_tiktok'].includes(key),
+          },
+        },
       ],
     }).compile();
     service = module.get(MarketingSyncService);

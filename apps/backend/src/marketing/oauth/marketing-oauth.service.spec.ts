@@ -27,7 +27,9 @@ const apps = parseMarketingOAuthApps({
   tiktok: { enabled: false, appId: 'tt', secret: 'tts' },
 });
 
-function makeService() {
+function makeService(
+  features: string[] = ['attribution_meta', 'attribution_google', 'attribution_tiktok'],
+) {
   const prisma: any = {
     marketingPlatform: {
       findFirst: jest.fn().mockResolvedValue({ id: 'plat-fb', slug: 'facebook' }),
@@ -63,11 +65,15 @@ function makeService() {
     }),
     availability: jest.fn(),
   };
+  const entitlements: any = {
+    canUse: (key: string) => features.includes(key),
+  };
   const service = new MarketingOAuthService(
     prisma,
     encryption,
     platforms,
     appsClient,
+    entitlements,
   );
   return { service, prisma, encryption };
 }
@@ -278,5 +284,19 @@ describe('MarketingOAuthService', () => {
     expect(byId['act_live']).toMatchObject({ existingState: 'connected', alreadyConnected: true, canReEnable: false });
     expect(byId['act_old']).toMatchObject({ existingState: 'disconnected', alreadyConnected: false, canReEnable: true });
     expect(byId['act_new']).toMatchObject({ existingState: 'new', alreadyConnected: false, canReEnable: false });
+  });
+
+  it('authorize is denied per provider without its attribution micro', async () => {
+    const { service } = makeService(['attribution_google']);
+    await runWithTenant({ tenantId: 't-1', slug: 'shop' }, async () => {
+      await expect(service.authorizeUrl('facebook', 'u-1')).rejects.toThrow(
+        /attribution_meta/,
+      );
+      await expect(service.authorizeUrl('meta', 'u-1')).rejects.toThrow(
+        /attribution_meta/,
+      );
+      const res = await service.authorizeUrl('google_ads', 'u-1');
+      expect(res.provider).toBe('google_ads');
+    });
   });
 });

@@ -940,6 +940,14 @@ export class InboxService {
       where: { tenantId, id },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
+    // Per-channel micro add-on: an outbound reply uses the channel, an
+    // internal note does not. (In the app the channels service is
+    // always present; see InboxModule providers.)
+    if (dto.direction === 'OUTBOUND') {
+      this.channels?.assertChannelFeature(
+        conversation.channel as InboxChannel,
+      );
+    }
     const clientMessageId = this.channels?.cleanClientMessageId(dto.clientMessageId);
     if (clientMessageId && this.channels) {
       const existing = await this.channels.findByClientMessageId(id, clientMessageId);

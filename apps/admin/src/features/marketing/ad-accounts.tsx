@@ -4,9 +4,11 @@ import { toast } from 'sonner'
 import { Megaphone, Trash2 } from 'lucide-react'
 import {
   marketingApi, fmtDate, apiErrorMessage, connectionState,
+  attributionFeatureFor,
   canFullyDeleteAdAccount, isActivityConflict, isDisconnectedAdAccount,
   type AdAccountResponse,
 } from './api'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -37,6 +39,14 @@ function MarketingAdAccountsPage() {
   const [page, setPage] = useState(1)
   const [showDisconnected, setShowDisconnected] = useState(false)
   const { canManage } = useMarketingAccess()
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature)
+  const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
+  // Per-provider micro: sync/discover disabled without it (history
+  // and disconnect stay available). Loading = render normally.
+  const providerIncluded = (slug: string) => {
+    const feature = attributionFeatureFor(slug)
+    return !feature || !entitlementsLoaded || hasFeature(feature)
+  }
   const perPage = 10
 
   const { data, isLoading } = useQuery({
@@ -202,7 +212,10 @@ function MarketingAdAccountsPage() {
                             <Button
                               variant="outline"
                               size="sm"
-                              disabled={syncingId === a.id}
+                              disabled={
+                                syncingId === a.id ||
+                                !providerIncluded(a.connection.platform.slug)
+                              }
                               onClick={() => syncAccount(a.id)}
                             >
                               {syncingId === a.id ? 'Syncing…' : 'Sync now'}
@@ -279,7 +292,7 @@ function MarketingAdAccountsPage() {
                       <Button
                         variant="outline"
                         size="sm"
-                        disabled={!canManage || discoveringId !== null || c.status !== 'connected'}
+                        disabled={!canManage || discoveringId !== null || c.status !== 'connected' || !providerIncluded(c.platform.slug)}
                         onClick={() => discover(c.id)}
                       >
                         {discoveringId === c.id ? 'Discovering…' : 'Discover'}

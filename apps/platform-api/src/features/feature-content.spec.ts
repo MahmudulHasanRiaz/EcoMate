@@ -6,11 +6,11 @@ import {
 } from './feature-content';
 
 describe('feature-content', () => {
-  it('covers every catalogue key exactly once (84 features)', () => {
+  it('covers every catalogue key exactly once (99 features)', () => {
     const catalogueKeys = Object.keys(FEATURES).sort();
     const contentKeys = Object.keys(FEATURE_CONTENT).sort();
     expect(contentKeys).toEqual(catalogueKeys);
-    expect(contentKeys).toHaveLength(84);
+    expect(contentKeys).toHaveLength(99);
   });
 
   // 68/28 (2026-12-09): integration_clarity added as a Tracking add-on
@@ -23,14 +23,18 @@ describe('feature-content', () => {
   // 57/27: catalogue dedupe — duplicates merged (email/cms/import/reviews/
   // users), shipments/print/PWA/SEO/help/image-resize built-in, external
   // sync internal to provider add-ons (-15 keys).
-  it('classifies 57 initial / 27 add-on', () => {
+  // 29/70 (Boss 2026-12-10 packaging alignment): 28 initial -> add-on
+  // reclassifications + 15 new add-on keys (gateway_manual/cod/piprapay,
+  // admin_advanced_inventory, inbox_* x5, attribution_* x3, feed_* x3);
+  // catalogue 84 -> 99.
+  it('classifies 29 initial / 70 add-on', () => {
     const kinds = Object.values(FEATURE_CONTENT).map((c) => c.kind);
-    expect(kinds.filter((k) => k === 'initial')).toHaveLength(57);
-    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(27);
+    expect(kinds.filter((k) => k === 'initial')).toHaveLength(29);
+    expect(kinds.filter((k) => k === 'add-on')).toHaveLength(70);
   });
 
   it('classifies merged canonical keys as initial', () => {
-    for (const key of ['admin_cms', 'admin_checkout_leads', 'admin_courier', 'admin_email_campaigns', 'admin_import_products', 'admin_order_import', 'admin_users']) {
+    for (const key of ['admin_cms', 'admin_checkout_leads', 'admin_courier', 'admin_import_products', 'admin_order_import', 'admin_users']) {
       expect(FEATURE_CONTENT[key].kind).toBe('initial');
     }
     expect(FEATURE_CONTENT.admin_cms.category).toBe('J: Marketing & Content');
@@ -90,6 +94,52 @@ describe('feature-content', () => {
         'admin_activity_logs',
         'admin_landing_custom_code',
         'admin_discount_campaigns',
+        // Packaging alignment (Boss 2026-12-10): 28 reclassified
+        // initial -> add-on.
+        'admin_access_presets',
+        'admin_size_charts',
+        'admin_combos',
+        'admin_price_tags',
+        'admin_suppliers',
+        'admin_purchases',
+        'admin_accounting',
+        'admin_financial_periods',
+        'admin_payroll',
+        'admin_employees',
+        'admin_tasks',
+        'admin_hr',
+        'admin_hr_careers',
+        'admin_email_campaigns',
+        'admin_landing_pages',
+        'admin_warehouses',
+        'admin_inventory_valuation',
+        'courier_steadfast',
+        'courier_pathao',
+        'courier_redx',
+        'courier_carrybee',
+        'admin_courier_settlement',
+        'gateway_bkash',
+        'gateway_nagad',
+        'gateway_rocket',
+        'gateway_sslcommerz',
+        'gateway_surjopay',
+        'gateway_aamarpay',
+        // Packaging alignment (Boss 2026-12-10): 15 new add-on keys.
+        'gateway_manual',
+        'gateway_cod',
+        'gateway_piprapay',
+        'admin_advanced_inventory',
+        'inbox_facebook',
+        'inbox_instagram',
+        'inbox_whatsapp',
+        'inbox_tiktok',
+        'inbox_website_chat',
+        'attribution_meta',
+        'attribution_google',
+        'attribution_tiktok',
+        'feed_meta',
+        'feed_google',
+        'feed_tiktok',
       ].sort(),
     );
   });
@@ -109,8 +159,8 @@ describe('feature-content', () => {
     expect(row?.features).toEqual(['admin_unified_inbox']);
   });
 
-  it('keeps admin_email_campaigns initial; PWA/SEO are built-in (no flag)', () => {
-    expect(FEATURE_CONTENT.admin_email_campaigns.kind).toBe('initial');
+  it('classifies admin_email_campaigns as add-on (Boss 2026-12-10); PWA/SEO are built-in (no flag)', () => {
+    expect(FEATURE_CONTENT.admin_email_campaigns.kind).toBe('add-on');
     expect(FEATURE_CONTENT).not.toHaveProperty('pwa_setup');
     expect(FEATURE_CONTENT).not.toHaveProperty('seo_suite');
   });
@@ -165,6 +215,7 @@ describe('feature-content', () => {
       'multiple-courier-accounts',
       'admin-activity-logs',
       'admin-landing-custom-code',
+      'admin-discount-campaigns',
     ]) {
       expect(bySlug.get(slug)?.isPublic).toBe(false);
     }
@@ -172,9 +223,12 @@ describe('feature-content', () => {
       if (row.isPublic === false) continue;
       expect(row.isPublic ?? true).toBe(true);
     }
+    // 10 pre-existing private rows (incl. admin-discount-campaigns,
+    // previously omitted from this count) + 43 packaging-alignment
+    // rows (Boss 2026-12-10, all private until pricing/gate proof).
     expect(
       ADD_ON_SEED_ROWS.filter((row) => row.isPublic === false),
-    ).toHaveLength(9);
+    ).toHaveLength(53);
     // db-backup flipped public 2026-12-10: backup/restore enforcement
     // is wired. Price stays the 199 placeholder (console-editable).
     expect(bySlug.get('db-backup')).toMatchObject({
@@ -185,7 +239,7 @@ describe('feature-content', () => {
   });
 
   it('seeds Custom Landing Page as a private micro add-on granting only the custom-code flag (template stays in Landing Pages)', () => {
-    expect(FEATURE_CONTENT.admin_landing_pages.kind).toBe('initial');
+    expect(FEATURE_CONTENT.admin_landing_pages.kind).toBe('add-on');
     expect(FEATURE_CONTENT.admin_landing_custom_code.kind).toBe('add-on');
     expect(FEATURES.admin_landing_custom_code.dependencies).toEqual([
       'admin_landing_pages',
@@ -246,5 +300,44 @@ describe('feature-content', () => {
     // No limit grant: the courier_accounts_per_courier cap is per-plan config
     // (blank = unlimited) and must not be capped by the add-on row.
     expect(row?.limits).toBeUndefined();
+  });
+
+  it('classifies the 15 packaging-alignment keys as add-ons with catalogue dependencies (Boss 2026-12-10)', () => {
+    for (const key of [
+      'gateway_manual',
+      'gateway_cod',
+      'gateway_piprapay',
+      'admin_advanced_inventory',
+      'inbox_facebook',
+      'inbox_instagram',
+      'inbox_whatsapp',
+      'inbox_tiktok',
+      'inbox_website_chat',
+      'attribution_meta',
+      'attribution_google',
+      'attribution_tiktok',
+      'feed_meta',
+      'feed_google',
+      'feed_tiktok',
+    ]) {
+      expect(FEATURE_CONTENT[key].kind).toBe('add-on');
+    }
+    expect(FEATURES.gateway_manual.dependencies).toBeUndefined();
+    expect(FEATURES.gateway_cod.dependencies).toBeUndefined();
+    expect(FEATURES.gateway_piprapay.dependencies).toEqual(['storefront']);
+    expect(FEATURES.admin_advanced_inventory.dependencies).toEqual([
+      'admin_inventory',
+    ]);
+    expect(FEATURES.inbox_facebook.dependencies).toEqual([
+      'admin_unified_inbox',
+    ]);
+    expect(FEATURES.inbox_website_chat.dependencies).toEqual([
+      'admin_unified_inbox',
+      'storefront',
+    ]);
+    expect(FEATURES.attribution_meta.dependencies).toEqual([
+      'marketing_attribution',
+    ]);
+    expect(FEATURES.feed_meta.dependencies).toEqual(['admin_product_feeds']);
   });
 });

@@ -24,6 +24,19 @@ export const OAUTH_PLATFORMS = [
 
 export type OAuthPlatformSlug = (typeof OAUTH_PLATFORMS)[number]['slug']
 
+/** Per-provider Marketing Attribution micro add-on keys (slice C). */
+export const ATTRIBUTION_PROVIDER_FEATURES: Record<string, string> = {
+  facebook: 'attribution_meta',
+  meta: 'attribution_meta',
+  google_ads: 'attribution_google',
+  google: 'attribution_google',
+  tiktok: 'attribution_tiktok',
+}
+
+export function attributionFeatureFor(slug: string): string | null {
+  return ATTRIBUTION_PROVIDER_FEATURES[slug] ?? null
+}
+
 export function oauthPlatformLabel(slug: string): string {
   return OAUTH_PLATFORMS.find((p) => p.slug === slug)?.label ?? slug
 }

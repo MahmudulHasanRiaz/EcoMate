@@ -26,6 +26,8 @@ import {
   MarketingOAuthProviderError,
 } from './oauth/marketing-oauth.providers';
 import { isMarketingOAuthProvider } from './oauth/marketing-oauth-state';
+import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
+import { assertAttributionFeature } from './marketing-attribution-features';
 
 const APP_ID_SETTING = 'marketing_app_id';
 const APP_SECRET_SETTING = 'marketing_app_secret';
@@ -42,6 +44,8 @@ export class MarketingConnectionsService {
     // Optional so unit tests / minimal harnesses without the OAuth
     // providers still construct; in the app module it is always present.
     @Optional() private oauthApps?: MarketingOAuthAppsClient,
+    // Per-provider micro add-on gate; global TenancyModule in the app.
+    @Optional() private entitlements?: TenantEntitlementsService,
   ) {}
 
   async create(dto: CreateConnectionDto, userId?: string) {
@@ -55,6 +59,7 @@ export class MarketingConnectionsService {
         `Unsupported provider "${dto.provider}". Supported: ${supported}`,
       );
     }
+    assertAttributionFeature(this.entitlements, platform.slug);
 
     // Manual-token connect is the advanced fallback; OAuth connect
     // (marketing/oauth/) is the primary path. The token is ALWAYS
@@ -279,8 +284,13 @@ export class MarketingConnectionsService {
   async addAdAccount(dto: AddAdAccountDto, userId?: string) {
     const connection = await this.prisma.marketingConnection.findFirst({
       where: { id: dto.connectionId },
+      include: { platform: true },
     });
     if (!connection) throw new NotFoundException('Connection not found');
+    assertAttributionFeature(
+      this.entitlements,
+      (connection as any).platform?.slug,
+    );
 
     const existing = await this.prisma.adAccount.findFirst({
       where: { providerAccountId: dto.providerAccountId },
@@ -351,6 +361,7 @@ export class MarketingConnectionsService {
       include: { platform: true },
     });
     if (!connection) throw new NotFoundException('Connection not found');
+    assertAttributionFeature(this.entitlements, connection.platform?.slug);
 
     const token = this.encryption.decrypt(connection.accessTokenEnc);
     const adapter = this.providerFactory.getAdapter(connection.platform?.slug ?? 'facebook');

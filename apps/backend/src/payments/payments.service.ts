@@ -23,6 +23,8 @@ import {
   resolvePaymentAccountId,
 } from './payment-account';
 import { PaymentJournalService } from '../accounting/payment-journal.service';
+import { FeatureFlagsService } from '@ecomate/feature-flags';
+import { gatewayFeatureFor } from '../gateways/gateway-feature';
 
 @Injectable()
 export class PaymentsService {
@@ -38,6 +40,9 @@ export class PaymentsService {
     // Phase 2 — auto-journal for recorded receipts. Optional for the same
     // reason: unwired (unit tests) simply posts nothing.
     @Optional() private readonly paymentJournal?: PaymentJournalService,
+    // Packaging entitlement (gateway_manual/_cod/per-provider API).
+    // Global in production; optional for unit constructions.
+    @Optional() private readonly featureFlags?: FeatureFlagsService,
   ) {}
 
   /**
@@ -262,6 +267,23 @@ export class PaymentsService {
         gateway = null;
       }
       const isManual = !gateway || gateway.type === 'manual';
+      // Packaging gate: recording a NEW payment on a gateway the tenant
+      // is not entitled to fails closed. Corrections/refunds (negative
+      // amounts) stay allowed so history can always be settled.
+      if (this.featureFlags && paymentAmount > 0) {
+        const feature = gatewayFeatureFor({
+          code: (gateway as any)?.code ?? dto.gatewayCode,
+          type: gateway?.type,
+        });
+        if (!this.featureFlags.canUse(feature)) {
+          throw new ForbiddenException({
+            statusCode: 403,
+            code: 'FEATURE_NOT_INCLUDED',
+            feature,
+            message: `Feature "${feature}" is not included in your plan`,
+          });
+        }
+      }
 
       // Part 3: stamp the gateway's mapped settlement account unless the
       // client supplied an eligible one. A supplied-but-ineligible id 400s.

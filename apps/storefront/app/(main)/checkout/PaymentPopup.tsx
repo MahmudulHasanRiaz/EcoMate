@@ -43,6 +43,8 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
   const handleSelectGateway = (gw: any) => {
     if (gw.code === 'bkash_pgw') {
       initiateBkashPgw();
+    } else if (gw.code === 'piprapay') {
+      initiatePipraPay();
     } else {
       setSelectedGw(gw);
     }
@@ -69,6 +71,28 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
         window.location.href = data.bkashURL;
       } else {
         toast.error('Payment initiation failed. Order saved as pending.');
+        onClose();
+      }
+    } catch {
+      toast.error('Payment gateway error. Order saved as pending.');
+      onClose();
+    }
+  };
+
+  const initiatePipraPay = async () => {
+    try {
+      const api = process.env.NEXT_PUBLIC_API_URL || '/api';
+      const res = await fetch(`${api}/payments/piprapay/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId, ...(viewToken ? { token: viewToken } : {}) }),
+      });
+      const data = await res.json();
+      if (data.ppUrl || data.redirectURL) {
+        onSuccess?.();
+        window.location.href = data.ppUrl || data.redirectURL;
+      } else {
+        toast.error(data?.message || 'Payment initiation failed. Order saved as pending.');
         onClose();
       }
     } catch {

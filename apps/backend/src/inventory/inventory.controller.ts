@@ -60,6 +60,7 @@ export class InventoryController {
   @Roles('superadmin', 'admin', 'employee')
   @UseGuards(InventoryEnabledGuard)
   @Get('replenishment')
+  @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
   async physicalReplenishment() {
     return this.inventoryService.physicalReplenishment();
   }
@@ -86,6 +87,7 @@ export class InventoryController {
 
   @Roles('superadmin', 'admin', 'employee')
   @Get('transfers')
+  @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
   async transfers(
     @Query('page') page?: string,
     @Query('perPage') perPage?: string,
@@ -138,6 +140,7 @@ export class InventoryController {
   @Roles('superadmin', 'admin', 'employee')
   @Permissions('manage_stock')
   @Get('product-lookup')
+  @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
   async productLookup(
     @Query('q') q?: string,
     @Query('warehouseId') warehouseId?: string,
@@ -233,6 +236,7 @@ export class InventoryController {
   @Roles('superadmin', 'admin', 'employee')
   @UseGuards(InventoryEnabledGuard)
   @Post('transfer')
+  @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
   async transfer(
     @Body() body: StockTransferDto,
     @CurrentUser() user: { email: string },
@@ -253,6 +257,7 @@ export class InventoryController {
    */
   @Roles('superadmin', 'admin', 'employee')
   @Get('transfer-requests')
+  @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
   async transferRequests(
     @Query('page') page?: string,
     @Query('perPage') perPage?: string,
@@ -266,6 +271,7 @@ export class InventoryController {
   @Roles('superadmin', 'admin', 'employee')
   @UseGuards(InventoryEnabledGuard)
   @Post('transfer-requests/:id/approve')
+  @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
   async approveTransferRequest(
     @Param('id') id: string,
     @CurrentUser() user: { email: string },
@@ -275,6 +281,7 @@ export class InventoryController {
 
   @Roles('superadmin', 'admin', 'employee')
   @Post('transfer-requests/:id/reject')
+  @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
   async rejectTransferRequest(
     @Param('id') id: string,
     @Body() body: RejectTransferRequestDto,
@@ -299,6 +306,7 @@ export class InventoryController {
   @Roles('superadmin', 'admin', 'employee')
   @Permissions('run_stock_reconciliation')
   @Post('reconcile')
+  @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
   async reconcile(@CurrentUser() user: { email: string }) {
     this.logger.log(`Reconciliation report requested by ${user?.email ?? 'unknown'}`);
     return this.reconFinder.buildReport();
@@ -315,6 +323,7 @@ export class InventoryController {
   @Roles('superadmin', 'admin', 'employee')
   @Permissions('run_stock_reconciliation')
   @Post('reconcile/apply')
+  @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
   async reconcileApply(
     @Body() body: ReconcileApplyDto,
     @CurrentUser() user: { email: string },
@@ -350,6 +359,7 @@ export class InventoryController {
   @Roles('superadmin', 'admin', 'employee')
   @Permissions('run_stock_reconciliation')
   @Post('reconcile/fix-all')
+  @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
   async reconcileFixAll(
     @Body() body: ReconcileFixAllDto,
     @CurrentUser() user: { email: string; role?: string },
@@ -381,6 +391,7 @@ export class InventoryController {
   @Roles('superadmin')
   @Permissions('run_stock_reconciliation')
   @Post('reconciliation/q8-settle')
+  @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
   async q8Settle(
     @Body() body: { dryRun?: boolean },
     @CurrentUser() user: { email: string },

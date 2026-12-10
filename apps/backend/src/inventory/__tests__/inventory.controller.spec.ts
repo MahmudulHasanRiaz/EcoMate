@@ -87,3 +87,23 @@ describe('InventoryController', () => {
     });
   });
 });
+
+describe('Advanced Inventory gating', () => {
+  const { PhysicalInventoryController } = require('../physical-inventory.controller');
+  it('physical controller requires admin_advanced_inventory (+admin_inventory)', () => {
+    expect(Reflect.getMetadata(REQUIRES_FEATURE_KEY, PhysicalInventoryController)).toBe('admin_advanced_inventory');
+    expect(Reflect.getMetadata(FEATURE_KEY, PhysicalInventoryController)).toEqual({
+      feature: 'admin_advanced_inventory', dependencies: ['admin_inventory'],
+    });
+  });
+  it.each(['physicalReplenishment','transfers','productLookup','transfer','transferRequests','approveTransferRequest','rejectTransferRequest','reconcile','reconcileApply','reconcileFixAll','q8Settle'])(
+    '%s requires admin_advanced_inventory', (method) => {
+      const handler = (InventoryController.prototype as any)[method];
+      expect(Reflect.getMetadata(REQUIRES_FEATURE_KEY, handler)).toBe('admin_advanced_inventory');
+    });
+  it.each(['lowStock','logs','stockOverview','adjust','bulkAdjust','getLedger'])(
+    '%s stays managed-stock base (no handler feature override)', (method) => {
+      const handler = (InventoryController.prototype as any)[method];
+      expect(Reflect.getMetadata(REQUIRES_FEATURE_KEY, handler)).toBeUndefined();
+    });
+});

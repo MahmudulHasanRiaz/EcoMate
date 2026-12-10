@@ -124,6 +124,7 @@ import {
 // resolves OrdersService lazily via ModuleRef).
 import { StoreOrderPushService } from '../stores/orders/store-order-push.service';
 import { OrderSmsService } from '../order-sms/order-sms.service';
+import { FeatureFlagsService } from '@ecomate/feature-flags';
 
 // Order-status transition rules live in one place — the runtime gate and the
 // seed share the same map (see order-transitions.ts for the Partial rule).
@@ -476,6 +477,11 @@ export class OrdersService {
     // opt-in per tenant, feature-gated, and never throws into this path.
     @Optional()
     private readonly orderSms?: OrderSmsService,
+    // Packaging entitlement for guest checkout payment selection
+    // (gateway_manual / gateway_cod / per-provider API). Global module
+    // in production; optional for unit constructions.
+    @Optional()
+    private readonly featureFlags?: FeatureFlagsService,
   ) {}
 
   /**
@@ -1948,7 +1954,7 @@ export class OrdersService {
           select: { type: true, enabled: true },
         }),
         this.prisma.paymentGateway.findMany({
-          select: { code: true, enabled: true, paymentOptionType: true },
+          select: { code: true, enabled: true, paymentOptionType: true, type: true, credentials: true },
         }),
       ]);
       const paymentError = guestPaymentError({
@@ -1956,6 +1962,9 @@ export class OrdersService {
         gatewayCode: dto.gatewayCode,
         options: paymentOptions,
         gateways: paymentGateways,
+        canUseFeature: this.featureFlags
+          ? (feature) => this.featureFlags!.canUse(feature)
+          : undefined,
       });
       if (paymentError) throw new BadRequestException(paymentError);
       if (!dto.paymentOptionType) dto.paymentOptionType = 'CASH_ON_DELIVERY';

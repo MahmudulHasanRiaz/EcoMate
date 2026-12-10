@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { BadRequestException } from '@nestjs/common';
 import { MarketingConnectionsService } from './marketing-connections.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -64,6 +65,13 @@ describe('MarketingConnectionsService', () => {
         { provide: MarketingPlatformsService, useValue: { ensureDefaults: jest.fn() } },
         { provide: ProviderAdapterFactory, useValue: { getAdapter: jest.fn().mockReturnValue(mockAdapter), hasAdapter: jest.fn().mockReturnValue(true) } },
         { provide: EncryptionService, useValue: mockEncryption },
+        {
+          provide: TenantEntitlementsService,
+          useValue: {
+            canUse: (key: string) =>
+              ['attribution_meta', 'attribution_google', 'attribution_tiktok'].includes(key),
+          },
+        },
       ],
     }).compile();
     service = module.get(MarketingConnectionsService);

@@ -13,7 +13,9 @@ import { AdjustPhysicalDto, BulkAdjustPhysicalDto, BulkAdjustPhysicalItemDto } f
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 
 @Controller('inventory/physical')
-@RequiresFeature('admin_inventory')
+// Physical inventory is Advanced Inventory (add-on); managed stock
+// stays in the base admin_inventory unlock.
+@RequiresFeature('admin_advanced_inventory', 'admin_inventory')
 export class PhysicalInventoryController {
   constructor(
     private readonly stockService: StockService,

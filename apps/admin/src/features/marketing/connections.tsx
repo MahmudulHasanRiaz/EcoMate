@@ -13,6 +13,7 @@ import {
   isActivityConflict,
   isDisconnectedConnection,
   enabledOAuthPlatforms,
+  attributionFeatureFor,
   isOAuthPlatform,
   oauthPlatformLabel,
   type ConnectionResponse,
@@ -43,6 +44,7 @@ import {
   Table, TableHeader, TableRow, TableHead, TableBody, TableCell,
 } from '@/components/ui/table'
 import { MarketingAccessGate, useMarketingAccess } from './access'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 const STATE_BADGE: Record<ConnectionState, { label: string; variant: 'success' | 'warning' | 'danger' | 'outline' }> = {
   connected: { label: 'Connected', variant: 'success' },
@@ -92,7 +94,21 @@ function MarketingConnectionsPage() {
     queryKey: ['marketing-platforms'],
     queryFn: () => marketingApi.platforms().then((r) => r.data),
   })
-  const oauthPlatforms = useMemo(() => enabledOAuthPlatforms(platforms), [platforms])
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature)
+  const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
+  // Per-provider micros: a provider not in the plan shows no connect
+  // card (existing connections/history below stay visible). While
+  // entitlements load, render normally — the API is the authority.
+  const providerIncluded = (slug: string) => {
+    const feature = attributionFeatureFor(slug)
+    return !feature || !entitlementsLoaded || hasFeature(feature)
+  }
+  const oauthPlatforms = useMemo(
+    () =>
+      enabledOAuthPlatforms(platforms).filter((p) => providerIncluded(p.slug)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [platforms, entitlementsLoaded, hasFeature],
+  )
   const oauthEnabledSlugs = useMemo(
     () => new Set(oauthPlatforms.map((p) => p.slug as string)),
     [oauthPlatforms],
@@ -280,7 +296,7 @@ function MarketingConnectionsPage() {
                     const badge = STATE_BADGE[state]
                     const slug = c.platform.slug
                     const canReconnect =
-                      state !== 'connected' && isOAuthPlatform(slug) && oauthEnabledSlugs.has(slug)
+                      state !== 'connected' && isOAuthPlatform(slug) && oauthEnabledSlugs.has(slug) && providerIncluded(slug)
                     return (
                       <TableRow key={c.id}>
                         <TableCell>
@@ -348,7 +364,7 @@ function MarketingConnectionsPage() {
             {!canManage && ' You have view-only access — connect, disconnect and delete need Manage Ad Accounts & Campaigns.'}
           </p>
 
-          {canManage && (
+          {canManage && providerIncluded('facebook') && (
           <Collapsible>
             <Card>
               <CollapsibleTrigger asChild>

@@ -56,6 +56,8 @@ describe('FeedService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    // Grant base + per-platform feed micros unless a test narrows it.
+    mockFeatureFlags.canUse.mockReturnValue(true);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         FeedService,
@@ -443,6 +445,50 @@ describe('FeedService', () => {
       const result = await service.getLogs();
 
       expect(result).toHaveLength(0);
+    });
+  });
+
+  describe('per-platform feed micros (packaging slice C)', () => {
+    const onlyMeta = (key: string) =>
+      key === 'admin_product_feeds' || key === 'feed_meta';
+
+    it('public generation is denied for a platform without its micro', async () => {
+      mockPrisma.productFeedConfig.findFirst.mockResolvedValue({
+        ...mockConfig,
+        platform: 'tiktok',
+      });
+      mockFeatureFlags.canUse.mockImplementation(onlyMeta);
+      await expect(service.validateToken('tok', 'tiktok')).rejects.toThrow(
+        /feed_tiktok/,
+      );
+      mockPrisma.productFeedConfig.findFirst.mockResolvedValue(mockConfig);
+      await expect(service.validateToken('tok', 'meta')).resolves.toBeDefined();
+    });
+
+    it('create/activate/regenerate/preview are denied per platform; deactivate stays allowed', async () => {
+      mockFeatureFlags.canUse.mockImplementation(onlyMeta);
+      await expect(service.createConfig({ platform: 'google' })).rejects.toThrow(
+        /feed_google/,
+      );
+      mockPrisma.productFeedConfig.findFirst.mockResolvedValue({
+        ...mockConfig,
+        platform: 'google',
+      });
+      await expect(
+        service.updateConfig('cfg-1', { isActive: true }),
+      ).rejects.toThrow(/feed_google/);
+      await expect(service.regenerateToken('cfg-1')).rejects.toThrow(
+        /feed_google/,
+      );
+      await expect(service.previewFeed('cfg-1')).rejects.toThrow(/feed_google/);
+      mockPrisma.productFeedConfig.update.mockResolvedValue({
+        ...mockConfig,
+        platform: 'google',
+        isActive: false,
+      });
+      await expect(
+        service.updateConfig('cfg-1', { isActive: false }),
+      ).resolves.toMatchObject({ isActive: false });
     });
   });
 });

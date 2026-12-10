@@ -28,6 +28,15 @@ export const INBOX_CHANNELS = [
 
 export type InboxChannel = (typeof INBOX_CHANNELS)[number]
 
+/** Per-channel micro add-on keys (packaging slice C). */
+export const INBOX_CHANNEL_FEATURES: Record<InboxChannel, string> = {
+  MESSENGER: 'inbox_facebook',
+  INSTAGRAM: 'inbox_instagram',
+  WHATSAPP: 'inbox_whatsapp',
+  TIKTOK: 'inbox_tiktok',
+  WEBSITE: 'inbox_website_chat',
+}
+
 export const CHANNEL_LABELS: Record<InboxChannel, string> = {
   MESSENGER: 'Messenger',
   INSTAGRAM: 'Instagram',

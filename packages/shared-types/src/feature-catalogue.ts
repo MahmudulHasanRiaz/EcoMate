@@ -77,7 +77,7 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // (see careers-feature.ts in the backend job-postings module).
   admin_hr_careers: { key: 'admin_hr_careers', enabled: true, dependencies: ['admin_hr'] },
 
-  // ── J: Marketing & Content (8) ──
+  // ── J: Marketing & Content (19) ──
   admin_email_campaigns: { key: 'admin_email_campaigns', enabled: true },
   // Landing Pages (Boss 2026-12-06): Storefront-family feature with a
   // configurable maximum landing-page limit; landing-only purchase
@@ -92,19 +92,40 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // CMS pages + store locations — one CMS feature.
   admin_cms: { key: 'admin_cms', enabled: true },
   admin_product_feeds: { key: 'admin_product_feeds', enabled: true, dependencies: ['admin_products'] },
+  // Per-platform product feeds (Boss 2026-12-10): each platform feed is
+  // its own micro add-on on top of Product Feeds.
+  feed_meta: { key: 'feed_meta', enabled: true, dependencies: ['admin_product_feeds'] },
+  feed_google: { key: 'feed_google', enabled: true, dependencies: ['admin_product_feeds'] },
+  feed_tiktok: { key: 'feed_tiktok', enabled: true, dependencies: ['admin_product_feeds'] },
   marketing_attribution: { key: 'marketing_attribution', enabled: true },
+  // Per-platform attribution (Boss 2026-12-10): each ad platform is its
+  // own add-on on top of Marketing Attribution.
+  attribution_meta: { key: 'attribution_meta', enabled: true, dependencies: ['marketing_attribution'] },
+  attribution_google: { key: 'attribution_google', enabled: true, dependencies: ['marketing_attribution'] },
+  attribution_tiktok: { key: 'attribution_tiktok', enabled: true, dependencies: ['marketing_attribution'] },
   // Unified Inbox V1 (roadmap §7): Messenger/Instagram/WhatsApp/TikTok/
   // Website chat in one admin workplace. Separate add-on — never in the
   // default/trial bundle (excluded in the platform seed's trial v1).
   admin_unified_inbox: { key: 'admin_unified_inbox', enabled: true },
+  // Per-channel Unified Inbox micros (Boss 2026-12-10): each channel is
+  // its own add-on on top of Unified Inbox; website chat additionally
+  // requires Storefront.
+  inbox_facebook: { key: 'inbox_facebook', enabled: true, dependencies: ['admin_unified_inbox'] },
+  inbox_instagram: { key: 'inbox_instagram', enabled: true, dependencies: ['admin_unified_inbox'] },
+  inbox_whatsapp: { key: 'inbox_whatsapp', enabled: true, dependencies: ['admin_unified_inbox'] },
+  inbox_tiktok: { key: 'inbox_tiktok', enabled: true, dependencies: ['admin_unified_inbox'] },
+  inbox_website_chat: { key: 'inbox_website_chat', enabled: true, dependencies: ['admin_unified_inbox', 'storefront'] },
   // Website live chat (Boss 2026-12-06): Unified Inbox feature that
   // additionally requires Storefront. Default ON when both exist;
   // enforced in backend websiteChatEnabled(), not by blocking the
   // Inbox add-on purchase itself.
   storefront_live_chat: { key: 'storefront_live_chat', enabled: true, dependencies: ['storefront', 'admin_unified_inbox'] },
 
-  // ── K: Inventory & Fulfillment (9) ──
+  // ── K: Inventory & Fulfillment (10) ──
   admin_inventory: { key: 'admin_inventory', enabled: true, dependencies: ['admin_products'] },
+  // Advanced Inventory (Boss 2026-12-10): add-on on top of managed
+  // stock (admin_inventory).
+  admin_advanced_inventory: { key: 'admin_advanced_inventory', enabled: true, dependencies: ['admin_inventory'] },
   admin_warehouses: { key: 'admin_warehouses', enabled: true, dependencies: ['admin_inventory'] },
   admin_inventory_valuation: { key: 'admin_inventory_valuation', enabled: true, dependencies: ['admin_inventory'] },
   admin_dispatch: { key: 'admin_dispatch', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
@@ -139,13 +160,18 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // absent/blank = unlimited, existing accounts are grandfathered.
   multiple_courier_accounts: { key: 'multiple_courier_accounts', enabled: true, dependencies: ['admin_courier'] },
 
-  // ── M: Payment Gateways (6) ──
+  // ── M: Payment Gateways (9) ──
   gateway_bkash: { key: 'gateway_bkash', enabled: true, dependencies: ['storefront'] },
   gateway_nagad: { key: 'gateway_nagad', enabled: true, dependencies: ['storefront'] },
   gateway_rocket: { key: 'gateway_rocket', enabled: true, dependencies: ['storefront'] },
   gateway_sslcommerz: { key: 'gateway_sslcommerz', enabled: true, dependencies: ['storefront'] },
   gateway_surjopay: { key: 'gateway_surjopay', enabled: true, dependencies: ['storefront'] },
   gateway_aamarpay: { key: 'gateway_aamarpay', enabled: true, dependencies: ['storefront'] },
+  // Manual Gateway + COD (Boss 2026-12-10): separate unlock features,
+  // no storefront dependency (also usable for manual/POS orders).
+  gateway_manual: { key: 'gateway_manual', enabled: true },
+  gateway_cod: { key: 'gateway_cod', enabled: true },
+  gateway_piprapay: { key: 'gateway_piprapay', enabled: true, dependencies: ['storefront'] },
 
   // ── N: Admin Tools (4) ──
   admin_notifications: { key: 'admin_notifications', enabled: true },

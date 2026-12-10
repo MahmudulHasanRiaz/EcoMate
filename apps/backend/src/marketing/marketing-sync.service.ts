@@ -17,6 +17,11 @@ import type { InsightRow } from './meta-graph.service';
 import { ProviderAdapterFactory } from './provider-factory';
 import { MarketingOAuthAppsClient } from './oauth/marketing-oauth-apps.client';
 import { isMarketingOAuthProvider } from './oauth/marketing-oauth-state';
+import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
+import {
+  attributionFeatureFor,
+  hasAttributionFeature,
+} from './marketing-attribution-features';
 import type { LevelInsightRow } from './ad-provider.adapter';
 
 export interface MarketingSyncResult {
@@ -46,6 +51,8 @@ export class MarketingSyncService {
     // Optional for unit harnesses; in the app it reports whether the
     // console disabled this provider (sync paused, data kept).
     @Optional() private oauthApps?: MarketingOAuthAppsClient,
+    // Per-provider micro add-on gate; global TenancyModule in the app.
+    @Optional() private entitlements?: TenantEntitlementsService,
   ) {}
 
   private providerFor(slug: string): AdProviderAdapter {
@@ -96,6 +103,20 @@ export class MarketingSyncService {
     }
 
     const providerSlug = adAccount.connection.platform.slug;
+    if (!hasAttributionFeature(this.entitlements, providerSlug)) {
+      // Provider micro not in plan: pause sync like a console-disabled
+      // provider — data/history kept, syncAll continues with the rest,
+      // and re-granting the micro resumes automatically.
+      const feature = attributionFeatureFor(providerSlug);
+      this.logger.log(
+        `Marketing sync paused for ad account ${adAccountId}: feature "${feature}" is not included in the plan`,
+      );
+      return {
+        adAccountId,
+        skipped: true,
+        reason: `feature "${feature}" is not included in your plan — sync paused`,
+      };
+    }
     if (
       this.oauthApps &&
       isMarketingOAuthProvider(providerSlug) &&

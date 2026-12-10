@@ -19,6 +19,8 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 import { accountingApi } from '@/features/accounting/api'
 import { flattenEligibleAssetAccounts } from '@/features/payments/lib/eligible-accounts'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { gatewayFeatureFor, paymentOptionFeatureFor } from './gateway-feature'
 
 /**
  * D (owner-locked): Global payment defaults. These are the S1/S2 values every
@@ -145,10 +147,23 @@ function GatewayOverrideRow({
 
 export function GatewaySettings() {
   const queryClient = useQueryClient()
-  const { data: optionsData, isLoading } = useQuery({
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature)
+  const { data: rawOptionsData, isLoading } = useQuery({
     queryKey: ['payment-options'],
     queryFn: () => gatewayApi.listOptions().then(r => r.data),
   })
+  // Packaging: hide non-entitled payment options/gateways (Manual
+  // Gateway / COD unlocks, per-provider API add-ons). Backend also
+  // filters + 403s; this keeps the settings page honest on its own.
+  const optionsData = (rawOptionsData || [])
+    .filter((o: any) => {
+      const feature = paymentOptionFeatureFor(o.type)
+      return !feature || hasFeature(feature)
+    })
+    .map((o: any) => ({
+      ...o,
+      gateways: (o.gateways || []).filter((g: any) => hasFeature(gatewayFeatureFor(g))),
+    }))
 
   // D: effective settings (global + per-gateway) — used for the tri-state
   // hints inside manual gateway cards. Single source with the backend gate.
@@ -583,6 +598,18 @@ export function GatewaySettings() {
                                   </SelectContent>
                                 </Select>
                               </div>
+                              {g.code === 'piprapay' ? (
+                              <div className='grid gap-4 sm:grid-cols-2'>
+                                <div className='space-y-2'>
+                                  <Label className='text-xs font-semibold'>PipraPay Base URL</Label>
+                                  <Input className='h-9' value={d.credentials?.baseUrl || ''} onChange={e => setGatewayEditData(p => ({ ...p, [g.code]: { ...d, credentials: { ...d.credentials, baseUrl: e.target.value } } }))} placeholder={(g.credentialKeys || []).includes('baseUrl') && !d.credentials?.baseUrl ? 'Saved — leave blank to keep' : 'https://your-piprapay-instance.example'} />
+                                </div>
+                                <div className='space-y-2'>
+                                  <Label className='text-xs font-semibold'>PipraPay API Key</Label>
+                                  <Input className='h-9' type='password' value={d.credentials?.apiKey || ''} onChange={e => setGatewayEditData(p => ({ ...p, [g.code]: { ...d, credentials: { ...d.credentials, apiKey: e.target.value } } }))} placeholder={(g.credentialKeys || []).includes('apiKey') && !d.credentials?.apiKey ? 'Saved — leave blank to keep' : 'API Key'} />
+                                </div>
+                              </div>
+                              ) : (
                               <div className='grid gap-4 sm:grid-cols-2'>
                                 <div className='space-y-2'>
                                   <Label className='text-xs font-semibold'>App Key</Label>
@@ -601,6 +628,7 @@ export function GatewaySettings() {
                                   <Input className='h-9' type='password' value={d.credentials?.password || ''} onChange={e => setGatewayEditData(p => ({ ...p, [g.code]: { ...d, credentials: { ...d.credentials, password: e.target.value } } }))} placeholder={(g.credentialKeys || []).includes('password') && !d.credentials?.password ? 'Saved — leave blank to keep' : 'Password'} />
                                 </div>
                               </div>
+                              )}
                               {settlementAccountField(g, d)}
                               <div className='grid gap-4 sm:grid-cols-2'>
                                 {surfaceVisibilityField(g, d)}
@@ -616,7 +644,9 @@ export function GatewaySettings() {
                                 <ul className='text-[10px] space-y-2 text-muted-foreground'>
                                   <li className='flex gap-2'><Info className='h-3 w-3 shrink-0 mt-0.5' /> Use <b>Sandbox</b> credentials for local testing.</li>
                                   <li className='flex gap-2'><Info className='h-3 w-3 shrink-0 mt-0.5' /> <b>Production</b> credentials require official approval.</li>
-                                  <li className='flex gap-2'><Info className='h-3 w-3 shrink-0 mt-0.5' /> Check official <a href='https://developer.bka.sh/' target='_blank' rel='noreferrer' className='text-primary hover:underline'>bKash Documentation</a> for keys.</li>
+                                  {g.code === 'piprapay'
+                                    ? <li className='flex gap-2'><Info className='h-3 w-3 shrink-0 mt-0.5' /> Enter your PipraPay instance base URL and API key. PipraPay stays hidden at checkout until both are saved.</li>
+                                    : <li className='flex gap-2'><Info className='h-3 w-3 shrink-0 mt-0.5' /> Check official <a href='https://developer.bka.sh/' target='_blank' rel='noreferrer' className='text-primary hover:underline'>bKash Documentation</a> for keys.</li>}
                                 </ul>
                                 <Separator className='my-2' />
                                 <Button size='sm' className='w-full' onClick={() => handleGatewaySave(g.code)} disabled={updateGatewayMut.isPending}>

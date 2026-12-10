@@ -29,15 +29,23 @@ const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
  * Catalogue features NEVER in a fresh trial plan v1 (see seedTrialPlan):
  * custom_domain (Boss 2026-11-19) + the External Stores keys
  * (Phase 9, Boss D11 — trial tenants cannot connect a store; external-
- * store integration is paid plans only) + admin_unified_inbox
- * (Unified Inbox V1, roadmap §7 — a separate add-on, never bundled
- * into trial). The exclusion is a CONFIG value (trial = 0 stores),
+ * store integration is paid plans only) + admin_unified_inbox and
+ * its per-channel micros inbox_* (Unified Inbox V1, roadmap §7 +
+ * Boss 2026-12-10 — separate add-ons, never bundled into trial;
+ * excluding the parent alone would leave dead channel keys in a
+ * fresh trial plan that activate free if Inbox is bought later).
+ * The exclusion is a CONFIG value (trial = 0 stores),
  * not a fixed rule — an operator can grant these keys from the
  * console plan editor.
  */
 const TRIAL_EXCLUDED_FEATURES = new Set([
   'custom_domain',
   'admin_unified_inbox',
+  'inbox_facebook',
+  'inbox_instagram',
+  'inbox_whatsapp',
+  'inbox_tiktok',
+  'inbox_website_chat',
   'admin_stores',
   'admin_woocommerce_stores',
   'admin_shopify_stores',

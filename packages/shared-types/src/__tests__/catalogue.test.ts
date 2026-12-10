@@ -4,11 +4,11 @@ import { ClientConfig } from '../client-config';
 
 describe('shared-types', () => {
   describe('FEATURES', () => {
-    it('has 84 features', () => {
-      // Was 93 in the mirror / 94 on staging (both stale — the catalogue
-      // already held 95 before this addition) + two_factor_auth (Account
-      // & Security 2FA, Boss 2026-12-07).
-      expect(Object.keys(FEATURES).length).toBe(84);
+    it('has 99 features', () => {
+      // 84 + 15 packaging-alignment add-on keys (Boss 2026-12-10):
+      // gateway_manual/cod/piprapay, admin_advanced_inventory,
+      // inbox_* x5, attribution_* x3, feed_* x3.
+      expect(Object.keys(FEATURES).length).toBe(99);
       // Discount Campaigns micro add-on depends on base Coupons.
       expect(FEATURES['admin_discount_campaigns'].dependencies).toEqual([
         'admin_coupons',
@@ -20,6 +20,39 @@ describe('shared-types', () => {
       expect(FEATURES).toHaveProperty('two_factor_auth');
       expect(FEATURES['two_factor_auth'].enabled).toBe(true);
       expect(FEATURES['two_factor_auth'].dependencies).toBeUndefined();
+      // Packaging-alignment dependencies (Boss 2026-12-10).
+      expect(FEATURES['gateway_manual'].dependencies).toBeUndefined();
+      expect(FEATURES['gateway_cod'].dependencies).toBeUndefined();
+      expect(FEATURES['gateway_piprapay'].dependencies).toEqual([
+        'storefront',
+      ]);
+      expect(FEATURES['admin_advanced_inventory'].dependencies).toEqual([
+        'admin_inventory',
+      ]);
+      for (const key of [
+        'inbox_facebook',
+        'inbox_instagram',
+        'inbox_whatsapp',
+        'inbox_tiktok',
+      ]) {
+        expect(FEATURES[key].dependencies).toEqual(['admin_unified_inbox']);
+      }
+      expect(FEATURES['inbox_website_chat'].dependencies).toEqual([
+        'admin_unified_inbox',
+        'storefront',
+      ]);
+      for (const key of [
+        'attribution_meta',
+        'attribution_google',
+        'attribution_tiktok',
+      ]) {
+        expect(FEATURES[key].dependencies).toEqual([
+          'marketing_attribution',
+        ]);
+      }
+      for (const key of ['feed_meta', 'feed_google', 'feed_tiktok']) {
+        expect(FEATURES[key].dependencies).toEqual(['admin_product_feeds']);
+      }
     });
 
     it('registers merged canonical keys, duplicates gone', () => {

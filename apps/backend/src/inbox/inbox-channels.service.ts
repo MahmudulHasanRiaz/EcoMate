@@ -80,6 +80,19 @@ import {
   InboxChannel,
 } from './dto/inbox.dto';
 
+/** Per-channel micro add-on keys (packaging slice C). MESSENGER is the
+ * Facebook channel; WEBSITE is website live chat. Each key gates
+ * connect + use of that channel only — history/conversations of a
+ * channel the tenant no longer holds stay readable, disconnect stays
+ * allowed, and inbound webhook ingestion is never dropped. */
+export const INBOX_CHANNEL_FEATURES: Record<InboxChannel, string> = {
+  MESSENGER: 'inbox_facebook',
+  INSTAGRAM: 'inbox_instagram',
+  WHATSAPP: 'inbox_whatsapp',
+  TIKTOK: 'inbox_tiktok',
+  WEBSITE: 'inbox_website_chat',
+};
+
 export function callbackUri(channel: string): string {
   const base = (process.env.PUBLIC_API_BASE_URL || '').replace(/\/+$/, '');
   return `${base}/api/inbox/oauth/${channel.toLowerCase()}/callback`;
@@ -121,9 +134,35 @@ export class InboxChannelsService {
       : false;
   }
 
+  /** Per-channel micro add-on. Fail-closed like hasInbox/hasStorefront:
+   * no entitlements service (unit harness) = not granted. In the app
+   * TenancyModule is global, so the service is always present. */
+  hasChannelFeature(channel: InboxChannel): boolean {
+    return this.entitlements
+      ? this.entitlements.canUse(INBOX_CHANNEL_FEATURES[channel])
+      : false;
+  }
+
+  assertChannelFeature(channel: InboxChannel): void {
+    const feature = INBOX_CHANNEL_FEATURES[channel];
+    if (!this.hasChannelFeature(channel)) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'FEATURE_NOT_INCLUDED',
+        feature,
+        message: `Feature "${feature}" is not included in your plan`,
+      });
+    }
+  }
+
   /** Website live chat: Inbox + Storefront, default ON, tenant toggle. */
   async websiteChatEnabled(tenantId: string): Promise<boolean> {
-    if (!this.hasInbox() || !this.hasStorefront()) return false;
+    if (
+      !this.hasInbox() ||
+      !this.hasStorefront() ||
+      !this.hasChannelFeature('WEBSITE')
+    )
+      return false;
     const connection = await this.prisma.inboxChannelConnection.findFirst({
       where: { tenantId, channel: 'WEBSITE' },
     });
@@ -141,6 +180,8 @@ export class InboxChannelsService {
   ) {
     return {
       channel,
+      feature: INBOX_CHANNEL_FEATURES[channel],
+      featureIncluded: this.hasChannelFeature(channel),
       status: (connection?.['status'] as string) ?? 'NOT_CONFIGURED',
       isConnected: connection?.['status'] === 'CONNECTED',
       connectionId: (connection?.['id'] as string) ?? null,
@@ -226,6 +267,7 @@ export class InboxChannelsService {
 
   async setWebsite(status: 'CONNECTED' | 'DISCONNECTED') {
     const tenantId = requireTenantId();
+    if (status === 'CONNECTED') this.assertChannelFeature('WEBSITE');
     if (status === 'CONNECTED' && !this.hasStorefront()) {
       throw new ForbiddenException(
         'Website live chat requires the Storefront feature. Add Storefront to activate it.',
@@ -270,6 +312,7 @@ export class InboxChannelsService {
   ) {
     const tenantId = requireTenantId();
     const channel = this.assertChannel(channelParam);
+    this.assertChannelFeature(channel);
     const selectedEntity = salesChannelEntityId
       ? await this.assertEntityForChannel(tenantId, channel, salesChannelEntityId)
       : null;
@@ -403,6 +446,7 @@ export class InboxChannelsService {
   async createEntity(dto: CreateInboxEntityDto) {
     const tenantId = requireTenantId();
     const channel = this.assertChannel(dto.channel);
+    this.assertChannelFeature(channel);
     const platform = INBOX_CHANNEL_ENTITY_PLATFORM[channel];
     if (!platform) {
       throw new BadRequestException(
@@ -443,6 +487,7 @@ export class InboxChannelsService {
     });
     if (!connection) throw new NotFoundException('Connection not found');
     const channel = this.assertChannel(connection.channel);
+    if (salesChannelEntityId) this.assertChannelFeature(channel);
     if (salesChannelEntityId) {
       await this.assertEntityForChannel(tenantId, channel, salesChannelEntityId);
       const clash = await this.prisma.inboxChannelConnection.findFirst({
@@ -648,6 +693,10 @@ export class InboxChannelsService {
     return runWithTenant(
       { tenantId: state.tenantId, slug: 'inbox-oauth', status: 'ACTIVE' },
       async () => {
+        // Re-check inside the tenant context: the signed state was
+        // minted at connect-intent, but the micro may have been
+        // removed before the provider callback landed.
+        this.assertChannelFeature(channel);
         let connected = 0;
         for (const account of accounts) {
           const entityId = await this.resolveEntityForAccount(
@@ -777,6 +826,16 @@ export class InboxChannelsService {
     });
     if (!message || message.status !== 'QUEUED') return true;
     const conversation = message.conversation;
+    if (
+      (INBOX_CHANNELS as readonly string[]).includes(conversation.channel) &&
+      !this.hasChannelFeature(conversation.channel as InboxChannel)
+    ) {
+      await this.markFailed(
+        message.id,
+        `Feature "${INBOX_CHANNEL_FEATURES[conversation.channel as InboxChannel]}" is not included in your plan`,
+      );
+      return true;
+    }
     const connection = await this.prisma.inboxChannelConnection.findFirst({
       where: { tenantId, id: conversation.connectionId },
     });

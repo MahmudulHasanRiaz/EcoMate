@@ -12,11 +12,13 @@ import {
 } from '@/components/ui/popover'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { useAuthStore } from '@/stores/auth-store'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { cn } from '@/lib/utils'
 import {
   CHANNEL_LABELS,
   CONVERSATION_STATUSES,
   INBOX_CHANNELS,
+  INBOX_CHANNEL_FEATURES,
   inboxApi,
   subscribeInboxEvents,
   type InboxChannel,
@@ -62,6 +64,13 @@ function ConversationList({
   const currentUserId = useAuthStore((s) => s.auth.user?.id)
   const [search, setSearch] = useState('')
   const [channel, setChannel] = useState('')
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature)
+  const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
+  // Per-channel micros: only offer channels included in the plan
+  // (all channels while entitlements are still loading).
+  const filterChannels = INBOX_CHANNELS.filter(
+    (c) => !entitlementsLoaded || hasFeature(INBOX_CHANNEL_FEATURES[c]),
+  )
   // Encoded `entity:<id>` or `connection:<id>`; entity selection also
   // works from All channels and then sets the channel.
   const [account, setAccount] = useState('')
@@ -343,7 +352,7 @@ function ConversationList({
                   Channel
                   <select aria-label='Filter by channel' className={selectClass} value={channel} onChange={(e) => { setChannel(e.target.value); setAccount('') }}>
                     <option value=''>All channels</option>
-                    {INBOX_CHANNELS.map((c) => (
+                    {filterChannels.map((c) => (
                       <option key={c} value={c}>
                         {CHANNEL_LABELS[c]}
                         {overview?.byChannel?.[c] !== undefined ? ` (${overview.byChannel[c]})` : ''}

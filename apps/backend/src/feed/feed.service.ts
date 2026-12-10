@@ -16,6 +16,16 @@ import {
   type FeedItemInput,
 } from '../common/file-compute/file-compute-rs.adapter';
 
+/** Per-platform product-feed micro add-on keys (packaging slice C).
+ * Each key gates feed generation for that platform only (public
+ * catalog fetch, preview, config create/activate/token-regenerate).
+ * Listing configs/logs stays readable without the key. */
+export const FEED_PLATFORM_FEATURES: Record<string, string> = {
+  meta: 'feed_meta',
+  google: 'feed_google',
+  tiktok: 'feed_tiktok',
+};
+
 const PLATFORM_NAMESPACES: Record<string, string> = {
   meta: 'http://base.google.com/ns/1.0',
   google: 'http://base.google.com/ns/1.0',
@@ -102,6 +112,15 @@ export class FeedService {
     private readonly featureFlags: FeatureFlagsService,
   ) {}
 
+  private assertFeedFeature(platform: string): void {
+    const feature = FEED_PLATFORM_FEATURES[platform];
+    if (!feature || !this.featureFlags.canUse(feature)) {
+      throw new ForbiddenException(
+        `Feature is not included in the current plan (${feature ?? platform})`,
+      );
+    }
+  }
+
   private escapeXml(str: string): string {
     if (!str) return '';
     return String(str)
@@ -162,6 +181,7 @@ export class FeedService {
 
     const planEnabled = await this.featureFlags.canUse('admin_product_feeds');
     if (!planEnabled) throw new ForbiddenException('Feature is not included in the current plan');
+    this.assertFeedFeature(platform);
 
     return { config, tenantId: config.tenantId };
   }
@@ -661,6 +681,7 @@ export class FeedService {
       where: { id },
     });
     if (!config) throw new NotFoundException('Feed config not found');
+    this.assertFeedFeature(config.platform);
 
     const [storeName, filter] = await Promise.all([
       this.getStoreName(),
@@ -738,6 +759,7 @@ export class FeedService {
   }
 
   async createConfig(dto: any) {
+    this.assertFeedFeature(dto.platform);
     const existing = await this.prisma.productFeedConfig.findFirst({
       where: { platform: dto.platform },
     });
@@ -760,6 +782,14 @@ export class FeedService {
   }
 
   async updateConfig(id: string, dto: any) {
+    // Activating a feed is generation enablement; deactivating and
+    // plain setting edits stay allowed without the platform micro.
+    if (dto.isActive === true) {
+      const config = await this.prisma.productFeedConfig.findFirst({
+        where: { id },
+      });
+      if (config) this.assertFeedFeature(config.platform);
+    }
     const allowed: any = {};
     if (dto.isActive !== undefined) allowed.isActive = dto.isActive;
     if (dto.excludeOutOfStock !== undefined) allowed.excludeOutOfStock = dto.excludeOutOfStock;
@@ -772,6 +802,10 @@ export class FeedService {
   }
 
   async regenerateToken(id: string) {
+    const config = await this.prisma.productFeedConfig.findFirst({
+      where: { id },
+    });
+    if (config) this.assertFeedFeature(config.platform);
     const token = crypto.randomBytes(32).toString('hex');
     return this.prisma.productFeedConfig.update({
       where: { id },

@@ -200,7 +200,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No user management; no new staff accounts can be created and roles cannot be changed.',
   },
   admin_access_presets: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'E: Core Admin — Operation',
     scope:
       'Access presets: reusable permission bundles assigned to staff roles.',
@@ -237,7 +237,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
 
   // ── F: Product Enhancement (4) ──
   admin_size_charts: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'F: Product Enhancement',
     scope:
       'Size charts on products: measurement tables shoppers consult before buying.',
@@ -245,7 +245,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No size charts; products cannot show measurement tables.',
   },
   admin_combos: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'F: Product Enhancement',
     scope:
       'Combo products: bundles of products sold together at one price.',
@@ -261,7 +261,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No product import; products can only be created one by one.',
   },
   admin_price_tags: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'F: Product Enhancement',
     scope:
       'Price tags and barcodes: print shelf price tags and barcode labels for products.',
@@ -270,7 +270,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
 
   // ── G: Supply Chain (3) ──
   admin_suppliers: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'G: Supply Chain',
     scope:
       'Supplier management: supplier records linked to purchases and products.',
@@ -278,7 +278,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No supplier screens; purchases cannot be linked to a supplier.',
   },
   admin_purchases: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'G: Supply Chain',
     scope:
       'Purchase orders: record stock bought from suppliers and receive it into inventory.',
@@ -316,7 +316,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
     withoutAccess: 'No refund actions; refunds cannot be processed.',
   },
   admin_accounting: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'H: Financial',
     scope:
       'Double-entry accounting: chart of accounts, journal entries, and financial reports.',
@@ -324,7 +324,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No accounting screens; journals and financial reports are hidden.',
   },
   admin_financial_periods: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'H: Financial',
     scope:
       'Financial periods: open and close accounting periods for reporting.',
@@ -334,13 +334,13 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
 
   // ── I: HR & Operations (5) ──
   admin_payroll: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'I: HR & Operations',
     scope: 'Payroll: salary runs and payslips for employees.',
     withoutAccess: 'No payroll screens; salaries cannot be processed.',
   },
   admin_employees: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'I: HR & Operations',
     scope:
       'Employee records: staff profiles, attendance inputs, and employment details.',
@@ -348,20 +348,20 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No employee records; staff profiles cannot be managed.',
   },
   admin_tasks: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'I: HR & Operations',
     scope: 'Task management: assign and track internal tasks for staff.',
     withoutAccess: 'No task screens; tasks cannot be created or assigned.',
   },
   admin_hr: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'I: HR & Operations',
     scope: 'HR panel: leave, attendance, and HR records for the team.',
     withoutAccess:
       'No HR screens; leave and attendance cannot be managed.',
   },
   admin_hr_careers: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'I: HR & Operations',
     scope:
       'Careers management in the HR panel: job postings and job applications. The public careers page itself stays visible.',
@@ -369,24 +369,23 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No job-posting or application management in the HR panel; the public careers page stays up but shows no openings.',
   },
 
-  // ── J: Marketing & Content (8) ──
+  // ── J: Marketing & Content (19) ──
   admin_email_campaigns: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'J: Marketing & Content',
     scope:
       "Email campaigns: compose and send marketing emails to customers. Sending uses the SMTP add-on's email balance.",
     withoutAccess:
       'No email campaign screens; marketing emails cannot be composed or sent.',
   },
-  // Boss 2026-12-06 (recorded, not yet implemented): Landing Pages is
-  // part of the Storefront feature family, with a configurable maximum
+  // Landing Pages (Boss 2026-12-06; reclassified add-on 2026-12-10):
+  // Storefront-family feature with a configurable maximum
   // landing-page limit; a tenant may buy landing-pages-only without
-  // full Storefront, priced/resource-measured like Storefront. Kind,
-  // add-on row and limit wiring land with that work (post-production
-  // polish) — do not flip kind here alone, it would change seed/trial
-  // behaviour without the purchase path.
+  // full Storefront, priced/resource-measured like Storefront. The
+  // seed is create-only, so existing tenants keep their current
+  // grants; only fresh feature rows take the add-on kind.
   admin_landing_pages: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'J: Marketing & Content',
     scope:
       'Landing page builder (template / ready-made mode): promotional pages built from pre-built sections with editable content and settings on the storefront.',
@@ -421,6 +420,30 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
     withoutAccess:
       'No product feeds; catalogues cannot be exported to shopping channels.',
   },
+  feed_meta: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'Meta product feed: catalogue feed for Meta (Facebook/Instagram) shops and ads, on top of Product Feeds.',
+    withoutAccess:
+      'No Meta product feed; the catalogue cannot be exported to Meta.',
+  },
+  feed_google: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'Google product feed: catalogue feed for Google Merchant Center / Shopping, on top of Product Feeds.',
+    withoutAccess:
+      'No Google product feed; the catalogue cannot be exported to Google Merchant Center.',
+  },
+  feed_tiktok: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'TikTok product feed: catalogue feed for TikTok Shop / ads, on top of Product Feeds.',
+    withoutAccess:
+      'No TikTok product feed; the catalogue cannot be exported to TikTok.',
+  },
   marketing_attribution: {
     kind: ADD_ON,
     category: 'J: Marketing & Content',
@@ -429,6 +452,30 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
     withoutAccess:
       'No attribution dashboard, ad accounts, or funding tracking; ad spend and return cannot be measured.',
   },
+  attribution_meta: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'Meta marketing attribution: Meta ad accounts, spend, and revenue attribution, on top of Marketing Attribution.',
+    withoutAccess:
+      'No Meta attribution; Meta ad spend and return cannot be measured.',
+  },
+  attribution_google: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'Google marketing attribution: Google ad accounts, spend, and revenue attribution, on top of Marketing Attribution.',
+    withoutAccess:
+      'No Google attribution; Google ad spend and return cannot be measured.',
+  },
+  attribution_tiktok: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'TikTok marketing attribution: TikTok ad accounts, spend, and revenue attribution, on top of Marketing Attribution.',
+    withoutAccess:
+      'No TikTok attribution; TikTok ad spend and return cannot be measured.',
+  },
   admin_unified_inbox: {
     kind: ADD_ON,
     category: 'J: Marketing & Content',
@@ -436,6 +483,46 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Unified Inbox: Messenger, Instagram, WhatsApp, TikTok, and website chat conversations in one admin workplace, with assignment, tags, internal notes, saved replies, tenant-configured auto-reply rules, customer order context, and staff performance. Website live chat additionally requires the Storefront feature; the other channels do not.',
     withoutAccess:
       'No Unified Inbox workplace; customer messages on each channel must be handled outside EcoMate, with no assignment, tags, or order context.',
+  },
+  inbox_facebook: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'Facebook (Messenger) channel in the Unified Inbox: connect a Facebook Page and handle Messenger conversations in the inbox, on top of Unified Inbox.',
+    withoutAccess:
+      'No Facebook channel in the Unified Inbox; Messenger conversations must be handled outside EcoMate.',
+  },
+  inbox_instagram: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'Instagram channel in the Unified Inbox: connect an Instagram account and handle Instagram DMs in the inbox, on top of Unified Inbox.',
+    withoutAccess:
+      'No Instagram channel in the Unified Inbox; Instagram DMs must be handled outside EcoMate.',
+  },
+  inbox_whatsapp: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'WhatsApp channel in the Unified Inbox: connect a WhatsApp number and handle WhatsApp conversations in the inbox, on top of Unified Inbox.',
+    withoutAccess:
+      'No WhatsApp channel in the Unified Inbox; WhatsApp conversations must be handled outside EcoMate.',
+  },
+  inbox_tiktok: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'TikTok channel in the Unified Inbox: connect a TikTok account and handle TikTok messages in the inbox, on top of Unified Inbox.',
+    withoutAccess:
+      'No TikTok channel in the Unified Inbox; TikTok messages must be handled outside EcoMate.',
+  },
+  inbox_website_chat: {
+    kind: ADD_ON,
+    category: 'J: Marketing & Content',
+    scope:
+      'Website chat channel in the Unified Inbox: storefront live-chat conversations handled in the inbox. Requires both Unified Inbox and Storefront.',
+    withoutAccess:
+      'No website chat channel in the Unified Inbox; storefront visitors cannot chat with staff through the inbox.',
   },
   // Boss 2026-12-06: website live chat is a Unified Inbox feature but
   // requires Storefront to activate — recorded as the
@@ -453,7 +540,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No website live chat widget; storefront visitors cannot start a chat, and an Inbox tenant without Storefront cannot activate the website channel.',
   },
 
-  // ── K: Inventory & Fulfillment (9) ──
+  // ── K: Inventory & Fulfillment (10) ──
   admin_inventory: {
     kind: INITIAL,
     category: 'K: Inventory & Fulfillment',
@@ -462,8 +549,16 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
     withoutAccess:
       'No inventory screens; stock levels cannot be viewed or adjusted.',
   },
+  admin_advanced_inventory: {
+    kind: ADD_ON,
+    category: 'K: Inventory & Fulfillment',
+    scope:
+      'Advanced Inventory: advanced stock controls on top of managed stock (admin_inventory).',
+    withoutAccess:
+      'Managed stock only; advanced inventory controls are hidden.',
+  },
   admin_warehouses: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'K: Inventory & Fulfillment',
     scope:
       'Warehouses: multiple stock locations with per-warehouse stock levels and transfers.',
@@ -471,7 +566,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No warehouses; all stock lives in one default location.',
   },
   admin_inventory_valuation: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'K: Inventory & Fulfillment',
     scope:
       'Inventory valuation: stock value reports by cost and selling price.',
@@ -529,7 +624,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
 
   // ── L: Courier Services (7) ──
   courier_steadfast: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'L: Courier Services',
     scope:
       'SteadFast courier: create consignments, print labels, and sync delivery status.',
@@ -537,7 +632,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No SteadFast option at dispatch; SteadFast consignments cannot be created or tracked.',
   },
   courier_pathao: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'L: Courier Services',
     scope:
       'Pathao courier: create consignments, print labels, and sync delivery status.',
@@ -545,7 +640,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No Pathao option at dispatch; Pathao consignments cannot be created or tracked.',
   },
   courier_redx: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'L: Courier Services',
     scope:
       'RedX courier: create consignments, print labels, and sync delivery status.',
@@ -553,7 +648,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No RedX option at dispatch; RedX consignments cannot be created or tracked.',
   },
   courier_carrybee: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'L: Courier Services',
     scope:
       'Carrybee courier: create consignments, print labels, and sync delivery status.',
@@ -561,7 +656,7 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'No Carrybee option at dispatch; Carrybee consignments cannot be created or tracked.',
   },
   admin_courier_settlement: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'L: Courier Services',
     scope:
       'Courier settlement: import courier invoices, reconcile COD and delivery charges, and settle claims.',
@@ -586,30 +681,30 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'Only the single default courier account per courier can be used; extra named accounts cannot be added and settlement cannot be split by account.',
   },
 
-  // ── M: Payment Gateways (6) ──
+  // ── M: Payment Gateways (9) ──
   gateway_bkash: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'M: Payment Gateways',
     scope: 'bKash payment gateway on the storefront checkout.',
     withoutAccess:
       'bKash is not offered at checkout; customers cannot pay with bKash.',
   },
   gateway_nagad: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'M: Payment Gateways',
     scope: 'Nagad payment gateway on the storefront checkout.',
     withoutAccess:
       'Nagad is not offered at checkout; customers cannot pay with Nagad.',
   },
   gateway_rocket: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'M: Payment Gateways',
     scope: 'Rocket payment gateway on the storefront checkout.',
     withoutAccess:
       'Rocket is not offered at checkout; customers cannot pay with Rocket.',
   },
   gateway_sslcommerz: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'M: Payment Gateways',
     scope:
       'SSLCommerz payment gateway on the storefront checkout (cards and mobile banking).',
@@ -617,18 +712,43 @@ export const FEATURE_CONTENT: Record<string, FeatureContent> = {
       'SSLCommerz is not offered at checkout; customers cannot pay by card or mobile banking through it.',
   },
   gateway_surjopay: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'M: Payment Gateways',
     scope: 'SurjoPay payment gateway on the storefront checkout.',
     withoutAccess:
       'SurjoPay is not offered at checkout; customers cannot pay through SurjoPay.',
   },
   gateway_aamarpay: {
-    kind: INITIAL,
+    kind: ADD_ON,
     category: 'M: Payment Gateways',
     scope: 'AamarPay payment gateway on the storefront checkout.',
     withoutAccess:
       'AamarPay is not offered at checkout; customers cannot pay through AamarPay.',
+  },
+
+  gateway_manual: {
+    kind: ADD_ON,
+    category: 'M: Payment Gateways',
+    scope:
+      'Manual payment gateway: manually verified payments (e.g. bank/mobile transfer with staff verification) at checkout and on manual orders.',
+    withoutAccess:
+      'Manual payment is not offered; customers cannot pay by manually verified transfer.',
+  },
+  gateway_cod: {
+    kind: ADD_ON,
+    category: 'M: Payment Gateways',
+    scope:
+      'Cash on Delivery (COD): customers pay in cash when the order is delivered.',
+    withoutAccess:
+      'Cash on Delivery is not offered at checkout; customers must pay before delivery.',
+  },
+  gateway_piprapay: {
+    kind: ADD_ON,
+    category: 'M: Payment Gateways',
+    scope:
+      'PipraPay payment gateway on the storefront checkout.',
+    withoutAccess:
+      'PipraPay is not offered at checkout; customers cannot pay through PipraPay.',
   },
 
   // ── N: Admin Tools (4) ──
@@ -1087,6 +1207,399 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     price: 149,
     features: ['admin_discount_campaigns'],
     sortOrder: 98,
+    isPublic: false,
+  },
+  // Packaging alignment (Boss 2026-12-10): 28 features reclassified
+  // initial -> add-on + 15 new add-on keys. One private row each;
+  // price is a PLACEHOLDER (149 BDT/month, price HOLD until Boss sets
+  // real prices in the console). Private until pricing + per-feature
+  // gate verification: nothing here is sold yet. Seed is create-only,
+  // so existing tenants/plans keep their current grants untouched.
+  {
+    slug: 'admin-access-presets',
+    name: 'Access Presets',
+    description: 'Access Presets add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_access_presets'],
+    sortOrder: 99,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-size-charts',
+    name: 'Size Charts',
+    description: 'Size Charts add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_size_charts'],
+    sortOrder: 100,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-combos',
+    name: 'Combo Products',
+    description: 'Combo Products add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_combos'],
+    sortOrder: 101,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-price-tags',
+    name: 'Price Tags & Barcodes',
+    description: 'Price Tags & Barcodes add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_price_tags'],
+    sortOrder: 102,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-suppliers',
+    name: 'Supplier Management',
+    description: 'Supplier Management add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_suppliers'],
+    sortOrder: 103,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-purchases',
+    name: 'Purchases',
+    description: 'Purchases add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_purchases'],
+    sortOrder: 104,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-accounting',
+    name: 'Accounting',
+    description: 'Accounting add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_accounting'],
+    sortOrder: 105,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-financial-periods',
+    name: 'Financial Periods',
+    description: 'Financial Periods add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_financial_periods'],
+    sortOrder: 106,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-payroll',
+    name: 'Payroll',
+    description: 'Payroll add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_payroll'],
+    sortOrder: 107,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-employees',
+    name: 'Employees',
+    description: 'Employees add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_employees'],
+    sortOrder: 108,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-tasks',
+    name: 'Tasks',
+    description: 'Tasks add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_tasks'],
+    sortOrder: 109,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-hr',
+    name: 'HR Management',
+    description: 'HR Management add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_hr'],
+    sortOrder: 110,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-hr-careers',
+    name: 'HR Careers',
+    description: 'HR Careers add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_hr_careers'],
+    sortOrder: 111,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-email-campaigns',
+    name: 'Email Campaigns',
+    description: 'Email Campaigns add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_email_campaigns'],
+    sortOrder: 112,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-landing-pages',
+    name: 'Landing Pages',
+    description: 'Landing Pages add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_landing_pages'],
+    sortOrder: 113,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-warehouses',
+    name: 'Warehouses',
+    description: 'Warehouses add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_warehouses'],
+    sortOrder: 114,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-inventory-valuation',
+    name: 'Inventory Valuation',
+    description: 'Inventory Valuation add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_inventory_valuation'],
+    sortOrder: 115,
+    isPublic: false,
+  },
+  {
+    slug: 'courier-steadfast',
+    name: 'SteadFast Courier',
+    description: 'SteadFast Courier add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['courier_steadfast'],
+    sortOrder: 116,
+    isPublic: false,
+  },
+  {
+    slug: 'courier-pathao',
+    name: 'Pathao Courier',
+    description: 'Pathao Courier add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['courier_pathao'],
+    sortOrder: 117,
+    isPublic: false,
+  },
+  {
+    slug: 'courier-redx',
+    name: 'RedX Courier',
+    description: 'RedX Courier add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['courier_redx'],
+    sortOrder: 118,
+    isPublic: false,
+  },
+  {
+    slug: 'courier-carrybee',
+    name: 'Carrybee Courier',
+    description: 'Carrybee Courier add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['courier_carrybee'],
+    sortOrder: 119,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-courier-settlement',
+    name: 'Courier Settlement',
+    description: 'Courier Settlement add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_courier_settlement'],
+    sortOrder: 120,
+    isPublic: false,
+  },
+  {
+    slug: 'gateway-bkash',
+    name: 'bKash Gateway',
+    description: 'bKash Gateway add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['gateway_bkash'],
+    sortOrder: 121,
+    isPublic: false,
+  },
+  {
+    slug: 'gateway-nagad',
+    name: 'Nagad Gateway',
+    description: 'Nagad Gateway add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['gateway_nagad'],
+    sortOrder: 122,
+    isPublic: false,
+  },
+  {
+    slug: 'gateway-rocket',
+    name: 'Rocket Gateway',
+    description: 'Rocket Gateway add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['gateway_rocket'],
+    sortOrder: 123,
+    isPublic: false,
+  },
+  {
+    slug: 'gateway-sslcommerz',
+    name: 'SSLCommerz Gateway',
+    description: 'SSLCommerz Gateway add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['gateway_sslcommerz'],
+    sortOrder: 124,
+    isPublic: false,
+  },
+  {
+    slug: 'gateway-surjopay',
+    name: 'SurjoPay Gateway',
+    description: 'SurjoPay Gateway add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['gateway_surjopay'],
+    sortOrder: 125,
+    isPublic: false,
+  },
+  {
+    slug: 'gateway-aamarpay',
+    name: 'AamarPay Gateway',
+    description: 'AamarPay Gateway add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['gateway_aamarpay'],
+    sortOrder: 126,
+    isPublic: false,
+  },
+  {
+    slug: 'gateway-manual',
+    name: 'Manual Gateway',
+    description: 'Manual Gateway add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['gateway_manual'],
+    sortOrder: 127,
+    isPublic: false,
+  },
+  {
+    slug: 'gateway-cod',
+    name: 'Cash on Delivery (COD)',
+    description: 'Cash on Delivery (COD) add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['gateway_cod'],
+    sortOrder: 128,
+    isPublic: false,
+  },
+  {
+    slug: 'gateway-piprapay',
+    name: 'PipraPay Gateway',
+    description: 'PipraPay Gateway add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['gateway_piprapay'],
+    sortOrder: 129,
+    isPublic: false,
+  },
+  {
+    slug: 'admin-advanced-inventory',
+    name: 'Advanced Inventory',
+    description: 'Advanced Inventory add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['admin_advanced_inventory'],
+    sortOrder: 130,
+    isPublic: false,
+  },
+  {
+    slug: 'inbox-facebook',
+    name: 'Inbox: Facebook',
+    description: 'Inbox: Facebook add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['inbox_facebook'],
+    sortOrder: 131,
+    isPublic: false,
+  },
+  {
+    slug: 'inbox-instagram',
+    name: 'Inbox: Instagram',
+    description: 'Inbox: Instagram add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['inbox_instagram'],
+    sortOrder: 132,
+    isPublic: false,
+  },
+  {
+    slug: 'inbox-whatsapp',
+    name: 'Inbox: WhatsApp',
+    description: 'Inbox: WhatsApp add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['inbox_whatsapp'],
+    sortOrder: 133,
+    isPublic: false,
+  },
+  {
+    slug: 'inbox-tiktok',
+    name: 'Inbox: TikTok',
+    description: 'Inbox: TikTok add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['inbox_tiktok'],
+    sortOrder: 134,
+    isPublic: false,
+  },
+  {
+    slug: 'inbox-website-chat',
+    name: 'Inbox: Website Chat',
+    description: 'Inbox: Website Chat add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['inbox_website_chat'],
+    sortOrder: 135,
+    isPublic: false,
+  },
+  {
+    slug: 'attribution-meta',
+    name: 'Attribution: Meta',
+    description: 'Attribution: Meta add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['attribution_meta'],
+    sortOrder: 136,
+    isPublic: false,
+  },
+  {
+    slug: 'attribution-google',
+    name: 'Attribution: Google',
+    description: 'Attribution: Google add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['attribution_google'],
+    sortOrder: 137,
+    isPublic: false,
+  },
+  {
+    slug: 'attribution-tiktok',
+    name: 'Attribution: TikTok',
+    description: 'Attribution: TikTok add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['attribution_tiktok'],
+    sortOrder: 138,
+    isPublic: false,
+  },
+  {
+    slug: 'feed-meta',
+    name: 'Product Feed: Meta',
+    description: 'Product Feed: Meta add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['feed_meta'],
+    sortOrder: 139,
+    isPublic: false,
+  },
+  {
+    slug: 'feed-google',
+    name: 'Product Feed: Google',
+    description: 'Product Feed: Google add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['feed_google'],
+    sortOrder: 140,
+    isPublic: false,
+  },
+  {
+    slug: 'feed-tiktok',
+    name: 'Product Feed: TikTok',
+    description: 'Product Feed: TikTok add-on (packaging alignment 2026-12-10; placeholder price, console-configurable).',
+    price: 149,
+    features: ['feed_tiktok'],
+    sortOrder: 141,
     isPublic: false,
   },
 ];

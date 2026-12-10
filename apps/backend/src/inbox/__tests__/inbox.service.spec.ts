@@ -963,6 +963,8 @@ describe('InboxService phone-variant customer summary (Boss 2026-12-07)', () => 
 
 describe('InboxService reply quotes + auto-assign', () => {
   const channels = {
+    // Per-channel micro granted in these reply tests (slice C).
+    assertChannelFeature: jest.fn(),
     websiteChatEnabled: jest.fn().mockResolvedValue(true),
     cleanClientMessageId: jest.fn((v: string) => v),
     findByClientMessageId: jest.fn().mockResolvedValue(null),

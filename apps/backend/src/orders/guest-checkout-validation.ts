@@ -13,6 +13,7 @@
  *
  * Pure functions: the service fetches the rows/settings, these decide.
  */
+import { gatewayFeatureFor, isPipraPayConfigured } from '../gateways/gateway-feature';
 
 export interface CheckoutFieldSettings {
   districtRequired: boolean;
@@ -67,6 +68,8 @@ export interface GatewayRow {
   code: string;
   enabled: boolean;
   paymentOptionType: string;
+  type?: string | null;
+  credentials?: unknown;
 }
 
 /** Landing/legacy clients send 'cod'; the seeded gateway code is 'cash'. */
@@ -87,8 +90,16 @@ export function guestPaymentError(input: {
   gatewayCode?: string | null;
   options: PaymentOptionRow[];
   gateways: GatewayRow[];
+  /** Packaging entitlement check; absent only in unit constructions
+   *  (production wires the global FeatureFlagsService). When present,
+   *  a missing feature fails closed. */
+  canUseFeature?: (feature: string) => boolean;
 }): string | null {
   const type = input.paymentOptionType || 'CASH_ON_DELIVERY';
+  // COD is its own unlock feature (gateway_cod).
+  if (type === 'CASH_ON_DELIVERY' && input.canUseFeature && !input.canUseFeature('gateway_cod')) {
+    return 'Selected payment option is not available';
+  }
   const option = input.options.find((o) => o.type === type);
   // No row = never configured = enabled (matches the public checkout
   // config projection, which defaults every option to true).
@@ -109,6 +120,14 @@ export function guestPaymentError(input: {
   }
   if (gateway.paymentOptionType !== type) {
     return 'Selected payment gateway does not support this payment option';
+  }
+  if (input.canUseFeature) {
+    if (!input.canUseFeature(gatewayFeatureFor(gateway))) {
+      return 'Selected payment gateway is not available';
+    }
+    if (gateway.code === 'piprapay' && !isPipraPayConfigured(gateway.credentials)) {
+      return 'Selected payment gateway is not available';
+    }
   }
   return null;
 }

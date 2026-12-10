@@ -24,11 +24,14 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EncryptionService } from '../../common/utils/encryption';
 import { getTenantContext, runWithTenant } from '../../tenancy/tenant-context';
+import { TenantEntitlementsService } from '../../tenancy/tenant-entitlements.service';
+import { assertAttributionFeature } from '../marketing-attribution-features';
 import { MarketingPlatformsService } from '../marketing-platforms.service';
 import { MarketingOAuthAppsClient } from './marketing-oauth-apps.client';
 import {
@@ -78,6 +81,9 @@ export class MarketingOAuthService {
     private encryption: EncryptionService,
     private platforms: MarketingPlatformsService,
     private appsClient: MarketingOAuthAppsClient,
+    // Per-provider micro add-on gate (attribution_meta/google/tiktok).
+    // Optional for unit harnesses; TenancyModule is global in the app.
+    @Optional() private entitlements?: TenantEntitlementsService,
   ) {}
 
   /**
@@ -114,6 +120,7 @@ export class MarketingOAuthService {
     const provider = this.requireProvider(providerParam);
     const tenantId = getTenantContext()?.tenantId;
     if (!tenantId || !userId) throw new UnauthorizedException('Unauthorized');
+    assertAttributionFeature(this.entitlements, provider);
     if (returnTo !== undefined && !isSafeMarketingOAuthReturnTo(returnTo)) {
       throw new BadRequestException(
         'returnTo must be an absolute https URL',
@@ -184,6 +191,9 @@ export class MarketingOAuthService {
     return runWithTenant(
       { tenantId: state.tenantId, slug: 'oauth', status: 'ACTIVE' },
       async () => {
+        // Re-check inside the tenant context: the micro may have been
+        // removed between authorize and the provider callback.
+        assertAttributionFeature(this.entitlements, provider);
         await this.platforms.ensureDefaults();
         const platform = await this.prisma.marketingPlatform.findFirst({
           where: { slug: provider as any },
@@ -495,6 +505,8 @@ export class MarketingOAuthService {
     });
     if (!connection) throw new NotFoundException('Connection not found');
     const slug = connection.platform?.slug ?? '';
+    // Account listing/selection is connect/use of this provider.
+    assertAttributionFeature(this.entitlements, slug);
     if (!isMarketingOAuthProvider(slug)) {
       throw new BadRequestException(
         `OAuth account selection is not available for "${slug}" connections`,

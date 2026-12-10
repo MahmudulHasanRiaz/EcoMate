@@ -7,8 +7,10 @@ import { Input } from '@/components/ui/input'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import {
   CHANNEL_LABELS,
+  INBOX_CHANNEL_FEATURES,
   groupChannels,
   inboxApi,
   type ChannelState,
@@ -270,6 +272,14 @@ function ChannelCard({
   const [creating, setCreating] = useState(false)
   const [newName, setNewName] = useState('')
   const [newHandle, setNewHandle] = useState('')
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature)
+  const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
+  // Per-channel micro: hide a channel with nothing connected when it
+  // is not in the plan; a channel with existing connections stays
+  // visible (history/disconnect) with connect controls disabled.
+  // While entitlements load, render normally — the API is authority.
+  const featureIncluded =
+    !entitlementsLoaded || hasFeature(INBOX_CHANNEL_FEATURES[channel])
   const isWebsite = channel === 'WEBSITE'
   const connected = connections.filter((c) => c.connected)
   const accounts = connections.filter((c) => c.connectionId)
@@ -338,6 +348,13 @@ function ChannelCard({
       toast.error(`Could not start the ${CHANNEL_LABELS[channel]} connection.`),
   })
 
+  if (
+    !featureIncluded &&
+    !connections.some((c) => c.connected || c.connectionId)
+  ) {
+    return null
+  }
+
   const notConfigured =
     oauthConfigured === false || intent?.oauthConfigured === false
   const intentUrl =
@@ -369,6 +386,11 @@ function ChannelCard({
           </span>
         )}
         {isWebsite && websiteState && <StatusBadge state={websiteState} />}
+        {!featureIncluded && (
+          <span className='shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground'>
+            Not included in your plan
+          </span>
+        )}
       </div>
 
       {!isWebsite && accounts.length > 0 && (
@@ -412,7 +434,7 @@ function ChannelCard({
         </a>
       )}
 
-      {!isWebsite && (
+      {!isWebsite && featureIncluded && (
         <div className='flex flex-col gap-1.5 border-t pt-2'>
           <p className='text-[11px] font-medium'>
             Link the next account to a Sales Channels entity
@@ -486,8 +508,16 @@ function ChannelCard({
             </label>
             <Switch
               id='inbox-website-toggle'
-              checked={Boolean(websiteState?.enabled) && !storefrontBlocked}
-              disabled={websiteMutation.isPending || storefrontBlocked}
+              checked={
+                Boolean(websiteState?.enabled) &&
+                !storefrontBlocked &&
+                featureIncluded
+              }
+              disabled={
+                websiteMutation.isPending ||
+                storefrontBlocked ||
+                !featureIncluded
+              }
               onCheckedChange={(checked) => websiteMutation.mutate(checked)}
               aria-label='Enable website chat'
             />
@@ -497,7 +527,7 @@ function ChannelCard({
             size='sm'
             variant={connected.length > 0 ? 'outline' : 'default'}
             className='h-8'
-            disabled={connectMutation.isPending}
+            disabled={connectMutation.isPending || !featureIncluded}
             onClick={() => connectMutation.mutate()}
           >
             {connected.length > 0

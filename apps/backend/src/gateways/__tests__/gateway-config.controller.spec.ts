@@ -236,3 +236,58 @@ describe('GatewayConfigController — findAllOptions credential masking', () => 
     expect((rows[0] as any).gateways[0].credentialKeys).toEqual([]);
   });
 });
+
+describe('GatewayConfigController — packaging entitlement (manual/COD/piprapay)', () => {
+  const flags = (allowed: string[]) => ({ canUse: (f: string) => allowed.includes(f) }) as any;
+  const row = (code: string, type: string, paymentOptionType = 'FULL_PAYMENT', credentials: any = {}) => ({
+    id: code, code, name: code, type, paymentOptionType, enabled: true, mode: 'personal',
+    phoneNumber: null, logoUrl: null, accountId: null, account: null, credentials,
+    sortOrder: 1, bankAccounts: [], paymentOption: { name: 'x', enabled: true },
+  });
+
+  it('public list hides manual without gateway_manual, COD without gateway_cod, unconfigured piprapay', async () => {
+    const gateways = [
+      row('cash', 'cash', 'CASH_ON_DELIVERY'),
+      row('bkash', 'manual'),
+      row('bkash_pgw', 'api'),
+      row('piprapay', 'api', 'FULL_PAYMENT', { baseUrl: '', apiKey: '' }),
+    ];
+    const prisma: any = { paymentGateway: { findMany: jest.fn().mockResolvedValue(gateways) } };
+    const c = new GatewayConfigController(prisma, flags(['gateway_bkash', 'gateway_piprapay']));
+    const codes = (await c.findAll(undefined)).map((g: any) => g.code);
+    expect(codes).toEqual(['bkash_pgw']);
+  });
+
+  it('public list shows configured piprapay + manual/COD when entitled', async () => {
+    const gateways = [
+      row('cash', 'cash', 'CASH_ON_DELIVERY'),
+      row('bkash', 'manual'),
+      row('piprapay', 'api', 'FULL_PAYMENT', { baseUrl: 'https://pay.example.com', apiKey: 'k' }),
+    ];
+    const prisma: any = { paymentGateway: { findMany: jest.fn().mockResolvedValue(gateways) } };
+    const c = new GatewayConfigController(prisma, flags(['gateway_manual', 'gateway_cod', 'gateway_piprapay']));
+    const codes = (await c.findAll(undefined)).map((g: any) => g.code);
+    expect(codes).toEqual(['cash', 'bkash', 'piprapay']);
+  });
+
+  it('options list drops COD option and non-entitled gateways', async () => {
+    const options = [
+      { id: '1', type: 'FULL_PAYMENT', sortOrder: 1, gateways: [row('bkash', 'manual'), row('bkash_pgw', 'api')] },
+      { id: '2', type: 'CASH_ON_DELIVERY', sortOrder: 3, gateways: [row('cash', 'cash', 'CASH_ON_DELIVERY')] },
+    ];
+    const prisma: any = { paymentOption: { findMany: jest.fn().mockResolvedValue(options) } };
+    const c = new GatewayConfigController(prisma, flags(['gateway_bkash']));
+    const rows: any[] = await c.findAllOptions();
+    expect(rows.map((r) => r.type)).toEqual(['FULL_PAYMENT']);
+    expect(rows[0].gateways.map((g: any) => g.code)).toEqual(['bkash_pgw']);
+  });
+
+  it('upsertOption COD and gateway writes fail closed without entitlement', async () => {
+    const prisma: any = { paymentOption: { upsert: jest.fn() }, paymentGateway: {} };
+    const c = new GatewayConfigController(prisma, flags([]));
+    await expect(c.upsertOption('CASH_ON_DELIVERY' as any, { enabled: true })).rejects.toMatchObject({ status: 403 });
+    await expect(c.createGateway({ code: 'bkash', type: 'manual' })).rejects.toMatchObject({ status: 403 });
+    await expect(c.upsertGateway('piprapay', { type: 'api' })).rejects.toMatchObject({ status: 403 });
+    expect(prisma.paymentOption.upsert).not.toHaveBeenCalled();
+  });
+});

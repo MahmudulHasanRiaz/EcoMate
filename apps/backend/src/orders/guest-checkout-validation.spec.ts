@@ -129,3 +129,28 @@ describe('guestPaymentError', () => {
     ).toBeNull();
   });
 });
+
+describe('guestPaymentError — packaging entitlement', () => {
+  const options = [
+    { type: 'FULL_PAYMENT', enabled: true },
+    { type: 'CASH_ON_DELIVERY', enabled: true },
+  ];
+  const gateways = [
+    { code: 'cash', enabled: true, paymentOptionType: 'CASH_ON_DELIVERY', type: 'cash' },
+    { code: 'bkash', enabled: true, paymentOptionType: 'FULL_PAYMENT', type: 'manual' },
+    { code: 'piprapay', enabled: true, paymentOptionType: 'FULL_PAYMENT', type: 'api', credentials: { baseUrl: '', apiKey: '' } },
+  ];
+  const only = (...allowed: string[]) => (f: string) => allowed.includes(f);
+  it('COD rejected without gateway_cod (incl. absent option default)', () => {
+    expect(guestPaymentError({ options, gateways, canUseFeature: only('gateway_manual') })).toMatch(/not available/i);
+    expect(guestPaymentError({ paymentOptionType: 'CASH_ON_DELIVERY', gatewayCode: 'cash', options, gateways, canUseFeature: only() })).toMatch(/not available/i);
+    expect(guestPaymentError({ paymentOptionType: 'CASH_ON_DELIVERY', gatewayCode: 'cash', options, gateways, canUseFeature: only('gateway_cod') })).toBeNull();
+  });
+  it('manual gateway rejected without gateway_manual', () => {
+    expect(guestPaymentError({ paymentOptionType: 'FULL_PAYMENT', gatewayCode: 'bkash', options, gateways, canUseFeature: only('gateway_bkash') })).toMatch(/not available/i);
+    expect(guestPaymentError({ paymentOptionType: 'FULL_PAYMENT', gatewayCode: 'bkash', options, gateways, canUseFeature: only('gateway_manual') })).toBeNull();
+  });
+  it('unconfigured piprapay rejected even when entitled', () => {
+    expect(guestPaymentError({ paymentOptionType: 'FULL_PAYMENT', gatewayCode: 'piprapay', options, gateways, canUseFeature: only('gateway_piprapay') })).toMatch(/not available/i);
+  });
+});
