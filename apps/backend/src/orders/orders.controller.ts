@@ -153,6 +153,7 @@ export class OrdersController {
   }
 
   @Public()
+  @RequiresFeature('storefront_order_tracking')
   @RateLimitPolicy('strict_public')
   @Get('public/phone/:phone')
   findByPhone(@Param('phone') phone: string) {
@@ -164,6 +165,7 @@ export class OrdersController {
    * Never accepts or searches by viewToken.
    */
   @Public()
+  @RequiresFeature('storefront_order_tracking')
   @RateLimitPolicy('strict_public')
   @Get('public/display/:displayId')
   findByDisplayId(@Param('displayId') displayId: string) {
@@ -176,6 +178,7 @@ export class OrdersController {
    * Never treats the input as a displayId.
    */
   @Public()
+  @RequiresFeature('storefront_order_tracking')
   @RateLimitPolicy('strict_public')
   @Get('public/token/:viewToken')
   findByViewToken(@Param('viewToken') viewToken: string) {
@@ -187,6 +190,7 @@ export class OrdersController {
    * Never guesses or treats it as a viewToken.
    */
   @Public()
+  @RequiresFeature('storefront_order_tracking')
   @RateLimitPolicy('strict_public')
   @Get('public/:reference')
   findByReference(@Param('reference') reference: string) {

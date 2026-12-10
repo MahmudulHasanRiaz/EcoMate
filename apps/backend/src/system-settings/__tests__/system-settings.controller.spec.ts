@@ -11,12 +11,12 @@ describe('SystemSettingsController', () => {
     expect(meta).toBe('admin_settings');
   });
 
-  it('adds RequiresFeature(admin_settings) on getStorageConfig', () => {
+  it('adds RequiresFeature(s3_storage) on getStorageConfig', () => {
     const meta = Reflect.getMetadata(
       REQUIRES_FEATURE_KEY,
       SystemSettingsController.prototype.getStorageConfig,
     );
-    expect(meta).toBe('admin_settings');
+    expect(meta).toBe('s3_storage');
   });
 
   it('adds RequiresFeature(admin_settings) on set', () => {
@@ -27,28 +27,28 @@ describe('SystemSettingsController', () => {
     expect(meta).toBe('admin_settings');
   });
 
-  it('adds RequiresFeature(admin_settings) on getSmtpSettings', () => {
+  it('adds RequiresFeature(smtp_server) on getSmtpSettings', () => {
     const meta = Reflect.getMetadata(
       REQUIRES_FEATURE_KEY,
       SystemSettingsController.prototype.getSmtpSettings,
     );
-    expect(meta).toBe('admin_settings');
+    expect(meta).toBe('smtp_server');
   });
 
-  it('adds RequiresFeature(admin_settings) on updateSmtpSettings', () => {
+  it('adds RequiresFeature(smtp_server) on updateSmtpSettings', () => {
     const meta = Reflect.getMetadata(
       REQUIRES_FEATURE_KEY,
       SystemSettingsController.prototype.updateSmtpSettings,
     );
-    expect(meta).toBe('admin_settings');
+    expect(meta).toBe('smtp_server');
   });
 
-  it('adds RequiresFeature(admin_settings) on testSmtp', () => {
+  it('adds RequiresFeature(smtp_server) on testSmtp', () => {
     const meta = Reflect.getMetadata(
       REQUIRES_FEATURE_KEY,
       SystemSettingsController.prototype.testSmtp,
     );
-    expect(meta).toBe('admin_settings');
+    expect(meta).toBe('smtp_server');
   });
 
   it('does not add RequiresFeature on public getPublicBranding', () => {

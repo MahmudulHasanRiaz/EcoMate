@@ -19,6 +19,7 @@ import { assertGatewayUsableOnSurface } from '../payments/payment-account';
 import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
+import { RequiresFeature } from '@ecomate/feature-flags';
 import type { FastifyReply } from 'fastify';
 
 /**
@@ -53,6 +54,7 @@ export class BkashPgwController {
    * the outstanding balance permanently.
    */
   @Public()
+  @RequiresFeature('gateway_bkash')
   @RateLimitPolicy('checkout')
   @Post('create')
   async create(

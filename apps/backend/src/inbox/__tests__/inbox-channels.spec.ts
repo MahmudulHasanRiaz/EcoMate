@@ -151,14 +151,20 @@ describe('website live chat dependency (Boss 2026-12-06)', () => {
       await expect(svc.setWebsite('CONNECTED')).rejects.toThrow(/Storefront/);
     });
   });
-  it('default ON when inbox + storefront, no row yet', async () => {
+  it('inbox + storefront without storefront_live_chat cannot activate', async () => {
     const { svc } = makeService(['admin_unified_inbox', 'storefront']);
+    await inTenant(async () => {
+      expect(await svc.websiteChatEnabled(TENANT)).toBe(false);
+    });
+  });
+  it('default ON when inbox + storefront + live chat, no row yet', async () => {
+    const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat']);
     await inTenant(async () => {
       expect(await svc.websiteChatEnabled(TENANT)).toBe(true);
     });
   });
   it('tenant off wins over default ON', async () => {
-    const { svc } = makeService(['admin_unified_inbox', 'storefront'], {
+    const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat'], {
       id: 'c1',
       channel: 'WEBSITE',
       status: 'DISCONNECTED',
@@ -169,7 +175,7 @@ describe('website live chat dependency (Boss 2026-12-06)', () => {
   });
 
   it('conversational start requires and normalizes phone; name is optional profile', async () => {
-    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront']);
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat']);
     await inTenant(async () => {
       await expect(svc.startVisitorConversation({})).rejects.toThrow(/mobile number/);
       await expect(svc.startVisitorConversation({ phone: '01212345678' })).rejects.toThrow(/mobile number/);
@@ -186,7 +192,7 @@ describe('website live chat dependency (Boss 2026-12-06)', () => {
     });
   });
   it('known phone greets by name and never re-asks; only first name returned', async () => {
-    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront']);
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat']);
     prisma.customerPhone.findFirst.mockResolvedValue({
       customerProfile: { id: 'cust-1', name: 'Ayesha Rahman' },
     });
@@ -210,7 +216,7 @@ describe('website live chat dependency (Boss 2026-12-06)', () => {
     });
   });
   it('unknown phone returns no known name so the optional step still shows', async () => {
-    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront']);
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat']);
     prisma.inboxConversation.findFirst.mockResolvedValue(null);
     await inTenant(async () => {
       const started: any = await svc.startVisitorConversation({ phone: '01812345678' });
@@ -441,7 +447,7 @@ describe('visitor reply, media and catalog order', () => {
   const token = () => signVisitorToken(TENANT, 'conv-1', 'visitor-1');
 
   it('visitor can quote an admin message; quoting an internal note is refused', async () => {
-    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront']);
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat']);
     prisma.inboxMessage.findFirst.mockResolvedValue({
       id: 'm0',
       tenantId: TENANT,
@@ -492,7 +498,7 @@ describe('visitor reply, media and catalog order', () => {
         filename: 'p.png',
       }),
     };
-    const { svc } = makeService(['admin_unified_inbox', 'storefront'], null, { media });
+    const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat'], null, { media });
     await inTenant(async () => {
       const attachment = await svc.visitorUpload('conv-1', token(), {
         buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -537,7 +543,7 @@ describe('visitor reply, media and catalog order', () => {
         filename: 'v.mp4',
       }),
     };
-    const { svc } = makeService(['admin_unified_inbox', 'storefront'], null, { media });
+    const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat'], null, { media });
     const mp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
     await inTenant(async () => {
       await expect(
@@ -581,7 +587,7 @@ describe('visitor reply, media and catalog order', () => {
         filename: 'v.webm',
       }),
     };
-    const { svc } = makeService(['admin_unified_inbox', 'storefront'], null, { media });
+    const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat'], null, { media });
     const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00]);
     await inTenant(async () => {
       await expect(
@@ -625,7 +631,7 @@ describe('visitor reply, media and catalog order', () => {
   });
 
   it('message pages mark attachments whose Media row is gone as expired', async () => {
-    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront']);
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat']);
     const at = new Date('2026-12-07T10:00:00.000Z');
     prisma.inboxMessage.findMany.mockResolvedValue([
       {
@@ -673,7 +679,7 @@ describe('visitor reply, media and catalog order', () => {
     const orders: any = {
       create: jest.fn().mockResolvedValue({ id: 'o1', displayId: 'ORD-1', total: 2200 }),
     };
-    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront'], null, { orders });
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat'], null, { orders });
     prisma.inboxConversation.findFirst.mockResolvedValue({
       id: 'conv-1',
       channel: 'WEBSITE',
@@ -729,7 +735,7 @@ describe('visitor reply, media and catalog order', () => {
 
   it('catalog order is idempotent on clientOrderId and rejects off-catalog items', async () => {
     const orders: any = { create: jest.fn() };
-    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront'], null, { orders });
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat'], null, { orders });
     prisma.inboxConversation.findFirst.mockResolvedValue({
       id: 'conv-1',
       channel: 'WEBSITE',

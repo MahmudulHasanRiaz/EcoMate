@@ -12,8 +12,10 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { assertNotImpersonated } from '../common/utils/impersonation';
+import { RequiresFeature } from '@ecomate/feature-flags';
 
 @Controller('pos/analytics')
+@RequiresFeature('pos_system')
 export class PosAnalyticsController {
   constructor(private readonly svc: PosAnalyticsService) {}
 

@@ -18,6 +18,7 @@ describe('limit catalogue', () => {
       'custom_stores',
       'warehouses',
       'courier_accounts_per_courier',
+      'landing_pages',
     ]);
   });
 

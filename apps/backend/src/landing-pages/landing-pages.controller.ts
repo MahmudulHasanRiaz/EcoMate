@@ -21,6 +21,7 @@ import { Public } from '../common/decorators/public.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { isInternalRequest } from '../common/rate-limit/internal-request';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
+import { RequiresLimit } from '../entitlements/requires-limit.decorator';
 
 @Controller('landing-pages')
 export class LandingPagesController {
@@ -83,6 +84,7 @@ export class LandingPagesController {
 
   @Permissions('create_landing_pages')
   @RequiresFeature('admin_landing_pages')
+  @RequiresLimit('landing_pages')
   @Post()
   create(
     @Body(new ValidationPipe({ whitelist: true }))

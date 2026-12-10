@@ -265,7 +265,9 @@ export class TrackingSettingsService {
    * The dispatcher still re-checks provider capability (`supports()`) at dispatch
    * time — this is an audit/replay record, not a lock.
    */
-  async buildConfigSnapshot(): Promise<Record<string, unknown>> {
+  async buildConfigSnapshot(
+    triggerMode?: 'instant' | 'validated' | 'offline' | 'browser',
+  ): Promise<Record<string, unknown>> {
     const keys = [
       'tracking_meta_enabled',
       'tracking_tiktok_enabled',
@@ -294,24 +296,49 @@ export class TrackingSettingsService {
     // work set must not contain a provider that has nowhere to deliver. This
     // preserves the old behaviour for a legacy install (which always resolves to
     // exactly one destination when a pixel id is set).
+    // Per-platform entitlement (Boss 2026-12-09: each tracking platform
+    // is a separate paid feature). A configured-but-unentitled platform
+    // never joins the capture work set — same rule GA4/Clarity already
+    // applied to their browser config. Offline conversions (POS/manual
+    // trigger) additionally require the offline_conversion feature on
+    // top of the platform feature; without it an offline capture
+    // dispatches nowhere (the snapshot is still recorded).
+    const offlineBlocked =
+      triggerMode === 'offline' && !this.hasFeature('offline_conversion');
     const enabledProviders: string[] = [];
-    if (map['tracking_meta_enabled'] === 'true' && metaDestinationsAtCapture.length > 0)
-      enabledProviders.push('meta');
-    if (map['tracking_tiktok_enabled'] === 'true')
-      enabledProviders.push('tiktok');
-    // GA4 joins the server work set only when the tenant opted in to
-    // metered server-side events (settings toggle) with usable credentials.
-    // Browser GA4 is flat/unmetered and never appears here.
-    if (ga4Server.enabled) enabledProviders.push('ga4');
-    if (this.config.get('GA_ADS_CONVERSION_ID'))
-      enabledProviders.push('google_ads');
+    if (!offlineBlocked) {
+      if (
+        map['tracking_meta_enabled'] === 'true' &&
+        metaDestinationsAtCapture.length > 0 &&
+        this.hasFeature('integration_meta')
+      )
+        enabledProviders.push('meta');
+      if (
+        map['tracking_tiktok_enabled'] === 'true' &&
+        this.hasFeature('integration_tiktok')
+      )
+        enabledProviders.push('tiktok');
+      // GA4 joins the server work set only when the tenant opted in to
+      // metered server-side events (settings toggle) with usable credentials.
+      // Browser GA4 is flat/unmetered and never appears here. (Its
+      // integration_ga4 entitlement is already inside ga4Server.enabled
+      // via getGa4BrowserConfig.)
+      if (ga4Server.enabled) enabledProviders.push('ga4');
+      if (
+        this.config.get('GA_ADS_CONVERSION_ID') &&
+        this.hasFeature('integration_google_ads')
+      )
+        enabledProviders.push('google_ads');
+    }
 
     return {
       enabledProviders,
       // Capture-time destination eligibility (token-free). The dispatcher
       // materializes exactly these dispatch rows — never a destination that was
       // added later.
-      destinations: metaDestinationsAtCapture,
+      destinations: enabledProviders.includes('meta')
+        ? metaDestinationsAtCapture
+        : [],
       successPolicy,
       normalizerVersion: new TrackingNormalizer().version,
       capturedAt: new Date().toISOString(),

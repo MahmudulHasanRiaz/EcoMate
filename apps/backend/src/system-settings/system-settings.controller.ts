@@ -384,6 +384,18 @@ export class SystemSettingsController {
     return tenantId ? `storefront:config:${tenantId}` : 'storefront:config';
   }
 
+  /**
+   * Entitlement check for gated setting families. The service is a
+   * required global provider in the app; the typeof guard only keeps
+   * direct unit constructions (mocked `{}`) from crashing — matching
+   * the absent-service convention in tracking/storage.
+   */
+  private canUseFeature(feature: string): boolean {
+    return typeof this.featureFlags?.canUse === 'function'
+      ? this.featureFlags.canUse(feature)
+      : true;
+  }
+
   @Get()
   @Roles('superadmin', 'admin', 'employee')
   @RequiresFeature('admin_settings')
@@ -434,6 +446,21 @@ export class SystemSettingsController {
       } catch {
         // Malformed stored blob — leave it untouched; the resolver already falls
         // back to the legacy single-pixel settings at delivery time.
+      }
+    }
+
+    // Feature-gated setting families: without the add-on entitlement
+    // the generic dump must not expose SMTP / own-storage config (the
+    // dedicated routes are gated the same way) — otherwise admin_settings
+    // alone bypasses smtp_server / s3_storage.
+    if (!this.canUseFeature('smtp_server')) {
+      for (const key of Object.keys(map)) {
+        if (key.startsWith('smtp_')) delete map[key];
+      }
+    }
+    if (!this.canUseFeature('s3_storage')) {
+      for (const key of Object.keys(map)) {
+        if (key.startsWith('storage_')) delete map[key];
       }
     }
 
@@ -1306,37 +1333,45 @@ export class SystemSettingsController {
           info: map['payment_info'] || '',
         },
         meta: {
+          // integration_meta entitlement: unentitled tenants never load
+          // the pixel, even with stored pixel settings.
           pixelEnabled:
+            this.canUseFeature('integration_meta') &&
             (map['tracking_meta_enabled'] || map['meta_pixel_enabled']) ===
-            'true',
+              'true',
           // Legacy single-pixel field, retained for backward compatibility with
           // existing consumers. New code reads `pixelIds`.
-          pixelId:
-            map['tracking_meta_pixel_id'] || process.env.META_PIXEL_ID || '',
+          pixelId: this.canUseFeature('integration_meta')
+            ? map['tracking_meta_pixel_id'] || process.env.META_PIXEL_ID || ''
+            : '',
           // Step 3 — multi-pixel browser fan-out. PUBLIC DATA ONLY: this is the
           // browser-safe projection (id/label/pixelId) of the same destination
           // list the server dispatcher uses, resolved by the SAME shared function
           // so the browser can never initialize a pixel the server does not
           // deliver to. Access tokens are structurally excluded from this shape
           // and must never be added to it.
-          pixelIds: publicMetaDestinations(
+          pixelIds: this.canUseFeature('integration_meta')
+            ? publicMetaDestinations(
             resolveMetaDestinations(
               map['tracking_meta_destinations'],
               map['tracking_meta_pixel_id'] || process.env.META_PIXEL_ID,
               map['tracking_meta_access_token'] || process.env.META_ACCESS_TOKEN,
             ),
-          ).map((d) => d.pixelId),
+              ).map((d) => d.pixelId)
+            : [],
           purchaseMode: map['tracking_meta_purchase_mode'] || 'instant',
           validatedStatus: map['tracking_meta_validated_status'] || '',
         },
         tiktok: {
           pixelEnabled:
+            this.canUseFeature('integration_tiktok') &&
             (map['tracking_tiktok_enabled'] || map['tiktok_pixel_enabled']) ===
-            'true',
-          pixelCode:
-            map['tracking_tiktok_pixel_code'] ||
-            process.env.TIKTOK_PIXEL_CODE ||
-            '',
+              'true',
+          pixelCode: this.canUseFeature('integration_tiktok')
+            ? map['tracking_tiktok_pixel_code'] ||
+              process.env.TIKTOK_PIXEL_CODE ||
+              ''
+            : '',
           purchaseMode: map['tracking_tiktok_purchase_mode'] || 'instant',
           validatedStatus: map['tracking_tiktok_validated_status'] || '',
         },
@@ -1437,7 +1472,9 @@ export class SystemSettingsController {
           hideOosFromArchive: map['hide_oos_products'] === 'true',
           maintenanceMode: map['maintenance_mode'] === 'true',
           defaultVariantSelected: map['default_variant_selected'] !== 'false',
-          showReviews: map['show_reviews'] !== 'false',
+          showReviews:
+            this.canUseFeature('storefront_reviews') &&
+            map['show_reviews'] !== 'false',
         },
         // Plan entitlements for storefront feature gates (combos, wishlist,
         // careers, mobile distribution, …). Replaces the per-tenant feature
@@ -1522,7 +1559,7 @@ export class SystemSettingsController {
 
   @Get('storage')
   @Permissions('view_system_settings')
-  @RequiresFeature('admin_settings')
+  @RequiresFeature('s3_storage', 'admin_settings')
   async getStorageConfig() {
     const cfg = await this.storage.getConfig();
     // SECURITY (2026-12-09 audit): getConfig() carries the live R2/S3
@@ -1557,6 +1594,36 @@ export class SystemSettingsController {
           'Only admins may change payment settings',
         );
       }
+    }
+    // Feature-gated setting families: the generic key write must not
+    // bypass the dedicated gated routes. smtp_* needs smtp_server,
+    // storage_* (own R2/S3) needs s3_storage, and per-platform tracking
+    // keys need that platform's integration feature.
+    const gatedKeyFeature = key.startsWith('smtp_')
+      ? 'smtp_server'
+      : key.startsWith('storage_')
+        ? 's3_storage'
+        : key.startsWith('tracking_meta') ||
+            key.startsWith('meta_pixel')
+          ? 'integration_meta'
+          : key.startsWith('tracking_tiktok') ||
+              key.startsWith('tiktok_pixel')
+            ? 'integration_tiktok'
+            : key.startsWith('tracking_ga4')
+              ? 'integration_ga4'
+              : key.startsWith('tracking_clarity')
+                ? 'integration_clarity'
+                : key.startsWith('tracking_google_ads') ||
+                    key.startsWith('google_ads')
+                  ? 'integration_google_ads'
+                  : null;
+    if (gatedKeyFeature && !this.canUseFeature(gatedKeyFeature)) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'FEATURE_NOT_INCLUDED',
+        feature: gatedKeyFeature,
+        message: `Feature "${gatedKeyFeature}" is not included in your plan`,
+      });
     }
     // Canonical domain is superadmin-only: it decides what every
     // crawler sees as this store's origin — a wrong value poisons the
@@ -1830,7 +1897,7 @@ export class SystemSettingsController {
 
   @Get('smtp')
   @Permissions('view_system_settings')
-  @RequiresFeature('admin_settings')
+  @RequiresFeature('smtp_server', 'admin_settings')
   async getSmtpSettings() {
     const keys = [
       'smtp_host',
@@ -1851,7 +1918,7 @@ export class SystemSettingsController {
 
   @Put('smtp')
   @Permissions('edit_system_settings')
-  @RequiresFeature('admin_settings')
+  @RequiresFeature('smtp_server', 'admin_settings')
   async updateSmtpSettings(@Body() body: Record<string, string>) {
     const allowedKeys = [
       'smtp_host',
@@ -1881,7 +1948,7 @@ export class SystemSettingsController {
 
   @Post('smtp/test')
   @Permissions('edit_system_settings')
-  @RequiresFeature('admin_settings')
+  @RequiresFeature('smtp_server', 'admin_settings')
   async testSmtp() {
     const keys = [
       'smtp_host',

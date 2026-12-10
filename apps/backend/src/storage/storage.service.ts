@@ -4,7 +4,9 @@ import {
   InternalServerErrorException,
   BadRequestException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { PrismaService } from '../prisma/prisma.service';
 import { signLocalMediaBatch } from '../media/media-compute-rs.adapter';
 import { getTenantContext } from '../tenancy/tenant-context';
@@ -193,7 +195,12 @@ export class StorageService {
   private backupS3ConfigKey = '';
   private config: StorageConfig = { provider: 'local' };
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // Global FeatureFlagsModule in the app; optional so unit
+    // constructions keep working (absent = no entitlement gate).
+    @Optional() private readonly featureFlags?: FeatureFlagsService,
+  ) {}
 
   async getConfig(): Promise<StorageConfig> {
     const rows = await this.prisma.systemSetting.findMany({
@@ -202,11 +209,20 @@ export class StorageService {
     const map = new Map(rows.map((r) => [r.key, r.value]));
 
     const rawProvider = map.get('storage_provider');
+    // Own R2/S3 storage is the s3_storage add-on: a tenant without the
+    // entitlement falls back to platform/local storage even when own-
+    // bucket settings are stored (kept intact for re-upgrade). New
+    // uploads land on local; the stored config surface is gated in
+    // system-settings (GET /storage + storage_* generic keys).
+    const ownStorageEntitled =
+      !this.featureFlags || this.featureFlags.canUse('s3_storage');
     const cfg: StorageConfig = {
       // Unknown values fail closed to local (never to an S3 provider
       // whose credentials were never verified).
       provider:
-        rawProvider === 'r2' || rawProvider === 's3' ? rawProvider : 'local',
+        ownStorageEntitled && (rawProvider === 'r2' || rawProvider === 's3')
+          ? rawProvider
+          : 'local',
       r2Endpoint: map.get('storage_r2_endpoint'),
       r2AccessKey: map.get('storage_r2_access_key'),
       r2SecretKey: map.get('storage_r2_secret_key'),

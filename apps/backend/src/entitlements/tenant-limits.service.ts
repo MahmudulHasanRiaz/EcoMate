@@ -252,6 +252,13 @@ export class TenantLimitsService {
         });
         return groups.reduce((max, g) => Math.max(max, g._count._all), 0);
       }
+      case 'landing_pages': {
+        // Every landing page row counts (published, draft, unpublished)
+        // — deleting frees the slot. Enforcement only refuses NEW page
+        // creation (@RequiresLimit on POST /landing-pages), so a tenant
+        // over a newly lowered cap keeps serving/editing existing pages.
+        return this.prisma.landingPage.count();
+      }
       default:
         return 0;
     }

@@ -13,9 +13,16 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { HrSelfServiceService } from './hr-self-service.service';
 import { CreateSelfLeaveRequestDto } from './dto/create-self-leave-request.dto';
 import { SelfAttendanceActionDto } from './dto/self-attendance-action.dto';
+import { RequiresFeature } from '@ecomate/feature-flags';
 
+// Self-service is part of HR Management (admin_hr): without the HR
+// add-on there is no employee self-service surface at all. Money
+// routes (salary/payslips/commissions/earnings/deductions) additionally
+// require the Payroll micro add-on (admin_payroll) — handler metadata
+// overrides the class gate, so the parent is re-stated as a dependency.
 @Controller('hr/my')
 @Roles('superadmin', 'admin', 'employee', 'cashier')
+@RequiresFeature('admin_hr')
 export class HrSelfServiceController {
   constructor(private readonly service: HrSelfServiceService) {}
 
@@ -41,11 +48,13 @@ export class HrSelfServiceController {
     return this.service.getLeaveBalances(this.assertEmployee(user));
   }
 
+  @RequiresFeature('admin_payroll', 'admin_hr')
   @Get('salary')
   getSalary(@CurrentUser() user: any) {
     return this.service.getSalary(this.assertEmployee(user));
   }
 
+  @RequiresFeature('admin_payroll', 'admin_hr')
   @Get('payslips')
   getPayslips(
     @CurrentUser() user: any,
@@ -59,6 +68,7 @@ export class HrSelfServiceController {
     );
   }
 
+  @RequiresFeature('admin_payroll', 'admin_hr')
   @Get('payslips/:id/payments')
   getPayslipPayments(
     @CurrentUser() user: any,
@@ -74,6 +84,7 @@ export class HrSelfServiceController {
    * superadmin/admin. The admin self-service page needs this so any employee
    * can open their own payslip.
    */
+  @RequiresFeature('admin_payroll', 'admin_hr')
   @Get('payslips/:id')
   getPayslip(
     @CurrentUser() user: any,
@@ -82,6 +93,7 @@ export class HrSelfServiceController {
     return this.service.getPayslip(this.assertEmployee(user), id);
   }
 
+  @RequiresFeature('admin_payroll', 'admin_hr')
   @Get('commissions')
   getCommissions(
     @CurrentUser() user: any,
@@ -95,6 +107,7 @@ export class HrSelfServiceController {
     );
   }
 
+  @RequiresFeature('admin_payroll', 'admin_hr')
   @Get('earnings')
   getEarnings(
     @CurrentUser() user: any,
@@ -108,6 +121,7 @@ export class HrSelfServiceController {
     );
   }
 
+  @RequiresFeature('admin_payroll', 'admin_hr')
   @Get('deductions')
   getDeductions(
     @CurrentUser() user: any,

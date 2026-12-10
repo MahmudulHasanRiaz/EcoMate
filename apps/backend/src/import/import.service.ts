@@ -13,6 +13,7 @@ import { StockService } from '../stock/stock.service';
 // stock-status module never imports the import module.
 import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
 import { ProductsService } from '../products/products.service';
+import { TenantLimitsService } from '../entitlements/tenant-limits.service';
 import * as Papa from 'papaparse';
 import { parseImportCsvRust } from '../common/file-compute/file-compute-rs.adapter';
 import slugify from './utils/slugify';
@@ -62,6 +63,11 @@ export class ImportService {
     // specs constructing ImportService manually keep working; every call is
     // guarded and non-propagating (R-2).
     @Optional() private readonly stockStatus?: StockStatusSyncService,
+    // Products plan limit: CSV import creates products outside the
+    // @RequiresLimit('products') route guard, so creation is checked
+    // here per new product. Optional for unit constructions; wired via
+    // EntitlementsModule in ImportModule.
+    @Optional() private readonly limits?: TenantLimitsService,
   ) {}
 
   /**
@@ -550,6 +556,23 @@ export class ImportService {
       }
       productId = existingProductId;
     } else {
+      // Plan products limit: refuse NEW products past the cap (existing
+      // SKUs updating above never consume a slot). The row is reported
+      // as skipped with the limit reason; the rest of the import runs.
+      if (this.limits) {
+        try {
+          await this.limits.assertWithinLimit('products', 1);
+        } catch (err) {
+          summary.productsSkipped++;
+          errors.push({
+            rowNumber: parentRow.rowNumber,
+            sku: parentSku,
+            errorType: 'plan_limit',
+            message: (err as Error).message,
+          });
+          return;
+        }
+      }
       productId = await this.createProductCached(
         parentRow,
         summary,

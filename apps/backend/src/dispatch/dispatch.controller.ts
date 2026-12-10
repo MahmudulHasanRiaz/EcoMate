@@ -17,8 +17,11 @@ import { Permissions } from '../common/decorators/permissions.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { DispatchCancelService } from '../dispatch-cancel/dispatch-cancel.service';
 import { RevenueWrite } from '../tenancy/revenue-write.decorator';
+import { RequiresFeature } from '@ecomate/feature-flags';
 
+// Dispatch is flag-scoped (admin_dispatch, unlock): blocked without it.
 @Controller('dispatch')
+@RequiresFeature('admin_dispatch')
 export class DispatchController {
   constructor(
     private readonly dispatchService: DispatchService,

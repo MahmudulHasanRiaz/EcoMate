@@ -18,6 +18,7 @@ function mockService(
     store: { count: jest.fn().mockResolvedValue(0) },
     warehouse: { count: jest.fn().mockResolvedValue(0) },
     courierCredentialSet: { groupBy: jest.fn().mockResolvedValue([]) },
+    landingPage: { count: jest.fn().mockResolvedValue(0) },
     syncRunItem: { groupBy: jest.fn().mockResolvedValue([]) },
     trackingDispatch: { count: jest.fn().mockResolvedValue(0) },
   };
@@ -570,6 +571,14 @@ describe('TenantLimitsService', () => {
         {
           key: 'courier_accounts_per_courier',
           label: 'Courier accounts per courier',
+          limit: null,
+          used: 0,
+          percent: null,
+          warning: false,
+        },
+        {
+          key: 'landing_pages',
+          label: 'Landing pages',
           limit: null,
           used: 0,
           percent: null,

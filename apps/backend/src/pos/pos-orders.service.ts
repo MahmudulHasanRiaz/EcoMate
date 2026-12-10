@@ -1450,7 +1450,8 @@ private async resolveCanonicalPos(
         : undefined;
       const contentCategory = firstItem?.product?.category?.name || undefined;
 
-      const configSnapshot = await this.trackingSettings.buildConfigSnapshot();
+      const configSnapshot =
+        await this.trackingSettings.buildConfigSnapshot('offline');
 
       await this.trackingCapture.capture(
         {

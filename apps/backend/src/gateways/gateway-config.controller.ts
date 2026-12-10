@@ -10,7 +10,9 @@ import {
   Query,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
   OnApplicationBootstrap,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PaymentOptionType } from '@prisma/client';
@@ -18,7 +20,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { Public } from '../common/decorators/public.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
-import { RequiresFeature } from '@ecomate/feature-flags';
+import { FeatureFlagsService, RequiresFeature } from '@ecomate/feature-flags';
 import { normalizePhone } from '../common/utils/phone-utils';
 import {
   ensureGatewaySettlementAccount,
@@ -48,7 +50,49 @@ const toPublicBankAccount = (a: any) => ({
 
 @Controller('gateways')
 export class GatewayConfigController implements OnApplicationBootstrap {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // Per-provider gateway entitlement (gateway_bkash / _nagad /
+    // _rocket / _sslcommerz / _surjopay / _aamarpay). Global module in
+    // the app; optional so unit constructions keep working.
+    @Optional() private readonly featureFlags?: FeatureFlagsService,
+  ) {}
+
+  /**
+   * Feature key per gateway code. Manual/COD codes (cash, bank, upay,
+   * cellfin, custom) are unlock features with no per-provider key and
+   * stay under admin_payments only.
+   */
+  private gatewayFeature(code: string): string | null {
+    const normalized = code.toLowerCase();
+    const map: Record<string, string> = {
+      bkash: 'gateway_bkash',
+      bkash_pgw: 'gateway_bkash',
+      nagad: 'gateway_nagad',
+      rocket: 'gateway_rocket',
+      sslcommerz: 'gateway_sslcommerz',
+      surjopay: 'gateway_surjopay',
+      aamarpay: 'gateway_aamarpay',
+    };
+    return map[normalized] ?? null;
+  }
+
+  private gatewayEntitled(code: string): boolean {
+    const feature = this.gatewayFeature(code);
+    return !feature || !this.featureFlags || this.featureFlags.canUse(feature);
+  }
+
+  private assertGatewayEntitled(code: string): void {
+    const feature = this.gatewayFeature(code);
+    if (feature && this.featureFlags && !this.featureFlags.canUse(feature)) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'FEATURE_NOT_INCLUDED',
+        feature,
+        message: `Feature "${feature}" is not included in your plan`,
+      });
+    }
+  }
 
   async onApplicationBootstrap() {
     try {
@@ -241,7 +285,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         },
       },
     });
-    return gateways.map((g) => ({
+    return gateways
+      .filter((g) => this.gatewayEntitled(g.code))
+      .map((g) => ({
       id: g.id,
       code: g.code,
       name: g.name,
@@ -401,7 +447,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         },
       },
     });
-    return gateways.map((g) => ({
+    return gateways
+      .filter((g) => this.gatewayEntitled(g.code))
+      .map((g) => ({
       id: g.id,
       code: g.code,
       name: g.name,
@@ -431,6 +479,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @RequiresFeature('admin_payments')
   @Post()
   async createGateway(@Body() dto: any) {
+    this.assertGatewayEntitled(String(dto.code ?? ''));
     const phoneNumber = dto.phoneNumber
       ? normalizePhone(dto.phoneNumber)
       : null;
@@ -482,6 +531,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @RequiresFeature('admin_payments')
   @Put(':code')
   async upsertGateway(@Param('code') code: string, @Body() dto: any) {
+    this.assertGatewayEntitled(code);
     const phoneNumber = dto.phoneNumber
       ? normalizePhone(dto.phoneNumber)
       : null;

@@ -35,6 +35,12 @@ export const LIMIT_KEYS = [
   // current count grandfathers existing accounts (creation of NEW
   // accounts blocks, existing ones keep working — nothing is disabled).
   'courier_accounts_per_courier',
+  // Landing page count cap (Boss 2026-12-06: Landing Pages carries a
+  // configurable maximum landing-page limit). Every landing page row
+  // counts, published or draft — deleting frees the slot. Absent =
+  // unlimited (grandfathered); enforcement only refuses NEW page
+  // creation, existing pages keep serving/editing over a lowered cap.
+  'landing_pages',
 ] as const;
 
 export type LimitKey = (typeof LIMIT_KEYS)[number];
@@ -49,6 +55,7 @@ export const LIMIT_LABELS: Record<LimitKey, string> = {
   custom_stores: 'Custom stores',
   warehouses: 'Warehouses',
   courier_accounts_per_courier: 'Courier accounts per courier',
+  landing_pages: 'Landing pages',
 };
 
 /**

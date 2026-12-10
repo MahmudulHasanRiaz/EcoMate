@@ -925,7 +925,8 @@ private async resolveCanonicalLead(
         : undefined;
       const contentCategory = firstItem?.product?.category?.name || undefined;
 
-      const configSnapshot = await this.trackingSettings.buildConfigSnapshot();
+      const configSnapshot =
+        await this.trackingSettings.buildConfigSnapshot('offline');
 
       // Same eventId pattern as the main purchase flow so Meta dedups
       // if firePurchaseValidated fires later for the same order

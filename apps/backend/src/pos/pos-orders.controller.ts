@@ -19,8 +19,12 @@ import { Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { BillingArea } from '../tenancy/billing-area.decorator';
 import { RevenueWrite } from '../tenancy/revenue-write.decorator';
+import { RequiresFeature } from '@ecomate/feature-flags';
 
+// POS is a separate add-on (pos_system): every POS route is blocked
+// without the entitlement, on top of role + permission checks.
 @Controller('pos')
+@RequiresFeature('pos_system')
 export class PosOrdersController {
   constructor(private readonly svc: PosOrdersService) {}
 
