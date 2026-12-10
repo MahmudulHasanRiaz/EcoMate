@@ -75,11 +75,6 @@ type Conversation struct {
 	UpdatedAt             time.Time
 }
 
-// Attachment mirrors the metadata.attachment shape clients render.
-// Attachment carries both json and msgpack tags: the same struct is
-// rendered as JSON for HTTP clients and as MessagePack for the Redis
-// emitter, and both must use the wire names (msgpack defaults to Go
-// field names, which would break clients).
 // ContactCard is the structured contact attachment payload
 // (Node InboxAttachment.contact).
 type ContactCard struct {
@@ -89,6 +84,11 @@ type ContactCard struct {
 	Organization *string `json:"organization,omitempty" msgpack:"organization"`
 }
 
+// Attachment mirrors the metadata.attachment shape clients render.
+// Attachment carries both json and msgpack tags: the same struct is
+// rendered as JSON for HTTP clients and as MessagePack for the Redis
+// emitter, and both must use the wire names (msgpack defaults to Go
+// field names, which would break clients).
 type Attachment struct {
 	Kind string `json:"kind" msgpack:"kind"` // image|video|voice|file|sticker|location|contact
 	// URL is empty for location/contact and for provider media that

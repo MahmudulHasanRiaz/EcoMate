@@ -2680,7 +2680,7 @@ export class InboxChannelsService {
     tenantId: string,
     row: { id: string; conversationId: string; direction: string },
   ) {
-    const named = await this.named(tenantId, row as never);
+    const named = await this.named(tenantId, row);
     const reactions = await this.messageReactions(tenantId, row.id);
     const wire = realtimeMessage({ ...named, reactions } as never);
     this.events.publish({
