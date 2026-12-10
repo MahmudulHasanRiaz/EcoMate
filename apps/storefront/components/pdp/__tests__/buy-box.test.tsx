@@ -10,6 +10,7 @@ vi.mock('next/navigation', () => ({
 }));
 
 const CONFIG = {
+  planFeatures: ['*'],
   currency: { code: 'BDT', symbol: '৳' },
   delivery: { charge: 60, freeDeliveryMin: 3000 },
   deliveryInfo: {

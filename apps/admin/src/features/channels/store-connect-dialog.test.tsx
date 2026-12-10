@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { StoreConnectDialog } from './store-connect-dialog'
 import { apiClient } from '@/lib/api-client'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 vi.mock('@/lib/api-client', () => ({
   apiClient: {
@@ -35,6 +36,11 @@ async function renderDialog() {
  * by a tenant staring at the wrong credential form.
  */
 describe('StoreConnectDialog — per-provider auth step', () => {
+  beforeEach(() => {
+    // Providers are licence-gated per provider — seed an entitled tenant.
+    useEntitlementsStore.setState({ features: ['*'], loaded: true })
+  })
+
   it('defaults to WooCommerce: store URL + consumer key/secret', async () => {
     const { getByRole, getByText } = await renderDialog()
     await expect.element(getByText(/Store URL/)).toBeInTheDocument()
@@ -46,7 +52,7 @@ describe('StoreConnectDialog — per-provider auth step', () => {
 
   it('switches to Shopify fields: shop domain + Client ID + Client Secret', async () => {
     const { getByRole, getByText } = await renderDialog()
-    await userEvent.click(getByRole('button', { name: 'Shopify' }))
+    await userEvent.click(getByRole('button', { name: 'Shopify', exact: true }))
     await expect.element(getByText(/Shop domain/)).toBeInTheDocument()
     await userEvent.click(getByRole('button', { name: 'Use manual credentials instead' }))
     await expect.element(getByText(/Client ID/)).toBeInTheDocument()
@@ -74,7 +80,7 @@ describe('StoreConnectDialog — per-provider auth step', () => {
 
   it('D6: Shopify stock copy says capped pushes, never monitor-only', async () => {
     const { getByRole, getByText } = await renderDialog()
-    await userEvent.click(getByRole('button', { name: 'Shopify' }))
+    await userEvent.click(getByRole('button', { name: 'Shopify', exact: true }))
     await userEvent.click(getByRole('button', { name: 'Use manual credentials instead' }))
     await expect.element(getByText(/capped/)).toBeInTheDocument()
     await expect.element(getByText(/monitor-only/)).not.toBeInTheDocument()
@@ -82,7 +88,7 @@ describe('StoreConnectDialog — per-provider auth step', () => {
 
   it('D5: Shopify one-click button opens the backend authorize URL', async () => {
     const { getByRole } = await renderDialog()
-    await userEvent.click(getByRole('button', { name: 'Shopify' }))
+    await userEvent.click(getByRole('button', { name: 'Shopify', exact: true }))
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
     const authorizeUrl = 'https://test-shop.myshopify.com/admin/oauth/authorize?client_id=x'
     ;(apiClient.get as any).mockResolvedValueOnce({
@@ -126,5 +132,21 @@ describe('StoreConnectDialog — per-provider auth step', () => {
     await expect
       .element(getByRole('button', { name: 'Connect with WooCommerce' }))
       .toBeDisabled()
+  })
+  it('only offers providers included in the plan', async () => {
+    useEntitlementsStore.setState({
+      features: ['admin_shopify_stores'],
+      loaded: true,
+    })
+    const { getByRole } = await renderDialog()
+    await expect
+      .element(getByRole('button', { name: 'Shopify', exact: true }))
+      .toBeInTheDocument()
+    await expect
+      .element(getByRole('button', { name: 'WooCommerce', exact: true }))
+      .not.toBeInTheDocument()
+    await expect
+      .element(getByRole('button', { name: /Custom/ }))
+      .not.toBeInTheDocument()
   })
 })

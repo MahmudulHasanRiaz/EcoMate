@@ -138,19 +138,23 @@ export const sidebarData: SidebarData = {
         inSection({ title: 'Purchase Orders', url: '/op/purchases', icon: ShoppingCart, feature: 'admin_purchases' }, 'Stock & Purchasing'),
         // ── Channels (where the store sells; Landing Pages stays in Growth) ──
         inSection({
-          title: 'Sales Channels', icon: Store, feature: 'admin_stores',
+          // No parent feature: each channel carries its own gate, so a
+          // POS-only or Inbox-only tenant still sees their channel here.
+          // External-store providers (WooCommerce/Shopify/Custom) are
+          // gated per-provider inside the connect dialog.
+          title: 'Sales Channels', icon: Store,
           items: [
-            { title: 'Overview', url: '/op/channels', icon: LayoutDashboard },
-            { title: 'Website', url: '/op/channels/website', icon: Globe },
-            { title: 'Point of Sale', url: '/op/channels/pos', icon: MonitorSmartphone },
-            { title: 'Messaging', url: '/op/channels/messaging', icon: MessageCircle },
-            { title: 'Phone Call', url: '/op/channels/phone', icon: Phone },
+            { title: 'Overview', url: '/op/channels', icon: LayoutDashboard, feature: 'admin_stores' },
+            { title: 'Website', url: '/op/channels/website', icon: Globe, feature: 'admin_stores' },
+            { title: 'Point of Sale', url: '/op/channels/pos', icon: MonitorSmartphone, feature: 'pos_system' },
+            { title: 'Messaging', url: '/op/channels/messaging', icon: MessageCircle, feature: 'admin_unified_inbox' },
+            { title: 'Phone Call', url: '/op/channels/phone', icon: Phone, feature: 'admin_stores' },
           ],
         }, 'Channels'),
         // ── Growth ──
         inSection({ title: 'Coupons & Discounts', url: '/op/coupons', icon: Percent, feature: 'admin_coupons' }, 'Growth'),
         inSection({
-          title: 'Marketing', icon: Megaphone, feature: 'admin_email_campaigns',
+          title: 'Marketing', icon: Megaphone, feature: 'admin_campaigns',
           items: [{ title: 'Campaigns', url: '/op/campaigns', icon: Megaphone }],
         }, 'Growth'),
         inSection({

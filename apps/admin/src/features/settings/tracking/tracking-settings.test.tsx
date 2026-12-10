@@ -62,7 +62,8 @@ async function renderSettings(settings: Record<string, string> = {}) {
 describe('TrackingSettings provider navigation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    useEntitlementsStore.setState({ features: [], loaded: false })
+    // Every provider tab is licence-gated now — seed an entitled tenant.
+    useEntitlementsStore.setState({ features: ['*'], loaded: true })
   })
 
   it('renders Meta, TikTok, and GA4 provider tabs with Meta selected by default', async () => {
@@ -103,6 +104,7 @@ describe('TrackingSettings provider navigation', () => {
 describe('TrackingSettings legacy fallback section', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useEntitlementsStore.setState({ features: ['*'], loaded: true })
   })
 
   it('keeps legacy fields accessible when no destinations exist', async () => {
@@ -131,6 +133,7 @@ describe('TrackingSettings legacy fallback section', () => {
 describe('TrackingSettings Meta destination rows', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useEntitlementsStore.setState({ features: ['*'], loaded: true })
   })
 
   it('renders a compact row per destination and expands details on Edit', async () => {
@@ -207,5 +210,6 @@ describe('TrackingSettings GA4 + Clarity (Boss 2026-12-09)', () => {
     await expect.element(screen.getByRole('tab', { name: /meta/i })).toBeVisible()
     await expect.element(screen.getByRole('tab', { name: /ga4/i })).not.toBeInTheDocument()
     await expect.element(screen.getByRole('tab', { name: /clarity/i })).not.toBeInTheDocument()
+    await expect.element(screen.getByRole('tab', { name: /tiktok/i })).not.toBeInTheDocument()
   })
 })

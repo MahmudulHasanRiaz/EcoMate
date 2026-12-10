@@ -92,7 +92,10 @@ export function CommandPalette() {
     results.products.length > 0 ||
     results.customers.length > 0
 
-  const showApiSection = query.length >= 2 && !isLoading && !error
+  const canGlobalSearch =
+    features.includes('*') || features.includes('admin_global_search')
+  const showApiSection =
+    canGlobalSearch && query.length >= 2 && !isLoading && !error
 
   return (
     <CommandDialog modal shouldFilter={false} open={open} onOpenChange={setOpen}>
@@ -127,7 +130,7 @@ export function CommandPalette() {
           )}
 
           {/* No results */}
-          {!isLoading && !error && query.length >= 2 && !hasApiResults && (
+          {canGlobalSearch && !isLoading && !error && query.length >= 2 && !hasApiResults && (
             <div className='flex flex-col items-center gap-2 py-8 text-sm text-muted-foreground'>
               <SearchX className='h-8 w-8' />
               <span>
@@ -256,7 +259,7 @@ export function CommandPalette() {
           )}
 
           {/* Recent Searches (only when input is empty) */}
-          {query.length === 0 && recentSearches.length > 0 && (
+          {canGlobalSearch && query.length === 0 && recentSearches.length > 0 && (
             <CommandGroup heading='Recent Searches'>
               {recentSearches.map((s, i) => (
                 <CommandItem

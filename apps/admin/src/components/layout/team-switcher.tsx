@@ -27,13 +27,19 @@ export function TeamSwitcher() {
   const role = useAuthStore(s => s.auth.user?.role || 'admin')
   const canViewHr = usePermission('view_hr')
   const canViewInbox = usePermission('view_inbox')
-  const hasFeature = useEntitlementsStore(s => s.hasFeature)
+  // Select the feature LIST (not the stable hasFeature fn) so the
+  // switcher re-renders when entitlements land / change tenant.
+  const features = useEntitlementsStore(s => s.features)
+  const hasFeature = (key: string) =>
+    features.includes('*') || features.includes(key)
   const navigate = useNavigate()
 
-  // Both halves are required: the licence gates the HR panel, the permission
-  // gates the data inside it.
+  // Both halves are required for EVERYONE (admins included): the
+  // licence gates the HR panel, the role/permission gates the data
+  // inside it. Admin role alone used to bypass the admin_hr licence.
   const canAccessHr =
-    role === 'superadmin' || role === 'admin' || (hasFeature('admin_hr') && canViewHr)
+    hasFeature('admin_hr') &&
+    (role === 'superadmin' || role === 'admin' || canViewHr)
 
   // Unified Inbox is an add-on: the licence is required for everyone
   // (admins included), plus admin/superadmin role or view_inbox.
@@ -41,12 +47,18 @@ export function TeamSwitcher() {
     hasFeature('admin_unified_inbox') &&
     (role === 'superadmin' || role === 'admin' || canViewInbox)
 
+  // Packing is licence-gated too (admin_packing) — role alone used to
+  // show the workspace to admins on plans without it.
+  const canAccessPacking =
+    hasFeature('admin_packing') &&
+    (role === 'superadmin' || role === 'admin' || role === 'packing_assistant')
+
   const allTeams: Team[] = [
     { name: 'Operational', key: 'operational', plan: 'Orders & Catalog', route: '/op', visible: true, logo: Package },
     { name: 'Admin', key: 'monitoring', plan: 'Settings & Overview', route: '/mon', visible: role === 'superadmin' || role === 'admin', logo: ShieldCheck },
     { name: 'HR Management', key: 'hr', plan: 'People & Payroll', route: '/hr/overview', visible: canAccessHr, logo: Users },
     { name: 'Unified Inbox', key: 'inbox', plan: 'Messenger · WhatsApp · More', route: '/inbox', visible: canAccessInbox, logo: MessagesSquare },
-    { name: 'Packing Workspace', key: 'packing', plan: 'Order Packing Workspace', route: '/op/packing', visible: role === 'superadmin' || role === 'admin', logo: Boxes },
+    { name: 'Packing Workspace', key: 'packing', plan: 'Order Packing Workspace', route: '/op/packing', visible: canAccessPacking, logo: Boxes },
   ]
   const teams = allTeams.filter(t => t.visible)
 

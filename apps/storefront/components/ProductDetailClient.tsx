@@ -7,6 +7,7 @@ import { useRouter } from 'next/navigation';
 import { useCart } from '@/context/CartContext';
 import { useWishlist } from '@/context/WishlistContext';
 import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
+import { hasPlanFeature } from '@/lib/api/storefront-config';
 import type { Product, ProductCardData, Variant, Review } from "@/lib/types";
 import { trackAddToCart, trackViewContent } from "@/lib/tracking";
 import { resolveCatalogId } from '@/lib/catalog-id';
@@ -414,7 +415,7 @@ export default function ProductDetailClient({ product, defaultColor, initialRela
 
   function openSizeGuide() {
     const slug = product.slug;
-    if (!sizeGuideAvailable || !slug) return;
+    if (!sizeGuideAvailable || !slug || !hasPlanFeature(config, 'admin_size_charts')) return;
     if (sizeChartFetchedSlug.current === slug) {
       if (sizeChartData) setSizeChartOpen(true);
       else toast.info('No size guide available for this product.');
@@ -438,6 +439,7 @@ export default function ProductDetailClient({ product, defaultColor, initialRela
   }
 
   function refreshReviews() {
+    if (!hasPlanFeature(config, 'storefront_reviews')) return;
     if (!product.slug) return;
     const controller = new AbortController();
     apiClient.get(`/reviews/product/${product.slug}`, { signal: controller.signal })
@@ -814,7 +816,7 @@ export default function ProductDetailClient({ product, defaultColor, initialRela
           )}
         </div>
 
-        {config.features.showReviews !== false && (
+        {config.features.showReviews !== false && hasPlanFeature(config, 'storefront_reviews') && (
           <ReviewsSection
             reviews={reviews}
             productId={product.id}
@@ -829,7 +831,7 @@ export default function ProductDetailClient({ product, defaultColor, initialRela
         <RelatedProducts product={product} initialItems={initialRelatedItems} />
       )}
 
-      {sizeChartOpen && sizeChartData && (
+      {sizeChartOpen && sizeChartData && hasPlanFeature(config, 'admin_size_charts') && (
         <SizeGuideSheet
           chart={sizeChartData}
           onPickSize={handleSizeGuidePick}

@@ -26,9 +26,11 @@ import { ManagedStockAdjustmentModal } from './components/managed-stock-adjustme
 import { PushToStoreDialog } from '@/features/channels/push-to-store-dialog'
 import { isManagedAdjustableProduct } from './lib/managed-stock'
 import { PriceLabelOptionsModal } from '@/features/print/components/price-label-options-modal'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 export function Products() {
   const queryClient = useQueryClient()
+  const canImport = useEntitlementsStore((s) => s.hasFeature('admin_import'))
   // Persisted page size: with thousands of products operators pick 50/100
   // once and expect it to stick across visits — a reset-to-10 on every mount
   // reads as "rows-per-page doesn't work".
@@ -296,14 +298,16 @@ export function Products() {
             >
               <Package className='h-3.5 w-3.5' /> Adjust Stock
             </Button>
-            <Button
-              variant='outline'
-              size='sm'
-              className='h-8.5 gap-1.5 rounded-lg border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
-              asChild
-            >
-              <Link to='/op/import-products'><Upload className='h-3.5 w-3.5' /> Import</Link>
-            </Button>
+            {canImport && (
+              <Button
+                variant='outline'
+                size='sm'
+                className='h-8.5 gap-1.5 rounded-lg border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
+                asChild
+              >
+                <Link to='/op/import-products'><Upload className='h-3.5 w-3.5' /> Import</Link>
+              </Button>
+            )}
             <Button
               size='sm'
               className='h-8.5 gap-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-xs'

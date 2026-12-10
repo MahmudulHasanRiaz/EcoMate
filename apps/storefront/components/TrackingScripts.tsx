@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Script from "next/script";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
+import { hasPlanFeature } from "@/lib/api/storefront-config";
 import { useAuth } from "@/context/AuthContext";
 import { setPixelIds, setPixelIdentity, setTrackingConfig, setConsent, setTrackingConsent, isTrackingAllowed, trackingAuthHeaders, setGa4MeasurementId, getGaSessionId } from "@/lib/tracking";
 import { getTrackingApiUrl, syncContext, captureMarketingSession, collectIdentifiers } from "@/lib/tracking-client";
@@ -24,7 +25,14 @@ export default function TrackingScripts() {
   // access token never leaves the server). `pixelId` is the pre-Step-3 singular
   // field, kept as a fallback so a storefront running against an older backend
   // response still initializes its one pixel.
-  const metaIds: string[] = config.meta.pixelEnabled
+  // Licence gates per integration: a configured pixel/script must not
+  // load when the tenant's plan does not include that platform.
+  const canMeta = hasPlanFeature(config, 'integration_meta');
+  const canTiktok = hasPlanFeature(config, 'integration_tiktok');
+  const canGa4 = hasPlanFeature(config, 'integration_ga4');
+  const canGoogleAds = hasPlanFeature(config, 'integration_google_ads');
+  const canClarity = hasPlanFeature(config, 'integration_clarity');
+  const metaIds: string[] = canMeta && config.meta.pixelEnabled
     ? config.meta.pixelIds?.length
       ? config.meta.pixelIds
       : config.meta.pixelId
@@ -33,7 +41,7 @@ export default function TrackingScripts() {
     : [];
   // Stable dependency key — the array identity changes on every render.
   const metaIdsKey = metaIds.join(',');
-  const tiktokCode = config.tiktok.pixelEnabled ? config.tiktok.pixelCode : "";
+  const tiktokCode = canTiktok && config.tiktok.pixelEnabled ? config.tiktok.pixelCode : "";
   // GA4 + Microsoft Clarity are tenant-configured, entitlement-gated
   // platforms resolved by the backend (/tracking/config): null there means
   // hidden on this storefront. The NEXT_PUBLIC env id is only a fallback
@@ -43,14 +51,18 @@ export default function TrackingScripts() {
     clarity: { projectId: string } | null;
   } | null>(null);
   const [platformsFailed, setPlatformsFailed] = useState(false);
-  const gaMeasurementId = platforms
-    ? platforms.ga4?.measurementId || ''
-    : platformsFailed
-      ? process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || ''
-      : '';
-  const clarityProjectId = platforms?.clarity?.projectId || '';
-  const gaAdsConversionId = process.env.NEXT_PUBLIC_GA_ADS_CONVERSION_ID || '';
-  const hasAny = !!(metaIds.length || tiktokCode || gaMeasurementId || clarityProjectId);
+  const gaMeasurementId = !canGa4
+    ? ''
+    : platforms
+      ? platforms.ga4?.measurementId || ''
+      : platformsFailed
+        ? process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || ''
+        : '';
+  const clarityProjectId = canClarity ? platforms?.clarity?.projectId || '' : '';
+  const gaAdsConversionId = canGoogleAds
+    ? process.env.NEXT_PUBLIC_GA_ADS_CONVERSION_ID || ''
+    : '';
+  const hasAny = !!(metaIds.length || tiktokCode || gaMeasurementId || gaAdsConversionId || clarityProjectId);
   // Wave-2.1 — shopper external_id resolution state; gates the Meta pixel init
   // so the external_id is present at fbq('init') (no re-init, no next-load dep).
   // Wave-3 — fbLoginId rides along (CAPI mirror key, never in the pixel init).
@@ -249,7 +261,7 @@ export default function TrackingScripts() {
           (function() {
             const metaIds = ${stringifyForScript(metaIds)};
             const tiktokCode = ${stringifyForScript(tiktokCode)};
-            const gaId = ${stringifyForScript(gaMeasurementId)};
+            const gaId = ${stringifyForScript(gaMeasurementId || gaAdsConversionId)};
             const clarityId = ${stringifyForScript(clarityProjectId)};
 
             // Meta Pixel — one fbq install serves every enabled pixel; each id is
@@ -303,7 +315,7 @@ export default function TrackingScripts() {
                 ad_personalization: 'granted',
               });
               window.gtag('config', gaId, { send_page_view: true });
-              ${gaAdsConversionId ? `window.gtag('config', ${stringifyForScript(gaAdsConversionId)});` : ''}
+              ${gaMeasurementId && gaAdsConversionId ? `window.gtag('config', ${stringifyForScript(gaAdsConversionId)});` : ''}
 
               var s = document.createElement('script');
               s.async = true;

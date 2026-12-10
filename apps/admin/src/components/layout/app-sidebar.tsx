@@ -128,10 +128,14 @@ export function AppSidebar() {
   const filteredFooter = footerItems
     ? filterNavItems(footerItems, features, permissions)
     : []
+  const role = useAuthStore((s) => s.auth.user?.role)
+  // '*' (Special Custom Plan) opens every feature — a direct includes()
+  // here hid the inbox gear from wildcard tenants. Admin/superadmin
+  // align with the team switcher (role or view_inbox permission).
   const showInboxGear =
     activePanel === 'inbox' &&
-    features.includes('admin_unified_inbox') &&
-    permissions.includes('view_inbox')
+    (features.includes('*') || features.includes('admin_unified_inbox')) &&
+    (role === 'superadmin' || role === 'admin' || permissions.includes('view_inbox'))
 
   return (
     <Sidebar collapsible={collapsible} variant={variant}>

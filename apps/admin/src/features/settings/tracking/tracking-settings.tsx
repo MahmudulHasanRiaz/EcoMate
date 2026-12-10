@@ -57,14 +57,21 @@ export function TrackingSettings() {
   const [consentRequired, setConsentRequired] = useState(false)
   const [clarityEnabled, setClarityEnabled] = useState(false)
   const [clarityProjectId, setClarityProjectId] = useState('')
-  // Paid-feature gating: GA4 and Clarity are separate Tracking features.
-  // Until entitlements load, keep tabs visible (no flash of missing UI);
-  // once loaded, a platform the plan does not include is hidden entirely.
-  const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
-  const hasGa4Feature = useEntitlementsStore((s) => s.hasFeature('integration_ga4'))
-  const hasClarityFeature = useEntitlementsStore((s) => s.hasFeature('integration_clarity'))
-  const showGa4 = !entitlementsLoaded || hasGa4Feature
-  const showClarity = !entitlementsLoaded || hasClarityFeature
+  // Paid-feature gating: every provider is a separate Tracking feature
+  // (Meta/TikTok/GA4/Clarity). Fail closed — a platform the plan does
+  // not include is hidden entirely, including while entitlements load
+  // (the tenant-scoped cache already knows entitled tenants).
+  const showMeta = useEntitlementsStore((s) => s.hasFeature('integration_meta'))
+  const showTiktok = useEntitlementsStore((s) => s.hasFeature('integration_tiktok'))
+  const showGa4 = useEntitlementsStore((s) => s.hasFeature('integration_ga4'))
+  const showClarity = useEntitlementsStore((s) => s.hasFeature('integration_clarity'))
+  const firstProviderTab = showMeta
+    ? 'meta'
+    : showTiktok
+      ? 'tiktok'
+      : showGa4
+        ? 'ga4'
+        : 'clarity'
   // Step 3 — the destination array is edited as a raw JSON string by the card and
   // written back verbatim (the server validates it).
   const [metaDestinations, setMetaDestinations] = useState('')
@@ -113,23 +120,23 @@ export function TrackingSettings() {
   })
 
   const handleSave = () => {
-    if (metaPurchaseMode === 'validated' && !metaValidatedStatus) {
+    if (showMeta && metaPurchaseMode === 'validated' && !metaValidatedStatus) {
       toast.error('Please select a trigger status for Meta Purchase event');
       return;
     }
-    if (tiktokPurchaseMode === 'validated' && !tiktokValidatedStatus) {
+    if (showTiktok && tiktokPurchaseMode === 'validated' && !tiktokValidatedStatus) {
       toast.error('Please select a trigger status for TikTok Purchase event');
       return;
     }
-    if (ga4Enabled && !/^G-[A-Za-z0-9]{4,20}$/.test(ga4MeasurementId.trim())) {
+    if (showGa4 && ga4Enabled && !/^G-[A-Za-z0-9]{4,20}$/.test(ga4MeasurementId.trim())) {
       toast.error('Enter a valid GA4 Measurement ID (for example G-XXXXXXXXXX)');
       return;
     }
-    if (ga4Enabled && ga4ServerEvents && !ga4ApiSecret && !ga4ApiSecretSet) {
+    if (showGa4 && ga4Enabled && ga4ServerEvents && !ga4ApiSecret && !ga4ApiSecretSet) {
       toast.error('GA4 server-side events need a Measurement Protocol API secret');
       return;
     }
-    if (clarityEnabled && !/^[A-Za-z0-9]{6,20}$/.test(clarityProjectId.trim())) {
+    if (showClarity && clarityEnabled && !/^[A-Za-z0-9]{6,20}$/.test(clarityProjectId.trim())) {
       toast.error('Enter a valid Microsoft Clarity Project ID');
       return;
     }
@@ -159,7 +166,15 @@ export function TrackingSettings() {
       { key: 'tracking_clarity_project_id', value: clarityProjectId.trim() },
     ]
 
-    Promise.all(updates.map(u => setMut.mutateAsync(u)))
+    const entitledUpdates = updates.filter((u) => {
+      if (u.key.startsWith('tracking_meta_')) return showMeta
+      if (u.key.startsWith('tracking_tiktok_')) return showTiktok
+      if (u.key.startsWith('tracking_ga4_')) return showGa4
+      if (u.key.startsWith('tracking_clarity_')) return showClarity
+      return true
+    })
+
+    Promise.all(entitledUpdates.map(u => setMut.mutateAsync(u)))
       .then(() => toast.success('Tracking settings saved successfully'))
       .catch(() => toast.error('Failed to save some settings'))
   }
@@ -211,16 +226,20 @@ export function TrackingSettings() {
       </Card>
 
       {/* Provider navigation — one provider's configuration visible at a time. */}
-      <Tabs defaultValue='meta' className='w-full'>
+      <Tabs defaultValue={firstProviderTab} className='w-full'>
         <TabsList className='grid w-full grid-cols-2 sm:w-auto sm:min-w-[24rem] sm:grid-cols-4' aria-label='Tracking providers'>
-          <TabsTrigger value='meta' className='gap-2'>
-            <span className={metaEnabled ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />
-            Meta
-          </TabsTrigger>
-          <TabsTrigger value='tiktok' className='gap-2'>
-            <span className={tiktokEnabled ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />
-            TikTok
-          </TabsTrigger>
+          {showMeta && (
+            <TabsTrigger value='meta' className='gap-2'>
+              <span className={metaEnabled ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />
+              Meta
+            </TabsTrigger>
+          )}
+          {showTiktok && (
+            <TabsTrigger value='tiktok' className='gap-2'>
+              <span className={tiktokEnabled ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />
+              TikTok
+            </TabsTrigger>
+          )}
           {showGa4 && (
             <TabsTrigger value='ga4' className='gap-2'>
               <span className={ga4Enabled ? 'h-1.5 w-1.5 rounded-full bg-emerald-500' : 'h-1.5 w-1.5 rounded-full bg-muted-foreground/40'} aria-hidden />

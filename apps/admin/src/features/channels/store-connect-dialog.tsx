@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -6,6 +6,7 @@ import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { storesApi, DEFAULT_SYNC_SCOPE, INITIAL_SYNC_POLICY, type SyncScope, type TestConnectionResponse } from './api'
 import { invalidateChannelCounts } from './hooks'
 import { CapabilityNotice } from './components/capability-notice'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -15,10 +16,12 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog'
 
+// Each external-store provider is its own licence feature: a tenant
+// only sees (and can only connect) the providers in their plan.
 const PROVIDERS = [
-  { slug: 'WOOCOMMERCE', label: 'WooCommerce' },
-  { slug: 'SHOPIFY', label: 'Shopify' },
-  { slug: 'CUSTOM', label: 'Custom (Bridge v1)' },
+  { slug: 'WOOCOMMERCE', label: 'WooCommerce', feature: 'admin_woocommerce_stores' },
+  { slug: 'SHOPIFY', label: 'Shopify', feature: 'admin_shopify_stores' },
+  { slug: 'CUSTOM', label: 'Custom (Bridge v1)', feature: 'admin_custom_stores' },
 ] as const
 
 /** P9 canonical wizard steps (§11): the dialog never skips or reorders these. */
@@ -52,6 +55,10 @@ interface Props {
 export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const features = useEntitlementsStore((s) => s.features)
+  const allowedProviders = PROVIDERS.filter(
+    (p) => features.includes('*') || features.includes(p.feature),
+  )
   const [provider, setProvider] = useState<string>('WOOCOMMERCE')
   const [name, setName] = useState('')
   const [domain, setDomain] = useState('')
@@ -74,6 +81,18 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
   const [completing, setCompleting] = useState(false)
   const [completed, setCompleted] = useState(false)
   const [manual, setManual] = useState(false)
+  // Keep the selection on an entitled provider (e.g. Shopify-only plan
+  // must not default to WooCommerce).
+  useEffect(() => {
+    if (
+      allowedProviders.length > 0 &&
+      !allowedProviders.some((p) => p.slug === provider)
+    ) {
+      setProvider(allowedProviders[0].slug)
+      setManual(allowedProviders[0].slug === 'CUSTOM')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [features.join(','), provider])
 
   const reset = () => {
     setName(''); setDomain(''); setConsumerKey(''); setConsumerSecret('')
@@ -115,8 +134,8 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
     ? /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/i.test(domain.trim().replace(/^https?:\/\//,'').replace(/\/$/,''))
     : /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(domain.trim())
   const manualValid = !!consumerKey.trim() && (provider === 'CUSTOM' || !!consumerSecret.trim())
-  const canCreate = !!name.trim() && domainValid && manualValid
-  const canOAuth = !!name.trim() && domainValid
+  const canCreate = allowedProviders.length > 0 && !!name.trim() && domainValid && manualValid
+  const canOAuth = allowedProviders.length > 0 && !!name.trim() && domainValid
 
   const credentials = () => {
     if (provider === 'SHOPIFY') {
@@ -321,7 +340,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           <div className="space-y-2">
             <Label>Provider</Label>
             <div className="flex gap-2">
-              {PROVIDERS.map((p) => (
+              {allowedProviders.map((p) => (
                 <Button className="rounded-[4px]"
                   key={p.slug}
                   type="button"
@@ -332,6 +351,11 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
                 </Button>
               ))}
             </div>
+            {allowedProviders.length === 0 && (
+              <p className="text-xs text-muted-foreground">
+                No external store provider is included in your current plan.
+              </p>
+            )}
           </div>
           <div className="grid gap-2">
             <Label htmlFor="store-name">Store name *</Label>

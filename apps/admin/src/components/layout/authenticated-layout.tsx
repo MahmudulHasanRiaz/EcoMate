@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 import { authClient } from '@/lib/better-auth-client'
 import { apiClient } from '@/lib/api-client'
-import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { useEntitlementsStore, entitlementsCacheKey } from '@/stores/entitlements-store'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
 import { PanelProvider } from '@/context/panel-provider'
@@ -324,10 +324,12 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   useEffect(() => {
     if (!isSignedIn || access !== 'allowed') return
 
-    const applyEntitlements = (data: { features?: string[] }) => {
+    const applyEntitlements = (data: { features?: string[]; tenantId?: string | null }) => {
       // /entitlements/me returns the effective feature list (`*` opens all).
       const newFeatures: string[] = data?.features || []
-      const { added, removed } = useEntitlementsStore.getState().setFeatures(newFeatures)
+      const { added, removed } = useEntitlementsStore
+        .getState()
+        .setFeatures(newFeatures, data?.tenantId ?? null)
 
       if (added.length > 0 && removed.length > 0) {
         toast.info(
@@ -374,10 +376,16 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
 
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === 'eco_mate_features' && e.newValue) {
+      // Tenant-scoped cache key only — the legacy unscoped key is gone
+      // and must never rehydrate another tenant's feature list.
+      if (e.key === entitlementsCacheKey() && e.newValue) {
         try {
-          const features = JSON.parse(e.newValue)
-          useEntitlementsStore.getState().setFeatures(features)
+          const parsed = JSON.parse(e.newValue)
+          if (parsed && Array.isArray(parsed.features)) {
+            useEntitlementsStore
+              .getState()
+              .setFeatures(parsed.features, parsed.tenantId ?? null)
+          }
         } catch { /* ignore malformed feature payload */ }
       }
     }

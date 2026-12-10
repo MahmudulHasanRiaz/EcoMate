@@ -1,43 +1,110 @@
 import { create } from 'zustand'
 
 const EVERYTHING_FEATURE = '*'
-const PREV_FEATURES_KEY = 'ecomate_previous_entitlements'
-const FEATURES_CACHE_KEY = 'ecomate_entitlements'
-const LEGACY_FEATURES_CACHE_KEY = 'eco_mate_features'
 
-function loadFromStorage(key: string): string[] {
+/**
+ * Entitlements cache is TENANT-SCOPED. The admin app is served per tenant
+ * host, but the same origin can serve a different tenant/account after an
+ * org switch on a custom domain or a sign-out/sign-in on a shared browser.
+ * The old unscoped keys (`ecomate_entitlements`, `eco_mate_features`)
+ * leaked the previous tenant's feature list into the sidebar and route
+ * guards until the fresh /entitlements/me landed. The cache now lives
+ * under a per-host key and records which tenant it belongs to; a tenant
+ * change discards the previous list instead of diffing against it, and
+ * sign-out clears it entirely (see FeaturesProvider).
+ */
+const LEGACY_KEYS = [
+  'ecomate_entitlements',
+  'ecomate_previous_entitlements',
+  'eco_mate_features',
+]
+
+export function entitlementsCacheKey(host?: string): string {
+  const h =
+    host ??
+    (typeof window !== 'undefined' ? window.location.hostname : 'unknown')
+  return `ecomate_entitlements:${h}`
+}
+
+function previousCacheKey(host?: string): string {
+  return `${entitlementsCacheKey(host)}:previous`
+}
+
+interface CachedEntitlements {
+  tenantId: string | null
+  features: string[]
+}
+
+function loadCached(key: string): CachedEntitlements {
   try {
     const raw = localStorage.getItem(key)
-    return raw ? JSON.parse(raw) : []
+    if (!raw) return { tenantId: null, features: [] }
+    const parsed = JSON.parse(raw)
+    // Scoped envelope only — a bare array is a legacy unscoped payload
+    // and must never be trusted for this tenant.
+    if (parsed && Array.isArray(parsed.features)) {
+      return {
+        tenantId: typeof parsed.tenantId === 'string' ? parsed.tenantId : null,
+        features: parsed.features.filter((f: unknown) => typeof f === 'string'),
+      }
+    }
+    return { tenantId: null, features: [] }
   } catch {
-    return []
+    return { tenantId: null, features: [] }
   }
 }
 
-function saveToStorage(key: string, features: string[]) {
+function saveCached(key: string, value: CachedEntitlements) {
   try {
-    localStorage.setItem(key, JSON.stringify(features.sort()))
+    localStorage.setItem(
+      key,
+      JSON.stringify({ tenantId: value.tenantId, features: [...value.features].sort() }),
+    )
   } catch { /* ignore */ }
 }
+
+function dropLegacyKeys() {
+  try {
+    for (const key of LEGACY_KEYS) localStorage.removeItem(key)
+  } catch { /* ignore */ }
+}
+
+dropLegacyKeys()
+const initialCache = loadCached(entitlementsCacheKey())
+const initialPrevious = loadCached(previousCacheKey())
 
 interface EntitlementsStore {
   features: string[]
   previousFeatures: string[]
+  /** Tenant the current feature list belongs to (null until verified). */
+  tenantId: string | null
   loaded: boolean
-  setFeatures: (features: string[]) => { added: string[]; removed: string[] }
+  setFeatures: (
+    features: string[],
+    tenantId?: string | null,
+  ) => { added: string[]; removed: string[] }
   hasFeature: (key: string) => boolean
   clearPreviousFeatures: () => void
+  /** Sign-out / account switch: drop features AND the persisted cache. */
+  clearEntitlements: () => void
 }
 
 export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
-  features:
-    loadFromStorage(FEATURES_CACHE_KEY).length > 0
-      ? loadFromStorage(FEATURES_CACHE_KEY)
-      : loadFromStorage(LEGACY_FEATURES_CACHE_KEY),
-  previousFeatures: loadFromStorage(PREV_FEATURES_KEY),
+  features: initialCache.features,
+  previousFeatures:
+    initialPrevious.tenantId === initialCache.tenantId
+      ? initialPrevious.features
+      : [],
+  tenantId: initialCache.tenantId,
   loaded: false,
-  setFeatures: (features) => {
-    const prev = get().previousFeatures
+  setFeatures: (features, tenantId) => {
+    const state = get()
+    const nextTenantId = tenantId ?? state.tenantId
+    // A different tenant's list must never diff against (or inherit)
+    // the previous tenant's — no added/removed toast, no stale gates.
+    const sameTenant =
+      !nextTenantId || !state.tenantId || nextTenantId === state.tenantId
+    const prev = sameTenant ? state.previousFeatures : []
     const sorted = [...features].sort()
     const prevSorted = [...prev].sort()
 
@@ -48,9 +115,14 @@ export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
       ? prev.filter(f => !sorted.includes(f))
       : []
 
-    saveToStorage(FEATURES_CACHE_KEY, features)
-    saveToStorage(PREV_FEATURES_KEY, features)
-    set({ features, previousFeatures: features, loaded: true })
+    saveCached(entitlementsCacheKey(), { tenantId: nextTenantId, features })
+    saveCached(previousCacheKey(), { tenantId: nextTenantId, features })
+    set({
+      features,
+      previousFeatures: features,
+      tenantId: nextTenantId,
+      loaded: true,
+    })
     return { added, removed }
   },
   hasFeature: (key) => {
@@ -58,7 +130,15 @@ export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
     return features.includes(EVERYTHING_FEATURE) || features.includes(key)
   },
   clearPreviousFeatures: () => {
-    saveToStorage(PREV_FEATURES_KEY, [])
+    saveCached(previousCacheKey(), { tenantId: get().tenantId, features: [] })
     set({ previousFeatures: [] })
+  },
+  clearEntitlements: () => {
+    try {
+      localStorage.removeItem(entitlementsCacheKey())
+      localStorage.removeItem(previousCacheKey())
+    } catch { /* ignore */ }
+    dropLegacyKeys()
+    set({ features: [], previousFeatures: [], tenantId: null, loaded: false })
   },
 }))

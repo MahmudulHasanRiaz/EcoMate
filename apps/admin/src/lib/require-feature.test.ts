@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeEach } from 'vitest'
 import { isRedirect } from '@tanstack/react-router'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
-import { requireFeature } from './require-feature'
+import { requireAnyFeature, requireFeature } from './require-feature'
 
 function setEntitlements(features: string[], loaded: boolean) {
   useEntitlementsStore.setState({ features, previousFeatures: features, loaded })
@@ -66,5 +66,23 @@ describe('requireFeature', () => {
 
     const options = redirectOptions(() => requireFeature('smtp_server'))
     expect(options.to).toBe('/feature-unavailable')
+  })
+  it('requireAnyFeature passes with any one entitled key (wildcard too)', () => {
+    setEntitlements(['integration_tiktok'], false)
+    expect(() =>
+      requireAnyFeature(['integration_meta', 'integration_tiktok']),
+    ).not.toThrow()
+
+    setEntitlements(['*'], false)
+    expect(() => requireAnyFeature(['integration_meta'])).not.toThrow()
+  })
+
+  it('requireAnyFeature redirects when none of the keys are entitled', () => {
+    setEntitlements(['admin_orders'], true)
+    const options = redirectOptions(() =>
+      requireAnyFeature(['integration_meta', 'integration_tiktok']),
+    )
+    expect(options.to).toBe('/feature-unavailable')
+    expect(options.search).toEqual({ feature: 'integration_meta' })
   })
 })

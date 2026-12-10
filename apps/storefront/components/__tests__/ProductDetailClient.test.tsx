@@ -34,6 +34,7 @@ vi.mock('@/lib/better-auth-client', () => ({
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 const CONFIG = {
+  planFeatures: ['*'],
   currency: { code: 'BDT', symbol: '৳' },
   features: { sizeChart: false, showReviews: true },
   delivery: { freeDeliveryMin: 0 },

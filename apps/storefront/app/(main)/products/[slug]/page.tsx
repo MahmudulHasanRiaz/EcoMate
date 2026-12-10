@@ -139,12 +139,18 @@ export default async function ProductPage(props: { params: Promise<{ slug: strin
     // truthiness), NOT the bare feature flag — otherwise every PDP shows a
     // guide button for charts that don't exist (Fix 2).
     let sizeChartFlag = false;
+    let reviewsEntitled = false;
     try {
-      sizeChartFlag = !!(await getStorefrontConfigServer()).features?.sizeChart;
+      const cfg = await getStorefrontConfigServer();
+      // Licence gates: size chart needs admin_size_charts on top of the
+      // tenant toggle; reviews need storefront_reviews.
+      sizeChartFlag =
+        !!cfg.features?.sizeChart && hasPlanFeature(cfg as any, 'admin_size_charts');
+      reviewsEntitled = hasPlanFeature(cfg as any, 'storefront_reviews');
     } catch {}
     const [relatedItems, initialReviews, hasSizeChart] = await Promise.all([
       getRelatedProductsServer(product),
-      getReviewsServer(slug),
+      reviewsEntitled ? getReviewsServer(slug) : Promise.resolve(undefined),
       sizeChartFlag ? getSizeChartPresenceServer(slug) : Promise.resolve(false),
     ]);
     // Sanitize on the server: the HTML arrives pre-cleaned as props, so
@@ -158,9 +164,11 @@ export default async function ProductPage(props: { params: Promise<{ slug: strin
     const pageUrl = `${canonicalBase}/products/${slug}`;
     // AggregateRating only when ratings actually exist AND the reviews UI is
     // visible — otherwise search engines flag it as invalid markup.
-    let reviewsVisible = true;
+    let reviewsVisible = reviewsEntitled;
     try {
-      reviewsVisible = (await getStorefrontConfigServer()).features?.showReviews !== false;
+      reviewsVisible =
+        reviewsEntitled &&
+        (await getStorefrontConfigServer()).features?.showReviews !== false;
     } catch {}
     // Customization section gate (license feature 'product-customization').
     let customizationEnabled = false;

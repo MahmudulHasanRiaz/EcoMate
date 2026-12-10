@@ -2,12 +2,19 @@ import { SearchIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useSearch } from '@/context/search-provider'
 import { Button } from './ui/button'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 export function GlobalSearchBar({
   className,
   ...props
 }: React.ComponentProps<'button'>) {
   const { openSearch, open } = useSearch()
+  const features = useEntitlementsStore((s) => s.features)
+  // Global search is its own licence feature (admin_global_search):
+  // no feature, no search box (Cmd+K navigation commands still work).
+  const canGlobalSearch =
+    features.includes('*') || features.includes('admin_global_search')
+  if (!canGlobalSearch) return null
 
   return (
     <Button

@@ -655,6 +655,7 @@ function OrdersStatusFilterBar({
 }
 
 export function Orders() {
+  const canImport = useEntitlementsStore((s) => s.hasFeature('admin_import'))
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [page, setPage] = useState(1)
@@ -900,14 +901,16 @@ export function Orders() {
             </p>
           </div>
           <div className='flex items-center gap-2'>
-            <Button
-              variant='outline'
-              size='sm'
-              className='h-8.5 gap-1.5 rounded-lg border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
-              onClick={() => navigate({ to: '/op/import-orders' })}
-            >
-              <Upload className='h-3.5 w-3.5' /> Import Orders
-            </Button>
+            {canImport && (
+              <Button
+                variant='outline'
+                size='sm'
+                className='h-8.5 gap-1.5 rounded-lg border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
+                onClick={() => navigate({ to: '/op/import-orders' })}
+              >
+                <Upload className='h-3.5 w-3.5' /> Import Orders
+              </Button>
+            )}
             <Button
               size='sm'
               className='h-8.5 gap-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-xs'

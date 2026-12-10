@@ -15,17 +15,34 @@ export function Settings() {
   const { pathname } = useLocation()
   const isMon = pathname.includes('/mon/')
   const [isLoading] = useState(false)
-  // SMTP is a separate add-on (Boss point 1): hide the nav entry for
-  // tenants without the smtp_server feature. While entitlements are
-  // still loading, keep the entry (fail open) to avoid nav flicker.
-  const { hasFeature, loading: featuresLoading } = useFeatures()
-  const showSmtp = featuresLoading || hasFeature('smtp_server')
-  // Store Availability Rules is gated by the admin_stores feature (Phase 9
-  // central-commerce); fail open while entitlements load, like SMTP above.
-  const showStoreAvailability = featuresLoading || hasFeature('admin_stores')
-  // Backup is a separate add-on: hide the nav entry for tenants without
-  // the db_backup feature; fail open while entitlements load, like SMTP.
-  const showBackup = featuresLoading || hasFeature('db_backup')
+  // Every gated entry FAILS CLOSED while entitlements load (hasFeature
+  // is false until verified) — the old fail-open showed add-on entries
+  // (SMTP, Backup, Store Availability) to tenants without them.
+  const { hasFeature } = useFeatures()
+  const showSmtp = hasFeature('smtp_server')
+  const showStoreAvailability = hasFeature('admin_stores')
+  const showBackup = hasFeature('db_backup')
+  const showStorefront = hasFeature('storefront')
+  const showDomains = hasFeature('custom_domain')
+  const showGateways = [
+    'gateway_bkash', 'gateway_nagad', 'gateway_rocket',
+    'gateway_sslcommerz', 'gateway_surjopay', 'gateway_aamarpay',
+  ].some((key) => hasFeature(key))
+  const showInventorySettings = hasFeature('admin_inventory')
+  // Courier settings route requires any courier provider feature.
+  const showCourier = [
+    'courier_steadfast', 'courier_pathao', 'courier_redx', 'courier_carrybee',
+  ].some((key) => hasFeature(key))
+  const showShipping = hasFeature('admin_shipments')
+  const showTracking = [
+    'integration_meta', 'integration_tiktok', 'integration_ga4',
+    'integration_google_ads', 'integration_clarity', 'admin_tracking',
+  ].some((key) => hasFeature(key))
+  const showMenu = hasFeature('admin_cms')
+  const showStorage = hasFeature('s3_storage')
+  const showPriceLabel = hasFeature('admin_price_tags')
+  const gate = (show: boolean, item: { title: string; href: string; icon: React.ReactElement }) =>
+    show ? [item] : []
 
   const monNavGroups = [
     {
@@ -37,20 +54,20 @@ export function Settings() {
     {
       groupLabel: 'Storefront',
       items: [
-      { title: 'Storefront', href: '/mon/settings/storefront', icon: <Store size={18} /> },
-      { title: 'Homepage Sections', href: '/mon/settings/homepage', icon: <Monitor size={18} /> },
-      { title: 'Branding & Identity', href: '/mon/settings/branding', icon: <Palette size={18} /> },
-      { title: 'Custom Domains', href: '/mon/settings/domains', icon: <Globe size={18} /> },
+      ...gate(showStorefront, { title: 'Storefront', href: '/mon/settings/storefront', icon: <Store size={18} /> }),
+      ...gate(showStorefront, { title: 'Homepage Sections', href: '/mon/settings/homepage', icon: <Monitor size={18} /> }),
+      ...gate(showStorefront, { title: 'Branding & Identity', href: '/mon/settings/branding', icon: <Palette size={18} /> }),
+      ...gate(showDomains, { title: 'Custom Domains', href: '/mon/settings/domains', icon: <Globe size={18} /> }),
       ],
     },
     {
       groupLabel: 'Integrations',
       items: [
-        { title: 'Payment Gateways', href: '/mon/settings/gateways', icon: <CreditCard size={18} /> },
-        { title: 'Inventory', href: '/mon/settings/inventory', icon: <Package size={18} /> },
-        { title: 'Courier', href: '/mon/settings/courier', icon: <Truck size={18} /> },
-        { title: 'Shipping', href: '/mon/settings/shipping', icon: <Package size={18} /> },
-        { title: 'Tracking & Analytics', href: '/mon/settings/tracking', icon: <Radio size={18} /> },
+        ...gate(showGateways, { title: 'Payment Gateways', href: '/mon/settings/gateways', icon: <CreditCard size={18} /> }),
+        ...gate(showInventorySettings, { title: 'Inventory', href: '/mon/settings/inventory', icon: <Package size={18} /> }),
+        ...gate(showCourier, { title: 'Courier', href: '/mon/settings/courier', icon: <Truck size={18} /> }),
+        ...gate(showShipping, { title: 'Shipping', href: '/mon/settings/shipping', icon: <Package size={18} /> }),
+        ...gate(showTracking, { title: 'Tracking & Analytics', href: '/mon/settings/tracking', icon: <Radio size={18} /> }),
         ...(showSmtp
           ? [{ title: 'SMTP / Email', href: '/mon/settings/smtp', icon: <Mail size={18} /> }]
           : []),
@@ -71,15 +88,15 @@ export function Settings() {
     {
       groupLabel: 'Content',
       items: [
-        { title: 'Menu', href: '/mon/settings/menu', icon: <List size={18} /> },
-        { title: 'Storage', href: '/mon/settings/storage', icon: <HardDrive size={18} /> },
+        ...gate(showMenu, { title: 'Menu', href: '/mon/settings/menu', icon: <List size={18} /> }),
+        ...gate(showStorage, { title: 'Storage', href: '/mon/settings/storage', icon: <HardDrive size={18} /> }),
       ],
     },
     {
       groupLabel: 'System',
       items: [
         { title: 'Order Statuses', href: '/mon/settings/order-statuses', icon: <RefreshCw size={18} /> },
-        { title: 'Price Label', href: '/mon/settings/price-label', icon: <Printer size={18} /> },
+        ...gate(showPriceLabel, { title: 'Price Label', href: '/mon/settings/price-label', icon: <Printer size={18} /> }),
         ...(showBackup
           ? [{ title: 'Backup', href: '/mon/settings/backup', icon: <DatabaseBackup size={18} /> }]
           : []),
@@ -87,7 +104,7 @@ export function Settings() {
     },
   ]
 
-  const navGroups = monNavGroups
+  const navGroups = monNavGroups.filter((group) => group.items.length > 0)
 
   if (isLoading) {
     return (
