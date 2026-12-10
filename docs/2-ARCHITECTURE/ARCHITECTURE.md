@@ -50,3 +50,14 @@ ecomate-web/
 ## Deployment Architecture
 
 [To be expanded — references `docs/portainer-deployment.md`]
+## Polyglot Architecture & Event Backbone (2026-12-10)
+
+EcoMate is deliberately polyglot — TypeScript/NestJS owns business logic,
+Go (`go-api`) owns webhook intake/realtime, Rust N-API addons own
+in-process compute, Flutter owns native apps. See
+`POLYGLOT_ARCHITECTURE.md` for language roles and cross-language
+contracts. The event backbone is Postgres outbox/ledger (source of
+truth) + BullMQ jobs + Redis pub/sub realtime — **no Kafka at launch**;
+see ADR-009 for the lakh-orders/day math, adoption triggers, and the
+relay-based migration path. Note: sections above predate the
+multi-tenant conversion (ADR-007) and are retained as history.

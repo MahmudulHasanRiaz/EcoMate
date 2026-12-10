@@ -14,3 +14,4 @@ Each ADR records a significant architecture decision, its context, options consi
 | 006 | License Guard vs Feature Guard | Accepted (Incomplete) | 2026-06 |
 | 007 | Shared-Schema Multi-Tenancy (tenant_id + RLS) | Accepted | 2026-11 |
 | 008 | API Style Purpose-Fit (REST/GraphQL/gRPC/realtime/events) | Accepted | 2026-12 |
+| 009 | Event Backbone — No Kafka at Launch (Postgres outbox/ledger) | Accepted | 2026-12 |
