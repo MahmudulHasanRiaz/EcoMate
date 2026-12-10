@@ -1,0 +1,149 @@
+# External-site tracking model — FINAL (Boss, 2026-12-10)
+
+Applies to WooCommerce, Shopify and custom sites (incl. Custom Store starter)
+connected to EcoMate. EcoMate's own storefront/landing keep the existing
+in-house tracking; this model is for external sites only.
+
+## The model
+
+1. **Pre-purchase events go direct from the site, no EcoMate billing.**
+   PageView, ViewContent, AddToCart, InitiateCheckout etc. — browser AND
+   server side — are sent by the site's own component straight to the ad
+   platform: WooCommerce companion plugin, EcoMate Shopify app (web pixel
+   extension), or built-in code in the custom starter/bridge. EcoMate bears
+   no server cost for these, so they are **not metered and not billed**
+   (Boss decision 2026-12-10).
+2. **Purchase is sent only by EcoMate, and only that is billed.**
+   The site never fires Purchase — not even in instant mode — because the
+   order ID must be the EcoMate order ID generated after the order lands in
+   EcoMate. EcoMate sends the server Purchase per tenant settings:
+   **instant / confirmed / delivered**. Each Purchase EcoMate triggers is
+   metered/billed (per platform); retries of the same send are not
+   double-billed. No tracking feature = EcoMate sends no Purchase.
+3. **Attribution travels with the order.** At checkout the site captures
+   `fbp`/`fbc` (Meta), `ttclid` (TikTok), `gclid` (Google), UTM/session ids
+   and sends them with the order to EcoMate, so the EcoMate-sent Purchase
+   keeps full match quality even though the site never fired it.
+4. **`content_id` = SKU everywhere.** Pre-purchase events, EcoMate Purchase,
+   EcoMate storefront and product feeds all use SKU as the content/product
+   id — SKU is the one identifier kept identical across all connected sites,
+   while Woo/Shopify/EcoMate numeric IDs can never match. Variation SKU
+   first, parent SKU next; if SKU is empty, fall back to the EcoMate
+   external-ID mapping so the event is never dropped.
+5. **Plugin/app authentication is the gate.** The companion plugin / Shopify
+   app only activates after authenticating against EcoMate as a real tenant
+   client; non-clients never get it. No separate feature gate is needed on
+   the site side — without the tracking feature EcoMate simply never sends
+   Purchase, which is the part that matters.
+6. **Shopify built-in data sharing must be OFF.** Shopify's Facebook &
+   Instagram / Google / TikTok channels also send browser+server events;
+   leaving them on alongside the EcoMate app duplicates events and fires an
+   instant Purchase outside EcoMate's control. Tenants without the EcoMate
+   tracking feature may use Shopify built-in freely.
+7. **Config source of truth is EcoMate.** Pixel/dataset IDs and tokens are
+   configured once in EcoMate; the plugin/app/starter pulls its config from
+   EcoMate (authenticated) instead of the tenant entering it in two places.
+   Standalone starter mode (no EcoMate) is the only place manual pixel entry
+   exists.
+8. **Browser+server dedupe on the site side:** pre-purchase browser and
+   server events share one `event_id` per event so platforms count once.
+
+## Implementation tasks
+
+### EcoMate app (backend + admin)
+- [ ] Order intake stores attribution payload (fbp/fbc/ttclid/gclid/UTM/
+      session) from Woo plugin, Shopify app and custom bridge; snapshot SKU
+      per order item at order time.
+- [ ] Purchase sender: settings instant/confirmed/delivered per tenant
+      (per platform), EcoMate order ID as order/event identifier, hashed
+      phone (+880-normalised)/email, stored attribution, `content_ids` = SKU
+      (fallback mapping), idempotent — exactly one Purchase per order per
+      platform across webhook retries/status replays.
+- [ ] Metering/billing only on EcoMate-sent Purchase (per platform);
+      pre-purchase external events never counted. Failed send retry does
+      not double-bill.
+- [ ] Config API for plugin/app/starter: authenticated pull of pixel IDs,
+      tokens, enabled platforms, consent settings; token rotation without
+      touching the site.
+- [ ] Admin UI: purchase timing setting, per-platform on/off, last Purchase
+      sends + diagnostics (sent/failed/skipped-no-feature), warning when
+      delayed mode risks attribution-window loss.
+- [ ] Storefront/landing/feeds: switch `content_id`/feed id to SKU for
+      consistency with external sites.
+- [ ] Refund/cancel after Purchase sent: platform correction path (Google
+      adjustment; Meta/TikTok documented as non-retractable) — decide and
+      document behaviour.
+- [ ] Orders with no attribution (phone/inbox/manual): still send Purchase
+      per settings using phone/email matching only — confirm in UI copy.
+
+### WooCommerce companion plugin
+- [ ] Browser + server pre-purchase events (Meta/TikTok/Google Ads/GA4)
+      direct to platform, shared `event_id`, SKU content_ids, consent-aware.
+- [ ] Suppress any Purchase firing (incl. thank-you page); capture
+      attribution at checkout and attach to the order sent to EcoMate.
+- [ ] Pull tracking config from EcoMate after authentication; no manual
+      pixel/token fields in WP admin (except standalone/no-EcoMate mode if
+      ever offered).
+- [ ] Detect other pixel plugins / duplicate pixels and warn in WP admin.
+
+### Shopify app
+- [ ] EcoMate Shopify app with web pixel extension: pre-purchase browser
+      events from standard customer events; server events direct from the
+      app/site side per model; SKU content_ids; consent-aware.
+- [ ] Capture attribution (incl. fbp/fbc within web-pixel sandbox limits)
+      and attach to order → EcoMate; never fire Purchase.
+- [ ] Onboarding check + warning: Shopify built-in channel data sharing
+      must be turned off; detect duplicate pixel where possible.
+- [ ] Decide distribution: custom app first (fast), public App Store later.
+
+### Custom site / Custom Store starter + bridge
+- [ ] Same model built in: pre-purchase browser+server direct, attribution
+      with order, SKU content_ids, no Purchase from site.
+- [ ] Bridge manifest/config pull from EcoMate; standalone mode manual
+      pixel entry only when not connected to EcoMate.
+
+### Docs
+- [ ] Public documentation: external-site tracking model, Shopify built-in
+      OFF instruction, SKU requirement, purchase timing trade-offs.
+- [ ] Tenant-facing setup guide per platform (Woo/Shopify/custom).
+
+## Remaining risks / open points (audit 2026-12-10)
+
+- **Attribution window vs delayed Purchase:** Meta/TikTok/Google attribute
+  within limited click windows; "delivered" mode on slow COD delivery can
+  fall outside the window and lose attribution entirely. Mitigation: UI
+  warning + recommend confirmed as default. Event time must be honest
+  (send time), not backdated to order time.
+- **No browser Purchase = slightly lower match quality** than redundant
+  browser+server, especially in delayed modes. Accepted trade-off: fake/
+  cancelled COD orders never teach the platform. Instant mode could
+  optionally add browser Purchase with EcoMate order ID only if the site
+  can obtain it before thank-you render — not assumed; revisit only if
+  match quality proves poor.
+- **SKU hygiene:** duplicate SKUs across products, SKU changed after order,
+  or missing SKU break matching. Mitigation: snapshot SKU on order item,
+  duplicate-SKU warning in admin, mapping fallback.
+- **Value definition consistency:** Purchase value (shipping/tax/discount
+  included or not) must be one documented rule, same across platforms and
+  ideally consistent with pre-purchase event values.
+- **Token on the site:** server-side sending from WP/Shopify means the
+  platform token reaches the site component. It is the tenant's own token,
+  pulled via authenticated config; rotation from EcoMate must propagate.
+  Never expose another tenant's token; scope config pull per tenant/store.
+- **Consent/privacy:** site-side server events must respect the site's
+  consent state (consent mode / Shopify customer privacy); plugin/app must
+  not send marketing events for visitors who declined where consent applies.
+- **Duplicate sources:** theme pixel snippets, other tracking plugins, or
+  Shopify built-in left on = duplicate events. Detection/warning is part of
+  onboarding, not optional.
+- **GA4 / Clarity:** this billing model is for ad-platform server events
+  (Meta/TikTok/Google Ads). GA4 stays flat with optional server toggle and
+  Clarity flat, per earlier packaging decisions — keep the distinction
+  clear in pricing/UI so tenants are not double-charged.
+- **Downgrade behaviour:** if the tracking feature is removed, EcoMate
+  stops Purchase immediately; site-side pre-purchase sending stops at next
+  config refresh/auth check — define the refresh TTL so it cannot run
+  forever unauthenticated.
+- **Multi-site same pixel:** tenant running Woo + Shopify + storefront on
+  one pixel gets merged reporting by design (SKU keeps products unified);
+  document this so it is a feature, not a surprise.
