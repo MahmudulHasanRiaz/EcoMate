@@ -2970,6 +2970,12 @@ describe('OrdersService', () => {
         trackingSessionId: 'ctx-123',
       });
       (prisma.productVariant.update as jest.Mock).mockResolvedValue({});
+      // Explicit instant mode: absent settings now default to validated on
+      // Confirmed (Boss 2026-12-10), so instant must be configured.
+      (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
+        { key: 'tracking_meta_purchase_mode', value: 'instant' },
+        { key: 'tracking_tiktok_purchase_mode', value: 'instant' },
+      ]);
 
       const trackingCapture =
         module.get<TrackingCaptureService>(TrackingCaptureService);
@@ -7785,8 +7791,8 @@ describe('order lifecycle custom events (OrderPlaced/OrderConfirmed/OrderCancell
     { key: 'tracking_meta_purchase_mode', value: 'validated' },
     { key: 'tracking_meta_validated_status', value: 'Confirmed' },
     // Both providers validated: no instant Purchase anywhere, so receipt is
-    // signaled by OrderPlaced (an unset mode defaults to instant, which would
-    // fire a Purchase and suppress OrderPlaced — see the mixed-mode test).
+    // signaled by OrderPlaced (an unset mode now defaults to validated on
+    // Confirmed, so no instant Purchase fires at creation either).
     { key: 'tracking_tiktok_purchase_mode', value: 'validated' },
     { key: 'tracking_tiktok_validated_status', value: 'Confirmed' },
   ];
@@ -7853,7 +7859,11 @@ describe('order lifecycle custom events (OrderPlaced/OrderConfirmed/OrderCancell
       status: lcStatuses.Pending,
     });
     (prisma.productVariant.update as jest.Mock).mockResolvedValue({});
-    (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([]);
+    // Explicit instant: absent settings default to validated/Confirmed.
+    (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
+      { key: 'tracking_meta_purchase_mode', value: 'instant' },
+      { key: 'tracking_tiktok_purchase_mode', value: 'instant' },
+    ]);
 
     await service.create({
       guestName: 'Guest Buyer',
@@ -7921,11 +7931,12 @@ describe('order lifecycle custom events (OrderPlaced/OrderConfirmed/OrderCancell
       status: lcStatuses.Pending,
     });
     (prisma.productVariant.update as jest.Mock).mockResolvedValue({});
-    // Meta validated but TikTok unset (= instant default): the TikTok instant
+    // Meta validated but TikTok explicitly instant: the TikTok instant
     // Purchase counts the receipt, so OrderPlaced stays silent.
     (prisma.systemSetting.findMany as jest.Mock).mockResolvedValue([
       { key: 'tracking_meta_purchase_mode', value: 'validated' },
       { key: 'tracking_meta_validated_status', value: 'Confirmed' },
+      { key: 'tracking_tiktok_purchase_mode', value: 'instant' },
     ]);
 
     await service.create({
