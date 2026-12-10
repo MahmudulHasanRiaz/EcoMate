@@ -3586,13 +3586,24 @@ input[type='checkbox']:disabled {
 
 /* ---------- settings content column ---------- */
 
-/* Live StackMate: form sections max ~640px wide; tables and wide
-   sections opt out with .card--wide. */
-.settings-content > .card:not(.card--wide) {
-  max-width: 640px;
-}
-.card--wide {
+/* Settings fill the available width on normal screens; on very large
+   screens the whole column (header, notices, tabs, content) caps at a
+   readable 1180px and centres instead of hugging the left edge. */
+.shell-body .main {
   max-width: none;
+}
+.shell-body .main > * {
+  width: 100%;
+  max-width: 1180px;
+  margin-inline: auto;
+}
+.settings-content {
+  min-width: 0;
+}
+.settings-content > .card {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
 }
 
 /* ---------- in-card sub-section (SMTP test email) ---------- */
@@ -4571,6 +4582,8 @@ tr[data-deleted] {
    Colour carries the message: green = ready, amber = incomplete,
    grey = off. Sections read at a glance; detail folds away. */
 .sx-panel {
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--em-border);
   border-left: 3px solid var(--em-border-strong);
   border-radius: var(--em-radius-md);
@@ -4598,12 +4611,13 @@ tr[data-deleted] {
 .sx-panel-titles { display: grid; gap: 0; min-width: 0; flex: 1 1 auto; }
 .sx-panel-title { margin: 0 !important; font-size: 14px; font-weight: 600; line-height: 20px; }
 .sx-panel-sub { font-size: 12px; color: var(--em-text-muted); line-height: 16px; }
-.sx-panel-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.sx-panel-body { margin-top: 12px; display: grid; gap: 12px; }
+.sx-panel-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-left: auto; min-width: 0; }
+.sx-panel-body { margin-top: 12px; display: grid; gap: 12px; min-width: 0; }
+.sx-panel-body > * { min-width: 0; max-width: 100%; }
 .sx-status {
   display: inline-flex; align-items: center; gap: 6px;
   font-size: 12px; font-weight: 600; line-height: 1;
-  padding: 5px 9px; border-radius: 999px; white-space: nowrap;
+  padding: 5px 9px; border-radius: 999px; white-space: nowrap; flex: none;
 }
 .sx-status-dot { width: 7px; height: 7px; border-radius: 999px; background: currentColor; flex: none; }
 .sx-status--ready { background: var(--em-success-bg); color: var(--em-success-text); }
@@ -4611,29 +4625,30 @@ tr[data-deleted] {
 .sx-status--info { background: var(--em-info-bg); color: var(--em-info-text); }
 .sx-status--off { background: var(--em-surface-muted); color: var(--em-text-muted); }
 .sx-toggle {
-  position: relative; width: 38px; height: 22px; flex: none;
+  position: relative; display: block; width: 44px; height: 24px; flex: none;
+  align-self: center; margin: 0; line-height: 0; appearance: none;
   border: 1px solid var(--em-border-strong); border-radius: 999px;
   background: var(--em-surface-muted); cursor: pointer; padding: 0;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 .sx-toggle-knob {
-  position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+  position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; display: block;
   border-radius: 999px; background: var(--em-text-muted);
   transition: transform 0.15s ease, background 0.15s ease;
 }
 .sx-toggle--on { background: var(--em-success-bg); border-color: var(--em-success-border); }
-.sx-toggle--on .sx-toggle-knob { transform: translateX(16px); background: var(--em-success-text); }
+.sx-toggle--on .sx-toggle-knob { transform: translateX(20px); background: var(--em-success-text); }
 .sx-toggle:disabled { opacity: 0.45; cursor: not-allowed; }
 .sx-toggle:focus-visible { outline: none; box-shadow: var(--em-focus-ring); }
 .sx-segments { display: inline-flex; align-items: center; gap: 3px; }
 .sx-segment { width: 14px; height: 5px; border-radius: 2px; background: var(--em-surface-muted); }
 .sx-segment--done { background: var(--em-success-text); }
 .sx-segments-count { font-size: 11px; font-weight: 600; color: var(--em-text-muted); margin-left: 3px; }
-.sx-chips { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+.sx-chips { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; max-width: 100%; }
 .sx-chip {
   display: inline-flex; align-items: center; gap: 4px;
   font-size: 11px; font-weight: 600; line-height: 1;
-  padding: 4px 8px; border-radius: 999px; white-space: nowrap;
+  padding: 4px 8px; border-radius: 999px; white-space: normal; overflow-wrap: anywhere; text-align: left; max-width: 100%;
 }
 .sx-chip--missing, .sx-chip--incomplete {
   background: var(--em-warning-bg); color: var(--em-warning-text);
@@ -4644,7 +4659,7 @@ tr[data-deleted] {
 .sx-chip--off { background: var(--em-surface-muted); color: var(--em-text-muted); }
 .sx-disclosure {
   border: 1px solid var(--em-border); border-radius: var(--em-radius-md);
-  background: var(--em-surface); margin: 12px 0;
+  background: var(--em-surface); margin: 12px 0; min-width: 0; max-width: 100%;
 }
 .sx-disclosure-summary {
   display: flex; align-items: center; gap: 8px; cursor: pointer;
@@ -4702,18 +4717,18 @@ tr[data-deleted] {
 .sx-note--ready { color: var(--em-success-text); }
 .sx-note--off { color: var(--em-text-muted); }
 .sx-readiness {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: 10px; margin: 12px 0;
 }
 .sx-readiness-tile {
   border: 1px solid var(--em-border); border-top: 3px solid var(--em-border-strong);
   border-radius: var(--em-radius-md); background: var(--em-surface-raised);
-  padding: 10px 12px; display: grid; gap: 8px; align-content: start;
+  padding: 10px 12px; display: grid; gap: 8px; align-content: start; min-width: 0; overflow: hidden;
 }
 .sx-readiness-tile--ready { border-top-color: var(--em-success-text); }
 .sx-readiness-tile--incomplete { border-top-color: var(--em-warning-text); }
-.sx-readiness-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.sx-readiness-name { font-size: 13px; font-weight: 700; }
+.sx-readiness-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.sx-readiness-name { font-size: 13px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
 .sx-readiness-ok {
   display: inline-flex; align-items: center; gap: 5px;
   font-size: 12px; font-weight: 600; color: var(--em-success-text);
