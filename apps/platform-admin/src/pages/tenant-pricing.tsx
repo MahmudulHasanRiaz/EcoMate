@@ -35,7 +35,11 @@ import { LIMIT_KEYS, LIMIT_LABELS } from './plans-pricing';
 
 interface OverridesResponse {
   tenantId: string;
-  planValues: { per_order_rate: number | null; minimum_monthly: number | null };
+  planValues: {
+    per_order_rate: number | null;
+    minimum_monthly: number | null;
+    base_fee: number | null;
+  };
   overrides: TenantPricingOverride[];
 }
 
