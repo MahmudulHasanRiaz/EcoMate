@@ -44,6 +44,7 @@ import {
   EditMessageDto,
   HandoverDto,
   PostMessageDto,
+  StartConversationDto,
   ReactToMessageDto,
   TypingDto,
   UpdateAutoReplyRuleDto,
@@ -982,6 +983,35 @@ export class InboxService {
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
     return conversation;
+  }
+
+
+  /** Start (or reuse) a WhatsApp conversation by phone number and send
+   * an approved template (default hello_world) — the only sanctioned
+   * first message outside the 24h window. */
+  async startConversation(dto: StartConversationDto, userId?: string) {
+    const tenantId = requireTenantId();
+    let digits = (dto.phone ?? '').replace(/\D/g, '');
+    if (digits.startsWith('01')) digits = '880' + digits.slice(1);
+    if (!/^8801[3-9]\d{8}$/.test(digits) && !/^[1-9]\d{7,14}$/.test(digits)) {
+      throw new BadRequestException('Enter a valid phone number, e.g. 01XXXXXXXXX');
+    }
+    const connection = await this.prisma.inboxChannelConnection.findFirst({
+      where: { tenantId, channel: 'WHATSAPP', status: 'CONNECTED', ...(dto.connectionId ? { id: dto.connectionId } : {}) },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!connection) throw new ConflictException('WhatsApp is not connected for this tenant; connect it first.');
+    const conversation = await this.prisma.inboxConversation.upsert({
+      where: { tenantId_connectionId_externalThreadId: { tenantId, connectionId: connection.id, externalThreadId: digits } },
+      create: { tenantId, connectionId: connection.id, channel: 'WHATSAPP', externalThreadId: digits, customerPhone: '+' + digits, customerName: dto.customerName?.trim() || null, assignedToUserId: userId ?? null },
+      update: { status: 'OPEN', ...(dto.customerName?.trim() ? { customerName: dto.customerName.trim() } : {}) },
+    });
+    const templateName = dto.templateName?.trim() || 'hello_world';
+    const message = await this.postMessage(conversation.id, {
+      direction: 'OUTBOUND', body: '',
+      template: { name: templateName, language: dto.templateLanguage?.trim() || 'en_US' },
+    } as never, userId);
+    return { conversationId: conversation.id, message };
   }
 
   async postMessage(

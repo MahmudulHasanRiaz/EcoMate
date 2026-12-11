@@ -63,6 +63,9 @@ function ConversationList({
   const queryClient = useQueryClient()
   const currentUserId = useAuthStore((s) => s.auth.user?.id)
   const [search, setSearch] = useState('')
+  const [newPhone, setNewPhone] = useState('')
+  const [newTemplate, setNewTemplate] = useState('hello_world')
+  const startMut = useMutation({ mutationFn: () => inboxApi.startConversation({ phone: newPhone.trim(), templateName: newTemplate.trim() || 'hello_world' }), onSuccess: (r) => { toast.success('Template message queued'); setNewPhone(''); queryClient.invalidateQueries({ queryKey: ['inbox'] }); onSelect(r.conversationId) }, onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Could not start conversation') })
   const [channel, setChannel] = useState('')
   const hasFeature = useEntitlementsStore((s) => s.hasFeature)
   const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
@@ -326,6 +329,20 @@ function ConversationList({
               className='h-8 pl-7 text-sm'
             />
           </div>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button size='sm' className='h-8 shrink-0 px-2 text-xs'>New</Button>
+            </PopoverTrigger>
+            <PopoverContent align='end' className='w-[min(300px,calc(100vw-16px))] p-3'>
+              <div className='flex flex-col gap-2'>
+                <p className='text-xs font-semibold'>New WhatsApp conversation</p>
+                <Input value={newPhone} onChange={(e) => setNewPhone(e.target.value)} placeholder='01XXXXXXXXX' aria-label='Phone number' className='h-8 text-sm' />
+                <Input value={newTemplate} onChange={(e) => setNewTemplate(e.target.value)} placeholder='Template name' aria-label='Template name' className='h-8 text-sm' />
+                <Button size='sm' disabled={!newPhone.trim() || startMut.isPending} onClick={() => startMut.mutate()}>Send template</Button>
+                <p className='text-[11px] text-muted-foreground'>First message outside 24h must be an approved template.</p>
+              </div>
+            </PopoverContent>
+          </Popover>
           <Popover>
             <PopoverTrigger asChild>
               <Button size='sm' variant='outline' className='relative h-8 shrink-0 px-2 text-xs' aria-label='Filters'>

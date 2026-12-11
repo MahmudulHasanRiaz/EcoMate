@@ -1453,6 +1453,9 @@ export const inboxApi = {
       .patch(`/inbox/conversations/${id}`, { markRead: true })
       .then((res) => res.data),
 
+  startConversation: (input: { phone: string; connectionId?: string; templateName?: string; templateLanguage?: string }) =>
+    apiClient.post('/inbox/conversations/start', input).then((res) => res.data as { conversationId: string }),
+
   sendMessage: (
     id: string,
     body: string,

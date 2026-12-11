@@ -26,6 +26,7 @@ import {
   EditMessageDto,
   HandoverDto,
   PostMessageDto,
+  StartConversationDto,
   ReactToMessageDto,
   TypingDto,
   UpdateAutoReplyRuleDto,
@@ -294,6 +295,12 @@ export class InboxController {
       cursor,
       limit ? parseInt(limit, 10) : undefined,
     );
+  }
+
+  @Permissions('create_inbox')
+  @Post('conversations/start')
+  startConversation(@Body() dto: StartConversationDto, @CurrentUser() user: { userId: string }) {
+    return this.svc.startConversation(dto, user?.userId);
   }
 
   @Permissions('create_inbox')

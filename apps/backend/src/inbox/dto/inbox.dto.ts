@@ -109,6 +109,14 @@ export class PostMessageDto {
   template?: { name: string; language: string; parameters?: string[] };
 }
 
+export class StartConversationDto {
+  @IsString() @MaxLength(30) phone: string;
+  @IsOptional() @IsString() @MaxLength(100) connectionId?: string;
+  @IsOptional() @IsString() @MaxLength(200) templateName?: string;
+  @IsOptional() @IsString() @MaxLength(20) templateLanguage?: string;
+  @IsOptional() @IsString() @MaxLength(200) customerName?: string;
+}
+
 export class ReactToMessageDto {
   /** Emoji to set; empty string removes the staff member's reaction. */
   @IsString()
