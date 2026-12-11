@@ -66,7 +66,7 @@ describe('StoreConnectDialog — per-provider auth step', () => {
     await userEvent.click(getByRole('button', { name: 'Custom (Bridge v1)' }))
     await expect.element(getByText(/Bridge endpoint URL/)).toBeInTheDocument()
     await expect.element(getByText(/Bridge key/)).toBeInTheDocument()
-    await expect.element(getByText('Webhook secret', { exact: true })).toBeInTheDocument()
+    await expect.element(getByText('Webhook secret *', { exact: true })).toBeInTheDocument()
     await expect.element(getByText(/Store URL/)).not.toBeInTheDocument()
     await expect.element(getByText(/Client ID/)).not.toBeInTheDocument()
   })
